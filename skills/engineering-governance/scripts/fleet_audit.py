@@ -52,9 +52,9 @@ def choose_roles(state, hosts, args):
     # Different providers when the authorized pool permits independent roles.
     fleet.need(len(hosts) == 1 or reviewer != tester, "Select different reviewer and tester hosts")
     return {"review": fleet.auto_command({"agent": reviewer, "profile": "deep",
-                                           "model": args.review_model}, hosts, planning=True),
+                                           "model": args.review_model}, hosts, read_only=True),
             "test": fleet.auto_command({"agent": tester, "profile": "balanced",
-                                         "model": args.test_model}, hosts, planning=True)}
+                                         "model": args.test_model}, hosts, read_only=True)}
 
 
 def agent_verdict(argv, prompt, path, timeout, host, lease):
