@@ -41,11 +41,13 @@ def command(args, review):
     fleet.need(not model or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*", model), "Invalid model")
     if args.pi_model:
         key, sep, name = args.pi_model.partition("/")
-        fleet.need(sep and key == provider and name and not model and not effort,
+        fleet.need(sep and key == provider and name and not model,
                    "Expected a confirmed provider/model ID")
         fleet.need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@+-]*", name), "Invalid Pi model")
         binary = tools["pi"]
         flags = ["--print", "--no-session", "--provider", key, "--model", name]
+        if effort:
+            flags += ["--thinking", effort]
         if review:
             flags += ["--tools", "read,grep,find,ls", "--no-mcp"]
     elif args.opencode_model:

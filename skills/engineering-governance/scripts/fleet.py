@@ -161,7 +161,7 @@ def save(directory, state):
 def load(directory):
     need((directory / "state.json").is_file(), "Fleet not initialized")
     state = read_json(directory / "state.json")
-    need(state.get("version") == 3, "Start a new fleet with a fresh ID")
+    need(state.get("version") == 4, "Start a new fleet with a fresh ID")
     return state
 
 
@@ -189,6 +189,7 @@ def check_digest(checks):
 def init(root, directory, args):
     import fleet_cli
     plan = validate_plan(read_json(args.plan))
+    need(args.max_workers > 0, "Worker limit must be positive")
     selected = args.provider or list(fleet_cli.discover()["tools"]) or ["native"]
     providers = [identifier(p) for p in names(selected, "providers")]
     mode = "cross_provider" if len(providers) > 1 else "native"
@@ -209,7 +210,7 @@ def init(root, directory, args):
         need(not (directory / "state.json").exists(), "Fleet already initialized")
         state = {"mode": mode, "native_provider": native, "providers": providers,
                  "check_digest": check_digest(checks), "check_names": sorted(checks),
-                 "version": 3, "fleet": args.fleet, "repo": str(root),
+                 "version": 4, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
                  "base": base, "integration_ref": integration_ref,
                  "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
                  "integration_checks": plan["integration_checks"],
@@ -235,6 +236,10 @@ def blocked_by(state, task, integration):
     return blocked
 
 
+def available_slots(state):
+    return state["max_workers"] - sum(t["status"] == "claimed" for t in state["tasks"].values())
+
+
 def status(directory):
     state = load(directory)
     integration = commit(state["repo"], state["integration_ref"])
@@ -248,6 +253,7 @@ def status(directory):
         audit["previous_status"], audit["status"] = audit["status"], "stale"
     if state.get("delivery") and state["delivery"]["commit"] != integration:
         state["delivery"]["status"] = "stale"
+    state["available_slots"] = available_slots(state)
     state["integration_head"] = integration
     return state
 
@@ -268,6 +274,7 @@ def claim(directory, args):
         need(is_ancestor(root, state["base"], head), "Integration ref moved outside base")
         blockers = blocked_by(state, t, head)
         need(not blockers, "Task blocked: " + json.dumps(blockers))
+        need(available_slots(state) > 0, "Worker limit reached. Finish a claimed task first.")
         workspace = Path(state["workspace"])
         need(not workspace.is_symlink() and not workspace.parent.is_symlink(), "Worktree parent is a symlink")
         path = workspace / args.task
@@ -515,6 +522,7 @@ def main():
     a.add_argument("--check", action="append", required=True, metavar="NAME=ARGV")
     a.add_argument("--provider", action="append", help="Authorized vendor ID, repeat for each")
     a.add_argument("--native-provider")
+    a.add_argument("--max-workers", type=int, default=3, help="Concurrent task reservations (default 3)")
     sub.add_parser("status")
     a = sub.add_parser("claim")
     a.add_argument("--task", required=True)

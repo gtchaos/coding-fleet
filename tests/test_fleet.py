@@ -46,11 +46,13 @@ class FleetTests(unittest.TestCase):
     def task(self, tid, paths, **kw):
         return {"id": tid, "goal": f"Implement {tid}", "paths": paths, **kw}
 
-    def init(self, tasks, code=0, check=None, providers=("alpha",), **kw):
+    def init(self, tasks, code=0, check=None, providers=("alpha",), limit=None, **kw):
         path = self.write(self.parent, "plan.json", json.dumps({
             "version": 1, "fleet": "demo", "tasks": tasks, **kw}))
         name = (kw.get("integration_checks") or ["unit"])[0]
         flags = [arg for provider in providers for arg in ("--provider", provider)]
+        if limit is not None:
+            flags += ["--max-workers", str(limit)]
         return self.call("init", *flags, "--plan", str(path), "--base", self.base,
                          "--integration-ref", "integration", "--check",
                          check or f"{name}={sys.executable} -c pass", code=code)
@@ -107,7 +109,7 @@ class FleetTests(unittest.TestCase):
     def test_launch_hands_off_one_claim_to_real_process(self):
         self.local_tools("codex", "claude", "gemini", "opencode")
         self.init([self.task(key, [key]) for key in ("api", "docs", "tests", "data")],
-                  providers=["openai", "anthropic", "google", "deepseek"])
+                  providers=["openai", "anthropic", "google", "deepseek"], limit=4)
         for tid, vendor, cli, flags in (
                 ("api", "openai", "codex", ["exec", "--sandbox", "workspace-write"]),
                 ("docs", "anthropic", "claude", ["-p"]), ("tests", "google", "gemini", ["-p"]),
@@ -158,6 +160,25 @@ class FleetTests(unittest.TestCase):
             self.git(task["worktree"], "commit", "-qm", "worker")
             self.call("finish", "--task", tid)
 
+    def test_host_selects_per_task_model_and_effort(self):
+        self.local_tools("codex", "claude", "pi", "gemini")
+        self.init([self.task(i, [i]) for i in "abcd"],
+                  providers=["openai", "anthropic", "deepseek", "google"], limit=4)
+        for tid, vendor, cli, effort, switch, value in (
+                ("a", "openai", "codex", "high", "-c", 'model_reasoning_effort="high"'),
+                ("b", "anthropic", "claude", "medium", "--effort", "medium"),
+                ("c", "deepseek", "pi", "low", "--thinking", "low")):
+            self.claim(tid, provider=vendor)
+            self.worker_output(tid, cli=cli)
+            model = ["--pi-model", "deepseek/custom"] if cli == "pi" else ["--model", "custom"]
+            result = self.call("launch", "--task", tid, "--provider", vendor, *model, "--effort", effort)
+            argv = result["argv"]
+            self.assertEqual(argv[argv.index(switch) + 1], value)
+            self.assertEqual(argv[argv.index("--model") + 1], "custom")
+        self.claim("d", provider="google")
+        self.call("launch", "--task", "d", "--provider", "google", "--effort", "high", code=2)
+        self.assertNotIn("execution", self.call("status")["tasks"]["d"])
+
     def test_pi_invalid_provider_or_model_fails_closed(self):
         self.local_tools("pi")
         self.init([self.task("one", ["src"])], providers=["deepseek", "openai"])
@@ -182,11 +203,12 @@ class FleetTests(unittest.TestCase):
         self.call("finish", "--task", "one")
         self.git(self.repo, "merge", "--ff-only", task["branch"])
         binary.write_text(f"#!{sys.executable}\nimport sys,json,subprocess\n"
+                          "assert sys.argv[sys.argv.index('--thinking')+1] == 'high'\n"
                           "assert '--no-mcp' in sys.argv and 'read,grep,find,ls' in sys.argv\n"
                           "head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()\n"
                           "print(json.dumps(dict(commit=head,verdict='pass',findings=[],coverage='reviewed')))\n")
         self.call("close", "--provider", "openai", "--reviewer", "peer",
-                  "--pi-model", "openai/test", "--check", "unit=" + sys.executable + " -c pass")
+                  "--pi-model", "openai/test", "--effort", "high", "--check", "unit=" + sys.executable + " -c pass")
         self.call("gate")
 
     def test_launch_cannot_switch_providers_or_replace_native_workers(self):
@@ -262,12 +284,12 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(result["commit"], run["head"])
         self.assertEqual(run["tree"], self.git(t["worktree"], "rev-parse", "HEAD^{tree}"))
 
-    def worker_output(self, name, commit=False):
+    def worker_output(self, name, commit=False, cli="codex"):
         script = (f"#!{sys.executable}\nfrom pathlib import Path\np=Path({name!r})\n"
                   "p.parent.mkdir(exist_ok=True)\np.write_text('new\\n')\n")
         if commit:
             script += "import subprocess\nsubprocess.check_call(['git','add','.'])\nsubprocess.check_call(['git','commit','-qm','worker'])\n"
-        (self.parent / "bin/codex").write_text(script)
+        (self.parent / "bin" / cli).write_text(script)
 
     def delivery_snapshot(self, head, **changes):
         pr = dict(state="OPEN", url="https://github.com/example/orders/pull/42",
@@ -465,6 +487,40 @@ print(json.dumps(dict(commit=head,verdict='pass',coverage='cursor boundary',find
                         headRefOid=old, isCrossRepository=False, reviewDecision="APPROVED", statusCheckRollup=[])
         file = self.write(self.parent, "pr.json", json.dumps(snapshot))
         self.call(*delivery, "--snapshot", str(file), code=2)
+
+    def test_eight_candidates_use_only_host_selected_slots(self):
+        vendors = ("openai", "anthropic", "google", "deepseek", "kimi", "glm", "minimax", "other")
+        state = self.init([self.task(i, [i]) for i in "abcd"], providers=vendors)
+        self.assertEqual(state["max_workers"], 3)
+        for tid, vendor in zip("cab", vendors):
+            self.claim(tid, provider=vendor)
+        self.claim("d", provider="kimi", code=2)
+        status = self.call("status")
+        self.assertEqual(status["available_slots"], 0)
+        self.assertTrue(status["tasks"]["d"]["ready"])
+        self.assertFalse((Path(state["workspace"]) / "d").exists())
+
+    def test_competing_claims_cannot_share_last_slot(self):
+        state = self.init([self.task(i, [i]) for i in "ab"], limit=1)
+        workers = [subprocess.Popen([sys.executable, str(SCRIPT), "--repo", str(self.repo),
+                                    "--fleet", "demo", "claim", "--task", i, "--worker", i],
+                                   stdout=subprocess.PIPE, text=True) for i in "ab"]
+        outputs = [worker.communicate(timeout=15)[0] for worker in workers]
+        self.assertEqual(sorted(w.returncode for w in workers), [0, 2], outputs)
+        self.assertIn("Worker limit reached", "".join(outputs))
+        self.assertEqual(len(list(Path(state["workspace"]).iterdir())), 1)
+
+    def test_custom_capacity_released_on_finish(self):
+        tasks = [self.task(i, [i]) for i in "ab"]
+        for limit in (0, -1):
+            self.init(tasks, limit=limit, code=2)
+        self.init(tasks, limit=1)
+        a = self.claim("a")
+        self.claim("b", code=2)
+        self.commit_task(a, "a")
+        self.call("finish", "--task", "a")
+        self.assertEqual(self.call("status")["available_slots"], 1)
+        self.claim("b")
 
     def test_host_selects_task_and_claim_is_exclusive(self):
         self.init([self.task("one", ["src"]), self.task("two", ["docs"])])

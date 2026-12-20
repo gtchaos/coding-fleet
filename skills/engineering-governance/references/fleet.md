@@ -1,6 +1,6 @@
 # From a feature request to one pull request
 
-The host plans the work, chooses providers and models, starts independent tasks concurrently and supervises retries. The user supplies the goal and permissions. For a small sequential change, use the normal repository workflow.
+The host plans the work, chooses providers and models, starts independent tasks concurrently and supervises retries. The user supplies the goal and permissions. For a small sequential change without an explicit fleet request, use the normal repository workflow.
 
 ## 1. Discover eligible providers
 
@@ -9,7 +9,14 @@ Run `python3 "$SKILL/scripts/fleet.py" discover` on the execution machine. This 
 - One eligible provider uses native subagents and an independent reviewer. With no recognized CLI, use the current native host if capable. Disclose any missing delegation or review capability.
 - With several providers, assign work across vendors. In a two-provider setup, one can implement and the other can review. The combined worker and reviewer records must span at least two vendors.
 - OpenCode is a transport. Confirm its actual backend and a supported model, for example using `opencode models deepseek` only if authorized to contact that provider. Use `--provider deepseek --opencode-model deepseek/<confirmed-id>` at launch or review. Pi and OpenCode are multi-provider transports. A detected binary does not prove authentication, subscription or vendor identity. Inspect the authorized provider's catalog and choose the confirmed backend ID and model, including for Kimi, GLM and MiniMax. Use that exact backend ID as the fleet provider. To launch through Pi, pass `--pi-model PROVIDER/MODEL`; for OpenCode pass `--opencode-model PROVIDER/MODEL`. Catalog queries may contact providers. Never infer a distinct vendor from a CLI name. A standalone deepseek executable has no assumed interface.
-- Pass the verified vendor IDs at init with repeated `--provider` when the eligible set differs from PATH or when using OpenCode. Use one canonical ID per backend. If a requested provider cannot run, report it and stop that assignment. Never silently fall back.
+- Always pass the verified vendor IDs at init with repeated `--provider`. Use one canonical ID per backend. If a requested provider cannot run, report it and stop that assignment. Never silently fall back.
+
+## Choose the team before dispatch
+
+1. Honor explicit constraints first. Choose the fewest independent workstreams that shorten delivery. For a fix use one implementer and a later peer. Split regression tests out when the contract is stable. Split larger features by independent ownership. Keep dependent work sequential. Reserve a separate reviewer for the integrated SHA, preferably from a different vendor than the primary author.
+2. For each role, filter by confirmed access, tools, permissions and context needs. Prefer native delegation where it meets isolation and vendor requirements. Use known task fit, then observed availability, latency or cost to break ties. Never rank by brand or invent quota data. Use the provider default when capabilities are uncertain. For transports confirm the exact model first.
+3. Start with low effort for mechanical edits, medium for routine implementation and tests, high for ambiguous design, security, concurrency or risky review. Raise effort for unresolved reasoning failures. Use only supported settings. Keep native defaults when controls are missing.
+4. Tell the user the planned roles, number running together, provider/model, effort (or default) and a brief reason. Proceed within authorization. Distinguish requested settings from observed outcomes. Re-evaluate after completions or failures. Replace unavailable candidates before claiming. After claim preserve the provider and retry only as described below. Report blocked assignments.
 
 ## 2. Pin the contract
 
@@ -39,6 +46,8 @@ python3 "$F" --fleet pagination claim --task api --worker dev-api --provider ant
 python3 "$F" --fleet pagination claim --task tests --worker dev-tests --provider openai
 ```
 
+Read `status` before each batch. Pick up to `available_slots` pending tasks marked `ready` (dependencies satisfied). Claim only work you can start now. Run one worker per claim without nested delegation. Each claim holds a slot until successful `finish`, including during failures and retries. The default is three slots per fleet. Lower it with `init --max-workers N` for local constraints, or raise it only on explicit user request. Refill free slots as work finishes. The coordinator and subsequent audit are outside this count.
+
 Use stable distinct worker IDs with lowercase letters, digits and hyphens. A claim reserves one worktree and branch. In single-provider mode all workers are native. In cross-provider mode only the host's own provider may be designated native. Omit `--native-provider` for all-external workers.
 
 ## 3. Execute and integrate
@@ -49,7 +58,7 @@ In this example delegate tests to a native subagent in its claimed worktree. In 
 python3 "$F" --fleet pagination launch --task api --provider anthropic
 ```
 
-The host picks the lowest sufficient model and effort based on confirmed CLI support. Omit overrides for vendor defaults. Both launch and external review accept `--model ID` for Codex, Claude and Gemini, or `--effort low|medium|high` for Codex and Claude. Pi and OpenCode use their respective provider/model flags. Pi reviews restrict built-in tools and disable MCP. OpenCode review requires a separately configured read-only policy and isolation. Keep credentials out of plans and arguments. Use isolated, least-privilege environments, especially for hooks, MCP servers and candidate tests. Never bypass provider permissions.
+The host picks the lowest sufficient model and effort based on confirmed CLI support. Omit overrides for vendor defaults. Both launch and external review accept `--model ID` for Codex, Claude and Gemini, or `--effort low|medium|high` for Codex, Claude and Pi (mapped to `--thinking` on Pi). Leave effort unset for Gemini and OpenCode. Pi and OpenCode use their respective provider/model flags. Pi reviews restrict built-in tools and disable MCP. OpenCode review requires a separately configured read-only policy and isolation. Keep credentials out of plans and arguments. Use isolated, least-privilege environments, especially for hooks, MCP servers and candidate tests. Never bypass provider permissions.
 
 Inspect actual exit codes, logs and diffs before accepting work. For external workers, launch records the exit commit and Git tree using a temporary index. No net change returns `no_output` even on exit 0. If the worker committed everything, finish that exact commit. Otherwise commit the reviewed output as one direct child of the exit commit, preserving its recorded tree. Treat further edits as new work. For tasks with declared checks add `--evidence FILE` containing assertions such as `{"api-tests":"go test ./internal/orders passed at <sha>"}`. These cannot replace integration tests.
 

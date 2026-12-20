@@ -70,6 +70,18 @@ flowchart TD
 
 Use the host's [Codex subagents](https://developers.openai.com/codex/subagents/), [Claude Code teams](https://code.claude.com/docs/en/agent-teams) or [Gemini CLI subagents](https://geminicli.com/docs/core/subagents/) where available. The host owns scheduling, retries and provider access. Fleet discovery looks up local tools without reading credentials. One authorized provider uses native subagents. With several, the host can launch individual CLI workers in their assigned worktrees. There is no separate scheduler or subscription manager.
 
+## How Fleet chooses workers
+
+Eight installed agents give the host options. For an orders API change it might start two workers together, one to implement pagination and one to test the agreed contract. After integration a third session reviews the exact commit. If the contract is still changing, tests wait. A small edit outside Fleet can stay with the host.
+
+| Decision | Default |
+| --- | --- |
+| Team size | The host picks the smallest useful team from dependency-ready tasks. Fleet enforces three simultaneous task claims per fleet by default. The host can set a positive `init --max-workers N` and reads free slots from `status`. |
+| Provider and model | Honor user constraints, check access and tool support, then choose by task needs. Prefer a different vendor for independent review when available. No fixed vendor ranking or automatic subscription probing. |
+| Reasoning effort | Low for mechanical changes, medium for routine development and tests, high for risky design or review. Use native defaults when controls are unavailable. CLI effort overrides support Codex, Claude and Pi. |
+
+The host explains its choices before starting and revisits them as tasks finish. A claim reserves capacity until `finish`, including during retries. The coordinator and later review are separate. The limit applies to governed claims only. The host controls native processes. See the [dispatch rules](skills/engineering-governance/references/fleet.md#choose-the-team-before-dispatch).
+
 ## Install
 
 On macOS or Linux, install for all detected Codex, Claude Code, Gemini CLI, Pi and OpenCode users with one command:
@@ -139,7 +151,7 @@ Protected changes require review. Test and lockfile edits are advisory signals b
 
 | Source | Idea we adopted | Boundary we chose |
 | --- | --- | --- |
-| [Orca](https://github.com/stablyai/orca) | Isolate parallel changes in Git worktrees and reuse existing agent access. | Leave sessions, accounts and UI to the host. |
+| [Orca](https://github.com/stablyai/orca) | Let the coordinator select workers and isolate parallel changes in Git worktrees. | Leave sessions, accounts and UI to the host. |
 | [Ponytail](https://github.com/DietrichGebert/ponytail) | Look for existing solutions before writing code. | Preserve correctness and test coverage. Avoid line-count quotas. |
 | [ECC](https://github.com/affaan-m/ECC) | Move repeatable engineering checks into executable controls. | Keep a small checker and reuse repository CI. |
 | [Agent Skills](https://agentskills.io/specification) | Package instructions with focused references and scripts. | Load fleet guidance only for work that needs it. |
