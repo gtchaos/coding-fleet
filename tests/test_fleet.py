@@ -46,7 +46,7 @@ class FleetTests(unittest.TestCase):
     def task(self, tid, paths, **kw):
         return {"id": tid, "goal": f"Implement {tid}", "paths": paths, **kw}
 
-    def init(self, tasks, code=0, check=None, providers=("alpha", "beta"), **kw):
+    def init(self, tasks, code=0, check=None, providers=("alpha",), **kw):
         path = self.write(self.parent, "plan.json", json.dumps({
             "version": 1, "fleet": "demo", "tasks": tasks, **kw}))
         name = (kw.get("integration_checks") or ["unit"])[0]
@@ -120,10 +120,11 @@ class FleetTests(unittest.TestCase):
             if cli == "opencode":
                 self.call(*args, "--opencode-model", "other/test", code=2)
                 args.extend(["--opencode-model", "deepseek/test"])
-            path, argv = self.call(*args)
+            result = self.call(*args)
+            path, argv = json.loads(Path(result["log"]).read_text())
             self.assertEqual(path, t["worktree"])
             self.assertEqual(argv[:-1], flags)
-            self.assertIn(json.dumps(t), argv[-1])
+            self.assertIn(t["goal"], argv[-1])
             self.write(path, tid + "/a", "pending")
             self.call(*args, code=2)
 
@@ -153,17 +154,181 @@ class FleetTests(unittest.TestCase):
     def test_provider_scope_before_worktree_creation(self):
         tasks = [self.task("one", ["src"])]
         self.init(tasks, providers=["alpha", "alpha"], code=2)
-        self.init(tasks)
+        self.init(tasks, providers=("alpha", "beta"))
         self.claim(provider="other", code=2)
         self.assertEqual(self.claim(provider="beta")["provider"], "beta")
 
-    def test_cross_provider_gate_rejects_single_vendor_and_unknown_reviewer(self):
+    def test_native_gate_rejects_same_session_and_unknown_reviewer(self):
         self.prepare_audit()
-        self.close_audit({"provider": "alpha"}, code=2)
+        self.close_audit({"provider": "alpha", "session":"dev-one"}, code=2)
         self.close_audit({"provider": "other"}, code=2)
         self.call("gate", code=1)
-        self.close_audit({"provider": "beta"})
+        self.close_audit({"provider": "alpha"})
         self.call("gate")
+
+    def test_bad_review_revokes_previous_pass(self):
+        self.prepare_audit()
+        self.close_audit()
+        self.close_audit({"coverage": "", "verdict": "fail"}, code=2)
+        self.call("gate", code=1)
+
+    def test_external_failure_blocks_host_commit(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="anthropic")
+        (self.parent / "bin/claude").write_text("#!/bin/sh\nexit 7\n")
+        subprocess.run([sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fleet", "demo",
+                        "launch", "--task", "one", "--provider", "anthropic"], capture_output=True)
+        self.commit_task(t, "src/a")
+        self.call("finish", "--task", "one", code=2)
+
+    def test_external_review_cannot_be_supplied_by_file(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="openai")
+        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
+        self.call("launch", "--task", "one", "--provider", "openai")
+        self.commit_task(t, "src/api")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        self.close_audit({"provider":"anthropic"}, command=sys.executable+" -c pass", code=2)
+        self.call("gate", code=1)
+
+    def test_discovery_excludes_unsupported_and_broken_cli(self):
+        self.local_tools("deepseek", "codex", "claude")
+        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
+        (self.parent / "bin/claude").write_text("#!/bin/sh\nexit 1\n")
+        result = self.call("discover", "--probe")
+        self.assertEqual(result["mode"], "native")
+        self.assertEqual(list(result["tools"]), ["openai"])
+        self.assertEqual(result["capabilities"]["anthropic"]["cli"], "unavailable")
+        self.assertEqual(result["capabilities"]["openai"]["account"], "unknown")
+
+    def test_worker_timeout_recovery_and_retry(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="openai")
+        binary = self.parent / "bin/codex"
+        binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+        args = ["launch", "--task", "one", "--provider", "openai"]
+        result = self.call(*args, "--timeout", "1", code=1)
+        self.assertEqual(result["status"], "timed_out")
+        statefile = self.repo / ".git/engineering-governance/fleets/demo/state.json"
+        state = json.loads(statefile.read_text())
+        state["tasks"]["one"]["execution"]["status"] = "running"
+        statefile.write_text(json.dumps(state))
+        self.assertEqual(self.call("recover", "--task", "one")["status"], "interrupted")
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        self.assertEqual(self.call(*args)["exit_code"], 0)
+        self.commit_task(t, "src/a")
+        self.call("finish", "--task", "one")
+
+    def test_external_review_rejects_failure_and_timeout_after_pass(self):
+        self.local_tools("codex", "gemini")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="openai")
+        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
+        self.call("launch", "--task", "one", "--provider", "openai")
+        head = self.commit_task(t, "src/a")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        cli = self.parent / "bin/gemini"
+        args = ["close", "--provider", "google", "--reviewer", "peer", "--check",
+                "unit=" + sys.executable + " -c pass"]
+        good = "import json\nprint(json.dumps(dict(commit=" + repr(head) + ",verdict='pass',coverage='tested',findings=[])))"
+        cli.write_text(f"#!{sys.executable}\n" + good)
+        self.call(*args)
+        self.call("gate")
+        for body in ("import time;time.sleep(30)", "print('bad')", good+"\nraise SystemExit(7)",
+                     good.replace(head, self.base)):
+            cli.write_text(f"#!{sys.executable}\n" + body)
+            self.call(*args, "--timeout", "1", code=2)
+            self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
+
+    def test_pagination_to_pr_then_ci_repair_on_same_branch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        git = shutil.which("git")
+        bare = self.parent / "remote.git"
+        self.git(self.repo, "init", "--bare", str(bare))
+        self.git(self.repo, "remote", "add", "origin", str(bare))
+        self.local_tools("claude", "codex", "gemini", "gh")
+        folder = self.parent / "bin"
+        # Only the origin identity response is synthetic. Pushes go to a real local bare repo.
+        (folder / "git").unlink()
+        self.write(folder, "git", f"""#!/bin/sh
+case " $* " in
+  *" remote get-url "*) echo https://github.com/example/orders.git ;;
+  *) exec "{git}" "$@" ;;
+esac
+""").chmod(0o755)
+        (folder / "gh").write_text(f"""#!{sys.executable}
+import sys,json,subprocess
+from pathlib import Path
+root=Path(__file__).parent
+url='https://github.com/example/orders/pull/42'
+created=root/'created'
+ref=subprocess.check_output(['git','-C',{str(bare)!r},'rev-parse','refs/heads/integration'],text=True,stderr=subprocess.DEVNULL).strip() if created.exists() else None
+pr=dict(state='OPEN',url=url,baseRefName='main',headRefName='integration',headRefOid=ref,isCrossRepository=False,reviewDecision='APPROVED',statusCheckRollup=[dict(conclusion=(root/'ci').read_text())])
+if sys.argv[2]=='list': print(json.dumps([pr] if ref else []))
+elif sys.argv[2]=='create': created.touch(exist_ok=False); print(url)
+elif sys.argv[2]=='view': print(json.dumps(pr))
+else: raise SystemExit(1)
+""")
+        (folder / "ci").write_text("FAILURE")
+        cmd = "unit=" + sys.executable + " -B -m unittest discover -s tests"
+        self.init([self.task("api", ["orders.py"]), self.task("tests", ["tests"])], providers=(), check=cmd)
+        def worker(name, vendor, cli, filename, body):
+            task = self.claim(name, provider=vendor)
+            (folder / cli).write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
+                f"p=Path({filename!r});p.parent.mkdir(exist_ok=True);p.write_text({body!r})\n")
+            flags = ["--model", "example", "--effort", "high"]
+            result = self.call("launch", "--task", name, "--provider", vendor, *flags)
+            self.assertIn("example", result["argv"])
+            self.assertIn("high", " ".join(result["argv"]))
+            self.git(task["worktree"], "add", ".")
+            self.git(task["worktree"], "commit", "-qm", name)
+            return self.call("finish", "--task", name)["commit"]
+        api = "def page(ids, cursor): return [i for i in ids if i > cursor][:2]\n"
+        tests = ("import unittest\nfrom orders import page\nclass Test(unittest.TestCase):\n"
+                 " def test_page(self): self.assertEqual(page([1,2,3],1),[2,3])\n")
+        with ThreadPoolExecutor(2) as pool:
+            a = pool.submit(worker, "api", "anthropic", "claude", "orders.py", api)
+            b = pool.submit(worker, "tests", "openai", "codex", "tests/test_page.py", tests)
+            commits = [a.result(), b.result()]
+        for sha in commits:
+            self.git(self.repo, "merge", "--no-edit", sha)
+        (folder / "gemini").write_text(f"""#!{sys.executable}
+import json,subprocess
+head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+print(json.dumps(dict(commit=head,verdict='pass',coverage='cursor boundary',findings=[])))
+""")
+        delivery = ["deliver", "--github", "example/orders", "--base-branch", "main"]
+        self.call(*delivery, code=2)
+        def verify():
+            audit = self.call("close", "--reviewer", "peer", "--provider", "google", "--check", cmd)
+            self.assertEqual(audit["source"]["exit_code"], 0)
+            self.assertNotEqual(audit["peer_snapshot"]["worktree"], audit["worktree"])
+            self.assertTrue(audit["peer_snapshot"]["cleaned"])
+            self.assertIn("Ran 1 test", Path(audit["checks"]["unit"]["log"]).with_suffix(".err").read_text())
+            return self.call("gate")["commit"]
+        old = verify()
+        pr = self.call(*delivery, "--title", "Orders", "--body-file", str(self.repo / "README.md"), code=1)
+        self.assertEqual(pr["ci"], "failed")
+        plan = self.write(self.parent, "repair.json", json.dumps({"version": 1, "fleet": "demo",
+                          "tasks": [self.task("fix", ["orders.py"])]}))
+        self.call("repair", "--plan", str(plan))
+        fix = worker("fix", "anthropic", "claude", "orders.py", api + "# boundary checked\n")
+        self.git(self.repo, "merge", "--ff-only", fix)
+        self.assertNotEqual(old, verify())
+        (folder / "ci").write_text("PENDING")
+        self.call(*delivery, code=3)
+        (folder / "ci").write_text("SUCCESS")
+        final = self.call(*delivery)
+        self.assertEqual((final["url"], final["commit"]), (pr["url"], fix))
+        snapshot = dict(state="OPEN", url=pr["url"], baseRefName="main", headRefName="integration",
+                        headRefOid=old, isCrossRepository=False, reviewDecision="APPROVED", statusCheckRollup=[])
+        file = self.write(self.parent, "pr.json", json.dumps(snapshot))
+        self.call(*delivery, "--snapshot", str(file), code=2)
 
     def test_host_selects_task_and_claim_is_exclusive(self):
         self.init([self.task("one", ["src"]), self.task("two", ["docs"])])
@@ -320,7 +485,7 @@ class FleetTests(unittest.TestCase):
 
     def close_audit(self, review=None, command=None, code=0):
         data = {"commit": self.git(self.repo, "rev-parse", "integration"), "reviewer": "peer",
-                "provider": "beta",
+                "provider": "alpha", "session": "native-peer",
                 "coverage": "Checked regression cases", "verdict": "pass", "findings": []}
         data.update(review or {})
         path = self.write(self.parent, "review.json", json.dumps(data))
@@ -376,7 +541,13 @@ class FleetTests(unittest.TestCase):
         self.prepare_audit("AGENTS.md")
         result = self.close_audit(code=3)
         self.assertEqual(result["status"], "review_required")
-        self.assertNotIn("checks", result)
+        self.assertEqual(result["technical"], "pass")
+        self.assertEqual(result["peer_review"], "pass")
+        self.assertEqual(result["approval"], "required")
+        self.call("approve", "--task", "one", "--record", "owner", "--commit", result["commit"])
+        self.call("gate", code=3)
+        self.call("approve", "--record", "integration owner", "--commit", result["commit"])
+        self.call("gate")
 
     def test_repair_preserves_scope_dependencies_and_audit_history(self):
         self.prepare_audit()

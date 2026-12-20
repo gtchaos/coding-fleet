@@ -4,16 +4,16 @@
 
 Give your coding agent the feature and your acceptance criteria. It can use the agents you already have on your machine. You don't need to assign each task to a model or tune its reasoning effort.
 
-> Start a fleet to add cursor pagination to the orders API. Automatically choose from my authorized local agents. Split implementation, regression testing and independent review. Open a PR only after the integrated change passes all required checks and approvals.
+> Start a fleet to add cursor pagination to the orders API. Automatically choose from my authorized local agents. Split implementation, regression testing and independent review. Open a PR after local checks and review pass. Track CI and report any pending approvals.
 
-> 启动 Fleet，给订单 API 加上游标分页。自动选择我本机已授权的 Agent，分工完成开发、回归测试和独立评审。集成后的代码通过所有必要检查和审批后，再提交 PR。
+> 启动 Fleet，给订单 API 加上游标分页。自动选择我本机已授权的 Agent，分工完成开发、回归测试和独立评审。本地检查和评审通过后提交 PR，跟踪 CI 并报告待审批事项。
 
 **How the host adapts to your setup**
 
 - **One provider.** The host uses native subagents when available. For example, Codex can delegate implementation and review to separate agents.
 - **Multiple providers.** With Codex, Claude Code and Gemini CLI available, the host could assign the API to Claude, regression tests to Codex and independent review to Gemini. The host chooses roles based on the task and your permissions.
 
-**What you get back.** The host reports who did what, which checks ran, their exit codes and the exact commit reviewed. A new commit invalidates the previous audit. If a check fails or a required reviewer is unavailable, the host reports the blocker and holds the PR.
+**What you get back.** The host reports who did what, which checks ran, their exit codes and the exact commit reviewed. A new commit invalidates the previous audit. Failed local checks or missing review block submission. After submission, the host tracks CI and updates the same PR for repairs.
 
 [Install](#install) · [Verify a change](#verify-a-change) · [Fleet workflow](skills/engineering-governance/references/fleet.md) · [Design influences](#design-influences)
 
@@ -39,15 +39,16 @@ flowchart TD
     M -->|Several| X["Host launches local CLIs in isolated worktrees"]
     X --> I
     N --> I["Host integrates task commits on a dedicated branch"]
-    I --> R["Independent peer reviews the integrated SHA"]
-    R --> V
+    I --> V
     A --> V["verify.py · Git diff and trusted base policy"]
     V --> D{"Delivery path"}
     D -->|Single change| E["Report checks and review evidence"]
     D -->|Fleet| C["fleet_audit.py · measure tests and validate review at one SHA"]
     C --> G["gate · require current passing audit"]
     G -->|Findings| H
-    G -->|Pass| P["Repository CI and owner approval"]
+    G -->|Pass| PR["Native GitHub or gh · create or update PR"]
+    PR --> P["Repository CI and owner approval"]
+    P -->|Changes requested| H
     E --> P
 ```
 
@@ -86,7 +87,7 @@ Try a single change first.
 
 For [fleet work](skills/engineering-governance/references/fleet.md), the host discovers local CLIs and checks access and authorization before sharing code. For OpenCode, confirm the actual backend, such as DeepSeek, before counting a distinct provider.
 
-The optional fleet workflow uses `claim` for one host-selected task and `close --review` for commit-bound review evidence. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
+Cross-provider fleets measure CLI exits and run an independent reviewer on a fresh snapshot. Single-provider fleets use a native peer session record, labelled as a host assertion. The host handles PR delivery through GitHub or the optional `gh` integration. No command merges a PR. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
 
 ## Verify a change
 
