@@ -161,7 +161,7 @@ def save(directory, state):
 def load(directory):
     need((directory / "state.json").is_file(), "Fleet not initialized")
     state = read_json(directory / "state.json")
-    need(state.get("version") == 4, "Start a new fleet with a fresh ID")
+    need(state.get("version") == 5, "Start a new fleet with a fresh ID")
     return state
 
 
@@ -190,11 +190,19 @@ def init(root, directory, args):
     import fleet_cli
     plan = validate_plan(read_json(args.plan))
     need(args.max_workers > 0, "Worker limit must be positive")
-    selected = args.provider or list(fleet_cli.discover()["tools"]) or ["native"]
-    providers = [identifier(p) for p in names(selected, "providers")]
-    mode = "cross_provider" if len(providers) > 1 else "native"
-    native = args.native_provider if mode == "cross_provider" else providers[0]
-    need(not native or native in providers, "Native provider outside approved set")
+    need(args.provider, "Explicit authorized providers required")
+    vendors = {}
+    for spec in args.provider:
+        route, sep, vendor = spec.partition("=")
+        need(route not in vendors and route not in ("pi", "opencode") and vendor not in ("pi", "opencode"),
+             "Invalid or duplicate provider")
+        vendors[identifier(route)] = fleet_cli.vendor(route, identifier(vendor) if sep else None)
+    providers = list(vendors)
+    mode = "cross_provider" if len(set(vendors.values())) > 1 else "native"
+    native = args.native_provider
+    need(native is None or native in providers, "Native provider outside approved set")
+    if mode == "native":
+        native = native or providers[0]
     need(plan["fleet"] == args.fleet, "Plan fleet does not match --fleet")
     base = commit(root, args.base)
     checks = check_commands(args.check)
@@ -208,9 +216,9 @@ def init(root, directory, args):
     need(is_ancestor(root, base, integration), "Integration must descend from base")
     with locked(directory):
         need(not (directory / "state.json").exists(), "Fleet already initialized")
-        state = {"mode": mode, "native_provider": native, "providers": providers,
+        state = {"mode": mode, "vendors": vendors, "native_provider": native, "providers": providers,
                  "check_digest": check_digest(checks), "check_names": sorted(checks),
-                 "version": 4, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
+                 "version": 5, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
                  "base": base, "integration_ref": integration_ref,
                  "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
                  "integration_checks": plan["integration_checks"],
@@ -264,9 +272,11 @@ def claim(directory, args):
         state = load(directory)
         t = task_of(state, args.task)
         need(t["status"] == "pending", "Task already claimed")
-        if not args.provider and state["mode"] == "native":
-            args.provider = state["providers"][0]
+        if state["mode"] == "native":
+            args.provider = args.provider or state["native_provider"]
+            need(args.provider == state["native_provider"], "Use the native route for this vendor")
         need(args.provider in state["providers"], "Provider outside authorized fleet")
+        need(all(r["worker"] != args.worker for r in t.get("releases", [])), "Use a fresh worker ID")
         need(all(x.get("worker") != args.worker or x["provider"] == args.provider
                  for x in state["tasks"].values()), "Worker belongs to another provider")
         root = state["repo"]
@@ -277,13 +287,31 @@ def claim(directory, args):
         need(available_slots(state) > 0, "Worker limit reached. Finish a claimed task first.")
         workspace = Path(state["workspace"])
         need(not workspace.is_symlink() and not workspace.parent.is_symlink(), "Worktree parent is a symlink")
-        path = workspace / args.task
+        suffix = f".r{len(t['releases'])}" if t.get("releases") else ""
+        path = workspace / (args.task + suffix)
         need(not path.exists() and not path.is_symlink(), "Worktree path already exists")
-        branch = f"fleet/{state['fleet']}/{args.task}"
+        branch = f"fleet/{state['fleet']}/{args.task}{suffix}"
         t.update(external=args.provider != state["native_provider"], worker=identifier(args.worker),
                  provider=args.provider, branch=branch,
                  worktree=str(path), base=head, status="claimed")
         command(root, "worktree", "add", "-b", branch, str(path), head)
+        save(directory, state)
+        return t
+
+
+def release(directory, args):
+    """Retire a stopped, unchanged assignment. Keep its worktree and evidence."""
+    with locked(directory, "worker-" + identifier(args.task), wait=0), locked(directory):
+        state = load(directory)
+        t = task_of(state, args.task)
+        need(t["status"] == "claimed" and t["worker"] == args.worker, "Stale assignment")
+        need(t["external"] or args.native_stopped, "Confirm native session stopped")
+        need(t.get("execution", {}).get("status") not in ("running", "passed"),
+             "Recover interrupted execution or finish successful work")
+        check_clean(t, t["base"])
+        keys = ("worker", "provider", "external", "branch", "worktree", "base", "execution", "attempts")
+        t.setdefault("releases", []).append({k: t.pop(k) for k in keys if k in t})
+        t["status"] = "pending"
         save(directory, state)
         return t
 
@@ -380,8 +408,14 @@ def approve(directory, args):
 def cleanup_task(state, t):
     need(t["status"] in FINISHED, "Only finished tasks can be cleaned")
     need(not t.get("cleaned"), "Task already cleaned")
+    check_clean(t, t["commit"])
+    command(state["repo"], "worktree", "remove", t["worktree"])
+    t["cleaned"] = True
+
+
+def check_clean(t, expected):
     path = t["worktree"]
-    need(commit(path, "HEAD") == t["commit"], "Worktree commit changed after finish")
+    need(commit(path, "HEAD") == expected, "Worktree commit changed")
     need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
          "Unexpected task branch")
     need(not command(path, "status", "--porcelain=v1", "-z",
@@ -391,8 +425,6 @@ def cleanup_task(state, t):
                                                worktree=True, protect=[]))
     need(not report["index_visibility_flags"] and not report["unmerged_paths"],
          "Index has hidden or unmerged paths")
-    command(state["repo"], "worktree", "remove", path)
-    t["cleaned"] = True
 
 
 def cleanup(directory, args):
@@ -443,7 +475,8 @@ def inspect_integration(state, head):
 
 def check_peer(state, reviewer, provider):
     need(provider in state["providers"], "Reviewer outside authorized fleet")
-    need(state["mode"] == "native" or any(t["provider"] != provider for t in state["tasks"].values()),
+    need(state["mode"] == "native" or any(
+        state["vendors"][t["provider"]] != state["vendors"][provider] for t in state["tasks"].values()),
          "Require work and review spanning at least two providers")
     need(all(reviewer != t["worker"] for t in state["tasks"].values()), "Developer cannot review own changes")
 
@@ -513,6 +546,11 @@ def main():
     sub = p.add_subparsers(dest="action", required=True)
     a = sub.add_parser("discover")
     a.add_argument("--probe", action="store_true")
+    a.add_argument("--catalog", action="append", default=[], metavar="pi:ID|opencode:ID")
+    a = sub.add_parser("release")
+    a.add_argument("--task", required=True)
+    a.add_argument("--worker", required=True)
+    a.add_argument("--native-stopped", action="store_true")
     a = sub.add_parser("recover")
     a.add_argument("--task")
     a = sub.add_parser("init")
@@ -520,7 +558,7 @@ def main():
     a.add_argument("--base", required=True)
     a.add_argument("--integration-ref", required=True)
     a.add_argument("--check", action="append", required=True, metavar="NAME=ARGV")
-    a.add_argument("--provider", action="append", help="Authorized vendor ID, repeat for each")
+    a.add_argument("--provider", action="append", help="Authorized backend ID or ID=vendor, repeat for each")
     a.add_argument("--native-provider")
     a.add_argument("--max-workers", type=int, default=3, help="Concurrent task reservations (default 3)")
     sub.add_parser("status")
@@ -562,7 +600,7 @@ def main():
     args = p.parse_args()
     try:
         if args.action == "discover":
-            print(json.dumps(fleet_cli.discover(args.probe), indent=2))
+            print(json.dumps(fleet_cli.discover(args.probe, args.catalog), indent=2))
             return 0
         need(args.fleet, "--fleet is required")
         root, directory = repo_paths(args.repo, args.fleet)
@@ -577,7 +615,7 @@ def main():
             from fleet_audit import close, repair
             result = (close if args.action == "close" else repair)(directory, args)
         else:
-            actions = {"launch": fleet_cli.launch, "recover": recover, "claim": claim, "finish": finish, "approve": approve, "cleanup": cleanup, "gate": gate}
+            actions = {"release": release, "launch": fleet_cli.launch, "recover": recover, "claim": claim, "finish": finish, "approve": approve, "cleanup": cleanup, "gate": gate}
             result = actions[args.action](directory, args)
         print(json.dumps(result, indent=2))
         if args.action == "deliver":

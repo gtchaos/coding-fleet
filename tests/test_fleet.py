@@ -82,9 +82,9 @@ class FleetTests(unittest.TestCase):
     def test_native_fleet_auto_and_peer_review(self):
         self.local_tools("codex", "opencode")
         detected = self.call("discover")
-        self.assertEqual(detected["mode"], "native")
+        self.assertNotIn("mode", detected)
         self.assertTrue(detected["opencode"])
-        state = self.init([self.task("one", ["src"])], providers=())
+        state = self.init([self.task("one", ["src"])], providers=["openai"])
         self.assertEqual(state["mode"], "native")
         t = self.call("claim", "--task", "one", "--worker", "dev-one")
         self.assertEqual(t["provider"], "openai")
@@ -98,10 +98,10 @@ class FleetTests(unittest.TestCase):
         self.call("gate")
         self.assertFalse((self.parent / "called").exists())
 
-    def test_auto_cross_vendor_no_cli_invocation(self):
+    def test_explicit_cross_vendor_no_cli_invocation(self):
         self.local_tools("claude", "gemini", "codex")
-        self.assertEqual(self.call("discover")["mode"], "cross_provider")
-        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertNotIn("mode", self.call("discover"))
+        state = self.init([self.task("one", ["src"])], providers=["openai", "google", "anthropic"])
         self.assertEqual(state["mode"], "cross_provider")
         self.assertEqual(set(state["providers"]), {"anthropic", "google", "openai"})
         self.assertFalse((self.parent / "called").exists())
@@ -147,9 +147,11 @@ class FleetTests(unittest.TestCase):
             binary = self.parent / "bin" / cli
             binary.write_text(f"#!{sys.executable}\nimport sys,json\nfrom pathlib import Path\n"
                               f"Path({tid!r}).write_text('worker')\nprint(json.dumps(sys.argv[1:]))\n")
+            if cli == "pi":
+                self.pi_message(binary, vendor, "test-model")
             result = self.call("launch", "--task", tid, "--provider", vendor,
                                flag, vendor + "/test-model")
-            argv = json.loads(Path(result["log"]).read_text())
+            argv = result["argv"][1:]
             self.assertEqual(result["status"], "passed")
             if cli == "pi":
                 self.assertEqual(argv[:6], ["--print", "--no-session", "--provider", vendor,
@@ -170,9 +172,14 @@ class FleetTests(unittest.TestCase):
                 ("c", "deepseek", "pi", "low", "--thinking", "low")):
             self.claim(tid, provider=vendor)
             self.worker_output(tid, cli=cli)
+            if cli == "pi":
+                self.pi_message(self.parent / "bin/pi", vendor, "custom")
             model = ["--pi-model", "deepseek/custom"] if cli == "pi" else ["--model", "custom"]
             result = self.call("launch", "--task", tid, "--provider", vendor, *model, "--effort", effort)
             argv = result["argv"]
+            self.assertEqual(result["requested"], {"model": model[-1], "effort": effort})
+            self.assertIsNone(result["effective"]["effort"])
+            self.assertEqual(result["effective"]["model"], model[-1] if cli == "pi" else None)
             self.assertEqual(argv[argv.index(switch) + 1], value)
             self.assertEqual(argv[argv.index("--model") + 1], "custom")
         self.claim("d", provider="google")
@@ -188,6 +195,12 @@ class FleetTests(unittest.TestCase):
             self.call(*args, invalid, code=2)
         self.assertFalse((self.parent / "called").exists())
 
+    def pi_message(self, binary, provider, model, text="'done'"):
+        with binary.open("a") as f:
+            f.write(f"import json\nprint(json.dumps(dict(type='message_end', message=dict("
+                    f"role='assistant', provider={provider!r}, model={model!r}, "
+                    f"content=[dict(type='text',text={text})]))))\n")
+
     def test_pi_review_flags_read_only(self):
         self.local_tools("pi")
         self.init([self.task("one", ["src"])], providers=["deepseek", "openai"],
@@ -196,6 +209,7 @@ class FleetTests(unittest.TestCase):
         binary = self.parent / "bin/pi"
         binary.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
                           "p=Path('src/a');p.parent.mkdir();p.write_text('new')\n")
+        self.pi_message(binary, "deepseek", "test")
         self.call("launch", "--task", "one", "--provider", "deepseek",
                   "--pi-model", "deepseek/test")
         self.git(task["worktree"], "add", ".")
@@ -206,17 +220,132 @@ class FleetTests(unittest.TestCase):
                           "assert sys.argv[sys.argv.index('--thinking')+1] == 'high'\n"
                           "assert '--no-mcp' in sys.argv and 'read,grep,find,ls' in sys.argv\n"
                           "head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()\n"
-                          "print(json.dumps(dict(commit=head,verdict='pass',findings=[],coverage='reviewed')))\n")
+                          "report=json.dumps(dict(commit=head,verdict='pass',findings=[],coverage='reviewed'))\n")
+        self.pi_message(binary, "openai", "test", "report")
         self.call("close", "--provider", "openai", "--reviewer", "peer",
                   "--pi-model", "openai/test", "--effort", "high", "--check", "unit=" + sys.executable + " -c pass")
         self.call("gate")
 
     def test_launch_cannot_switch_providers_or_replace_native_workers(self):
         self.local_tools("codex", "gemini")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "google"])
         self.claim(provider="openai")
         self.call("launch", "--task", "one", "--provider", "google", code=2)
         self.assertFalse((self.parent / "called").exists())
+
+    def test_path_and_transport_names_never_grant_access(self):
+        self.local_tools("codex", "pi", "opencode")
+        for providers in ([], ["pi"], ["opencode"], ["openai=other"], ["openai", "openai"]):
+            self.init([self.task("one", ["src"])], providers=providers, code=2)
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_vendor_aliases_preserve_route_without_inventing_diversity(self):
+        state = self.init([self.task("one", ["src"])],
+                          providers=["openai", "openai-codex", "company=openai"])
+        self.assertEqual(state["mode"], "native")
+        self.assertEqual(set(state["vendors"].values()), {"openai"})
+        self.claim(provider="company", code=2)
+        self.assertFalse(self.claim(provider="openai")["external"])
+
+    def test_alias_cannot_satisfy_cross_vendor_review(self):
+        self.local_tools("codex", "pi")
+        self.init([self.task("one", ["src"])], providers=["openai", "company=openai", "google"])
+        t = self.claim(provider="openai")
+        self.worker_output("src/a", commit=True)
+        self.call("launch", "--task", "one", "--provider", "openai")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        error = self.call("close", "--provider", "company", "--pi-model", "company/test",
+                          "--reviewer", "peer", "--check", f"unit={sys.executable} -c pass", code=2)
+        self.assertIn("at least two providers", error["message"])
+
+    def test_native_review_rejects_unapplied_overrides(self):
+        self.prepare_audit()
+        error = self.call("close", "--review", "unused.json", "--effort", "high",
+                          "--check", f"unit={sys.executable} -c 'raise SystemExit(0)'", code=2)
+        self.assertIn("native options", error["message"])
+
+    def test_scoped_catalogs_and_auth_are_not_authorization(self):
+        self.local_tools("pi", "opencode")
+        (self.parent / "bin/pi").write_text(
+            '#!/bin/sh\nif [ "$1" = auth ]; then echo private; exit 0; fi\n'
+            'echo "deepseek coder 128k"; echo "other hidden 64k"\n')
+        (self.parent / "bin/opencode").write_text(
+            '#!/bin/sh\necho "moonshotai/k2"; echo "other/hidden"\n')
+        self.assertEqual(self.call("discover")["catalogs"], [])
+        results = self.call("discover", "--catalog", "pi:deepseek", "--catalog", "opencode:moonshotai")
+        pi, oc = results["catalogs"]
+        self.assertEqual((pi["models"], pi["account"]), (["deepseek/coder"], "ready"))
+        self.assertEqual((oc["models"], oc["account"]), (["moonshotai/k2"], "unknown"))
+        self.assertNotIn("private", str(results))
+        self.assertNotIn("hidden", str(results))
+        self.init([self.task("one", ["src"])], providers=[], code=2)
+        self.call("discover", "--catalog", "pi:--bad", code=2)
+
+    def test_release_failed_worker_then_reassign(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"], limit=1)
+        t = self.claim(provider="openai")
+        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 7\n")
+        self.call("launch", "--task", "one", "--provider", "openai", code=1)
+        released = self.call("release", "--task", "one", "--worker", "dev-one")
+        self.assertEqual(released["releases"][0]["execution"]["exit_code"], 7)
+        self.call("launch", "--task", "one", "--provider", "openai", code=2)
+        self.assertEqual(self.call("status")["available_slots"], 1)
+        self.claim(provider="anthropic", code=2)
+        args = ["claim", "--task", "one", "--worker", "backup", "--provider"]
+        self.call(*args, "google", code=2)
+        b = self.call(*args, "anthropic")
+        self.assertNotEqual(t["worktree"], b["worktree"])
+        self.assertTrue(Path(t["worktree"]).exists())
+        self.call("release", "--task", "one", "--worker", "dev-one", code=2)
+        self.worker_output("src/a", commit=True, cli="claude")
+        self.call("launch", "--task", "one", "--provider", "anthropic")
+        self.call("finish", "--task", "one")
+
+    def test_release_requires_stopped_clean_unchanged_assignment(self):
+        import fcntl
+        self.init([self.task("one", ["src"])])
+        t = self.claim()
+        cmd = ["release", "--task", "one", "--worker", "dev-one"]
+        self.call(*cmd, code=2)
+        cmd.append("--native-stopped")
+        with (self.repo / ".git/engineering-governance/fleets/demo/worker-one").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            self.call(*cmd, code=2)
+        for name in ("cache/ignored", "partial"):
+            path = self.write(t["worktree"], name, "keep")
+            self.call(*cmd, code=2)
+            self.assertTrue(path.exists())
+            path.unlink()
+        self.commit_task(t, "src/a")
+        self.call(*cmd, code=2)
+        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "claimed")
+
+    def test_pi_model_mismatch_blocks_finish(self):
+        self.local_tools("pi")
+        self.init([self.task("one", ["src"])], providers=["openai", "deepseek"])
+        self.claim(provider="deepseek")
+        self.worker_output("src/a", cli="pi")
+        self.pi_message(self.parent / "bin/pi", "deepseek", "other")
+        run = self.call("launch", "--task", "one", "--provider", "deepseek",
+                        "--pi-model", "deepseek/expected", code=1)
+        self.assertEqual(run["status"], "unconfirmed_model")
+        self.assertEqual(run["effective"]["model"], "deepseek/other")
+        self.call("finish", "--task", "one", code=2)
+
+    def test_smoke_requires_opt_in_and_runs_against_stubs(self):
+        self.local_tools("codex", "claude")
+        (self.parent / "bin/codex").write_text("#!/bin/sh\necho 42 >answer.txt\n")
+        (self.parent / "bin/claude").write_text(
+            f"#!{sys.executable}\nimport json,subprocess\n"
+            "head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()\n"
+            "print(json.dumps(dict(commit=head,verdict='pass',findings=[],coverage='read file')))\n")
+        cmd = [sys.executable, str(Path(__file__).with_name("smoke_fleet.py")),
+               "--worker", "openai", "--reviewer", "anthropic"]
+        self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+        run = subprocess.run([*cmd, "--live"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_explicit_authorization_limits_discovery(self):
         self.local_tools("codex", "gemini")
@@ -226,7 +355,7 @@ class FleetTests(unittest.TestCase):
 
     def test_no_local_cli_keeps_host_native(self):
         self.local_tools()
-        state = self.init([self.task("one", ["src"])], providers=())
+        state = self.init([self.task("one", ["src"])], providers=["native"])
         self.assertEqual(state["providers"], ["native"])
         self.assertEqual(state["mode"], "native")
 
@@ -257,7 +386,7 @@ class FleetTests(unittest.TestCase):
 
     def test_noop_worker_cannot_claim_later_commit(self):
         self.local_tools("codex", "claude")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
         t = self.claim(provider="openai")
         (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
         self.call("launch", "--task", "one", "--provider", "openai", code=1)
@@ -266,7 +395,7 @@ class FleetTests(unittest.TestCase):
 
     def test_worker_snapshot_rejects_replaced_content_without_staging(self):
         self.local_tools("codex", "claude")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
         t = self.claim(provider="openai")
         self.worker_output("src/a")
         self.call("launch", "--task", "one", "--provider", "openai")
@@ -276,7 +405,7 @@ class FleetTests(unittest.TestCase):
 
     def test_worker_commit_matches_receipt(self):
         self.local_tools("codex", "claude")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
         t = self.claim(provider="openai")
         self.worker_output("src/a", commit=True)
         run = self.call("launch", "--task", "one", "--provider", "openai")
@@ -324,7 +453,7 @@ class FleetTests(unittest.TestCase):
 
     def test_external_failure_blocks_host_commit(self):
         self.local_tools("codex", "claude")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
         t = self.claim(provider="anthropic")
         (self.parent / "bin/claude").write_text("#!/bin/sh\nexit 7\n")
         subprocess.run([sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fleet", "demo",
@@ -334,7 +463,7 @@ class FleetTests(unittest.TestCase):
 
     def test_external_review_cannot_be_supplied_by_file(self):
         self.local_tools("codex", "claude")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
         t = self.claim(provider="openai")
         self.worker_output("src/api")
         self.call("launch", "--task", "one", "--provider", "openai")
@@ -349,14 +478,14 @@ class FleetTests(unittest.TestCase):
         (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
         (self.parent / "bin/claude").write_text("#!/bin/sh\nexit 1\n")
         result = self.call("discover", "--probe")
-        self.assertEqual(result["mode"], "native")
+        self.assertNotIn("mode", result)
         self.assertEqual(list(result["tools"]), ["openai"])
         self.assertEqual(result["capabilities"]["anthropic"]["cli"], "unavailable")
         self.assertEqual(result["capabilities"]["openai"]["account"], "unknown")
 
     def test_worker_timeout_recovery_and_retry(self):
         self.local_tools("codex", "claude")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
         t = self.claim(provider="openai")
         binary = self.parent / "bin/codex"
         binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
@@ -375,7 +504,7 @@ class FleetTests(unittest.TestCase):
 
     def test_external_review_rejects_failure_and_timeout_after_pass(self):
         self.local_tools("codex", "gemini")
-        self.init([self.task("one", ["src"])], providers=())
+        self.init([self.task("one", ["src"])], providers=["openai", "google"])
         t = self.claim(provider="openai")
         self.worker_output("src/a")
         self.call("launch", "--task", "one", "--provider", "openai")
@@ -428,7 +557,7 @@ else: raise SystemExit(1)
 """)
         (folder / "ci").write_text("FAILURE")
         cmd = "unit=" + sys.executable + " -B -m unittest discover -s tests"
-        self.init([self.task("api", ["orders.py"]), self.task("tests", ["tests"])], providers=(), check=cmd)
+        self.init([self.task("api", ["orders.py"]), self.task("tests", ["tests"])], providers=["openai", "google", "anthropic"], check=cmd)
         def worker(name, vendor, cli, filename, body):
             task = self.claim(name, provider=vendor)
             (folder / cli).write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
