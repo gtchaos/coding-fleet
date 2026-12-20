@@ -298,7 +298,10 @@ else: raise SystemExit(1)
         for sha in commits:
             self.git(self.repo, "merge", "--no-edit", sha)
         (folder / "gemini").write_text(f"""#!{sys.executable}
-import json,subprocess
+import json,subprocess,sys
+from pathlib import Path
+diff=Path(sys.argv[-1].split()[1]).read_text()
+assert 'def page' in diff and 'test_page' in diff
 head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
 print(json.dumps(dict(commit=head,verdict='pass',coverage='cursor boundary',findings=[])))
 """)
