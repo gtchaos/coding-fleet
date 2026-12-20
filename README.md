@@ -112,7 +112,7 @@ Add `.engineering-governance.json` at the repository root to extend defaults. A 
 }
 ```
 
-Protected changes require review. Test and lockfile edits are advisory signals by default. Check names are labels. The host supplies trusted commands separately during fleet closure. See [verification guidance](skills/engineering-governance/references/verification.md).
+Protected changes require review. Test and lockfile edits are advisory signals by default. Check names are labels. The host pins trusted commands with `init --check` and repeats them at `close`. This binds argument lists only. CI must still control executable content and environment. See [verification guidance](skills/engineering-governance/references/verification.md).
 
 ## Design influences
 

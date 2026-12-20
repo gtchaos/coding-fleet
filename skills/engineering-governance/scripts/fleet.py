@@ -2,6 +2,9 @@
 """Local, provider-neutral fleet coordination. Never merges or deletes branches."""
 import argparse
 import fcntl
+import hashlib
+import shlex
+import signal
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -376,10 +379,30 @@ def parse_agent_json(stdout, host=None):
     return json.loads(stdout)
 
 
+def check_commands(values):
+    checks = {}
+    for value in values:
+        name, sep, raw = value.partition("=")
+        argv = shlex.split(raw)
+        need(sep and name.strip() and name not in checks and argv
+             and all(arg and "\0" not in arg for arg in argv),
+             "Checks must be unique NAME=ARGV entries")
+        checks[name] = argv
+    return checks
+
+
+def check_digest(checks):
+    return hashlib.sha256(json.dumps(checks, sort_keys=True).encode()).hexdigest()
+
+
 def init(root, directory, args):
     plan = validate_plan(read_json(args.plan))
     need(plan["fleet"] == args.fleet, "Plan fleet does not match --fleet")
     base = commit(root, args.base)
+    checks = check_commands(args.check)
+    policy, _ = verify.read_policy(str(root), base)
+    required = set(plan["integration_checks"] + policy.get("required_checks", []))
+    need(checks and required <= checks.keys(), "Pin all required checks at init")
     integration_ref = args.integration_ref if args.integration_ref.startswith("refs/heads/") else "refs/heads/" + args.integration_ref
     need(not integration_ref.startswith("refs/heads/fleet/"), "Use a separate integration branch")
     command(root, "show-ref", "--verify", integration_ref)
@@ -387,7 +410,8 @@ def init(root, directory, args):
     need(is_ancestor(root, base, integration), "Integration must descend from base")
     with locked(directory):
         need(not (directory / "state.json").exists(), "Fleet already initialized")
-        state = {"version": 1, "fleet": args.fleet, "repo": str(root),
+        state = {"check_digest": check_digest(checks), "check_names": sorted(checks),
+                 "version": 1, "fleet": args.fleet, "repo": str(root),
                  "base": base, "integration_ref": integration_ref,
                  "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
                  "integration_checks": plan["integration_checks"],
@@ -396,11 +420,17 @@ def init(root, directory, args):
     return state
 
 
+def needs_owner(task):
+    return task["status"] == "review_required" and task.get("approval", {}).get("commit") != task["commit"]
+
+
 def blocked_by(state, task, integration):
     blocked = []
     for dep in task["depends_on"]:
         predecessor = state["tasks"][dep]
-        if predecessor["status"] not in FINISHED:
+        if needs_owner(predecessor):
+            blocked.append({"task": dep, "reason": "owner_review"})
+        elif predecessor["status"] not in FINISHED:
             blocked.append({"task": dep, "reason": "not_finished"})
         elif not is_ancestor(state["repo"], predecessor["commit"], integration):
             blocked.append({"task": dep, "reason": "not_integrated"})
@@ -423,41 +453,39 @@ def status(directory):
     return state
 
 
-def schedule(directory, limit):
+def ready_wave(state, integration, limit):
     need(1 <= limit <= 100, "Limit must be 1–100")
+    tasks = state["tasks"].values()
+    active = sum(t["status"] in ("allocated", "running", "creating") for t in tasks)
+    return [t for t in tasks if t["status"] == "pending" and not blocked_by(state, t, integration)][:max(0, limit-active)]
+
+
+def schedule(directory, limit, prepare=None):
     with locked(directory):
         state = load(directory)
         root = state["repo"]
         integration = commit(root, state["integration_ref"])
         need(is_ancestor(root, state["base"], integration), "Integration ref moved outside base")
-        active = sum(t["status"] in ("running", "creating") for t in state["tasks"].values())
-        started = []
-        for t in state["tasks"].values():
-            if active >= limit:
-                break
-            if t["status"] != "pending":
-                continue
-            if blocked_by(state, t, integration):
-                continue
-            path = Path(state["workspace"]) / t["id"]
+        batch = ready_wave(state, integration, limit)
+        if batch and prepare:
+            prepare(batch)
+        workspace = Path(state["workspace"])
+        need(not workspace.is_symlink() and not workspace.parent.is_symlink(), "Worktree parent is a symlink")
+        for t in batch:
+            path = workspace / t["id"]
             branch = f"fleet/{state['fleet']}/{t['id']}"
-            # Refuse collisions, symlinks or existing paths; never forcibly reuse a worktree.
             need(not path.exists() and not path.is_symlink(), f"Worktree path already exists: {path}")
-            need(not any(p.is_symlink() for p in [path.parent, path.parent.parent]),
-                 "Worktree parent is a symlink")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            t.update(status="creating", branch=branch, worktree=str(path), base=integration)
+            need(verify.git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + branch).returncode == 1,
+                 f"Task branch unavailable: {branch}")
+            t.update(branch=branch, worktree=str(path), base=integration)
+        for t in batch:
+            t["status"] = "creating"
             save(directory, state)
-            result = verify.git(root, "worktree", "add", "-b", branch, str(path), integration)
-            if result.returncode:
-                t["creation_error"] = "Git worktree add failed; inspect manually"
-                save(directory, state)
-                raise ValueError(t["creation_error"])
-            t["status"] = "running"
+            result = verify.git(root, "worktree", "add", "-b", t["branch"], t["worktree"], integration)
+            need(result.returncode == 0, "Worktree creation interrupted; run recover and inspect allocated tasks")
+            t["status"] = "allocated"
             save(directory, state)
-            started.append({**t, "route": task_route(t)})
-            active += 1
-        return {"started": started, "integration": integration}
+        return {"started": batch, "integration": integration}
 
 
 def check_evidence(required, evidence_file):
@@ -489,11 +517,14 @@ def finish(directory, args):
     with locked(directory):
         state = load(directory)
         t = task_of(state, args.task)
-        need(t["status"] == "running", "Task is not running")
+        need(t["status"] == "allocated", "Task is not allocated")
         execution = t.get("execution", {})
         need(execution.get("status") != "running", "Agent still running")
         need(execution.get("status") in (None, "exited") and execution.get("exit_code", 0) == 0,
              "Agent execution failed or was interrupted; fix or rerun before finishing")
+        if not execution:
+            t["developers"] = [args.host] if args.host else []
+            t["agent"] = args.host
         code, report = inspect_task(t)
         evidence = check_evidence(t["checks"], args.evidence)
         need(all(c["status"] == "asserted_pass" for c in evidence), "Required checks lack evidence")
@@ -503,20 +534,24 @@ def finish(directory, args):
         return t
 
 
-def run_agent(directory, task, argv, selection):
+def run_agent(directory, task, argv, selection, timeout):
     with locked(directory, "worker-" + identifier(task), wait=0) as lease:
-        return run_worker(directory, task, argv, selection, lease)
+        return run_worker(directory, task, argv, selection, lease, timeout)
 
 
-def run_worker(directory, task, argv, selection, lease):
+def run_worker(directory, task, argv, selection, lease, timeout):
     with locked(directory):
         state = load(directory)
         t = task_of(state, task)
-        need(t["status"] == "running", "Task is not running")
+        need(t["status"] == "allocated", "Task is not allocated")
         need(t.get("execution", {}).get("status") != "running", "Agent already running")
         path = t["worktree"]
         need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
              "Task worktree is on an unexpected branch")
+        if "execution" not in t:
+            need(commit(path, "HEAD") == t["base"] and not command(path, "status", "--porcelain=v1", "-z"),
+                 "Inspect existing native work before launching a CLI")
+        t["status"] = "running"
         execution_route = f"{selection['host']}:{selection['profile']}"
         t["developers"] = sorted(set(t.get("developers", [])) | {selection["host"]})
         t["execution"] = {**owner(), "status": "running", "route": execution_route,
@@ -534,9 +569,19 @@ def run_worker(directory, task, argv, selection, lease):
     resolved = [prompt if a == "{task_prompt}" else a for a in argv]
     outcome = {"status": "interrupted", "exit_code": None, "route": execution_route}
     try:
-        completed = subprocess.run(resolved, cwd=path, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=sys.stderr, stderr=sys.stderr, shell=False, check=False, pass_fds=(lease,))
-        outcome = {"status": "exited", "exit_code": completed.returncode, "route": execution_route}
+        with subprocess.Popen(resolved, cwd=path, env=env, stdin=subprocess.DEVNULL,
+                              stdout=sys.stderr, stderr=sys.stderr, start_new_session=True,
+                              pass_fds=(lease,)) as worker:
+            try:
+                outcome.update(status="exited", exit_code=worker.wait(timeout=timeout))
+            except BaseException as exc:
+                try:
+                    os.killpg(worker.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if not isinstance(exc, subprocess.TimeoutExpired):
+                    raise
+                outcome["status"] = "timed_out"
     except OSError:
         outcome = {"status": "launch_failed", "exit_code": None, "route": execution_route}
     finally:
@@ -545,22 +590,25 @@ def run_worker(directory, task, argv, selection, lease):
             outcome["selection"] = selection
             target = task_of(state, task)
             target["execution"].update(outcome)
+            target["status"] = "allocated" if outcome["exit_code"] == 0 else "failed"
             save(directory, state)
     return {"task": task, **outcome}
 
 
 def dispatch(directory, args):
-    state = load(directory)
-    pending = [t for t in state["tasks"].values() if t["status"] == "pending"]
-    if not pending:
-        return {"executions": []}
-    hosts = available_hosts(args.host)
-    choices = {t["id"]: auto_command(t, hosts) for t in pending}
-    batch = schedule(directory, args.limit)["started"]
+    choices = {}
+    def prepare(batch):
+        requested = args.host
+        if requested and all(t.get("agent") not in (None, "manual") for t in batch):
+            requested = [h for h in requested if any(t["agent"] == h for t in batch)]
+            need(requested, "No authorized host for ready tasks")
+        hosts = available_hosts(requested)
+        choices.update((t["id"], auto_command(t, hosts)) for t in batch)
+    batch = schedule(directory, args.limit, prepare)["started"]
     if not batch:
         return {"executions": []}
     with ThreadPoolExecutor(max_workers=len(batch)) as workers:
-        jobs = [workers.submit(run_agent, directory, t["id"], *choices[t["id"]]) for t in batch]
+        jobs = [workers.submit(run_agent, directory, t["id"], *choices[t["id"]], args.timeout) for t in batch]
         return {"executions": [j.result() for j in jobs]}
 
 
@@ -575,7 +623,7 @@ def execute_task(directory, args):
     previous_host = task.get("execution", {}).get("selection", {}).get("host")
     hosts = available_hosts([args.host or previous_host] if args.host or previous_host else None)
     argv, selection = auto_command(task, hosts, override_profile=args.profile, override_model=args.model)
-    return run_agent(directory, args.task, argv, selection)
+    return run_agent(directory, args.task, argv, selection, args.timeout)
 
 
 def transition(directory, args):
@@ -583,12 +631,16 @@ def transition(directory, args):
         state = load(directory)
         t = task_of(state, args.task)
         need(t.get("execution", {}).get("status") != "running", "Agent still running")
-        if args.action == "fail":
-            need(t["status"] == "running", "Task is not running")
+        if args.action == "approve":
+            need(t["status"] == "review_required" and args.commit == t["commit"] and args.record.strip(),
+                 "Record owner approval for the exact protected commit")
+            t["approval"] = {"commit": args.commit, "record": args.record}
+        elif args.action == "fail":
+            need(t["status"] in ("allocated", "failed"), "Task is not allocated")
             t.update(status="failed", failure=args.reason)
         else:
             need(t["status"] == "failed", "Task is not failed")
-            t["status"] = "running"
+            t["status"] = "allocated"
             t.pop("failure", None)
         save(directory, state)
         return t
@@ -666,7 +718,8 @@ def gate(directory, args):
                            "passed" if checks[n]["exit_code"] == 0 else "failed"}
                           for n in result["required"]]
     if result["status"] == "ready":
-        ok = (result["audit_status"] == "pass" and checks and set(result["required"]) <= checks.keys()
+        ok = (result["audit_status"] == "pass" and audit.get("check_digest") == state["check_digest"]
+              and checks and set(state["check_names"]) == checks.keys() and set(result["required"]) <= checks.keys()
               and all(c["exit_code"] == 0 for c in checks.values())
               and all(audit["roles"].get(r, {}).get("verdict") == "pass" for r in ("review", "test")))
         result["status"] = "pass" if ok else "fail"
@@ -719,9 +772,16 @@ def next_action(directory):
                 return action("wait", [tid])
         if t["status"] == "failed":
             return action("retry", [tid])
-        if t["status"] == "running":
-            return action("finish" if execution.get("exit_code") == 0 else "run", [tid])
-        if t["status"] == "review_required":
+        if t["status"] == "allocated":
+            path = t["worktree"]
+            if execution and execution.get("exit_code") != 0:
+                return action("run", [tid])
+            if command(path, "status", "--porcelain=v1", "-z"):
+                return action("inspect", [tid])
+            if commit(path, "HEAD") != t["base"]:
+                return action("finish", [tid])
+            return action("inspect" if execution else "handoff", [tid])
+        if needs_owner(t):
             return action("owner_review", [tid])
         if t["status"] in FINISHED and not is_ancestor(state["repo"], t["commit"], state["integration_head"]):
             return action("integrate", [tid])
@@ -755,15 +815,18 @@ def main():
     a.add_argument("--plan", required=True)
     a.add_argument("--base", required=True)
     a.add_argument("--integration-ref", required=True)
+    a.add_argument("--check", action="append", required=True, metavar="NAME=ARGV")
     sub.add_parser("status")
     sub.add_parser("next")
     sub.add_parser("recover")
     a = sub.add_parser("schedule")
     a.add_argument("--limit", type=int, default=4)
     a = sub.add_parser("dispatch")
+    a.add_argument("--timeout", type=int, default=900)
     a.add_argument("--limit", type=int, default=4)
     a.add_argument("--host", choices=HOSTS, action="append")
     a = sub.add_parser("run")
+    a.add_argument("--timeout", type=int, default=900)
     a.add_argument("--task", required=True)
     a.add_argument("--host", choices=HOSTS)
     a.add_argument("--profile", choices=tuple(PROFILE_EFFORT))
@@ -771,6 +834,11 @@ def main():
     a = sub.add_parser("finish")
     a.add_argument("--task", required=True)
     a.add_argument("--evidence")
+    a.add_argument("--host", choices=HOSTS)
+    a = sub.add_parser("approve")
+    a.add_argument("--task", required=True)
+    a.add_argument("--commit", required=True)
+    a.add_argument("--record", required=True)
     a = sub.add_parser("cleanup")
     group = a.add_mutually_exclusive_group(required=True)
     group.add_argument("--task")
@@ -803,6 +871,8 @@ def main():
             print(json.dumps({"hosts": rows}, indent=2))
             return 0
         need(args.fleet, "--fleet is required for fleet operations")
+        if hasattr(args, "timeout"):
+            need(1 <= args.timeout <= 3600, "Timeout must be 1–3600 seconds")
         root, directory = repo_paths(args.repo, args.fleet)
         if args.action == "init":
             result = init(root, directory, args)
@@ -821,7 +891,7 @@ def main():
         elif args.action in ("close", "repair"):
             from fleet_audit import close, repair
             result = (close if args.action == "close" else repair)(directory, args)
-        elif args.action in ("fail", "retry"):
+        elif args.action in ("fail", "retry", "approve"):
             result = transition(directory, args)
         else:
             result = {"finish": finish, "cleanup": cleanup, "gate": gate}[args.action](directory, args)

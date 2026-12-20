@@ -3,24 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 import argparse
 import json
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 
 import fleet
 import verify
-
-
-def check_commands(values):
-    checks = {}
-    for value in values:
-        name, sep, raw = value.partition("=")
-        argv = shlex.split(raw)
-        fleet.need(sep and name.strip() and name not in checks and argv
-                   and all(arg and "\0" not in arg for arg in argv),
-                   "Checks must be unique NAME=ARGV entries")
-        checks[name] = argv
-    return checks
 
 
 def intact(path, head):
@@ -95,7 +82,7 @@ def test_commands(checks, path, run_dir, timeout, lease):
 
 def close(directory, args):
     """Run trusted argv checks and two independent agents; never merge or push."""
-    checks = check_commands(args.check)
+    checks = fleet.check_commands(args.check)
     fleet.need(1 <= args.timeout <= 3600, "Timeout must be 1–3600 seconds")
     hosts = fleet.available_hosts(args.host)
     with fleet.locked(directory) as lease:
@@ -109,6 +96,8 @@ def close(directory, args):
         fleet.need(required <= set(checks), "Missing trusted check commands: " +
                    ", ".join(sorted(required - set(checks))))
         fleet.need(checks, "At least one trusted check command is required for fleet closure")
+        digest = fleet.check_digest(checks)
+        fleet.need(digest == state["check_digest"], "Checks differ from pinned init commands")
         # Protected candidates cannot earn a clean pass through model assertions.
         if baseline["status"] == "review_required":
             result = {"status": "review_required", "commit": head,
@@ -128,7 +117,7 @@ def close(directory, args):
         name = run_dir.name
         developers = developer_hosts(state)
         reviewer = routes["review"][1]["host"]
-        audit = {**fleet.owner(), "independence": "limited" if reviewer in developers or None in developers or "manual" in developers
+        audit = {**fleet.owner(), "check_digest": digest, "independence": "limited" if reviewer in developers or None in developers or "manual" in developers
                  or len(hosts) == 1 else "separate_host", "status": "running", "commit": head, "id": name, "roles": {},
                  "note": "Agent verdicts are advisory; actual checks and trusted CI remain authoritative."}
         if state.get("audit"):
@@ -229,6 +218,8 @@ def repair(directory, args):
         checked = fleet.validate_plan({"version": 1, "fleet": state["fleet"], "tasks": combined,
              "integration_checks": list(dict.fromkeys(state["integration_checks"] +
                   fleet.names(raw.get("integration_checks", []), "integration_checks")))})
+        fleet.need(set(checked["integration_checks"]) <= set(state["check_names"]),
+                   "Repair requires new checks; authorize a new fleet")
         for tid, task in checked["tasks"].items():
             if tid not in existing:
                 existing[tid] = {**task, "status": "pending"}
