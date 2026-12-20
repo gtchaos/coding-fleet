@@ -78,9 +78,9 @@ On macOS or Linux, install for all detected Codex, Claude Code and Gemini CLI us
 curl -fsSL https://raw.githubusercontent.com/gtchaos/engineering-governance-skill/main/install.sh | sh
 ```
 
-The installer requires Git and Python 3, clones or fast-forward updates `~/.engineering-governance`, and links the skill into each detected CLI's user directory. It preserves existing conflicting skill paths and local checkout changes. Install another CLI later and rerun the command. Restart your agent session after installation. Review the [installer](install.sh) before running it.
+The installer requires Git and Python 3, clones or fast-forward updates `~/.engineering-governance`, and links the skill into each detected CLI's user directory. It preserves existing conflicting skill paths and local checkout changes. Install another CLI later and rerun the command. The checkout must remain on main and clean. Changes and conflicting skill paths are preserved, with each result reported. Restart your agent session after installation. Review the [installer](install.sh) before running it.
 
-For a manual installation, review and pin a revision. Copy the entire [skill directory](skills/engineering-governance/) into your host's discovery directory. Keep its scripts and references together.
+After restarting the host, use `$fleet` in Codex or `/fleet` in Claude Code followed by your request. Gemini can select the fleet skill when asked, and `/skills list` shows available skills. For a manual installation, copy both `skills/fleet` and `skills/engineering-governance` into the discovery directory. Review and pin a revision. Copy the entire [skill directory](skills/engineering-governance/) into your host's discovery directory. Keep its scripts and references together.
 
 | Host | Project | User |
 | --- | --- | --- |

@@ -10,31 +10,37 @@ command -v python3 >/dev/null 2>&1 || { echo "Python 3 is required." >&2; exit 1
 
 if [ -e "$install_dir" ] || [ -L "$install_dir" ]; then
     [ -d "$install_dir/.git" ] || { echo "Existing path is not a Git checkout: $install_dir" >&2; exit 1; }
-    origin=$(git -C "$install_dir" remote get-url origin)
+    origin=$(git -C "$install_dir" config --get remote.origin.url)
     [ "$origin" = "$repo_url" ] || [ "$origin" = "${repo_url%.git}" ] || {
         echo "Unexpected repository at $install_dir: $origin" >&2; exit 1;
     }
     [ -z "$(git -C "$install_dir" status --porcelain)" ] || {
         echo "Checkout has local changes: $install_dir" >&2; exit 1;
     }
-    git -C "$install_dir" pull --ff-only
+    branch=$(git -C "$install_dir" symbolic-ref --quiet --short HEAD) || {
+        echo "Checkout is detached: $install_dir" >&2; exit 1;
+    }
+    [ "$branch" = main ] || { echo "Checkout must be on main, found: $branch" >&2; exit 1; }
+    git -C "$install_dir" fetch origin refs/heads/main
+    git -C "$install_dir" merge --ff-only FETCH_HEAD
 else
-    git clone "$repo_url" "$install_dir"
+    git clone --branch main "$repo_url" "$install_dir"
 fi
 
-[ -f "$skill_dir/SKILL.md" ] || { echo "Skill file missing: $skill_dir" >&2; exit 1; }
+[ -f "$skill_dir/SKILL.md" ] && [ -f "$install_dir/skills/fleet/SKILL.md" ] || { echo "Skill file missing: $skill_dir" >&2; exit 1; }
 
 installed=0
 link_skill() {
-    target="$1/engineering-governance"
+    target="$1/$2"
+    source="$install_dir/skills/$2"
     mkdir -p "$1"
-    if [ -L "$target" ] && [ "$(readlink "$target")" = "$skill_dir" ]; then
+    if [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]; then
         echo "Already installed: $target"
     elif [ -e "$target" ] || [ -L "$target" ]; then
         echo "Existing skill left unchanged: $target" >&2
         return 1
     else
-        ln -s "$skill_dir" "$target"
+        ln -s "$source" "$target"
         echo "Installed: $target"
     fi
 }
@@ -42,19 +48,22 @@ link_skill() {
 failed=0
 if command -v codex >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.agents/skills" || failed=1
+    link_skill "${HOME}/.agents/skills" engineering-governance || failed=1
+    link_skill "${HOME}/.agents/skills" fleet || failed=1
 fi
 if command -v claude >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.claude/skills" || failed=1
+    link_skill "${HOME}/.claude/skills" engineering-governance || failed=1
+    link_skill "${HOME}/.claude/skills" fleet || failed=1
 fi
 if command -v gemini >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.gemini/skills" || failed=1
+    link_skill "${HOME}/.gemini/skills" engineering-governance || failed=1
+    link_skill "${HOME}/.gemini/skills" fleet || failed=1
 fi
 if [ "$installed" -eq 0 ]; then
     echo "No supported Agent CLI found on PATH. Install one and rerun this script." >&2
     exit 1
 fi
-[ "$failed" -eq 0 ] || exit 1
+[ "$failed" -eq 0 ] || { echo "Installation incomplete. Review the installed paths and conflicts above; existing paths were preserved." >&2; exit 1; }
 echo "Restart your Agent session, then ask it to use engineering-governance."
