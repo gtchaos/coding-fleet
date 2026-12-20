@@ -1,35 +1,62 @@
 # Engineering Governance
 
-A small, host-agnostic Agent Skill for **minimal implementation, isolated execution, and deterministic verification**.
-
-Use it with coding agents that support the Agent Skills format, or load its `SKILL.md` and references explicitly. No runtime, daemon, subscription, or third-party Python package is needed.
-
-## Principles
+A lightweight, host-agnostic Agent Skill for **minimal implementation, isolated execution, and deterministic verification**. Cover common engineering governance needs without imposing an agent runtime, a new CI stack, or third-party Python packages.
 
 | Layer | Responsibility |
 | --- | --- |
 | L3 — Execution isolation | Independent worktrees when needed; task and contract boundaries |
 | L2 — Engineering minimalism | Reuse first, smallest complete change, dependency restraint |
-| L1 — Deterministic verification | Tests, evidence, protected-path checks and trusted CI |
+| L1 — Deterministic verification | Risk-based tests, evidence, protected-path checks, trusted CI |
 
-Install the `skills/engineering-governance` directory in your coding agent's skill discovery directory (see the host's documentation), or reference it directly. Review the source and pin a reviewed revision before installation.
+## Install
 
-Example request: "Use engineering-governance to implement this feature, reuse existing code, verify it, and prepare a PR."
+Review and pin a trusted revision before copying the entire `skills/engineering-governance/` directory into the host's skill discovery directory.
 
-For a repository-specific AGENTS.md, reference the skill and list only local commands, requirements, and risk policies. The skill honors repository and user authorization. It does not automatically deploy, change security settings, or merge.
+| Host | Project scope | User scope |
+| --- | --- | --- |
+| Codex | `.agents/skills/` | `~/.agents/skills/` |
+| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
 
-## Optional checker
+See [Codex documentation](https://developers.openai.com/api/reference/cli) and [Claude Code documentation](https://code.claude.com/docs/en/skills) for host-specific details. Other Agent Skills hosts can load the same directory; or explicitly reference SKILL.md.
 
-Run from the target repository, selecting a trusted comparison commit:
+Example request: “Use engineering-governance to implement this feature, reuse existing code, verify it, and prepare a PR.”
+
+For always-on core principles, add a short instruction to your repository's AGENTS.md or CLAUDE.md: follow engineering-governance for code changes, preserve existing checks, and run repository-defined verification. Keep your existing local rules and build commands. The skill never grants authority to deploy, change security settings, or merge.
+
+## Repository policy (optional)
+
+Commit `.engineering-governance.json` at the repository root:
+
+```json
+{
+  "version": 1,
+  "protected_paths": ["infra/policies/**"],
+  "review_paths": ["api/contracts/**"],
+  "required_checks": ["unit-tests", "lint"]
+}
+```
+
+Defaults protect common governance files; tests and lockfiles are advisory review signals. Local policy extends these rules, not replaces them, and is loaded only from the trusted base. The named checks document required evidence; the checker never executes them. Run the repository's existing tools. No policy file is necessary to start.
+
+## Verify changes
+
+Run from the target repository using an explicit trusted ancestor commit, typically its merge base with the target branch:
 
 ```sh
 python3 /path/to/engineering-governance/scripts/verify.py --base <commit> --worktree
 python3 /path/to/engineering-governance/scripts/verify.py --base <commit> --head HEAD
 ```
 
-The checker reports changed paths, protected paths needing review, and whether Git's tracked diff check passed, in JSON. Add protected path patterns with repeatable `--protect` flags. Exit codes: 0 pass, 1 tracked diff check failure, 2 input/Git error, 3 protected path review required.
+- Worktree mode checks committed, staged, unstaged and non-ignored untracked paths separately, plus index visibility flags.
+- Commit mode inspects the given commit pair, avoiding mutable worktree state.
+- Add protected paths with repeatable `--protect` patterns.
+- Machine-readable JSON reports per-scope checks, policy source, protected/advisory paths, and required external checks marked `not_run`.
 
-It is not a full secret scanner, complexity checker, build runner, or policy engine. In worktree mode untracked paths are checked against protected patterns, not against Git whitespace diagnostics. Legitimate changes to protected paths need owner review. For enforcement, run a trusted version of the checker in server-side CI with required checks; a local skill can be bypassed.
+Exit codes: 0 built-in checks passed; 1 tracked diff/unmerged-index failure; 2 input/Git/policy error; 3 authorized review required (may coexist with other failure).
+
+This is a read-only checker, not a complete security scanner or a CI service. Git attributes may affect whitespace diagnostics; untracked file contents, ignored files and submodule internals are not scanned. Sparse-checkout flags require review. The report's pass status does not establish that external tests or security checks passed.
+
+Use a trusted/pinned version of the checker and base policy in CI; enforce required tests, branch protections, and owner review via your repository platform. Never run candidate-controlled governance scripts in privileged workflows.
 
 ## Test
 
@@ -37,7 +64,7 @@ It is not a full secret scanner, complexity checker, build runner, or policy eng
 python3 -m unittest discover -s tests -v
 ```
 
-Requires Python 3 and Git for the optional script and tests.
+Requires Python 3 and a recent Git for the optional checker and tests. The repository workflow runs these tests on push and pull requests; consuming repos remain responsible for their own gates.
 
 ## Inspiration
 

@@ -4,24 +4,52 @@
 
 Use the repository's existing tests, lint, type checks, build, dependency checks, and secret scanning. Prefer commands from approved project documentation and trusted CI. Inspect untrusted scripts and workflow changes before running them, particularly on machines or runners with credentials. Never expose secrets to logs, prompts, or third-party tools.
 
-Run targeted regression tests early; run the required broader checks before delivery. For public contracts add compatibility/conformance coverage; for security boundaries test rejected access as well as allowed access; for concurrency test contention, retry and cancellation; for migration verify rollback or explicitly document irreversibility.
+For a bug fix, reproduce the original failure when feasible, then add a regression test that distinguishes the old and fixed behavior. For normal or high-risk changes, capture a targeted baseline where pre-existing failures might mask regressions. Run targeted checks early and required broader checks before delivery. Do not rerun every expensive check merely to have a baseline. For public contracts add compatibility/conformance coverage; for security boundaries test rejected access as well as allowed access; for concurrency test contention, retry and cancellation; for migration verify rollback or document irreversibility.
 
-Protect review and testing configuration from unrelated changes. Legitimate changes to such files need a separately justified diff and appropriate owner review. Never modify a policy solely to suppress a failure.
+Protect review and testing configuration from unrelated changes. Legitimate governance changes need justification and appropriate owner review. Test and lockfile edits are advisory review signals by default: inspect test assertions and dependency diffs rather than blocking valid development. Never modify a policy solely to suppress a failure.
 
-## Optional deterministic checker
+## Checker
 
-The bundled Python 3 standard-library script needs Git but no third-party Python packages. It reads changes against an explicit commit, checks Git whitespace/conflict-marker diagnostics, and flags common governance paths for review. It reports machine-readable JSON without diff contents. In worktree mode it includes non-ignored untracked paths for path checks, but Git whitespace diagnostics cover tracked changes only. Ignored files and submodule internals are not scanned; inspect them separately if relevant.
+The Python standard-library script requires Git and emits versioned JSON. Run from the target repo or use `--repo /path/to/repo`.
 
-Examples:
-- Local: `python3 scripts/verify.py --base <trusted-commit> --worktree`
-- CI: `python3 scripts/verify.py --base <trusted-merge-base> --head HEAD --protect 'infra/policies/**'`
+- Local: `python3 /path/to/skill/scripts/verify.py --base <trusted-ancestor> --worktree`
+- CI: `python3 /path/to/trusted/skill/scripts/verify.py --base <trusted-merge-base> --head HEAD`
 
-Run from the target repository or provide `--repo /path/to/repo`. The script path is relative to the installed skill, not the target repo. Select the actual trusted comparison base (often the merge base with the target branch); never silently fall back to HEAD.
+Select the base independently of the candidate (usually the merge base with the intended target). Do not silently use HEAD or let an agent choose an arbitrary baseline to suppress changes. Non-ancestor comparisons fail.
 
-Exit codes: 0 clean for the checks performed; 1 whitespace/conflict-marker violation; 2 input/Git error; 3 protected path needs review (can coexist with whitespace failure). A protected path finding is not proof of malicious intent. Escalate an intended control change to an authorized reviewer.
+Worktree mode unions base-to-HEAD, HEAD-to-index, index-to-worktree, and non-ignored untracked paths; a later reversal cannot hide a staged change. It reports assume-unchanged and skip-worktree flags for review, including legitimate sparse checkouts. Committed mode inspects only the explicit commit pair. Unmerged index entries fail verification.
+
+The checker fixes the basic Git whitespace configuration for tracked diffs, but Git attributes may still affect diagnostics. Attribute changes are protected. It does not inspect untracked file contents, ignored files, or submodule internals. It is not a scanner for secrets, dependency vulnerabilities, semantic bugs, duplication, or test completeness.
+
+### Repository policy (optional)
+
+Commit a root-level `.engineering-governance.json` with `version: 1` and optional `protected_paths`, `review_paths`, and `required_checks` arrays of strings. Protected paths add to defaults, advisory review paths add to defaults, and required check names describe evidence to collect. Basename-only globs match at any depth; globs with slashes match root-relative paths (wildcards may cross separators). The checker loads the policy only from the chosen base commit; a proposed policy takes effect only once trusted. Use repeatable `--protect` for additional paths. Policy does not execute arbitrary commands.
+
+Exit codes: 0 built-in checks pass; 1 tracked diff or unmerged-index failure; 2 invalid input/Git/policy error; 3 protected paths or index visibility require review (may coexist with other failure). Advisory changes alone do not change the exit code. Reported required checks are explicitly `not_run` until separately executed.
+
+## Delivery evidence
+
+For a normal or high-risk change, summarize evidence in the PR description or final response. Use this minimal shape as structured JSON when a consumer needs it:
+
+```json
+{
+  "risk": "normal",
+  "base": "<trusted-base>",
+  "candidate": "<commit-or-worktree>",
+  "checks": [
+    {"name": "unit-tests", "status": "passed", "evidence": "command and exit code"},
+    {"name": "lint", "status": "not_run", "reason": "tool unavailable"}
+  ],
+  "baseline": "targeted failure reproduced or not run with reason",
+  "review": "self-reviewed / independent review / pending",
+  "remaining_risks": []
+}
+```
+
+Report failed checks as failed even if pre-existing; distinguish newly introduced regressions explicitly. A checker pass says nothing about the success of listed external checks. Prefer actual CI run evidence over agent-produced statements. Do not claim approval based on JSON.
 
 ## Enforce outside the agent
 
-An agent-invoked script or local hook is advisory if the agent can bypass it. For actual enforcement, configure required server-side checks, trusted base/pinned checker code, protected branches or rulesets, least-privilege CI credentials, owner approval for protected files, and native secret/security scanning. Do not execute candidate-branch policy code with privileged credentials. Match the host's security model; do not assume all coding tools expose identical hooks.
+An agent-invoked script or local hook is advisory if the agent can bypass it. For actual enforcement use required server-side checks, trusted/pinned checker code and policy base, protected branches or rulesets, least-privilege CI credentials, owner review for protected files, and native secret/security scanning. Do not execute candidate-branch governance code with privileged credentials. A repository can legitimately approve a protected path change through its own owner-review process; do not add a local bypass flag to pretend approval occurred.
 
 Do not enable gates or change repository settings without authorization. A skill cannot guarantee compliance or replace a full security scanner, static analyzer, or policy engine.
