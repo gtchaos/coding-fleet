@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -44,11 +46,12 @@ class FleetTests(unittest.TestCase):
     def task(self, tid, paths, **kw):
         return {"id": tid, "goal": f"Implement {tid}", "paths": paths, **kw}
 
-    def init(self, tasks, code=0, check=None, **kw):
+    def init(self, tasks, code=0, check=None, providers=("alpha", "beta"), **kw):
         path = self.write(self.parent, "plan.json", json.dumps({
             "version": 1, "fleet": "demo", "tasks": tasks, **kw}))
         name = (kw.get("integration_checks") or ["unit"])[0]
-        return self.call("init", "--plan", str(path), "--base", self.base,
+        flags = [arg for provider in providers for arg in ("--provider", provider)]
+        return self.call("init", *flags, "--plan", str(path), "--base", self.base,
                          "--integration-ref", "integration", "--check",
                          check or f"{name}={sys.executable} -c pass", code=code)
 
@@ -58,12 +61,109 @@ class FleetTests(unittest.TestCase):
         self.git(task["worktree"], "commit", "-qm", "task")
         return self.git(task["worktree"], "rev-parse", "HEAD")
 
-    def claim(self, task="one", code=0):
-        return self.call("claim", "--task", task, "--worker", "dev-" + task, code=code)
+    def claim(self, task="one", code=0, provider="alpha"):
+        return self.call("claim", "--task", task, "--worker", "dev-" + task,
+                         "--provider", provider, code=code)
+
+    def local_tools(self, *tools):
+        folder = self.parent / "bin"
+        folder.mkdir(exist_ok=True)
+        if not (folder / "git").exists():
+            (folder / "git").symlink_to(shutil.which("git"))
+        for tool in tools:
+            script = self.write(folder, tool, "#!/bin/sh\ntouch " + str(self.parent / "called") + "\n")
+            script.chmod(0o755)
+        old = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["PATH"] = str(folder)
+
+    def test_native_fleet_auto_and_peer_review(self):
+        self.local_tools("codex", "opencode")
+        detected = self.call("discover")
+        self.assertEqual(detected["mode"], "native")
+        self.assertTrue(detected["opencode"])
+        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertEqual(state["mode"], "native")
+        t = self.call("claim", "--task", "one", "--worker", "dev-one")
+        self.assertEqual(t["provider"], "openai")
+        self.call("launch", "--task", "one", "--provider", "openai", code=2)
+        self.commit_task(t, "src/a.py")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        cmd = sys.executable + " -c pass"
+        self.close_audit({"provider": "openai", "reviewer": "dev-one"}, command=cmd, code=2)
+        self.close_audit({"provider": "openai"}, command=cmd)
+        self.call("gate")
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_auto_cross_vendor_no_cli_invocation(self):
+        self.local_tools("claude", "gemini", "codex")
+        self.assertEqual(self.call("discover")["mode"], "cross_provider")
+        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertEqual(state["mode"], "cross_provider")
+        self.assertEqual(set(state["providers"]), {"anthropic", "google", "openai"})
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_launch_hands_off_one_claim_to_real_process(self):
+        self.local_tools("codex", "claude", "gemini", "opencode")
+        self.init([self.task(key, [key]) for key in ("api", "docs", "tests", "data")],
+                  providers=["openai", "anthropic", "google", "deepseek"])
+        for tid, vendor, cli, flags in (
+                ("api", "openai", "codex", ["exec", "--sandbox", "workspace-write"]),
+                ("docs", "anthropic", "claude", ["-p"]), ("tests", "google", "gemini", ["-p"]),
+                ("data", "deepseek", "opencode", ["run", "--model", "deepseek/test"])):
+            t = self.claim(tid, provider=vendor)
+            binary = self.parent / "bin" / cli
+            binary.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                              "print(json.dumps([os.getcwd(), sys.argv[1:]]))\n")
+            args = ["launch", "--task", tid, "--provider", vendor]
+            if cli == "opencode":
+                self.call(*args, "--opencode-model", "other/test", code=2)
+                args.extend(["--opencode-model", "deepseek/test"])
+            path, argv = self.call(*args)
+            self.assertEqual(path, t["worktree"])
+            self.assertEqual(argv[:-1], flags)
+            self.assertIn(json.dumps(t), argv[-1])
+            self.write(path, tid + "/a", "pending")
+            self.call(*args, code=2)
+
+    def test_launch_cannot_switch_providers_or_replace_native_workers(self):
+        self.local_tools("codex", "gemini")
+        self.init([self.task("one", ["src"])], providers=())
+        self.claim(provider="openai")
+        self.call("launch", "--task", "one", "--provider", "google", code=2)
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_explicit_authorization_limits_discovery(self):
+        self.local_tools("codex", "gemini")
+        state = self.init([self.task("one", ["src"])], providers=["google"])
+        self.assertEqual(state["mode"], "native")
+        self.claim(provider="openai", code=2)
+
+    def test_no_local_cli_keeps_host_native(self):
+        self.local_tools()
+        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertEqual(state["providers"], ["native"])
+        self.assertEqual(state["mode"], "native")
 
     def test_reject_execution_metadata(self):
         for key in ("agent", "model", "profile", "effort"):
             self.init([self.task("one", ["src"], **{key: "example"})], code=2)
+
+    def test_provider_scope_before_worktree_creation(self):
+        tasks = [self.task("one", ["src"])]
+        self.init(tasks, providers=["alpha", "alpha"], code=2)
+        self.init(tasks)
+        self.claim(provider="other", code=2)
+        self.assertEqual(self.claim(provider="beta")["provider"], "beta")
+
+    def test_cross_provider_gate_rejects_single_vendor_and_unknown_reviewer(self):
+        self.prepare_audit()
+        self.close_audit({"provider": "alpha"}, code=2)
+        self.close_audit({"provider": "other"}, code=2)
+        self.call("gate", code=1)
+        self.close_audit({"provider": "beta"})
+        self.call("gate")
 
     def test_host_selects_task_and_claim_is_exclusive(self):
         self.init([self.task("one", ["src"]), self.task("two", ["docs"])])
@@ -220,6 +320,7 @@ class FleetTests(unittest.TestCase):
 
     def close_audit(self, review=None, command=None, code=0):
         data = {"commit": self.git(self.repo, "rev-parse", "integration"), "reviewer": "peer",
+                "provider": "beta",
                 "coverage": "Checked regression cases", "verdict": "pass", "findings": []}
         data.update(review or {})
         path = self.write(self.parent, "review.json", json.dumps(data))

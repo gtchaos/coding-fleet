@@ -23,9 +23,10 @@ Deliver the smallest **complete, correct, maintainable** change. Treat code volu
 - Keep a single sequential task in its existing authorized checkout when safe. Never switch, reset, stash, or overwrite unrelated user changes.
 - Use separate branches and Git worktrees for concurrent independent tasks only when authorized or consistent with the repository workflow. Define ownership of paths and shared contracts before execution.
 - For concurrent work, follow [isolation](references/isolation.md). Do not assume worktrees isolate databases, credentials, ports, external resources, or semantic changes.
-- Leave task decomposition, worker and model selection, scheduling, retries and cancellation to the native host. Respect the user's provider permissions. Never assume cross-provider access. If delegation is unavailable, work sequentially and report any missing independent review.
-- Use the [fleet workflow](references/fleet.md) when shared handoff state or a commit-bound gate is needed. Pin trusted checks at init. Claim only host-selected tasks and pass their worktrees to the assigned workers. Resume from `status`. Never self-approve protected changes.
-- Integrate approved commits on a dedicated branch. Obtain a separate native review of that exact SHA, including coverage and open findings. Supply its record and the pinned checks to `close`, then require `gate` on the same SHA. Stop on missing approvals or unresolved issues after two repairs.
+- When the user requests a fleet, run `python3 <skill-directory>/scripts/fleet.py discover` and follow the [fleet workflow](references/fleet.md). Use the user's authorized, configured providers. Confirm actual backends for multi-provider tools. Never infer permission from installation or ask for a routing table.
+- The current host owns planning, concurrency, model choice, timeouts and retries. With one provider use its native subagents. With multiple providers actually launch workers across vendors, using native delegation where supported and `launch` for external CLIs. Do not stop at a plan or substitute same-vendor sessions. Report unavailable roles and never fabricate activity.
+- Pin trusted checks at init, claim scoped worktrees, inspect worker exits and diffs, and resume from `status`. Never self-approve protected changes.
+- Integrate approved commits on a dedicated branch. Obtain a separate review of that exact SHA, including coverage and open findings. Supply its record and the pinned checks to `close`, then require `gate` on the same SHA. Stop on missing approvals or unresolved issues after two repairs.
 
 ## 3. Implement with restraint
 
