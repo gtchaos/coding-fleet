@@ -129,6 +129,66 @@ class FleetTests(unittest.TestCase):
             self.write(path, tid, "pending")
             self.call(*args, code=2)
 
+    def test_multi_provider_pi_and_opencode_workers(self):
+        self.local_tools("pi", "opencode")
+        cases = [("a", "deepseek", "pi", "--pi-model"),
+                 ("b", "moonshotai", "opencode", "--opencode-model"),
+                 ("c", "zhipuai", "pi", "--pi-model"),
+                 ("d", "minimax", "opencode", "--opencode-model")]
+        self.init([self.task(tid, [tid]) for tid, _, _, _ in cases],
+                  providers=[vendor for _, vendor, _, _ in cases])
+        discovery = self.call("discover")
+        self.assertTrue(discovery["pi"])
+        self.assertTrue(discovery["opencode"])
+        for tid, vendor, cli, flag in cases:
+            task = self.claim(tid, provider=vendor)
+            binary = self.parent / "bin" / cli
+            binary.write_text(f"#!{sys.executable}\nimport sys,json\nfrom pathlib import Path\n"
+                              f"Path({tid!r}).write_text('worker')\nprint(json.dumps(sys.argv[1:]))\n")
+            result = self.call("launch", "--task", tid, "--provider", vendor,
+                               flag, vendor + "/test-model")
+            argv = json.loads(Path(result["log"]).read_text())
+            self.assertEqual(result["status"], "passed")
+            if cli == "pi":
+                self.assertEqual(argv[:6], ["--print", "--no-session", "--provider", vendor,
+                                            "--model", "test-model"])
+            else:
+                self.assertEqual(argv[:3], ["run", "--model", vendor + "/test-model"])
+            self.git(task["worktree"], "add", ".")
+            self.git(task["worktree"], "commit", "-qm", "worker")
+            self.call("finish", "--task", tid)
+
+    def test_pi_invalid_provider_or_model_fails_closed(self):
+        self.local_tools("pi")
+        self.init([self.task("one", ["src"])], providers=["deepseek", "openai"])
+        self.claim(provider="deepseek")
+        args = ["launch", "--task", "one", "--provider", "deepseek", "--pi-model"]
+        for invalid in ("other/model", "deepseek/", "deepseek/--bad"):
+            self.call(*args, invalid, code=2)
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_pi_review_flags_read_only(self):
+        self.local_tools("pi")
+        self.init([self.task("one", ["src"])], providers=["deepseek", "openai"],
+                  check="unit=" + sys.executable + " -c pass")
+        task = self.claim(provider="deepseek")
+        binary = self.parent / "bin/pi"
+        binary.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
+                          "p=Path('src/a');p.parent.mkdir();p.write_text('new')\n")
+        self.call("launch", "--task", "one", "--provider", "deepseek",
+                  "--pi-model", "deepseek/test")
+        self.git(task["worktree"], "add", ".")
+        self.git(task["worktree"], "commit", "-qm", "worker")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", task["branch"])
+        binary.write_text(f"#!{sys.executable}\nimport sys,json,subprocess\n"
+                          "assert '--no-mcp' in sys.argv and 'read,grep,find,ls' in sys.argv\n"
+                          "head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()\n"
+                          "print(json.dumps(dict(commit=head,verdict='pass',findings=[],coverage='reviewed')))\n")
+        self.call("close", "--provider", "openai", "--reviewer", "peer",
+                  "--pi-model", "openai/test", "--check", "unit=" + sys.executable + " -c pass")
+        self.call("gate")
+
     def test_launch_cannot_switch_providers_or_replace_native_workers(self):
         self.local_tools("codex", "gemini")
         self.init([self.task("one", ["src"])], providers=())

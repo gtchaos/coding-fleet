@@ -72,7 +72,7 @@ Use the host's [Codex subagents](https://developers.openai.com/codex/subagents/)
 
 ## Install
 
-On macOS or Linux, install for all detected Codex, Claude Code and Gemini CLI users with one command:
+On macOS or Linux, install for all detected Codex, Claude Code, Gemini CLI, Pi and OpenCode users with one command:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gtchaos/engineering-governance-skill/main/install.sh | sh
@@ -87,6 +87,8 @@ After restarting the host, use `$fleet` in Codex or `/fleet` in Claude Code foll
 | [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/` | `~/.agents/skills/` |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` | `~/.claude/skills/` |
 | [Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/) | `.gemini/skills/` | `~/.gemini/skills/` |
+| Pi | `.pi/skills/` | `~/.pi/agent/skills/` |
+| OpenCode | `.opencode/skills/` | `~/.config/opencode/skills/` |
 
 For other hosts, load [SKILL.md](skills/engineering-governance/SKILL.md) through their supported mechanism. The checker requires Python 3 and recent Git. Fleet operations use POSIX file locks on macOS/Linux. No third-party Python packages are required.
 
@@ -94,7 +96,7 @@ Try a single change first.
 
 > Use engineering-governance to fix the pagination bug. Reuse the existing parser, add a regression test and show what passed.
 
-For [fleet work](skills/engineering-governance/references/fleet.md), the host discovers local CLIs and checks access and authorization before sharing code. For OpenCode, confirm the actual backend, such as DeepSeek, before counting a distinct provider.
+For [fleet work](skills/engineering-governance/references/fleet.md), the host discovers local CLIs and checks access and authorization before sharing code. For Pi and OpenCode, confirm the actual backend and model, such as DeepSeek, Kimi, GLM or MiniMax, before counting a distinct provider. The host selects among configured authorized providers. A CLI alone does not establish model availability.
 
 Cross-provider fleets measure CLI exits and run an independent reviewer on a fresh snapshot. Single-provider fleets use a native peer session record, labelled as a host assertion. The host handles PR delivery through GitHub or the optional `gh` integration. No command merges a PR. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
 

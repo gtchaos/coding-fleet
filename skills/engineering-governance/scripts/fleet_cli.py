@@ -30,7 +30,7 @@ def discover(probe=False):
         if status != "unavailable":
             tools[vendor] = path
         capabilities[vendor] = {"cli": status, "account": "unknown"}
-    return {"tools": tools, "capabilities": capabilities, "opencode": shutil.which("opencode"),
+    return {"tools": tools, "capabilities": capabilities, "opencode": shutil.which("opencode"), "pi": shutil.which("pi"),
             "mode": "cross_provider" if len(tools) > 1 else "native"}
 
 
@@ -39,8 +39,19 @@ def command(args, review):
     provider = args.provider
     model, effort = args.model, args.effort
     fleet.need(not model or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*", model), "Invalid model")
-    if args.opencode_model:
+    if args.pi_model:
+        key, sep, name = args.pi_model.partition("/")
+        fleet.need(sep and key == provider and name and not model and not effort,
+                   "Expected a confirmed provider/model ID")
+        fleet.need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@+-]*", name), "Invalid Pi model")
+        binary = tools["pi"]
+        flags = ["--print", "--no-session", "--provider", key, "--model", name]
+        if review:
+            flags += ["--tools", "read,grep,find,ls", "--no-mcp"]
+    elif args.opencode_model:
         key, _, name = args.opencode_model.partition("/")
+        fleet.need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@+-]*", name),
+                   "Invalid OpenCode model")
         fleet.need(key == provider and name and not model and not effort, "Expected a confirmed provider/model ID")
         binary, flags = tools["opencode"], ["run", "--model", args.opencode_model]
     else:
