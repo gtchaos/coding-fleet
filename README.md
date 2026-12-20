@@ -1,12 +1,19 @@
 # Engineering Governance
 
-**A portable engineering governance layer for coding agents.**
+**Start a fleet with one prompt. Get a pull request backed by tests and independent review.**
 
-Use the same acceptance rules when you change coding agents, hand off work, or split a feature across several worktrees. Start with one agent. Add coordination only when independent work justifies it.
+Give your coding agent the feature and your acceptance criteria. It can use the agents you already have on your machine. You don't need to assign each task to a model or tune its reasoning effort.
 
-> A test exits with code 7. The agent reports success. Which result should a teammate trust?
->
-> The fleet gate blocks delivery. A passing audit applies only to the commit it checked. A new commit needs a new audit.
+> Start a fleet to add cursor pagination to the orders API. Automatically choose from my authorized local agents. Split implementation, regression testing and independent review. Open a PR only after the integrated change passes all required checks and approvals.
+
+> 启动 Fleet，给订单 API 加上游标分页。自动选择我本机已授权的 Agent，分工完成开发、回归测试和独立评审。集成后的代码通过所有必要检查和审批后，再提交 PR。
+
+**How the host adapts to your setup**
+
+- **One provider.** The host uses native subagents when available. For example, Codex can delegate implementation and review to separate agents.
+- **Multiple providers.** With Codex, Claude Code and Gemini CLI available, the host could assign the API to Claude, regression tests to Codex and independent review to Gemini. The host chooses roles based on the task and your permissions.
+
+**What you get back.** The host reports who did what, which checks ran, their exit codes and the exact commit reviewed. A new commit invalidates the previous audit. If a check fails or a required reviewer is unavailable, the host reports the blocker and holds the PR.
 
 [Install](#install) · [Verify a change](#verify-a-change) · [Fleet workflow](skills/engineering-governance/references/fleet.md) · [Design influences](#design-influences)
 
@@ -77,18 +84,7 @@ Try a single change first.
 
 > Use engineering-governance to fix the pagination bug. Reuse the existing parser, add a regression test and show what passed.
 
-For parallel work, give the host the goal and any limits on delegation.
-
-> Start a fleet for pagination. Use my authorized local agents, split the API and docs, then independently review and test the integrated commit.
-
-| Available tools | Default behavior |
-| --- | --- |
-| Codex only | Codex delegates to native workers and a separate reviewer. |
-| Codex and Claude Code | The host can assign development to Claude and review to Codex. |
-| Codex, Claude Code and Gemini CLI | The host can parallelize implementation and tests in separate worktrees, then use Gemini for review. |
-| OpenCode | Confirm the actual backend, such as DeepSeek, before counting a distinct provider. |
-
-Local binaries do not prove authentication or permission. The host checks both before sharing code. If the requested fleet cannot run, report the missing capability and any incomplete review.
+For [fleet work](skills/engineering-governance/references/fleet.md), the host discovers local CLIs and checks access and authorization before sharing code. For OpenCode, confirm the actual backend, such as DeepSeek, before counting a distinct provider.
 
 The optional fleet workflow uses `claim` for one host-selected task and `close --review` for commit-bound review evidence. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
 
