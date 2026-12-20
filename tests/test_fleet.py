@@ -46,11 +46,13 @@ class FleetTests(unittest.TestCase):
     def task(self, tid, paths, **kw):
         return {"id": tid, "goal": f"Implement {tid}", "paths": paths, **kw}
 
-    def init(self, tasks, code=0, **kw):
+    def init(self, tasks, code=0, check=None, **kw):
         path = self.write(self.parent, "plan.json", json.dumps({
             "version": 1, "fleet": "demo", "tasks": tasks, **kw}))
+        name = (kw.get("integration_checks") or ["unit"])[0]
         return self.call("init", "--plan", str(path), "--base", self.base,
-                         "--integration-ref", "integration", code=code)
+                         "--integration-ref", "integration", "--check",
+                         check or f"{name}={sys.executable} -c pass", code=code)
 
     def commit_task(self, task, path, content="new\n"):
         self.write(task["worktree"], path, content)
@@ -167,7 +169,9 @@ class FleetTests(unittest.TestCase):
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "trusted governance")
         self.base = self.git(self.repo, "rev-parse", "HEAD")
-        t = self.start_one()
+        self.init([self.task("one", ["src"])], code=2)
+        self.init([self.task("one", ["src"])], check=f"repo-tests={sys.executable} -c pass")
+        t = self.call("schedule")["started"][0]
         self.commit_task(t, "src/a.py")
         self.call("finish", "--task", "one")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
@@ -369,11 +373,12 @@ class FleetTests(unittest.TestCase):
         self.assertIn("not in the discovered catalog", result["message"])
         self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
 
-    def prepare_audit(self, scope="src", required=("unit",)):
-        self.init([self.task("one", [scope], agent="codex")], integration_checks=list(required))
+    def prepare_audit(self, scope="src", required=("unit",), exit_code=0):
+        self.init([self.task("one", [scope], agent="codex")], integration_checks=list(required),
+                  check=f"unit={sys.executable} -c 'raise SystemExit({exit_code})'")
         t = self.call("schedule")["started"][0]
         head = self.commit_task(t, scope if "." in scope else scope + "/a.txt")
-        self.call("finish", "--task", "one")
+        self.call("finish", "--task", "one", "--host", "codex")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         return head
 
@@ -395,7 +400,7 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), head)
 
     def test_failed_measured_test_cannot_be_overridden_by_agent(self):
-        self.prepare_audit()
+        self.prepare_audit(exit_code=7)
         result = self.close_audit(self.audit_hosts(), f"{sys.executable} -c 'raise SystemExit(7)'", 1)
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["roles"]["test"]["verdict"], "pass")
@@ -407,7 +412,7 @@ class FleetTests(unittest.TestCase):
         result = self.close_audit(env, None, 1)
         self.assertEqual(result["roles"]["review"]["verdict"], "fail")
         self.call("close", "--host", "codex", "--reviewer", "gemini",
-                  "--check", f"unit={sys.executable} -c pass", code=2, env=env)
+                  "--check", f"unit={sys.executable} -c 'raise SystemExit(0)'", code=2, env=env)
 
     def test_audit_rejects_mutation_and_retains_worktree(self):
         self.prepare_audit()
@@ -452,12 +457,17 @@ class FleetTests(unittest.TestCase):
 
 
     def test_close_failure_beats_evidence_and_stale_pass(self):
-        self.prepare_audit()
+        self.prepare_audit(exit_code=7)
         env = self.audit_hosts()
         self.close_audit(env, f"{sys.executable} -c 'raise SystemExit(7)'", 1)
         self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
         self.assertEqual(self.call("next")["next_action"], "repair")
-        self.close_audit(env)
+        self.assertIn("pinned", self.close_audit(env, code=2)["message"])
+        self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
+
+    def test_pass_expires_on_head_change(self):
+        self.prepare_audit()
+        self.close_audit(self.audit_hosts())
         self.assertEqual(self.call("gate")["status"], "pass")
         self.assertEqual(self.call("next")["next_action"], "prepare_pr")
         self.git(self.repo, "commit", "--allow-empty", "-qm", "new head")
@@ -482,7 +492,7 @@ class FleetTests(unittest.TestCase):
 
     def test_reject_developer_review_and_mark_single_host(self):
         self.prepare_audit()
-        args = ("close", "--host", "codex", "--check", f"unit={sys.executable} -c pass")
+        args = ("close", "--host", "codex", "--check", f"unit={sys.executable} -c 'raise SystemExit(0)'")
         env = self.audit_hosts()
         self.call(*args, "--host", "gemini", "--reviewer", "codex", env=env, code=2)
         self.assertEqual(self.call(*args, env=env)["independence"], "limited")
@@ -502,6 +512,7 @@ class FleetTests(unittest.TestCase):
         t = self.start_one()
         directory = self.repo / ".git/engineering-governance/fleets/demo"
         state = self.call("status")
+        state["tasks"]["one"]["status"] = "running"
         state["tasks"]["one"]["execution"] = {"status": "running"}
         self.write(directory, "state.json", json.dumps(state))
         dirty = self.write(t["worktree"], "src/file", "preserve")
@@ -529,6 +540,56 @@ class FleetTests(unittest.TestCase):
                             "--evidence", "ok.json"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("unrecognized arguments", r.stderr)
+
+
+    def test_protected_dependency_waits_for_exact_owner_record(self):
+        self.init([self.task("a", ["AGENTS.md"]), self.task("b", ["src"], depends_on=["a"])])
+        t = self.call("schedule")["started"][0]
+        head = self.commit_task(t, "AGENTS.md")
+        self.call("finish", "--task", "a")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        self.assertEqual(self.call("schedule")["started"], [])
+        self.assertEqual(self.call("dispatch", env=self.fake_hosts("codex"))["executions"], [])
+        self.assertEqual(self.call("next")["next_action"], "owner_review")
+        args = ("approve", "--task", "a", "--record", "owner review #42", "--commit")
+        self.call(*args, self.base, code=2)
+        self.call(*args, head)
+        self.assertEqual(self.call("next")["tasks"], ["b"])
+
+    def test_native_handoff_never_relaunches_committed_work(self):
+        t = self.start_one()
+        self.assertEqual(t["status"], "allocated")
+        self.assertEqual(self.call("next")["next_action"], "handoff")
+        self.commit_task(t, "src/file")
+        self.assertEqual(self.call("next")["next_action"], "finish")
+        self.call("run", "--task", "one", env=self.fake_hosts("codex"), code=2)
+        self.call("finish", "--task", "one", "--host", "codex")
+        self.assertEqual(self.call("status")["tasks"]["one"]["developers"], ["codex"])
+
+    def test_dispatch_only_resolves_current_wave(self):
+        self.init([self.task("a", ["a"], agent="codex"),
+                   self.task("b", ["b"], agent="gemini", depends_on=["a"]),
+                   self.task("c", ["c"], agent="gemini")])
+        result = self.call("dispatch", "--host", "codex", "--host", "gemini",
+                           "--limit", "1", env=self.fake_hosts("codex"))
+        self.assertEqual([r["task"] for r in result["executions"]], ["a"])
+
+    def test_whole_wave_preflight(self):
+        self.init([self.task("a", ["a"]), self.task("b", ["b"])])
+        self.git(self.repo, "branch", "fleet/demo/b")
+        self.call("schedule", code=2)
+        self.assertTrue(all(t["status"] == "pending" for t in self.call("status")["tasks"].values()))
+        self.assertFalse((self.parent / "repo-fleet-worktrees/demo/a").exists())
+
+    def test_worker_timeout_requires_explicit_retry(self):
+        self.init([self.task("one", ["src"])])
+        env = self.fake_hosts("codex")
+        (Path(env["PATH"]) / "codex").write_text(f"#!{sys.executable}\nimport time; time.sleep(30)")
+        result = self.call("dispatch", "--timeout", "1", env=env, code=1)
+        self.assertEqual(result["executions"][0]["status"], "timed_out")
+        self.assertEqual(self.call("next")["next_action"], "retry")
+        self.call("finish", "--task", "one", code=2)
+        self.assertEqual(self.call("retry", "--task", "one")["status"], "allocated")
 
 
 if __name__ == "__main__":
