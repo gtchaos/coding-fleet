@@ -65,6 +65,7 @@ For parallel, multi-agent work, the separate standard-library `scripts/fleet.py`
 - Task DAG generation through an authorized planner CLI, or a plan authored by the host agent.
 - Dependency-aware scheduling and detection of overlapping path scopes/shared contracts.
 - Independent Git worktrees and branches with safe individual or bulk cleanup.
+- Fast/balanced/deep task profiles with operator-defined model, reasoning and speed routes; no silent fallback.
 - Local cross-agent state and optional concurrent invocation of different CLI/model hosts (Codex, Claude Code, OpenCode, or another explicitly configured executable).
 - Per-task scope and evidence checks, followed by an integration gate.
 

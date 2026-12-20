@@ -232,6 +232,50 @@ class FleetTests(unittest.TestCase):
             self.assertEqual(t["execution"]["exit_code"], 0)
             self.call("finish", "--task", tid)
 
+    def test_profiles_route_different_models_efforts_and_speeds(self):
+        self.init([
+            self.task("docs", ["docs.txt"], profile="fast"),
+            self.task("feature", ["feature.txt"], profile="balanced"),
+            self.task("security", ["security.txt"], agent="codex", profile="deep"),
+        ])
+        state = self.call("status")
+        self.assertEqual([t["route"] for t in state["tasks"].values()],
+                         ["fast", "balanced", "codex:deep"])
+        # Stand-in CLI records the exact independently configured model, effort and speed.
+        worker = ("import json,os,sys,pathlib;"
+                  "t=json.loads(os.environ['EG_TASK_CONTRACT']);"
+                  "assert t['requested_route']==sys.argv[1];"
+                  "pathlib.Path(t['paths'][0]).write_text(json.dumps(sys.argv[2:]))")
+        settings = {
+            "fast": ["fast-model", "low", "fast"],
+            "balanced": ["general-model", "medium", "standard"],
+            "codex:deep": ["reasoning-model", "high", "standard"],
+        }
+        agents = self.write(self.parent, "profiles.json", json.dumps({
+            route: [sys.executable, "-c", worker, route, *flags]
+            for route, flags in settings.items()}))
+        result = self.call("dispatch", "--agents", str(agents), "--limit", "3")
+        self.assertEqual([x["route"] for x in result["executions"]], list(settings))
+        for t in self.call("status")["tasks"].values():
+            self.assertEqual(t["execution"]["route"], t["route"])
+            output = Path(t["worktree"]) / t["paths"][0]
+            self.assertEqual(json.loads(output.read_text()), settings[t["route"]])
+
+    def test_missing_profile_route_does_not_silently_downgrade(self):
+        self.init([self.task("security", ["src"], agent="codex", profile="deep")])
+        agents = self.write(self.parent, "agents.json", json.dumps({
+            "codex": [sys.executable, "-c", "pass"],
+            "fast": [sys.executable, "-c", "pass"]}))
+        result = self.call("dispatch", "--agents", str(agents), code=2)
+        self.assertIn("codex:deep", result["message"])
+        task = self.call("status")["tasks"]["security"]
+        self.assertEqual(task["status"], "pending")
+        self.assertNotIn("worktree", task)
+
+    def test_invalid_profile_rejected(self):
+        result = self.init([self.task("one", ["src"], profile="turbo")], code=2)
+        self.assertIn("Invalid profile", result["message"])
+
     def test_failed_cli_can_be_retried(self):
         self.start_one()
         self.call("run", "--task", "one", "--", sys.executable, "-c", "raise SystemExit(7)", code=1)

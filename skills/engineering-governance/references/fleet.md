@@ -4,7 +4,7 @@ Use the optional `scripts/fleet.py` coordinator for multi-agent tasks. It uses G
 
 ## Plan and approve
 
-The host agent inspects the repository and decomposes the requested change into a small DAG. Use concrete acceptance criteria, literal paths (file or directory prefix without a trailing slash; no globs), shared contract identifiers, dependency IDs, check names and optionally the assigned agent. Minimize tasks and serialize overlapping changes. A plan cannot contain executable commands.
+The host agent inspects the repository and decomposes the requested change into a small DAG. Use concrete acceptance criteria, literal paths (file or directory prefix without a trailing slash; no globs), shared contract identifiers, dependency IDs, check names and optionally the execution profile and assigned agent. Minimize tasks and serialize overlapping changes. A plan cannot contain executable commands.
 
 Example plan:
 
@@ -15,12 +15,12 @@ Example plan:
   "tasks": [
     {"id": "backend", "goal": "Implement API; add regression coverage",
      "paths": ["backend"], "contracts": ["api-v1"], "checks": ["backend-tests"],
-     "agent": "codex"},
+     "profile": "deep", "agent": "codex"},
     {"id": "docs", "goal": "Document supported behavior",
-     "paths": ["docs"], "checks": ["docs-check"], "agent": "claude"},
+     "paths": ["docs"], "checks": ["docs-check"], "profile": "fast"},
     {"id": "frontend", "goal": "Implement the agreed API integration",
      "paths": ["frontend"], "contracts": ["api-v1"], "depends_on": ["backend"],
-     "checks": ["frontend-tests"], "agent": "opencode"}
+     "checks": ["frontend-tests"], "profile": "balanced"}
   ],
   "integration_checks": ["integration-tests"]
 }
@@ -53,15 +53,34 @@ Use the returned worktree with a native agent, or invoke an explicitly authorize
 python3 /path/to/skill/scripts/fleet.py --fleet feature run --task backend -- codex exec --sandbox workspace-write "{task_prompt}"
 ```
 
-For concurrent cross-model execution in one wave, keep an operator-controlled agent map outside the target checkout. Example with host defaults:
+## Model, reasoning and speed profiles
+
+Choose a profile per task during planning, based on its complexity and risk:
+
+| Profile | Suitable work | Typical configuration |
+| --- | --- | --- |
+| fast | Mechanical edits, straightforward docs, small low-risk changes | Fast/low-cost model, low reasoning |
+| balanced | Ordinary feature and bug-fix implementation | General-purpose model, medium reasoning |
+| deep | Architecture, security, concurrency, migrations, difficult debugging and high-risk review | Strong reasoning model, high effort |
+
+These are routing intents, not measured latency or provider guarantees. Profiles never change repository verification or review requirements.
+
+Keep the operator-controlled agent map outside the target checkout. For a task with only `profile`, the route is the profile name; for `agent` plus `profile`, the exact route is `agent:profile`. Legacy tasks with only `agent` still use that alias, and tasks with neither default to `manual`. Missing routes stop dispatch before worktree creation; no silent fallback, downgrade, or provider switch occurs.
+
+For the example plan, an operator map could look like this (replace model placeholders with IDs available in your account):
 
 ```json
 {
-  "codex": ["codex", "exec", "--sandbox", "workspace-write", "{task_prompt}"],
-  "claude": ["claude", "-p", "{task_prompt}"],
-  "opencode": ["opencode", "run", "{task_prompt}"]
+  "fast": ["claude", "-p", "--model", "<fast-model>", "--effort", "low", "{task_prompt}"],
+  "balanced": ["opencode", "run", "--model", "<provider/model#variant>", "{task_prompt}"],
+  "codex:deep": ["codex", "exec", "--sandbox", "workspace-write",
+                 "--model", "<reasoning-model>", "-c", "model_reasoning_effort=high", "{task_prompt}"]
 }
 ```
+
+Use the native host's supported model, reasoning effort, variant, latency or service-tier flags. Model capabilities and account availability differ; the coordinator passes argv unchanged rather than translating provider flags or guaranteeing speed. See [Codex configuration](https://developers.openai.com/codex/config-reference), [Claude Code settings](https://code.claude.com/docs/en/settings), and [OpenCode models](https://opencode.ai/docs/models). Use the same host with different model/effort settings if desired, or different hosts for different profiles.
+
+For concurrent execution in one wave:
 
 ```sh
 python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch --agents /path/to/approved-agents.json --limit 3
@@ -69,7 +88,7 @@ python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch --agents /path/
 
 The map is explicit input, not executable content from the plan. Each command runs with the task worktree as cwd, without a shell; exact `{task_prompt}` argv tokens become the contract prompt, and `EG_TASK_CONTRACT` carries the JSON contract. Choose model flags per the installed CLI, e.g. OpenCode's `--model provider/model`. Commands inherit the invoking process environment; run with least-privilege credentials and avoid unrelated secrets in that environment. You must install/login/configure each host (including authorized access to linked-worktree Git metadata if it needs to commit) and authorize provider access to repo context, costs and noninteractive permissions. Never disable safety controls just to make dispatch work. No tokens, API keys, provider SDKs, subscriptions or background daemon are managed by the coordinator. Mock CLI integration tests cover the command interface, not actual provider calls.
 
-Dispatch starts a ready wave (bounded by the number of active tasks), waits for subprocess exits, and records their results. It does not automatically accept their changes. Use separate shell sessions or the host's native tools for async execution; this local CLI has no server or persistent background execution.
+Dispatch starts a ready wave (bounded by the number of active tasks), waits for subprocess exits, and records their exit results and selected route alias (not provider-confirmed model identity or reasoning metrics). It does not automatically accept their changes. Use separate shell sessions or the host's native tools for async execution; this local CLI has no server or persistent background execution.
 
 ## Collect and integrate
 

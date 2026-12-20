@@ -17,6 +17,7 @@ import verify
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
 FINISHED = {"completed", "review_required"}
+PROFILES = {"fast", "balanced", "deep"}
 
 
 def need(condition, message):
@@ -54,6 +55,12 @@ def inside(path, prefix, conservative=False):
     return path == prefix or path.startswith(prefix + "/")
 
 
+def task_route(task):
+    """A profile alone selects an operator route; an agent + profile selects a host-specific one."""
+    agent, profile = task.get("agent"), task.get("profile")
+    return f"{agent}:{profile}" if agent and profile else profile or agent or "manual"
+
+
 def validate_plan(plan):
     need(isinstance(plan, dict) and type(plan.get("version")) is int and plan["version"] == 1
          and not set(plan) - {"version", "fleet", "tasks", "integration_checks"}, "Invalid fleet plan")
@@ -63,17 +70,21 @@ def validate_plan(plan):
     tasks = {}
     for t in raw:
         need(isinstance(t, dict) and not set(t) - {
-            "id", "goal", "paths", "depends_on", "contracts", "checks", "agent"}, "Invalid task")
+            "id", "goal", "paths", "depends_on", "contracts", "checks", "agent", "profile"}, "Invalid task")
         tid = identifier(t.get("id"))
         need(tid not in tasks, f"Duplicate task {tid}")
         need(isinstance(t.get("goal"), str) and t["goal"].strip(), f"Missing goal for {tid}")
         paths = [scope_path(p) for p in names(t.get("paths"), "paths")]
         need(paths, f"Missing path scope for {tid}")
+        profile = t.get("profile")
+        need(profile is None or isinstance(profile, str) and profile in PROFILES,
+             f"Invalid profile for {tid}; choose fast, balanced or deep")
+        agent = identifier(t["agent"]) if "agent" in t else (None if profile else "manual")
         tasks[tid] = {"id": tid, "goal": t["goal"], "paths": paths,
                       "depends_on": names(t.get("depends_on", []), "depends_on"),
                       "contracts": names(t.get("contracts", []), "contracts"),
                       "checks": names(t.get("checks", []), "checks"),
-                      "agent": identifier(t.get("agent", "manual"))}
+                      "agent": agent, "profile": profile}
     # Compute ancestor sets once; a bounded DAG traversal prevents repeated exponential work.
     prior, visiting = {}, set()
     def visit(tid):
@@ -182,11 +193,14 @@ def plan_tasks(root, args):
               "Return ONLY a JSON object (no Markdown). Schema: "
               '{"version":1,"fleet":"' + args.fleet + '","tasks":[{"id":"lowercase-id",'
               '"goal":"clear acceptance criteria","paths":["literal/repo/path"],'
-              '"depends_on":[],"contracts":[],"checks":[],"agent":"manual"}],'
+              '"depends_on":[],"contracts":[],"checks":[],"profile":"balanced"}],'
               '"integration_checks":[]}. '
               "Use exact file or directory prefixes, not globs. Overlapping paths or contracts "
               "must be ordered by dependencies. Prefer few independent tasks. "
-              "Use agent=manual unless the goal explicitly names hosts. Do not edit files, "
+              "Choose profile=fast for small mechanical/low-risk changes; balanced for ordinary "
+              "implementation; deep for architecture, security, concurrency, data migrations or "
+              "complex debugging/review. Include agent only if the goal explicitly names a host. "
+              "Do not guess model IDs or CLI flags. Do not edit files, "
               "change Git state, or execute implementation tasks. Goal: " + args.goal)
     candidate = subprocess.run([prompt if x == "{task_prompt}" else x for x in argv],
                                cwd=str(root), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -242,6 +256,7 @@ def status(directory):
     integration = commit(state["repo"], state["integration_ref"])
     need(is_ancestor(state["repo"], state["base"], integration), "Integration ref moved outside base")
     for task in state["tasks"].values():
+        task["route"] = task_route(task)
         if task["status"] == "pending":
             task["blocked_by"] = blocked_by(state, task, integration)
             task["ready"] = not task["blocked_by"]
@@ -281,7 +296,7 @@ def schedule(directory, limit):
                 raise ValueError(t["creation_error"])
             t["status"] = "running"
             save(directory, state)
-            started.append(dict(t))
+            started.append({**t, "route": task_route(t)})
             active += 1
         return {"started": started, "integration": integration}
 
@@ -329,7 +344,7 @@ def finish(directory, args):
         return t
 
 
-def run_agent(directory, task, argv):
+def run_agent(directory, task, argv, route=None):
     need(argv and all(isinstance(a, str) and a and "\0" not in a for a in argv),
          "Agent command must be a nonempty argv array")
     with locked(directory):
@@ -340,10 +355,12 @@ def run_agent(directory, task, argv):
         path = t["worktree"]
         need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
              "Task worktree is on an unexpected branch")
-        t["execution"] = {"status": "running"}
+        execution_route = route or "manual"
+        t["execution"] = {"status": "running", "route": execution_route}
         save(directory, state)
         contract = {k: t[k] for k in ("id", "goal", "paths", "contracts", "checks",
                                      "agent", "branch", "base", "worktree")}
+        contract.update(profile=t.get("profile"), requested_route=task_route(t))
     # Only the operator-supplied argv chooses the executable. No shell, no plan commands,
     # no model/token configuration. The exact prompt is an optional single argv element.
     prompt = ("Implement this approved task contract. Stay in its path scope, run its checks, "
@@ -351,13 +368,13 @@ def run_agent(directory, task, argv):
               + json.dumps(contract, ensure_ascii=True))
     env = dict(os.environ, EG_TASK_CONTRACT=json.dumps(contract))
     resolved = [prompt if a == "{task_prompt}" else a for a in argv]
-    outcome = {"status": "interrupted", "exit_code": None}
+    outcome = {"status": "interrupted", "exit_code": None, "route": execution_route}
     try:
         completed = subprocess.run(resolved, cwd=path, env=env, stdin=subprocess.DEVNULL,
                                    stdout=sys.stderr, stderr=sys.stderr, shell=False, check=False)
-        outcome = {"status": "exited", "exit_code": completed.returncode}
+        outcome = {"status": "exited", "exit_code": completed.returncode, "route": execution_route}
     except OSError:
-        outcome = {"status": "launch_failed", "exit_code": None}
+        outcome = {"status": "launch_failed", "exit_code": None, "route": execution_route}
     finally:
         with locked(directory):
             state = load(directory)
@@ -372,14 +389,16 @@ def dispatch(directory, args):
          all(isinstance(x, str) and x and "\0" not in x for x in v) for v in agents.values()),
          "Agent map must contain nonempty argv arrays")
     state = load(directory)
-    need(all(t["agent"] in agents for t in state["tasks"].values() if t["status"] == "pending"),
-         "Missing operator-defined command for a pending task agent")
+    missing = sorted({task_route(t) for t in state["tasks"].values()
+                      if t["status"] == "pending" and task_route(t) not in agents})
+    need(not missing, "Missing operator-defined profile/agent routes: " + ", ".join(missing))
     batch = schedule(directory, args.limit)["started"]
     if not batch:
         return {"executions": []}
     # CLI invocations run simultaneously, independently of the model or provider.
     with ThreadPoolExecutor(max_workers=len(batch)) as workers:
-        jobs = [workers.submit(run_agent, directory, t["id"], agents[t["agent"]]) for t in batch]
+        jobs = [workers.submit(run_agent, directory, t["id"], agents[t["route"]], t["route"])
+                for t in batch]
         return {"executions": [j.result() for j in jobs]}
 
 
