@@ -30,13 +30,13 @@ DIFF_OPTS = ("--no-ext-diff", "--no-textconv", "--no-renames",
              "--no-relative", "--ignore-submodules=none")
 
 
-def git(repo, *args):
+def git(repo, *args, env=None):
     # Explicit whitespace baseline; path attributes may still override Git diagnostics.
     return subprocess.run(
         ["git", "--no-optional-locks", "-C", repo,
          "-c", "core.fsmonitor=false",
          "-c", "core.whitespace=blank-at-eol,blank-at-eof,space-before-tab",
-         *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+         *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=env,
     )
 
 

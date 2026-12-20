@@ -5,7 +5,7 @@ import subprocess
 
 import fleet
 
-FIELDS = "url,state,baseRefName,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup"
+FIELDS = "url,state,baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup"
 
 
 def ci_status(checks):
@@ -39,6 +39,10 @@ def publish(state, args, head, branch):
     fleet.need(len(matches) <= 1 and all(p["baseRefName"] == args.base_branch for p in matches),
                "Conflicting PR for this branch")
     fleet.need(matches or (args.title and args.body_file), "Supply a title and body file for a new PR")
+    target = fleet.command(root, "ls-remote", "--exit-code", "--refs", origin[0],
+                           "refs/heads/" + args.base_branch).decode().split()
+    fleet.need(target == [state["base"], "refs/heads/" + args.base_branch],
+               "Target branch moved before push; revalidate on its current base")
     fleet.need(fleet.commit(root, state["integration_ref"]) == head, "Integration moved")
     fleet.command(root, "push", "origin", head + ":" + state["integration_ref"])
     url = matches[0]["url"] if matches else gh("create", "--base", args.base_branch, "--head", branch,
@@ -57,10 +61,12 @@ def deliver(directory, args):
                    "Verify repository and target branch")
         fleet.command(state["repo"], "check-ref-format", "--branch", args.base_branch)
         if state.get("delivery"):
-            state["delivery"]["status"] = "pending"
+            state["delivery"]["status"] = "stale"
             fleet.save(directory, state)
         pr = fleet.read_json(args.snapshot) if args.snapshot else publish(state, args, head, branch)
-        fleet.need(isinstance(pr, dict) and pr.get("state") == "OPEN" and pr.get("isCrossRepository") is False
+        fleet.need(isinstance(pr, dict) and pr.get("baseRefOid") == state["base"],
+                   "Missing or changed PR base SHA; revalidate on the current target branch")
+        fleet.need(pr.get("state") == "OPEN" and pr.get("isCrossRepository") is False
                    and pr.get("baseRefName") == args.base_branch and pr.get("headRefName") == branch
                    and pr.get("headRefOid") == head and re.fullmatch(
                        r"https://github\.com/" + re.escape(args.github) + r"/pull/\d+",
@@ -73,7 +79,8 @@ def deliver(directory, args):
         decision = pr.get("reviewDecision")
         status = "failed" if ci == "failed" or decision == "CHANGES_REQUESTED" else (
             "pending" if ci != "passed" or decision not in ("APPROVED", "") else "passed")
-        receipt = {"url": pr["url"], "commit": head, "base": args.base_branch, "ci": ci,
+        receipt = {"url": pr["url"], "commit": head, "base": args.base_branch,
+                   "base_sha": state["base"], "ci": ci,
                    "review": decision, "status": status, "source": "host" if args.snapshot else "gh"}
         state["delivery"] = receipt
         fleet.save(directory, state)

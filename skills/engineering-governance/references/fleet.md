@@ -51,7 +51,7 @@ python3 "$F" --fleet pagination launch --task api --provider anthropic
 
 The host picks the lowest sufficient model and effort based on confirmed CLI support. Omit overrides for vendor defaults. Both launch and external review accept `--model ID` for Codex, Claude and Gemini, or `--effort low|medium|high` for Codex and Claude. OpenCode uses its own model flag. Keep credentials out of plans and arguments. Use isolated, least-privilege environments, especially for hooks, MCP servers and candidate tests. Never bypass provider permissions.
 
-Inspect actual exit codes, logs and diffs before accepting work. Commit reviewed edits locally in each worktree. For tasks with declared checks add `--evidence FILE` containing assertions such as `{"api-tests":"go test ./internal/orders passed at <sha>"}`. These cannot replace integration tests.
+Inspect actual exit codes, logs and diffs before accepting work. For external workers, launch records the exit commit and Git tree using a temporary index. No net change returns `no_output` even on exit 0. If the worker committed everything, finish that exact commit. Otherwise commit the reviewed output as one direct child of the exit commit, preserving its recorded tree. Treat further edits as new work. For tasks with declared checks add `--evidence FILE` containing assertions such as `{"api-tests":"go test ./internal/orders passed at <sha>"}`. These cannot replace integration tests.
 
 ```sh
 python3 "$F" --fleet pagination finish --task api
@@ -78,13 +78,13 @@ In native mode obtain a real separate session's result and use `close --review "
  "verdict":"pass","findings":[],"coverage":"Reviewed empty, boundary and final pages."}
 ```
 
-A negative verdict or any open finding blocks delivery. Starting another audit supersedes the prior pass even if the new response is invalid. Tests and review can proceed while approval is pending. For protected changes or fully reverted task paths, obtain the required external integration approval before recording `approve --commit SHA --record REVIEW_URL` and checking gate again. A new integration SHA requires fresh evidence. Task approval and final approval have different scopes. Repository-side PR approvals still apply.
+A negative verdict or any open finding blocks delivery. Starting another audit immediately marks the old delivery stale, even at the same SHA. Refresh delivery after the new gate passes. Tests and review can proceed while approval is pending. For protected changes or fully reverted task paths, obtain the required external integration approval before recording `approve --commit SHA --record REVIEW_URL` and checking gate again. A new integration SHA requires fresh evidence. Task approval and final approval have different scopes. Repository-side PR approvals still apply.
 
 ## 5. Submit and track one PR
 
-Only publish if the user authorizes it. Verify the repository, remote, target branch and exact passing SHA. Use the host's native GitHub integration when available. Push the gated SHA without force, reuse the open PR for this head and base or create one, then fetch its head SHA, checks and review decision. Pass a fresh GitHub snapshot to `deliver --github OWNER/REPO --base-branch main --snapshot FILE`. This path performs local validation only. Match the JSON fields from `gh pr view --json url,state,baseRefName,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup`.
+Only publish if the user authorizes it. Verify the repository, remote, target branch and exact passing SHA. Use the host's native GitHub integration when available. Check that the target branch still points to the exact BASE pinned at init. Push the gated SHA without force, reuse the open PR for this head and base or create one, then fetch its base and head SHAs, checks and review decision. Pass a fresh GitHub snapshot to `deliver --github OWNER/REPO --base-branch main --snapshot FILE`. This path performs local validation only. Match the JSON fields from `gh pr view --json url,state,baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup`.
 
-For a same-repository GitHub.com PR with a matching origin, the optional gh path performs the push, lookup, creation and status check. Use absolute file paths and an approved PR description.
+For a same-repository GitHub.com PR with a matching origin, the optional gh path performs the push, lookup, creation and status check. It compares the remote base before push and the PR base after publication. A missing or changed base blocks delivery. If the target advanced, start a fresh fleet against its new tip and repeat verification. Use absolute file paths and an approved PR description.
 
 ```sh
 python3 "$F" --fleet pagination deliver --github OWNER/REPO --base-branch main --title "Add cursor pagination" --body-file "$BODY"
