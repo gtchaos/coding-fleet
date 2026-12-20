@@ -1,6 +1,6 @@
 # Execution isolation
 
-Use concurrency only for work that can make independent progress. First identify task dependencies, shared APIs, migrations, lockfiles, generated files, and deployment resources.
+Use concurrency only for work that can make independent progress. For an explicitly requested multi-agent fleet, use the optional [fleet workflow](fleet.md) to validate the DAG, allocate worktrees, and track task state. First identify task dependencies, shared APIs, migrations, lockfiles, generated files, and deployment resources.
 
 - Record the approved base commit, task scope, branch, and owned paths for each task. Coordinate overlapping changes sequentially or through explicit contract agreement.
 - Inspect `git status --short` and `git worktree list`. When authorized, create a uniquely named branch and a sibling worktree from the approved base, e.g. `git worktree add -b task/example ../repo-example <base>`. Do not reuse an occupied path or branch.

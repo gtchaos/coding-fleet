@@ -1,0 +1,247 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/engineering-governance/scripts/fleet.py"
+
+
+class FleetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.parent = Path(self.tmp.name)
+        self.repo = self.parent / "repo"
+        self.repo.mkdir()
+        self.git(self.repo, "init", "-q")
+        self.git(self.repo, "config", "user.name", "Test")
+        self.git(self.repo, "config", "user.email", "test@example.invalid")
+        self.write(self.repo, "README.md", "base\n")
+        self.write(self.repo, ".gitignore", "cache/\n")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "base")
+        self.base = self.git(self.repo, "rev-parse", "HEAD")
+        self.git(self.repo, "checkout", "-qb", "integration")
+
+    def git(self, path, *args):
+        return subprocess.check_output(["git", "-C", str(path), *args],
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+
+    def write(self, root, path, content):
+        file = Path(root) / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+        return file
+
+    def call(self, *args, repo=None, code=0):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(repo or self.repo),
+                            "--fleet", "demo", *args], capture_output=True, text=True)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def task(self, tid, paths, **kw):
+        return {"id": tid, "goal": f"Implement {tid}", "paths": paths, **kw}
+
+    def init(self, tasks, code=0, **kw):
+        path = self.write(self.parent, "plan.json", json.dumps({
+            "version": 1, "fleet": "demo", "tasks": tasks, **kw}))
+        return self.call("init", "--plan", str(path), "--base", self.base,
+                         "--integration-ref", "integration", code=code)
+
+    def commit_task(self, task, path, content="new\n"):
+        self.write(task["worktree"], path, content)
+        self.git(task["worktree"], "add", ".")
+        self.git(task["worktree"], "commit", "-qm", "task")
+        return self.git(task["worktree"], "rev-parse", "HEAD")
+
+    def start_one(self, path="src"):
+        self.init([self.task("one", [path])])
+        return self.call("schedule")["started"][0]
+
+    def test_planner_uses_explicit_command_and_validates_json(self):
+        output = self.parent / "generated.json"
+        plan = {"version": 1, "fleet": "demo", "tasks": [self.task("one", ["src"])]}
+        worker = "import sys; assert 'minimal DAG' in sys.argv[1]; print(" + repr(json.dumps(plan)) + ")"
+        self.assertEqual(self.call("plan", "--goal", "new feature", "--output", str(output),
+                                   "--", sys.executable, "-c", worker, "{task_prompt}"), plan)
+        self.assertEqual(json.loads(output.read_text()), plan)
+        self.call("plan", "--goal", "new feature", "--output", str(output),
+                  "--", sys.executable, "-c", worker, "{task_prompt}", code=2)
+        self.call("plan", "--goal", "new feature", "--", sys.executable,
+                  "-c", "print('not JSON')", "{task_prompt}", code=2)
+
+    def test_planner_mutation_not_accepted(self):
+        self.call("plan", "--goal", "new feature", "--", sys.executable,
+                  "-c", "from pathlib import Path; Path('changed').write_text('x')",
+                  "{task_prompt}", code=2)
+        self.assertTrue((self.repo / "changed").exists())
+
+    def test_scope_and_contract_conflicts(self):
+        r = self.init([self.task("one", ["src"]),
+                       self.task("two", ["SRC/app.py"])], code=2)
+        self.assertIn("scope conflicts", r["message"])
+        r = self.init([self.task("one", ["a"], contracts=["api"]),
+                       self.task("two", ["b"], contracts=["api"])], code=2)
+        self.assertIn("api", r["message"])
+
+    def test_cycle_unknown_and_invalid_paths(self):
+        self.init([self.task("one", ["a"], depends_on=["two"]),
+                   self.task("two", ["b"], depends_on=["one"])], code=2)
+        self.init([self.task("one", ["a"], depends_on=["absent"])], code=2)
+        for path in ("../x", "/tmp/x", "src/*", ".git/config"):
+            self.init([self.task("one", [path])], code=2)
+
+    def test_dependencies_wait_for_integration_and_use_new_base(self):
+        self.init([self.task("one", ["src"]), self.task("two", ["src/app.py"], depends_on=["one"]),
+                   self.task("three", ["other"])])
+        tasks = self.call("schedule", "--limit", "2")["started"]
+        self.assertEqual([t["id"] for t in tasks], ["one", "three"])
+        self.assertEqual(self.call("schedule", "--limit", "2")["started"], [])
+        self.assertEqual(self.call("status")["tasks"]["two"]["blocked_by"],
+                         [{"task": "one", "reason": "not_finished"}])
+        one = tasks[0]
+        head = self.commit_task(one, "src/app.py", "first\n")
+        self.call("finish", "--task", "one", repo=one["worktree"])
+        self.assertEqual(self.call("status")["tasks"]["two"]["blocked_by"],
+                         [{"task": "one", "reason": "not_integrated"}])
+        self.assertEqual(self.call("schedule", "--limit", "2")["started"], [])
+        self.git(self.repo, "merge", "--ff-only", one["branch"])
+        two = self.call("schedule", "--limit", "2")["started"][0]
+        self.assertEqual(two["base"], head)
+        self.assertEqual((Path(two["worktree"]) / "src/app.py").read_text(), "first\n")
+        self.assertEqual(self.call("status", repo=two["worktree"])["tasks"]["one"]["status"], "completed")
+
+    def test_finish_detects_out_of_scope_or_dirty(self):
+        t = self.start_one()
+        self.write(t["worktree"], "src/app.py", "uncommitted\n")
+        self.call("finish", "--task", "one", code=2)
+        self.commit_task(t, "outside.py")
+        r = self.call("finish", "--task", "one", code=2)
+        self.assertIn("outside its contract", r["message"])
+
+    def test_case_sensitive_scope(self):
+        t = self.start_one("src")
+        self.commit_task(t, "SRC/app.py")
+        self.call("finish", "--task", "one", code=2)
+
+    def test_finish_hidden_index_rejected(self):
+        t = self.start_one()
+        self.commit_task(t, "src/app.py")
+        self.git(t["worktree"], "update-index", "--assume-unchanged", "src/app.py")
+        self.call("finish", "--task", "one", code=2)
+
+    def test_cleanup_retains_branch_and_refuses_ignored_files(self):
+        t = self.start_one()
+        head = self.commit_task(t, "src/app.py")
+        self.call("finish", "--task", "one")
+        ignored = self.write(t["worktree"], "cache/private.txt", "keep\n")
+        self.call("cleanup", "--task", "one", code=2)
+        self.assertTrue(ignored.exists())
+        ignored.unlink()
+        ignored.parent.rmdir()
+        self.call("cleanup", "--task", "one")
+        self.assertFalse(Path(t["worktree"]).exists())
+        self.assertEqual(self.git(self.repo, "rev-parse", t["branch"]), head)
+
+    def test_cleanup_all_only_removes_clean_finished_tasks(self):
+        self.init([self.task("one", ["src"]), self.task("two", ["other"])])
+        tasks = self.call("schedule")["started"]
+        for t, path in zip(tasks, ["src/a.py", "other/b.py"]):
+            self.commit_task(t, path)
+            self.call("finish", "--task", t["id"])
+        self.write(tasks[1]["worktree"], "untracked", "keep")
+        result = self.call("cleanup", "--all", code=1)
+        self.assertEqual(result["cleaned"], ["one"])
+        self.assertEqual(result["blocked"][0]["task"], "two")
+        self.assertTrue((Path(tasks[1]["worktree"]) / "untracked").exists())
+
+    def test_gate_requires_integration_and_evidence(self):
+        self.init([self.task("one", ["src"], checks=["unit"])], integration_checks=["integration"])
+        t = self.call("schedule")["started"][0]
+        self.commit_task(t, "src/app.py")
+        self.call("finish", "--task", "one", code=2)
+        evidence = self.write(self.parent, "evidence.json", '{"unit":"local test exit 0"}')
+        self.call("finish", "--task", "one", "--evidence", str(evidence))
+        self.assertEqual(self.call("gate", code=1)["missing_tasks"], ["one"])
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        self.call("gate", code=1)
+        ev = self.write(self.parent, "integration.json", '{"integration":"integration test exit 0"}')
+        self.assertEqual(self.call("gate", "--evidence", str(ev))["status"], "pass")
+        self.write(self.repo, "unrelated.txt", "extra\n")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "unrelated")
+        self.assertEqual(self.call("gate", "--evidence", str(ev), code=1)["outside_scope"],
+                         ["unrelated.txt"])
+
+    def test_gate_requires_trusted_repo_policy_checks(self):
+        self.write(self.repo, ".engineering-governance.json",
+                   '{"version":1,"required_checks":["repo-tests"]}')
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "trusted governance")
+        self.base = self.git(self.repo, "rev-parse", "HEAD")
+        t = self.start_one()
+        self.commit_task(t, "src/a.py")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        self.assertEqual(self.call("gate", code=1)["evidence"][0]["status"], "not_run")
+        evidence = self.write(self.parent, "repo-evidence.json", '{"repo-tests":"exit 0"}')
+        self.assertEqual(self.call("gate", "--evidence", str(evidence))["status"], "pass")
+
+    def test_protected_change_preserves_review_required(self):
+        t = self.start_one("AGENTS.md")
+        self.commit_task(t, "AGENTS.md")
+        self.assertEqual(self.call("finish", "--task", "one")["status"], "review_required")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        self.assertEqual(self.call("gate", code=3)["status"], "review_required")
+
+    def test_collision_never_overwrites_worktree(self):
+        self.init([self.task("one", ["src"])])
+        path = self.parent / "repo-fleet-worktrees" / "demo" / "one"
+        self.write(path, "keep.txt", "keep")
+        self.call("schedule", code=2)
+        self.assertEqual((path / "keep.txt").read_text(), "keep")
+
+    def test_dispatch_multiple_agent_commands(self):
+        self.init([self.task("one", ["a.txt"], agent="codex"),
+                   self.task("two", ["b.txt"], agent="claude")])
+        # Local stand-ins for different authorized CLI hosts; no real model or network.
+        worker = ("import os,json,sys,pathlib,subprocess,time;"
+                  "t=json.loads(os.environ['EG_TASK_CONTRACT']);"
+                  "assert t['agent']==sys.argv[1];"
+                  "assert 'approved task contract' in sys.argv[2];"
+                  "barrier=pathlib.Path(sys.argv[3]);(barrier/t['agent']).touch();"
+                  "deadline=time.monotonic()+5;\n"
+                  "while len(list(barrier.iterdir()))<2 and time.monotonic()<deadline: time.sleep(.02)\n"
+                  "assert len(list(barrier.iterdir()))==2, 'not concurrent';"
+                  "pathlib.Path(t['paths'][0]).write_text(t['agent']+'\\n');"
+                  "subprocess.run(['git','add','.'],check=True);"
+                  "subprocess.run(['git','commit','-qm','mock agent'],check=True)")
+        barrier = self.parent / "barrier"
+        barrier.mkdir()
+        agents = self.write(self.parent, "agents.json", json.dumps({
+            name: [sys.executable, "-c", worker, name, "{task_prompt}", str(barrier)]
+            for name in ("codex", "claude")}))
+        r = self.call("dispatch", "--agents", str(agents), "--limit", "2")
+        self.assertEqual([a["exit_code"] for a in r["executions"]], [0, 0])
+        state = self.call("status")
+        for tid, filename, label in (("one", "a.txt", "codex"), ("two", "b.txt", "claude")):
+            t = state["tasks"][tid]
+            self.assertEqual((Path(t["worktree"]) / filename).read_text(), label + "\n")
+            self.assertEqual(t["execution"]["exit_code"], 0)
+            self.call("finish", "--task", tid)
+
+    def test_failed_cli_can_be_retried(self):
+        self.start_one()
+        self.call("run", "--task", "one", "--", sys.executable, "-c", "raise SystemExit(7)", code=1)
+        self.call("finish", "--task", "one", code=2)
+        self.call("fail", "--task", "one", "--reason", "agent exited 7")
+        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "failed")
+        self.call("retry", "--task", "one")
+        self.call("run", "--task", "one", "--", sys.executable, "-c", "pass")
+        self.assertEqual(self.call("status")["tasks"]["one"]["execution"]["exit_code"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

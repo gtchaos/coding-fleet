@@ -23,6 +23,7 @@ Deliver the smallest **complete, correct, maintainable** change. Treat code volu
 - Keep a single sequential task in its existing authorized checkout when safe. Never switch, reset, stash, or overwrite unrelated user changes.
 - Use separate branches and Git worktrees for concurrent independent tasks only when authorized or consistent with the repository workflow. Define ownership of paths and shared contracts before execution.
 - For concurrent work, follow [isolation](references/isolation.md). Do not assume worktrees isolate databases, credentials, ports, external resources, or semantic changes.
+- For an explicitly requested fleet, use the optional [fleet workflow](references/fleet.md): decompose into a minimal task DAG with path scopes, shared contracts, checks and agent aliases; validate it, schedule ready tasks, collect their evidence, and integrate only through the authorized repository workflow. Use the host agent itself to plan or an explicitly authorized CLI planner. Never launch a provider or transmit repository context without authorization. Use the fleet gate before final delivery; do not auto-merge or force-clean worktrees.
 
 ## 3. Implement with restraint
 
