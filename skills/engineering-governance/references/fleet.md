@@ -1,21 +1,17 @@
-# Fleet workflow
+# Native and cross-provider fleets
 
-Use this workflow when work needs isolated branches, shared handoff state or cross-host verification. For ordinary native delegation, follow SKILL.md and the repository's existing verification process. No fleet setup is required.
+The host plans, picks models, schedules workers, handles retries and obtains independent review. Use this optional workflow for isolated task contracts and reproducible acceptance. Ordinary native delegation can use the repository's normal verification process.
 
-## 1. Plan in the current host
+## 1. Discover and define scope
 
-The host agent owns planning, model choice and permission decisions. Check installed tools without opening a model session.
+Run `python3 "$SKILL/scripts/fleet.py" discover` on the user's execution machine. This reads PATH only. Verify executable locations, configured backends, actual access and the user's authorization before transmitting code. Check repository hooks and MCP settings. Use a least-privilege environment. Never bypass a CLI approval or sandbox.
 
-```sh
-F="$SKILL/scripts/fleet.py"
-python3 "$F" discover
-# Only when the user authorized this provider
-python3 "$F" discover --host deepseek
-```
+- One authorized provider uses native subagents, including a distinct reviewer. With no recognized CLI, use the current host if it supports delegation. Otherwise disclose the limitation.
+- Multiple authorized providers use cross-provider mode. The host picks roles and effort. Start independent workers concurrently using host tools. Use the current host's native delegation for its own provider and the external launch command below for others. With only one development task, use another provider for review.
+- OpenCode can serve different providers. Inspect its configured provider names without exposing secrets. For an authorized DeepSeek connection, confirm a model with `opencode models deepseek` before using `--opencode-model deepseek/<model>`. Catalog lookup may contact the provider. A standalone `deepseek` executable is a discovery hint only. Check its own interface before invoking it directly.
+- The host repeats `--provider` at init for the verified set when it differs from detection, including authorization limits, custom providers or backend aliases. Use one canonical vendor ID per backend. If a required vendor is unavailable, report it. Never silently downgrade an active cross-provider fleet.
 
-Intersect installed tools with the user's authorized providers. Never send source to a provider merely because a binary exists. Discovery cannot establish authentication, quotas or model entitlement. An authorized DeepSeek lookup asks OpenCode for its catalog and may contact the provider. Use least-privilege credentials. Child processes inherit the environment.
-
-Write a minimal JSON plan outside the checkout. The human need only state the goal and authorized providers. Choose the worker for each cross-host task and the lowest sufficient effort. Use known model IDs only. Example for a Go repository:
+Write a plan outside the checkout. Use literal repository-relative paths. Give tasks sharing paths, contracts or resources an explicit dependency order. The checker rejects conflicts and cycles. Resource labels coordinate only the declared tasks in this fleet.
 
 ```json
 {
@@ -23,67 +19,80 @@ Write a minimal JSON plan outside the checkout. The human need only state the go
   "fleet": "pagination",
   "tasks": [
     {"id":"api","goal":"Fix cursor handling with a regression test",
-     "paths":["internal/api"],"agent":"codex","profile":"balanced",
-     "contracts":["resource:db"],"checks":["api-tests"]},
-    {"id":"docs","goal":"Document the agreed cursor semantics",
-     "paths":["docs"],"agent":"gemini","profile":"fast"}
+     "paths":["internal/api"],"contracts":["resource:db"],"checks":["api-tests"]},
+    {"id":"docs","goal":"Document the agreed cursor semantics","paths":["docs"]}
   ],
   "integration_checks":["unit"]
 }
 ```
 
-Paths are literal files or directory prefixes. Use `depends_on` for task IDs. Unordered overlapping paths and shared API contracts are rejected. Equal `resource:` contracts serialize use of a port, database or Compose project in this fleet. They do not isolate other applications or fleets. Plans cannot specify executable commands.
+If documentation depends on the implementation, add `"depends_on":["api"]` to the docs task. Keep model choices and executable commands out of plans.
 
-## 2. Allocate and implement
+## 2. Claim and hand off
 
-Use a trusted base commit and dedicated integration branch. Choose checks from trusted base instructions or CI before allocating workers. Pin at least one named command and include all required checks. In these examples `PLAN` and `EVIDENCE` are paths to host-authored JSON files.
+Use a fresh fleet ID, a trusted base SHA and a dedicated integration branch. Pin at least one real command from trusted instructions or CI, including every required check. This example assumes authorized Codex, Claude Code and Gemini CLIs. In this Go example, set `SKILL`, `BASE` and `PLAN` first.
 
 ```sh
+F="$SKILL/scripts/fleet.py"
 git branch integration/pagination "$BASE"
 python3 "$F" --fleet pagination init --plan "$PLAN" --base "$BASE" --integration-ref integration/pagination --check 'unit=go test ./...'
-python3 "$F" --fleet pagination next
-```
-
-Choose one execution path per wave.
-
-- **Native delegation**. Run `schedule --limit 2` after the fleet name. Pass each returned task, worktree and branch to its native worker. Record the actual developer host with `finish --host`. Omit it if unknown. The host owns native session state, cancellation and retries. Have each worker commit locally and report checks. Keep the worker inside its assigned worktree.
-- **Cross-host execution**. Run `dispatch --host codex --host gemini --limit 2` instead of schedule. The coordinator names the authorized hosts and assigns each task's `agent` in the plan. Only the ready wave is preflighted for host selection, paths and branches. Missing assignments in multi-host dispatch fail before allocation. A single eligible host can be inferred. Use `run --task api --host codex` for a previously scheduled worker.
-
-`run` and `dispatch` default to a 900-second worker timeout. Use `--timeout` with 1–3600 seconds. A timeout stops the CLI process group and marks the task failed. Inspect changes before retrying.
-
-The adapters translate the host's choices into local CLI arguments. Fast, balanced and deep express intent, not latency guarantees. Codex and Claude use their configured model or a known ID and profile-derived effort. Gemini uses flash, auto or pro unless a model is specified. DeepSeek uses a matching OpenCode catalog model. Explicit DeepSeek effort requires a matching variant. Generic OpenCode execution requires a known `model#variant`. Report unavailable capabilities and stop on failures. Do not silently switch providers.
-
-## 3. Verify and integrate
-
-Inspect each diff. For declared task checks, supply a map such as `{"api-tests":"go test ./internal/api passed at <sha>"}`. These are task-level assertions only.
-
-```sh
-python3 "$F" --fleet pagination finish --task api --host codex --evidence "$EVIDENCE"
-python3 "$F" --fleet pagination finish --task docs --host gemini
 python3 "$F" --fleet pagination status
+python3 "$F" --fleet pagination claim --task api --worker dev-api --provider openai
+python3 "$F" --fleet pagination claim --task docs --worker dev-docs --provider anthropic
 ```
 
-Finish checks branch, worktree cleanliness, scope, index visibility and diff validity. Hold protected changes for owner review. Only after external approval, record it with `approve --task ID --commit SHA --record REVIEW_URL`. Never self-approve. This local receipt enables dependents after integration. It cannot authenticate reviewers or clear the final protected-change gate. Integrate approved commits into the dedicated branch using authorized Git operations that retain ancestry. Resolve conflicts deliberately. Repeat for unblocked tasks. Scripts never merge, push or grant approval.
+The host chooses each ready task. A claim reserves its branch and worktree without launching a worker. Use stable, distinct worker IDs made of lowercase letters, digits and hyphens. Delegate the returned scope, branch and worktree to that worker. Require local commits and check evidence. Keep the assigned worker identity stable across retries. Resume from `status` and the host's session records. Inspect existing paths and branches after interruption. Never overwrite them.
 
-## 4. Close and gate
+### Start workers
 
-Repeat the exact check names and parsed argument lists pinned at init. To change commands, start a new authorized fleet. The digest does not cover executable contents or environment. No shell expansion is performed. Use an isolated execution environment suitable for running candidate code.
+In native mode omit `--provider` at claim and delegate directly. In cross-provider mode, for example from Gemini, start these two commands in parallel using the host's process tools. Wait for both. Use absolute trusted CLI paths on PATH.
 
 ```sh
-python3 "$F" --fleet pagination close --host codex --host gemini --host claude --check 'unit=go test ./...'
+python3 "$F" --fleet pagination launch --task api --provider openai
+python3 "$F" --fleet pagination launch --task docs --provider anthropic
+```
+
+Each launch replaces its process with the local CLI, passes the task as one prompt and inherits the configured account. There is no shell expansion or automatic retry. The host supervises the process group, enforces a deadline and checks its exit status and output. Inspect partial work after failure. Do not relaunch over edits. Review and commit any uncommitted worker output locally before finish. Keep the same provider and worker IDs throughout the claim.
+
+## 3. Accept task commits
+
+Inspect diffs. For declared checks, supply task assertions such as `{"api-tests":"go test ./internal/api passed at <sha>"}` in the evidence file.
+
+```sh
+python3 "$F" --fleet pagination finish --task api --evidence "$EVIDENCE"
+python3 "$F" --fleet pagination finish --task docs
+```
+
+Finish checks the branch, base ancestry, worktree cleanliness, index visibility, scope and diff. Hold protected changes for external owner review. Only after approval, record it with `approve --task ID --commit SHA --record REVIEW_URL`. Never self-approve. This receipt allows downstream claims after integration and leaves the final protected-change gate in place.
+
+The host integrates accepted commits using authorized Git operations that preserve ancestry. Resolve conflicts deliberately. Check `status` for remaining blockers.
+
+## 4. Review and verify the same commit
+
+Ask a separate reviewer to compare the integration SHA against the trusted base, check task goals, risks and test coverage, and report every open finding. Save their actual response outside the checkout. Example schema follows.
+
+```json
+{
+  "commit":"<full integration SHA>",
+  "reviewer":"peer-1",
+  "provider":"google",
+  "verdict":"pass",
+  "findings":[],
+  "coverage":"The cursor regression covers an empty page and the final page."
+}
+```
+
+Use native review if the peer is available in the host. Otherwise invoke its verified CLI in a read-only environment at the integrated SHA, for example `gemini -p "$REVIEW_PROMPT"`. Include the base, full SHA, acceptance criteria and response schema. Capture the actual response and verify the exit status. In cross-provider mode the combined worker and reviewer records must span at least two authorized providers. Local labels cannot authenticate the remote model.
+
+Use `fail` for a negative verdict and list findings as strings. Never invent a reviewer. Missing review, a developer's own ID, a different commit or open findings cannot produce a pass.
+
+```sh
+python3 "$F" --fleet pagination close --review "$REVIEW" --check 'unit=go test ./...'
 python3 "$F" --fleet pagination gate
 ```
 
-Only include Claude in this example if authorized. Closure uses local CLI sessions even for native development. Two detached worktrees pin testing and review to the same integration commit. The script measures real exits and keeps logs locally. The tester assesses coverage. The reviewer inspects the integrated change. Choose a non-developer reviewer when available. A single host or unknown developer identity limits independence. Use `--reviewer`, `--tester`, `--review-model` or `--test-model` for confirmed routes.
+Closure repeats the pinned argument lists without shell expansion. It measures exits in a detached worktree, retains local logs and checks the integration ref again. Per-check timeout defaults to 900 seconds. The gate rejects stale audits, missing task ancestry, scope violations and empty changes. Protected changes and fully reverted task paths require owner review. Tests must cover semantic reversals within a file. Exit 1 blocks delivery, 2 signals an operation error and 3 requires review.
 
-Findings, invalid verdicts, failed checks, detectable worktree changes and movement of the integration ref block closure. Gate requires the current passing audit, complete task ancestry, valid scope and a nonempty net diff. A task whose files all disappear from the final diff needs owner review. Tests must still check same-file semantic reversals. Exit 1 blocks delivery, 2 signals an operation error and 3 requires review. Recheck the SHA before preparing the PR. Trusted CI and repository approvals remain authoritative.
+After a failed audit, use `repair --plan FILE` with fresh task IDs inside the original scopes. After at most two repairs, escalate unresolved findings. Repeat review and checks for every new commit. After delivery, use `cleanup --all` for finished clean worktrees. Branches are retained.
 
-## 5. Repair, resume and clean up
-
-- Use `next` after handoff. For allocated work, `handoff` means confirm ownership with the host before starting a worker, `inspect` means examine pending edits or missing output, and `finish` means validate the committed result. Inspect `status` for worktree paths, blockers, exit codes and audit details. Updated integration commits invalidate earlier audits.
-- For worker errors, use `fail --task ID --reason TEXT` and `retry --task ID`. Inspect the worktree and rerun as needed. Escalate with `run --task ID --host HOST --profile deep` and a known `--model` only within budget.
-- For a failed audit, use `repair --plan FILE` with new task IDs inside existing scopes. Finish and integrate the repair, then close and gate again. Limit repairs to two waves. Preserve the original base.
-- After interruption use `recover`. Kernel locks protect live workers. Never unlink lock files. A partially created wave can leave allocated worktrees without workers. Inspect preserved branches, partial worktrees and logs before retry. Native worker sessions remain the host's responsibility.
-- Run `cleanup --all` or `cleanup --task ID` after delivery. Dirty, ignored or hidden-index changes prevent removal. Branches are retained.
-
-Local state lives under the Git common directory in `engineering-governance/fleets/<fleet>/`. Keep secrets out of plans, evidence and test logs. Worktrees share Git metadata and credentials. Scope checks are retrospective and local records are mutable.
+Local state lives under the Git common directory in `engineering-governance/fleets/<fleet>/`. Keep secrets out of records and logs. Worker identities and reviews are local assertions. Worktrees share metadata and credentials. Run candidate code in an isolated environment. Command fingerprints cover arguments only. Trusted CI and repository approvals remain authoritative.

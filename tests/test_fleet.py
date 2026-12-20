@@ -37,20 +37,21 @@ class FleetTests(unittest.TestCase):
         file.write_text(content, encoding="utf-8")
         return file
 
-    def call(self, *args, repo=None, code=0, env=None):
+    def call(self, *args, repo=None, code=0):
         r = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(repo or self.repo),
-                            "--fleet", "demo", *args], capture_output=True, text=True, env=env)
+                            "--fleet", "demo", *args], capture_output=True, text=True)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return json.loads(r.stdout)
 
     def task(self, tid, paths, **kw):
         return {"id": tid, "goal": f"Implement {tid}", "paths": paths, **kw}
 
-    def init(self, tasks, code=0, check=None, **kw):
+    def init(self, tasks, code=0, check=None, providers=("alpha", "beta"), **kw):
         path = self.write(self.parent, "plan.json", json.dumps({
             "version": 1, "fleet": "demo", "tasks": tasks, **kw}))
         name = (kw.get("integration_checks") or ["unit"])[0]
-        return self.call("init", "--plan", str(path), "--base", self.base,
+        flags = [arg for provider in providers for arg in ("--provider", provider)]
+        return self.call("init", *flags, "--plan", str(path), "--base", self.base,
                          "--integration-ref", "integration", "--check",
                          check or f"{name}={sys.executable} -c pass", code=code)
 
@@ -60,9 +61,126 @@ class FleetTests(unittest.TestCase):
         self.git(task["worktree"], "commit", "-qm", "task")
         return self.git(task["worktree"], "rev-parse", "HEAD")
 
+    def claim(self, task="one", code=0, provider="alpha"):
+        return self.call("claim", "--task", task, "--worker", "dev-" + task,
+                         "--provider", provider, code=code)
+
+    def local_tools(self, *tools):
+        folder = self.parent / "bin"
+        folder.mkdir(exist_ok=True)
+        if not (folder / "git").exists():
+            (folder / "git").symlink_to(shutil.which("git"))
+        for tool in tools:
+            script = self.write(folder, tool, "#!/bin/sh\ntouch " + str(self.parent / "called") + "\n")
+            script.chmod(0o755)
+        old = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["PATH"] = str(folder)
+
+    def test_native_fleet_auto_and_peer_review(self):
+        self.local_tools("codex", "opencode")
+        detected = self.call("discover")
+        self.assertEqual(detected["mode"], "native")
+        self.assertTrue(detected["opencode"])
+        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertEqual(state["mode"], "native")
+        t = self.call("claim", "--task", "one", "--worker", "dev-one")
+        self.assertEqual(t["provider"], "openai")
+        self.call("launch", "--task", "one", "--provider", "openai", code=2)
+        self.commit_task(t, "src/a.py")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        cmd = sys.executable + " -c pass"
+        self.close_audit({"provider": "openai", "reviewer": "dev-one"}, command=cmd, code=2)
+        self.close_audit({"provider": "openai"}, command=cmd)
+        self.call("gate")
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_auto_cross_vendor_no_cli_invocation(self):
+        self.local_tools("claude", "gemini", "codex")
+        self.assertEqual(self.call("discover")["mode"], "cross_provider")
+        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertEqual(state["mode"], "cross_provider")
+        self.assertEqual(set(state["providers"]), {"anthropic", "google", "openai"})
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_launch_hands_off_one_claim_to_real_process(self):
+        self.local_tools("codex", "claude", "gemini", "opencode")
+        self.init([self.task(key, [key]) for key in ("api", "docs", "tests", "data")],
+                  providers=["openai", "anthropic", "google", "deepseek"])
+        for tid, vendor, cli, flags in (
+                ("api", "openai", "codex", ["exec", "--sandbox", "workspace-write"]),
+                ("docs", "anthropic", "claude", ["-p"]), ("tests", "google", "gemini", ["-p"]),
+                ("data", "deepseek", "opencode", ["run", "--model", "deepseek/test"])):
+            t = self.claim(tid, provider=vendor)
+            binary = self.parent / "bin" / cli
+            binary.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                              "print(json.dumps([os.getcwd(), sys.argv[1:]]))\n")
+            args = ["launch", "--task", tid, "--provider", vendor]
+            if cli == "opencode":
+                self.call(*args, "--opencode-model", "other/test", code=2)
+                args.extend(["--opencode-model", "deepseek/test"])
+            path, argv = self.call(*args)
+            self.assertEqual(path, t["worktree"])
+            self.assertEqual(argv[:-1], flags)
+            self.assertIn(json.dumps(t), argv[-1])
+            self.write(path, tid + "/a", "pending")
+            self.call(*args, code=2)
+
+    def test_launch_cannot_switch_providers_or_replace_native_workers(self):
+        self.local_tools("codex", "gemini")
+        self.init([self.task("one", ["src"])], providers=())
+        self.claim(provider="openai")
+        self.call("launch", "--task", "one", "--provider", "google", code=2)
+        self.assertFalse((self.parent / "called").exists())
+
+    def test_explicit_authorization_limits_discovery(self):
+        self.local_tools("codex", "gemini")
+        state = self.init([self.task("one", ["src"])], providers=["google"])
+        self.assertEqual(state["mode"], "native")
+        self.claim(provider="openai", code=2)
+
+    def test_no_local_cli_keeps_host_native(self):
+        self.local_tools()
+        state = self.init([self.task("one", ["src"])], providers=())
+        self.assertEqual(state["providers"], ["native"])
+        self.assertEqual(state["mode"], "native")
+
+    def test_reject_execution_metadata(self):
+        for key in ("agent", "model", "profile", "effort"):
+            self.init([self.task("one", ["src"], **{key: "example"})], code=2)
+
+    def test_provider_scope_before_worktree_creation(self):
+        tasks = [self.task("one", ["src"])]
+        self.init(tasks, providers=["alpha", "alpha"], code=2)
+        self.init(tasks)
+        self.claim(provider="other", code=2)
+        self.assertEqual(self.claim(provider="beta")["provider"], "beta")
+
+    def test_cross_provider_gate_rejects_single_vendor_and_unknown_reviewer(self):
+        self.prepare_audit()
+        self.close_audit({"provider": "alpha"}, code=2)
+        self.close_audit({"provider": "other"}, code=2)
+        self.call("gate", code=1)
+        self.close_audit({"provider": "beta"})
+        self.call("gate")
+
+    def test_host_selects_task_and_claim_is_exclusive(self):
+        self.init([self.task("one", ["src"]), self.task("two", ["docs"])])
+        self.assertEqual(self.claim("two")["worker"], "dev-two")
+        self.claim("two", code=2)
+        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
+
+    def test_shared_resource_requires_explicit_dependency(self):
+        a = self.task("one", ["src"], contracts=["resource:db"])
+        b = self.task("two", ["docs"], contracts=["resource:db"])
+        self.init([a, b], code=2)
+        self.init([a, dict(b, depends_on=["one"])])
+        self.claim("two", code=2)
+
     def start_one(self, path="src"):
         self.init([self.task("one", [path])])
-        return self.call("schedule")["started"][0]
+        return self.claim()
 
     def test_native_contract_cannot_inject_commands(self):
         self.init([self.task("one", ["src"], argv=["echo", "unsafe"])], code=2)
@@ -85,19 +203,18 @@ class FleetTests(unittest.TestCase):
     def test_dependencies_wait_for_integration_and_use_new_base(self):
         self.init([self.task("one", ["src"]), self.task("two", ["src/app.py"], depends_on=["one"]),
                    self.task("three", ["other"])])
-        tasks = self.call("schedule", "--limit", "2")["started"]
-        self.assertEqual([t["id"] for t in tasks], ["one", "three"])
-        self.assertEqual(self.call("schedule", "--limit", "2")["started"], [])
+        one = self.claim()
+        self.claim("three")
+        self.claim("two", code=2)
         self.assertEqual(self.call("status")["tasks"]["two"]["blocked_by"],
                          [{"task": "one", "reason": "not_finished"}])
-        one = tasks[0]
         head = self.commit_task(one, "src/app.py", "first\n")
         self.call("finish", "--task", "one", repo=one["worktree"])
         self.assertEqual(self.call("status")["tasks"]["two"]["blocked_by"],
                          [{"task": "one", "reason": "not_integrated"}])
-        self.assertEqual(self.call("schedule", "--limit", "2")["started"], [])
+        self.claim("two", code=2)
         self.git(self.repo, "merge", "--ff-only", one["branch"])
-        two = self.call("schedule", "--limit", "2")["started"][0]
+        two = self.claim("two")
         self.assertEqual(two["base"], head)
         self.assertEqual((Path(two["worktree"]) / "src/app.py").read_text(), "first\n")
         self.assertEqual(self.call("status", repo=two["worktree"])["tasks"]["one"]["status"], "completed")
@@ -136,7 +253,7 @@ class FleetTests(unittest.TestCase):
 
     def test_cleanup_all_only_removes_clean_finished_tasks(self):
         self.init([self.task("one", ["src"]), self.task("two", ["other"])])
-        tasks = self.call("schedule")["started"]
+        tasks = [self.claim(), self.claim("two")]
         for t, path in zip(tasks, ["src/a.py", "other/b.py"]):
             self.commit_task(t, path)
             self.call("finish", "--task", t["id"])
@@ -148,7 +265,7 @@ class FleetTests(unittest.TestCase):
 
     def test_gate_requires_integration_and_evidence(self):
         self.init([self.task("one", ["src"], checks=["unit"])], integration_checks=["integration"])
-        t = self.call("schedule")["started"][0]
+        t = self.claim()
         self.commit_task(t, "src/app.py")
         self.call("finish", "--task", "one", code=2)
         evidence = self.write(self.parent, "evidence.json", '{"unit":"local test exit 0"}')
@@ -171,7 +288,7 @@ class FleetTests(unittest.TestCase):
         self.base = self.git(self.repo, "rev-parse", "HEAD")
         self.init([self.task("one", ["src"])], code=2)
         self.init([self.task("one", ["src"])], check=f"repo-tests={sys.executable} -c pass")
-        t = self.call("schedule")["started"][0]
+        t = self.claim()
         self.commit_task(t, "src/a.py")
         self.call("finish", "--task", "one")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
@@ -189,257 +306,81 @@ class FleetTests(unittest.TestCase):
         self.init([self.task("one", ["src"])])
         path = self.parent / "repo-fleet-worktrees" / "demo" / "one"
         self.write(path, "keep.txt", "keep")
-        self.call("schedule", code=2)
+        self.claim(code=2)
         self.assertEqual((path / "keep.txt").read_text(), "keep")
 
-    def test_dispatch_multiple_agent_commands(self):
-        self.init([self.task("one", ["a.txt"], agent="codex"),
-                   self.task("two", ["b.txt"], agent="claude")])
-        # Local stand-ins for different authorized CLI hosts; no real model or network.
-        worker = ("import os,json,sys,pathlib,subprocess,time;"
-                  "t=json.loads(os.environ['EG_TASK_CONTRACT']);"
-                  "assert t['agent']==sys.argv[1];"
-                  "assert 'approved task contract' in sys.argv[2];"
-                  "barrier=pathlib.Path(sys.argv[3]);(barrier/t['agent']).touch();"
-                  "deadline=time.monotonic()+5;\n"
-                  "while len(list(barrier.iterdir()))<2 and time.monotonic()<deadline: time.sleep(.02)\n"
-                  "assert len(list(barrier.iterdir()))==2, 'not concurrent';"
-                  "pathlib.Path(t['paths'][0]).write_text(t['agent']+'\\n');"
-                  "subprocess.run(['git','add','.'],check=True);"
-                  "subprocess.run(['git','commit','-qm','mock agent'],check=True)")
-        barrier = self.parent / "barrier"
-        barrier.mkdir()
-        env = self.fake_hosts("codex", "claude")
-        for name in ("codex", "claude"):
-            binary = Path(env["PATH"]) / name
-            binary.write_text(f"#!{sys.executable}\nimport sys\nsys.argv = [sys.argv[0], {name!r}, sys.argv[-1], {str(barrier)!r}]\n" + worker)
-        r = self.call("dispatch", "--host", "codex", "--host", "claude", "--limit", "2", env=env)
-        self.assertEqual([a["exit_code"] for a in r["executions"]], [0, 0])
-        state = self.call("status")
-        for tid, filename, label in (("one", "a.txt", "codex"), ("two", "b.txt", "claude")):
-            t = state["tasks"][tid]
-            self.assertEqual((Path(t["worktree"]) / filename).read_text(), label + "\n")
-            self.assertEqual(t["execution"]["exit_code"], 0)
-            self.call("finish", "--task", tid)
-
-    def fake_hosts(self, *hosts):
-        """Use isolated PATH and local fake CLI binaries; never invoke real models."""
-        directory = self.parent / "bin"
-        directory.mkdir(exist_ok=True)
-        git = directory / "git"
-        if not git.exists():
-            git.symlink_to(shutil.which("git"))
-        for host in hosts:
-            p = self.write(directory, host, f"#!{sys.executable}\n" + (
-                "import json,os,sys,pathlib\n"
-                "t=json.loads(os.environ['EG_TASK_CONTRACT'])\n"
-                "pathlib.Path(t['paths'][0]).write_text(json.dumps(sys.argv[1:]))\n"))
-            p.chmod(0o755)
-        return dict(os.environ, PATH=str(directory))
-
-    def test_host_authored_plan_dispatch(self):
-        env = self.fake_hosts("codex")
-        self.init([self.task("one", ["a.txt"], profile="deep", model="known-model")])
-        result = self.call("dispatch", env=env)["executions"][0]
-        self.assertEqual(result["selection"]["host"], "codex")
-        self.assertEqual(result["selection"]["model"], "known-model")
-        self.assertEqual(result["selection"]["requested_effort"], "high")
-        t = self.call("status")["tasks"]["one"]
-        flags = json.loads((Path(t["worktree"]) / "a.txt").read_text())
-        self.assertIn("model_reasoning_effort=high", flags)
-        self.assertIn("known-model", flags)
-
-    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
-    def test_auto_per_task_effort_and_default_model(self):
-        env = self.fake_hosts("codex")
-        self.init([self.task("docs", ["a.txt"], profile="fast"),
-                   self.task("ordinary", ["b.txt"]),
-                   self.task("critical", ["c.txt"], profile="deep", model="strong-model")])
-        r = self.call("dispatch", env=env)["executions"]
-        self.assertEqual([x["selection"]["requested_effort"] for x in r], ["low", "medium", "high"])
-        self.assertEqual([x["selection"]["model"] for x in r], ["host_default", "host_default", "strong-model"])
-
-    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
-    def test_auto_explicit_cross_host_routes_and_variants(self):
-        env = self.fake_hosts("codex", "claude", "opencode")
-        self.init([self.task("a", ["a.txt"], profile="fast", agent="codex"),
-                   self.task("b", ["b.txt"], profile="deep", agent="claude", model="opus", effort="high"),
-                   self.task("c", ["c.txt"], profile="balanced", agent="opencode",
-                             model="provider/model#medium")])
-        # Ambiguous/unauthorized host sets never launch or allocate worktrees.
-        self.call("dispatch", env=env, code=2)
-        self.call("dispatch", "--host", "codex", env=env, code=2)
-        self.assertTrue(all(t["status"] == "pending" for t in self.call("status")["tasks"].values()))
-        r = self.call("dispatch", "--host", "codex", "--host", "claude", "--host",
-                      "opencode", env=env)["executions"]
-        self.assertEqual([x["selection"]["host"] for x in r], ["codex", "claude", "opencode"])
-        self.assertEqual(r[1]["selection"]["effort_flag"], "high")
-        self.assertEqual(r[2]["selection"]["model"], "provider/model#medium")
-        self.assertIsNone(r[2]["selection"]["effort_flag"])
-
-    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
-    def test_auto_missing_opencode_variant_fails_without_fallback(self):
-        env = self.fake_hosts("opencode")
-        self.init([self.task("one", ["a.txt"], profile="deep")])
-        r = self.call("dispatch", env=env, code=2)
-        self.assertIn("known model#variant", r["message"])
-        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
-
-    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
-    def test_coordinator_escalation_persists_without_silent_downgrade(self):
-        env = self.fake_hosts("codex")
-        self.init([self.task("one", ["a.txt"], profile="fast")])
-        self.call("schedule")
-        self.call("run", "--task", "one", env=env)
-        self.call("run", "--task", "one", "--profile", "deep", "--model", "strong-model", env=env)
-        self.call("run", "--task", "one", "--profile", "fast", env=env, code=2)
-        r = self.call("run", "--task", "one", env=env)
-        self.assertEqual(r["selection"]["profile"], "deep")
-        self.assertEqual(r["selection"]["model"], "strong-model")
-        self.assertEqual(r["selection"]["requested_effort"], "high")
-
-    def test_invalid_model_and_effort_below_profile(self):
-        self.init([self.task("one", ["src"], profile="deep", model="--danger")], code=2)
-        self.init([self.task("one", ["src"], profile="deep", effort="low")], code=2)
-
-    def test_invalid_profile_rejected(self):
-        result = self.init([self.task("one", ["src"], profile="turbo")], code=2)
-        self.assertIn("Invalid profile", result["message"])
-
-    def test_failed_cli_can_be_retried(self):
-        self.start_one()
-        env = self.fake_hosts("codex")
-        binary = Path(env["PATH"]) / "codex"
-        binary.write_text(f"#!{sys.executable}\nraise SystemExit(7)")
-        self.call("run", "--task", "one", env=env, code=1)
-        self.call("finish", "--task", "one", code=2)
-        self.call("fail", "--task", "one", "--reason", "agent exited 7")
-        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "failed")
-        self.call("retry", "--task", "one")
-        binary.write_text(f"#!{sys.executable}\npass")
-        self.call("run", "--task", "one", env=env)
-        self.assertEqual(self.call("status")["tasks"]["one"]["execution"]["exit_code"], 0)
-
-    def test_discovery_does_not_call_installed_hosts(self):
-        env = self.fake_hosts("codex", "gemini", "opencode")
-        rows = self.call("discover", env=env)["hosts"]
-        self.assertEqual({h["host"] for h in rows if h["installed"]},
-                         {"codex", "gemini", "opencode", "deepseek"})
-        self.assertTrue(all(h["authentication"] == "unverified" for h in rows))
-
-    def test_coordinator_selected_cross_host_routes(self):
-        env = self.fake_hosts("codex", "gemini")
-        self.init([self.task("one", ["a.txt"], agent="codex"), self.task("two", ["b.txt"], profile="fast", agent="gemini")])
-        r = self.call("dispatch", "--host", "codex", "--host", "gemini", env=env)["executions"]
-        self.assertEqual([x["selection"]["host"] for x in r], ["codex", "gemini"])
-        self.assertEqual(r[1]["selection"]["model"], "flash")
-        self.assertIsNone(r[1]["selection"]["effort_flag"])
-
-    def audit_hosts(self, verdict="pass", mutation=False):
-        env = self.fake_hosts("codex", "gemini", "opencode")
-        for host in ("codex", "gemini", "opencode"):
-            binary = Path(env["PATH"]) / host
-            binary.write_text(f"#!{sys.executable}\n" + (
-                "import json, pathlib, sys, os\n"
-                "if sys.argv[1:3] == ['models', 'deepseek']:\n"
-                "    print('deepseek/deepseek-v4-flash\\ndeepseek/deepseek-v4-pro')\n"
-                "    sys.exit(0)\n"
-                "if 'EG_TASK_CONTRACT' in os.environ:\n"
-                "    task=json.loads(os.environ['EG_TASK_CONTRACT'])\n"
-                "    pathlib.Path(task['paths'][0]).write_text(json.dumps(sys.argv[1:]))\n"
-                "    sys.exit(0)\n"
-                "assert 'Read-only' in sys.argv[-1]\n"
-                + ("pathlib.Path('mutated.txt').write_text('bad')\n" if mutation and host == "gemini" else "")
-                + f"response={{'verdict':{verdict!r},'findings':[]}}\n"
-                + ("print(json.dumps({'type':'text','part':{'text':json.dumps(response)}}))\n"
-                   if host == "opencode" else "print(json.dumps(response))\n")))
-        return env
-
-    def test_deepseek_catalog_discovery_and_dispatch(self):
-        env = self.audit_hosts()
-        catalog = self.call("discover", "--host", "deepseek", env=env)["hosts"][0]
-        self.assertEqual(catalog["models"], ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro"])
-        self.init([self.task("fast", ["a.txt"], profile="fast", agent="deepseek"),
-                   self.task("deep", ["b.txt"], profile="deep", agent="deepseek")])
-        r = self.call("dispatch", "--host", "deepseek", env=env)["executions"]
-        self.assertEqual([x["selection"]["model"] for x in r],
-                         ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro"])
-
-    def test_deepseek_rejects_unlisted_model_and_effort(self):
-        env = self.audit_hosts()
-        self.init([self.task("one", ["a.txt"], profile="deep", agent="deepseek",
-                             model="deepseek/unknown")])
-        result = self.call("dispatch", "--host", "deepseek", env=env, code=2)
-        self.assertIn("not in the discovered catalog", result["message"])
-        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
-
     def prepare_audit(self, scope="src", required=("unit",), exit_code=0):
-        self.init([self.task("one", [scope], agent="codex")], integration_checks=list(required),
+        self.init([self.task("one", [scope])], integration_checks=list(required),
                   check=f"unit={sys.executable} -c 'raise SystemExit({exit_code})'")
-        t = self.call("schedule")["started"][0]
+        t = self.claim()
         head = self.commit_task(t, scope if "." in scope else scope + "/a.txt")
-        self.call("finish", "--task", "one", "--host", "codex")
+        self.call("finish", "--task", "one")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         return head
 
-    def close_audit(self, env, command=None, code=0):
-        command = command or f"{sys.executable} -c 'raise SystemExit(0)'"
-        return self.call("close", "--host", "codex", "--host", "gemini", "--host", "deepseek",
-                         "--check", "unit=" + command, code=code, env=env)
+    def close_audit(self, review=None, command=None, code=0):
+        data = {"commit": self.git(self.repo, "rev-parse", "integration"), "reviewer": "peer",
+                "provider": "beta",
+                "coverage": "Checked regression cases", "verdict": "pass", "findings": []}
+        data.update(review or {})
+        path = self.write(self.parent, "review.json", json.dumps(data))
+        return self.call("close", "--review", str(path), "--check",
+                         "unit=" + (command or f"{sys.executable} -c 'raise SystemExit(0)'"), code=code)
 
-    def test_independent_close_uses_snapshot_and_real_exit_codes(self):
+    def test_detached_snapshot_and_cleanup(self):
         head = self.prepare_audit()
-        result = self.close_audit(self.audit_hosts())
-        self.assertEqual(result["commit"], head)
-        self.assertEqual(result["status"], "pass")
-        self.assertEqual(result["roles"]["review"]["selection"]["host"], "gemini")
-        self.assertEqual(result["roles"]["test"]["selection"]["host"], "deepseek")
-        self.assertEqual(result["roles"]["test"]["checks"]["unit"]["exit_code"], 0)
-        self.assertTrue(all(r["cleaned"] for r in result["roles"].values()))
-        self.assertEqual(self.call("status")["audit"]["status"], "pass")
-        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), head)
+        audit = self.close_audit()
+        self.assertEqual(audit["commit"], head)
+        self.assertEqual(audit["checks"]["unit"]["exit_code"], 0)
+        self.assertTrue(audit["cleaned"])
+        self.assertFalse(Path(audit["worktree"]).exists())
+        self.assertEqual(self.call("gate")["status"], "pass")
 
-    def test_failed_measured_test_cannot_be_overridden_by_agent(self):
-        self.prepare_audit(exit_code=7)
-        result = self.close_audit(self.audit_hosts(), f"{sys.executable} -c 'raise SystemExit(7)'", 1)
-        self.assertEqual(result["status"], "fail")
-        self.assertEqual(result["roles"]["test"]["verdict"], "pass")
-        self.assertEqual(result["roles"]["test"]["checks"]["unit"]["exit_code"], 7)
-
-    def test_invalid_verdict_and_unauthorized_role_fail_closed(self):
+    def test_review_must_be_independent_current_and_complete(self):
         self.prepare_audit()
-        env = self.audit_hosts("unknown")
-        result = self.close_audit(env, None, 1)
-        self.assertEqual(result["roles"]["review"]["verdict"], "fail")
-        self.call("close", "--host", "codex", "--reviewer", "gemini",
-                  "--check", f"unit={sys.executable} -c 'raise SystemExit(0)'", code=2, env=env)
+        for bad in ({"commit": self.base}, {"reviewer": "dev-one"}, {"verdict": "maybe"},
+                    {"coverage": " "}, {"findings": "none"}, {"command": "echo"}):
+            self.close_audit(bad, code=2)
+        self.call("gate", code=1)
+
+    def test_open_findings_override_pass_and_invalidate_prior_audit(self):
+        self.prepare_audit()
+        self.close_audit()
+        self.close_audit({"findings": ["missing case"]}, code=1)
+        self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
 
     def test_audit_rejects_mutation_and_retains_worktree(self):
-        self.prepare_audit()
-        result = self.close_audit(self.audit_hosts(mutation=True), None, 1)
-        review = result["roles"]["review"]
-        self.assertFalse(review["unchanged"])
-        self.assertTrue((Path(review["worktree"]) / "mutated.txt").exists())
+        cmd = f"""{sys.executable} -c "open('marker','w').close()" """
+        self.init([self.task("one", ["src"])], check="unit=" + cmd)
+        t = self.claim()
+        self.commit_task(t, "src/app.py")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        audit = self.close_audit(command=cmd, code=1)
+        self.assertFalse(audit["unchanged"])
+        self.assertTrue((Path(audit["worktree"]) / "marker").exists())
+        self.assertFalse((self.repo / "marker").exists())
+        self.call("gate", code=1)
 
     def test_no_audit_before_integration_or_missing_checks(self):
         self.init([self.task("one", ["src"])], integration_checks=["lint"])
-        self.close_audit(self.audit_hosts(), None, 2)
-        t = self.call("schedule")["started"][0]
+        self.close_audit(code=2)
+        t = self.claim()
         self.commit_task(t, "src/a.txt")
         self.call("finish", "--task", "one")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
-        result = self.close_audit(self.audit_hosts(), None, 2)
+        result = self.close_audit(code=2)
         self.assertIn("Missing trusted check", result["message"])
 
     def test_protected_change_requires_human_review(self):
         self.prepare_audit("AGENTS.md")
-        result = self.close_audit(self.audit_hosts(), None, 3)
+        result = self.close_audit(code=3)
         self.assertEqual(result["status"], "review_required")
-        self.assertNotIn("roles", result)
+        self.assertNotIn("checks", result)
 
     def test_repair_preserves_scope_dependencies_and_audit_history(self):
         self.prepare_audit()
-        self.close_audit(self.audit_hosts("fail"), None, 1)
+        self.close_audit({"verdict": "fail"}, code=1)
         plan = self.write(self.parent, "repair.json", json.dumps({
             "version": 1, "fleet": "demo", "tasks": [self.task("fix", ["other"])]}))
         self.call("repair", "--plan", str(plan), code=2)
@@ -449,37 +390,32 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(repaired["repair_count"], 1)
         self.assertEqual(repaired["tasks"]["fix"]["depends_on"], ["one"])
         self.assertEqual(repaired["audit_history"][0]["status"], "fail")
-        t = self.call("schedule")["started"][0]
+        t = self.claim("fix")
         self.commit_task(t, "src/a.txt", "repair\n")
         self.call("finish", "--task", "fix")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
-        self.assertEqual(self.close_audit(self.audit_hosts())["status"], "pass")
+        self.assertEqual(self.close_audit()["status"], "pass")
 
-
-    def test_close_failure_beats_evidence_and_stale_pass(self):
+    def test_failed_measured_check_cannot_be_replaced(self):
         self.prepare_audit(exit_code=7)
-        env = self.audit_hosts()
-        self.close_audit(env, f"{sys.executable} -c 'raise SystemExit(7)'", 1)
+        self.close_audit(None, f"{sys.executable} -c 'raise SystemExit(7)'", 1)
         self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
-        self.assertEqual(self.call("next")["next_action"], "repair")
-        self.assertIn("pinned", self.close_audit(env, code=2)["message"])
+        self.assertIn("pinned", self.close_audit(code=2)["message"])
         self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
 
     def test_pass_expires_on_head_change(self):
         self.prepare_audit()
-        self.close_audit(self.audit_hosts())
+        self.close_audit()
         self.assertEqual(self.call("gate")["status"], "pass")
-        self.assertEqual(self.call("next")["next_action"], "prepare_pr")
         self.git(self.repo, "commit", "--allow-empty", "-qm", "new head")
         self.assertEqual(self.call("status")["audit"]["status"], "stale")
         self.assertEqual(self.call("gate", code=1)["audit_status"], "stale")
-        self.assertEqual(self.call("next")["next_action"], "close")
 
     def test_reverted_delivery_is_blocked(self):
         head = self.prepare_audit()
         self.git(self.repo, "revert", "--no-edit", head)
         self.assertEqual(self.call("gate", code=1)["cancelled_tasks"], ["one"])
-        self.assertIn("non-empty", self.close_audit(self.audit_hosts(), None, 2)["message"])
+        self.assertIn("non-empty", self.close_audit(code=2)["message"])
 
     def test_partial_revert_requires_owner(self):
         head = self.prepare_audit()
@@ -488,52 +424,18 @@ class FleetTests(unittest.TestCase):
         self.git(self.repo, "commit", "-qm", "other")
         self.git(self.repo, "revert", "--no-edit", head)
         self.assertEqual(self.call("gate", code=3)["cancelled_tasks"], ["one"])
-        self.close_audit(self.audit_hosts(), None, 3)
+        self.close_audit(code=3)
 
-    def test_reject_developer_review_and_mark_single_host(self):
-        self.prepare_audit()
-        args = ("close", "--host", "codex", "--check", f"unit={sys.executable} -c 'raise SystemExit(0)'")
-        env = self.audit_hosts()
-        self.call(*args, "--host", "gemini", "--reviewer", "codex", env=env, code=2)
-        self.assertEqual(self.call(*args, env=env)["independence"], "limited")
-
-    def test_exclusive_resources_follow_dependency_order(self):
-        key = ["resource:db"]
-        self.init([self.task("later", ["a"], depends_on=["first"], contracts=key),
-                   self.task("first", ["b"], contracts=key),
-                   self.task("last", ["c"], contracts=key),
-                   self.task("other", ["d"], contracts=["resource:port-88"])])
-        self.assertEqual(self.call("next")["tasks"], ["first", "other"])
-        self.assertEqual(self.call("status")["tasks"]["last"]["depends_on"], ["later"])
-        self.assertEqual([t["id"] for t in self.call("schedule")["started"]], ["first", "other"])
-
-    def test_recover_only_abandoned_worker(self):
-        import fcntl
-        t = self.start_one()
-        directory = self.repo / ".git/engineering-governance/fleets/demo"
-        state = self.call("status")
-        state["tasks"]["one"]["status"] = "running"
-        state["tasks"]["one"]["execution"] = {"status": "running"}
-        self.write(directory, "state.json", json.dumps(state))
-        dirty = self.write(t["worktree"], "src/file", "preserve")
-        with (directory / "worker-one").open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            self.assertEqual(self.call("next")["next_action"], "wait")
-            self.call("recover", code=2)
-        self.assertEqual(self.call("next")["next_action"], "recover")
-        self.assertEqual(self.call("recover")["recovered"], ["one"])
-        self.assertEqual(self.call("next")["next_action"], "retry")
-        self.assertEqual(dirty.read_text(), "preserve")
-
-    def test_no_provider_guessing(self):
-        env = self.fake_hosts("gemini", "codex")
-        self.init([self.task("one", ["a"], profile="deep")])
-        self.call("dispatch", "--host", "gemini", "--host", "codex", env=env, code=2)
-        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
-
-    def test_reject_unsupported_selection(self):
-        self.init([self.task("one", ["a"], agent="gemini", effort="high")])
-        self.call("dispatch", env=self.fake_hosts("gemini"), code=2)
+    def test_moving_integration_during_checks_blocks_delivery(self):
+        cmd = "unit=git update-ref refs/heads/integration " + self.base
+        self.init([self.task("one", ["src"])], check=cmd)
+        t = self.claim()
+        self.commit_task(t, "src/a.py")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        audit = self.close_audit(command=cmd.split("=", 1)[1], code=1)
+        self.assertEqual(audit["checks"]["unit"]["exit_code"], 0)
+        self.call("gate", code=1)
 
     def test_gate_rejects_external_evidence(self):
         r = subprocess.run([sys.executable, str(SCRIPT), "--fleet", "demo", "gate",
@@ -541,55 +443,19 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("unrecognized arguments", r.stderr)
 
-
     def test_protected_dependency_waits_for_exact_owner_record(self):
         self.init([self.task("a", ["AGENTS.md"]), self.task("b", ["src"], depends_on=["a"])])
-        t = self.call("schedule")["started"][0]
+        t = self.claim("a")
         head = self.commit_task(t, "AGENTS.md")
         self.call("finish", "--task", "a")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
-        self.assertEqual(self.call("schedule")["started"], [])
-        self.assertEqual(self.call("dispatch", env=self.fake_hosts("codex"))["executions"], [])
-        self.assertEqual(self.call("next")["next_action"], "owner_review")
+        self.assertEqual(self.call("status")["tasks"]["b"]["blocked_by"][0]["reason"], "owner_review")
+        self.claim("b", code=2)
         args = ("approve", "--task", "a", "--record", "owner review #42", "--commit")
         self.call(*args, self.base, code=2)
         self.call(*args, head)
-        self.assertEqual(self.call("next")["tasks"], ["b"])
-
-    def test_native_handoff_never_relaunches_committed_work(self):
-        t = self.start_one()
-        self.assertEqual(t["status"], "allocated")
-        self.assertEqual(self.call("next")["next_action"], "handoff")
-        self.commit_task(t, "src/file")
-        self.assertEqual(self.call("next")["next_action"], "finish")
-        self.call("run", "--task", "one", env=self.fake_hosts("codex"), code=2)
-        self.call("finish", "--task", "one", "--host", "codex")
-        self.assertEqual(self.call("status")["tasks"]["one"]["developers"], ["codex"])
-
-    def test_dispatch_only_resolves_current_wave(self):
-        self.init([self.task("a", ["a"], agent="codex"),
-                   self.task("b", ["b"], agent="gemini", depends_on=["a"]),
-                   self.task("c", ["c"], agent="gemini")])
-        result = self.call("dispatch", "--host", "codex", "--host", "gemini",
-                           "--limit", "1", env=self.fake_hosts("codex"))
-        self.assertEqual([r["task"] for r in result["executions"]], ["a"])
-
-    def test_whole_wave_preflight(self):
-        self.init([self.task("a", ["a"]), self.task("b", ["b"])])
-        self.git(self.repo, "branch", "fleet/demo/b")
-        self.call("schedule", code=2)
-        self.assertTrue(all(t["status"] == "pending" for t in self.call("status")["tasks"].values()))
-        self.assertFalse((self.parent / "repo-fleet-worktrees/demo/a").exists())
-
-    def test_worker_timeout_requires_explicit_retry(self):
-        self.init([self.task("one", ["src"])])
-        env = self.fake_hosts("codex")
-        (Path(env["PATH"]) / "codex").write_text(f"#!{sys.executable}\nimport time; time.sleep(30)")
-        result = self.call("dispatch", "--timeout", "1", env=env, code=1)
-        self.assertEqual(result["executions"][0]["status"], "timed_out")
-        self.assertEqual(self.call("next")["next_action"], "retry")
-        self.call("finish", "--task", "one", code=2)
-        self.assertEqual(self.call("retry", "--task", "one")["status"], "allocated")
+        self.assertEqual(self.claim("b")["base"], head)
+        self.call("gate", code=1)
 
 
 if __name__ == "__main__":

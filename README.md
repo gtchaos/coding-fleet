@@ -12,7 +12,7 @@ Use the same acceptance rules when you change coding agents, hand off work, or s
 
 ## Design philosophy
 
-**Let the host plan. Let the repository define acceptance.** The host already knows the conversation, available tools, model choices and permission boundaries. The repository knows its protected files, tests and approval rules. This skill connects the two.
+**Native agents orchestrate. The repository defines acceptance.** The host already knows the conversation, available tools, model choices and permission boundaries. The repository knows its protected files, tests and approval rules. This skill connects the two.
 
 - Prefer the smallest complete change. Reuse code before adding dependencies. Keep validation, accessibility and regression tests intact.
 - Use native delegation when the host can enforce the required isolation. A small fix needs no fleet state.
@@ -27,13 +27,17 @@ flowchart TD
     H --> S["SKILL.md · scope, risk and minimal change"]
     S --> A["Single agent or native subagents"]
     S --> F["Optional fleet.py · task contracts and worktrees"]
-    F --> N["Native workers or approved local CLIs"]
+    F --> M{"Authorized providers"}
+    M -->|One| N["Native subagents"]
+    M -->|Several| X["Host launches local CLIs in isolated worktrees"]
+    X --> I
     N --> I["Host integrates task commits on a dedicated branch"]
-    I --> V
+    I --> R["Independent peer reviews the integrated SHA"]
+    R --> V
     A --> V["verify.py · Git diff and trusted base policy"]
     V --> D{"Delivery path"}
     D -->|Single change| E["Report checks and review evidence"]
-    D -->|Fleet| C["fleet_audit.py · tests and review at one SHA"]
+    D -->|Fleet| C["fleet_audit.py · measure tests and validate review at one SHA"]
     C --> G["gate · require current passing audit"]
     G -->|Findings| H
     G -->|Pass| P["Repository CI and owner approval"]
@@ -44,7 +48,7 @@ flowchart TD
 
 | Layer | Question | What enforces it |
 | --- | --- | --- |
-| L3 · Execution isolation | Who can change which paths, and when? | The host assigns ownership. Optional fleet checks validate the dependency graph, order shared resources and check task diffs. |
+| L3 · Execution isolation | Who can change which paths, and when? | The host assigns ownership. Optional fleet checks validate the dependency graph, reject unordered shared resources and check task diffs. |
 | L2 · Engineering minimalism | Can we solve this with less code? | [Implementation guidance](skills/engineering-governance/references/minimalism.md) and [review checklist](skills/engineering-governance/references/review-checklist.md). These require judgment. |
 | L1 · Verification | What passed on this exact revision? | Git checks, policy from the trusted base, measured fleet test exits and commit-bound audit records. CI enforces merge requirements. |
 
@@ -56,7 +60,7 @@ flowchart TD
 | Skill and scripts | Define contracts, check scope and protected paths, preserve handoff state, measure checks and reject missing or stale evidence. |
 | Repository | Define checks and owners. Enforce approval, branch protection and deployment policy. |
 
-Use the host's [Codex subagents](https://developers.openai.com/codex/subagents/), [Claude Code teams](https://code.claude.com/docs/en/agent-teams) or [Gemini CLI subagents](https://geminicli.com/docs/core/subagents/) where available. The optional CLI adapters bridge hosts when native delegation cannot reach an approved worker. There is no account manager, model gateway, daemon or separate interactive shell.
+Use the host's [Codex subagents](https://developers.openai.com/codex/subagents/), [Claude Code teams](https://code.claude.com/docs/en/agent-teams) or [Gemini CLI subagents](https://geminicli.com/docs/core/subagents/) where available. The host owns scheduling, retries and provider access. Fleet discovery looks up local tools without reading credentials. One authorized provider uses native subagents. With several, the host can launch individual CLI workers in their assigned worktrees. There is no separate scheduler or subscription manager.
 
 ## Install
 
@@ -73,11 +77,20 @@ Try a single change first.
 
 > Use engineering-governance to fix the pagination bug. Reuse the existing parser, add a regression test and show what passed.
 
-For parallel work, name the providers allowed to receive repository context.
+For parallel work, give the host the goal and any limits on delegation.
 
-> Use engineering-governance for this feature. You may use Codex, Gemini and DeepSeek. Choose the roles and effort, test the integrated commit and prepare a PR.
+> Start a fleet for pagination. Use my authorized local agents, split the API and docs, then independently review and test the integrated commit.
 
-Discovery checks installed executables. It cannot confirm subscription entitlement or quota. DeepSeek requires an existing OpenCode provider connection. No model account is created by this skill.
+| Available tools | Default behavior |
+| --- | --- |
+| Codex only | Codex delegates to native workers and a separate reviewer. |
+| Codex and Claude Code | The host can assign development to Claude and review to Codex. |
+| Codex, Claude Code and Gemini CLI | The host can parallelize implementation and tests in separate worktrees, then use Gemini for review. |
+| OpenCode | Confirm the actual backend, such as DeepSeek, before counting a distinct provider. |
+
+Local binaries do not prove authentication or permission. The host checks both before sharing code. If the requested fleet cannot run, report the missing capability and any incomplete review.
+
+The optional fleet workflow uses `claim` for one host-selected task and `close --review` for commit-bound review evidence. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
 
 ## Verify a change
 
@@ -127,6 +140,6 @@ These are conceptual influences. The skill has no runtime dependency on those pr
 
 ## Contributing
 
-Run `python3 -m unittest discover -s tests -v` from the repository root. Tests use temporary Git repositories and simulated agent CLIs. They do not verify live subscriptions.
+Run `python3 -m unittest discover -s tests -v` from the repository root. Tests use temporary Git repositories, simulated CLI executables, review fixtures and real command exits. No model credentials are needed.
 
 Before adding a new command, identify the repository rule it enforces, the failure it prevents and why native host tools cannot already do the job.
