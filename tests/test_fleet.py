@@ -377,6 +377,140 @@ class FleetTests(unittest.TestCase):
         self.call("run", "--task", "one", "--", sys.executable, "-c", "pass")
         self.assertEqual(self.call("status")["tasks"]["one"]["execution"]["exit_code"], 0)
 
+    def test_discovery_does_not_call_installed_hosts(self):
+        env = self.fake_hosts("codex", "gemini", "opencode")
+        rows = self.call("discover", env=env)["hosts"]
+        self.assertEqual({h["host"] for h in rows if h["installed"]},
+                         {"codex", "gemini", "opencode", "deepseek"})
+        self.assertTrue(all(h["authentication"] == "unverified" for h in rows))
+
+    def test_gemini_routes_and_cross_host_spread(self):
+        env = self.fake_hosts("codex", "gemini")
+        self.init([self.task("one", ["a.txt"]), self.task("two", ["b.txt"], profile="deep")])
+        r = self.call("dispatch", "--host", "codex", "--host", "gemini", env=env)["executions"]
+        self.assertEqual([x["selection"]["host"] for x in r], ["codex", "gemini"])
+        self.assertEqual(r[1]["selection"]["model"], "pro")
+        self.assertIsNone(r[1]["selection"]["effort_flag"])
+
+    def audit_hosts(self, verdict="pass", mutation=False):
+        env = self.fake_hosts("codex", "gemini", "opencode")
+        for host in ("codex", "gemini", "opencode"):
+            binary = Path(env["PATH"]) / host
+            binary.write_text(f"#!{sys.executable}\n" + (
+                "import json, pathlib, sys, os\n"
+                "if sys.argv[1:3] == ['models', 'deepseek']:\n"
+                "    print('deepseek/deepseek-v4-flash\\ndeepseek/deepseek-v4-pro')\n"
+                "    sys.exit(0)\n"
+                "if 'EG_TASK_CONTRACT' in os.environ:\n"
+                "    task=json.loads(os.environ['EG_TASK_CONTRACT'])\n"
+                "    pathlib.Path(task['paths'][0]).write_text(json.dumps(sys.argv[1:]))\n"
+                "    sys.exit(0)\n"
+                "assert 'Read-only' in sys.argv[-1]\n"
+                + ("pathlib.Path('mutated.txt').write_text('bad')\n" if mutation and host == "gemini" else "")
+                + f"response={{'verdict':{verdict!r},'findings':[]}}\n"
+                + ("print(json.dumps({'type':'text','part':{'text':json.dumps(response)}}))\n"
+                   if host == "opencode" else "print(json.dumps(response))\n")))
+        return env
+
+    def test_deepseek_catalog_discovery_and_dispatch(self):
+        env = self.audit_hosts()
+        catalog = self.call("discover", "--host", "deepseek", env=env)["hosts"][0]
+        self.assertEqual(catalog["models"], ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro"])
+        self.init([self.task("fast", ["a.txt"], profile="fast", agent="deepseek"),
+                   self.task("deep", ["b.txt"], profile="deep", agent="deepseek")])
+        r = self.call("dispatch", "--host", "deepseek", env=env)["executions"]
+        self.assertEqual([x["selection"]["model"] for x in r],
+                         ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro"])
+
+    def test_deepseek_rejects_unlisted_model_and_effort(self):
+        env = self.audit_hosts()
+        self.init([self.task("one", ["a.txt"], profile="deep", agent="deepseek",
+                             model="deepseek/unknown")])
+        result = self.call("dispatch", "--host", "deepseek", env=env, code=2)
+        self.assertIn("not in the discovered catalog", result["message"])
+        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
+
+    def prepare_audit(self, scope="src", required=("unit",)):
+        self.init([self.task("one", [scope], agent="codex")], integration_checks=list(required))
+        t = self.call("schedule")["started"][0]
+        head = self.commit_task(t, scope if "." in scope else scope + "/a.txt")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        return head
+
+    def close_audit(self, env, command=None, code=0):
+        command = command or f"{sys.executable} -c 'raise SystemExit(0)'"
+        return self.call("close", "--host", "codex", "--host", "gemini", "--host", "deepseek",
+                         "--check", "unit=" + command, code=code, env=env)
+
+    def test_independent_close_uses_snapshot_and_real_exit_codes(self):
+        head = self.prepare_audit()
+        result = self.close_audit(self.audit_hosts())
+        self.assertEqual(result["commit"], head)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["roles"]["review"]["selection"]["host"], "gemini")
+        self.assertEqual(result["roles"]["test"]["selection"]["host"], "deepseek")
+        self.assertEqual(result["roles"]["test"]["checks"]["unit"]["exit_code"], 0)
+        self.assertTrue(all(r["cleaned"] for r in result["roles"].values()))
+        self.assertEqual(self.call("status")["audit"]["status"], "pass")
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), head)
+
+    def test_failed_measured_test_cannot_be_overridden_by_agent(self):
+        self.prepare_audit()
+        result = self.close_audit(self.audit_hosts(), f"{sys.executable} -c 'raise SystemExit(7)'", 1)
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["roles"]["test"]["verdict"], "pass")
+        self.assertEqual(result["roles"]["test"]["checks"]["unit"]["exit_code"], 7)
+
+    def test_invalid_verdict_and_unauthorized_role_fail_closed(self):
+        self.prepare_audit()
+        env = self.audit_hosts("unknown")
+        result = self.close_audit(env, None, 1)
+        self.assertEqual(result["roles"]["review"]["verdict"], "fail")
+        self.call("close", "--host", "codex", "--reviewer", "gemini",
+                  "--check", f"unit={sys.executable} -c pass", code=2, env=env)
+
+    def test_audit_rejects_mutation_and_retains_worktree(self):
+        self.prepare_audit()
+        result = self.close_audit(self.audit_hosts(mutation=True), None, 1)
+        review = result["roles"]["review"]
+        self.assertFalse(review["unchanged"])
+        self.assertTrue((Path(review["worktree"]) / "mutated.txt").exists())
+
+    def test_no_audit_before_integration_or_missing_checks(self):
+        self.init([self.task("one", ["src"])], integration_checks=["lint"])
+        self.close_audit(self.audit_hosts(), None, 2)
+        t = self.call("schedule")["started"][0]
+        self.commit_task(t, "src/a.txt")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        result = self.close_audit(self.audit_hosts(), None, 2)
+        self.assertIn("Missing trusted check", result["message"])
+
+    def test_protected_change_requires_human_review(self):
+        self.prepare_audit("AGENTS.md")
+        result = self.close_audit(self.audit_hosts(), None, 3)
+        self.assertEqual(result["status"], "review_required")
+        self.assertNotIn("roles", result)
+
+    def test_repair_preserves_scope_dependencies_and_audit_history(self):
+        self.prepare_audit()
+        self.close_audit(self.audit_hosts("fail"), None, 1)
+        plan = self.write(self.parent, "repair.json", json.dumps({
+            "version": 1, "fleet": "demo", "tasks": [self.task("fix", ["other"])]}))
+        self.call("repair", "--plan", str(plan), code=2)
+        plan.write_text(json.dumps({"version": 1, "fleet": "demo",
+                                    "tasks": [self.task("fix", ["src/a.txt"])]}))
+        repaired = self.call("repair", "--plan", str(plan))
+        self.assertEqual(repaired["repair_count"], 1)
+        self.assertEqual(repaired["tasks"]["fix"]["depends_on"], ["one"])
+        self.assertEqual(repaired["audit_history"][0]["status"], "fail")
+        t = self.call("schedule")["started"][0]
+        self.commit_task(t, "src/a.txt", "repair\n")
+        self.call("finish", "--task", "fix")
+        self.git(self.repo, "merge", "--ff-only", t["branch"])
+        self.assertEqual(self.close_audit(self.audit_hosts())["status"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()
