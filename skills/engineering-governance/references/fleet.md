@@ -8,12 +8,14 @@ Run `python3 "$SKILL/scripts/fleet.py" discover` on the execution machine. This 
 
 - One eligible provider uses native subagents and an independent reviewer. With no recognized CLI, use the current native host if capable. Disclose any missing delegation or review capability.
 - With several providers, assign work across vendors. In a two-provider setup, one can implement and the other can review. The combined worker and reviewer records must span at least two vendors.
-- OpenCode is a transport. Confirm its actual backend and a supported model, for example using `opencode models deepseek` only if authorized to contact that provider. Use `--provider deepseek --opencode-model deepseek/<confirmed-id>` at launch or review. Pi and OpenCode are multi-provider transports. A detected binary does not prove authentication, subscription or vendor identity. Inspect the authorized provider's catalog and choose the confirmed backend ID and model, including for Kimi, GLM and MiniMax. Use that exact backend ID as the fleet provider. To launch through Pi, pass `--pi-model PROVIDER/MODEL`; for OpenCode pass `--opencode-model PROVIDER/MODEL`. Catalog queries may contact providers. Never infer a distinct vendor from a CLI name. A standalone deepseek executable has no assumed interface.
-- Always pass the verified vendor IDs at init with repeated `--provider`. Use one canonical ID per backend. If a requested provider cannot run, report it and stop that assignment. Never silently fall back.
+- Check authorized accounts with native status commands such as `codex login status`. Inspect only the result needed for access. Skip unavailable accounts. Account access alone never grants permission to share code.
+- For authorized catalogs use `discover --catalog pi:deepseek --catalog opencode:moonshotai` with the actual backend IDs. Pi checks auth without refresh and filters its full native listing locally. OpenCode lists the requested backend. These commands may contact providers. Unknown account status or an unconfirmed listing requires native verification before dispatch. Never guess IDs or read secrets.
+- Pass each confirmed backend explicitly at init. Use `--provider openai --provider company=openai` for two routes to OpenAI, with `--native-provider openai` for the host. A bare ID asserts its vendor identity subject to known aliases. Verify custom gateways and bind each to one vendor for the run. Skip ambiguous routes. For a native host without a CLI, pass its verified ID. Mode is decided at init from distinct vendors.
+- Use the exact route ID after init, e.g. `--provider deepseek --pi-model deepseek/<confirmed-id>` or `--provider moonshotai --opencode-model moonshotai/<confirmed-id>`. Honor explicit user choices. Report unavailable roles and never broaden access to work around failure.
 
 ## Choose the team before dispatch
 
-1. Honor explicit constraints first. Choose the fewest independent workstreams that shorten delivery. For a fix use one implementer and a later peer. Split regression tests out when the contract is stable. Split larger features by independent ownership. Keep dependent work sequential. Reserve a separate reviewer for the integrated SHA, preferably from a different vendor than the primary author.
+1. Honor explicit constraints. For trivial work outside Fleet, delegate nothing. For an explicit Fleet fix, the host can implement in a claimed native worktree and delegate only the later review. For a feature start one implementation worker, adding a test writer only for a stable contract. For large changes run up to three independent owners in waves. Keep shared contracts sequential. Stop adding workers when coordination costs outweigh independent work. Reserve a separate reviewer for the integrated SHA, preferably from another vendor.
 2. For each role, filter by confirmed access, tools, permissions and context needs. Prefer native delegation where it meets isolation and vendor requirements. Use known task fit, then observed availability, latency or cost to break ties. Never rank by brand or invent quota data. Use the provider default when capabilities are uncertain. For transports confirm the exact model first.
 3. Start with low effort for mechanical edits, medium for routine implementation and tests, high for ambiguous design, security, concurrency or risky review. Raise effort for unresolved reasoning failures. Use only supported settings. Keep native defaults when controls are missing.
 4. Tell the user the planned roles, number running together, provider/model, effort (or default) and a brief reason. Proceed within authorization. Distinguish requested settings from observed outcomes. Re-evaluate after completions or failures. Replace unavailable candidates before claiming. After claim preserve the provider and retry only as described below. Report blocked assignments.
@@ -46,7 +48,7 @@ python3 "$F" --fleet pagination claim --task api --worker dev-api --provider ant
 python3 "$F" --fleet pagination claim --task tests --worker dev-tests --provider openai
 ```
 
-Read `status` before each batch. Pick up to `available_slots` pending tasks marked `ready` (dependencies satisfied). Claim only work you can start now. Run one worker per claim without nested delegation. Each claim holds a slot until successful `finish`, including during failures and retries. The default is three slots per fleet. Lower it with `init --max-workers N` for local constraints, or raise it only on explicit user request. Refill free slots as work finishes. The coordinator and subsequent audit are outside this count.
+Read `status` before each batch. Pick up to `available_slots` pending tasks marked `ready` (dependencies satisfied). Claim only work you can start now. Run one worker per claim without nested delegation. Each claim holds a slot until successful `finish` or `release`, including during failures and retries. The default is three slots per fleet. Lower it with `init --max-workers N` for local constraints, or raise it only on explicit user request. Refill free slots as work finishes. The coordinator and subsequent audit are outside this count.
 
 Use stable distinct worker IDs with lowercase letters, digits and hyphens. A claim reserves one worktree and branch. In single-provider mode all workers are native. In cross-provider mode only the host's own provider may be designated native. Omit `--native-provider` for all-external workers.
 
@@ -60,6 +62,8 @@ python3 "$F" --fleet pagination launch --task api --provider anthropic
 
 The host picks the lowest sufficient model and effort based on confirmed CLI support. Omit overrides for vendor defaults. Both launch and external review accept `--model ID` for Codex, Claude and Gemini, or `--effort low|medium|high` for Codex, Claude and Pi (mapped to `--thinking` on Pi). Leave effort unset for Gemini and OpenCode. Pi and OpenCode use their respective provider/model flags. Pi reviews restrict built-in tools and disable MCP. OpenCode review requires a separately configured read-only policy and isolation. Keep credentials out of plans and arguments. Use isolated, least-privilege environments, especially for hooks, MCP servers and candidate tests. Never bypass provider permissions.
 
+Compare `requested` with `effective` on the execution or reviewer source. Pi JSON events confirm the final assistant model. Missing or mismatched Pi model evidence blocks acceptance. Null means unknown, including effort when a CLI can clamp it. Set native options inside the host and report only observed values.
+
 Inspect actual exit codes, logs and diffs before accepting work. For external workers, launch records the exit commit and Git tree using a temporary index. No net change returns `no_output` even on exit 0. If the worker committed everything, finish that exact commit. Otherwise commit the reviewed output as one direct child of the exit commit, preserving its recorded tree. Treat further edits as new work. For tasks with declared checks add `--evidence FILE` containing assertions such as `{"api-tests":"go test ./internal/orders passed at <sha>"}`. These cannot replace integration tests.
 
 ```sh
@@ -68,6 +72,15 @@ python3 "$F" --fleet pagination finish --task tests
 ```
 
 A failed or interrupted external attempt cannot finish. Inspect and preserve partial changes. Retry only on the clean original task base with the same assignment. Use `status` and the native session log to resume. After an abandoned process, `recover --task ID` or `recover` for an audit marks the interrupted attempt once its lease is free. Never delete lock files. Timeouts default to 900 seconds per invocation and accept 1–3600 seconds.
+
+For a stopped worker that cannot retry, release its slot and choose another authorized backend. Confirm the native session has stopped before adding `--native-stopped` for a native assignment. Release requires the current worker ID, a free lease, the original base and a clean worktree including ignored files. Preserve and inspect partial work manually if blocked. Never reset or discard edits to force release.
+
+```sh
+python3 "$F" --fleet pagination release --task api --worker dev-api
+python3 "$F" --fleet pagination claim --task api --worker backup-api --provider google
+```
+
+Use a fresh worker ID. Old receipts, branches and worktrees remain available under the task's `releases` history for manual inspection and cleanup. Recheck vendor diversity for final review after reassignment.
 
 Hold protected tasks for owner review. Only after external approval, record `approve --task ID --commit SHA --record REVIEW_URL` for that exact task. This unlocks dependents after integration. Integrate accepted commits on the dedicated branch with authorized Git operations preserving ancestry. Resolve conflicts deliberately. Repeat for unblocked work.
 

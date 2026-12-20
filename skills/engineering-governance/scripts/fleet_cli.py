@@ -13,25 +13,76 @@ import fleet
 CLIS = {"openai": "codex", "anthropic": "claude", "google": "gemini"}
 
 
-def discover(probe=False):
+ALIASES = {"openai-codex": "openai", "google-gemini-cli": "google", "google-vertex": "google",
+           "kimi": "moonshotai", "kimi-coding": "moonshotai", "glm": "zhipuai", "zai": "zhipuai"}
+MODEL = r"[A-Za-z0-9][A-Za-z0-9._:@+-]*"
+
+
+def vendor(route, declared=None):
+    known = ALIASES.get(route, route)
+    declared = ALIASES.get(declared, declared)
+    if route in CLIS or route in ALIASES or route in ALIASES.values() or route in ("deepseek", "minimax"):
+        fleet.need(not declared or declared == known, "Conflicting vendor identity")
+    return declared or known
+
+
+def probe_cli(binary, *args):
+    if not binary or not os.path.isabs(binary):
+        return None
+    try:
+        return subprocess.run([binary, *args], timeout=5, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def catalog(transports, spec):
+    transport, _, route = spec.partition(":")
+    fleet.need(transport in transports, "Expected pi:ID or opencode:ID")
+    fleet.identifier(route)
+    binary = transports[transport]
+    result = {"transport": transport, "provider": route, "vendor": vendor(route),
+              "models": [], "account": "unknown", "status": "unavailable"}
+    if transport == "pi":
+        auth = probe_cli(binary, "auth", "check", "--provider", route, "--json", "--no-refresh")
+        if auth and auth.returncode in (0, 1):
+            result["account"] = "ready" if auth.returncode == 0 else "not_ready"
+        listing = probe_cli(binary, "--list-models")
+    else:
+        listing = probe_cli(binary, "models", route)
+    if listing and listing.returncode == 0:
+        models = set()
+        for line in listing.stdout.decode(errors="replace").splitlines():
+            fields = line.split() if transport == "pi" else line.strip().split("/", 1)
+            if len(fields) >= 2 and fields[0] == route and re.fullmatch(MODEL, fields[1]):
+                models.add(route + "/" + fields[1])
+        result.update(status="listed" if models else "unconfirmed", models=sorted(models))
+    return result
+
+
+def discover(probe=False, catalogs=()):
     tools, capabilities = {}, {}
-    for vendor, cli in CLIS.items():
+    for backend, cli in CLIS.items():
         path = shutil.which(cli)
         status = "installed" if path else "unavailable"
         if path and not os.path.isabs(path):
             status = "unavailable"
         elif path and probe:
-            try:
-                result = subprocess.run([path, "--version"], timeout=5, stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                status = "available" if result.returncode == 0 else "unavailable"
-            except (OSError, subprocess.TimeoutExpired):
-                status = "unavailable"
+            result = probe_cli(path, "--version")
+            status = "available" if result and result.returncode == 0 else "unavailable"
         if status != "unavailable":
-            tools[vendor] = path
-        capabilities[vendor] = {"cli": status, "account": "unknown"}
-    return {"tools": tools, "capabilities": capabilities, "opencode": shutil.which("opencode"), "pi": shutil.which("pi"),
-            "mode": "cross_provider" if len(tools) > 1 else "native"}
+            tools[backend] = path
+        capabilities[backend] = {"cli": status, "account": "unknown"}
+    transports = {name: shutil.which(name) for name in ("pi", "opencode")}
+    listings = [catalog(transports, spec) for spec in dict.fromkeys(catalogs)]
+    return {"tools": tools, "capabilities": capabilities, **transports, "catalogs": listings}
+
+
+def preferences(args):
+    # An argv proves what was requested. Never infer effective settings from an exit code.
+    return {"requested": {"model": args.pi_model or args.opencode_model or args.model,
+                          "effort": args.effort},
+            "effective": {"model": None, "effort": None}}
 
 
 def command(args, review):
@@ -43,16 +94,16 @@ def command(args, review):
         key, sep, name = args.pi_model.partition("/")
         fleet.need(sep and key == provider and name and not model,
                    "Expected a confirmed provider/model ID")
-        fleet.need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@+-]*", name), "Invalid Pi model")
+        fleet.need(re.fullmatch(MODEL, name), "Invalid Pi model")
         binary = tools["pi"]
-        flags = ["--print", "--no-session", "--provider", key, "--model", name]
+        flags = ["--print", "--no-session", "--provider", key, "--model", name, "--mode", "json"]
         if effort:
             flags += ["--thinking", effort]
         if review:
             flags += ["--tools", "read,grep,find,ls", "--no-mcp"]
     elif args.opencode_model:
         key, _, name = args.opencode_model.partition("/")
-        fleet.need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@+-]*", name),
+        fleet.need(re.fullmatch(MODEL, name),
                    "Invalid OpenCode model")
         fleet.need(key == provider and name and not model and not effort, "Expected a confirmed provider/model ID")
         binary, flags = tools["opencode"], ["run", "--model", args.opencode_model]
@@ -102,6 +153,30 @@ def run(argv, cwd, log, timeout, lease, prompt=None):
     return result
 
 
+def pi_result(log, receipt):
+    """Use final assistant metadata, never a model claim in generated text."""
+    message = {}
+    with log.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "message_end":
+                item = event.get("message")
+                if isinstance(item, dict) and item.get("role") == "assistant":
+                    message = item
+    provider, model = message.get("provider"), message.get("model")
+    if provider and model:
+        receipt["effective"]["model"] = f"{provider}/{model}"
+    if (receipt["effective"]["model"] != receipt["requested"]["model"]
+            or message.get("stopReason") in ("error", "aborted")):
+        receipt["status"] = "unconfirmed_model"
+        return None
+    return "".join(c["text"] for c in (message.get("content") or [])
+                   if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str))
+
+
 def capture_output(task):
     """Snapshot what a normal git add -A would commit, without touching the real index."""
     path = task["worktree"]
@@ -122,7 +197,7 @@ def launch(directory, args):
         with fleet.locked(directory):
             state = fleet.load(directory)
             t = fleet.task_of(state, args.task)
-            fleet.need(t["external"] and t["status"] == "claimed" and args.provider == t["provider"],
+            fleet.need(t["status"] == "claimed" and t["external"] and args.provider == t["provider"],
                        "Launch requires the claimed external provider")
             path = t["worktree"]
             fleet.need(fleet.commit(path, "HEAD") == t["base"] and not fleet.command(path, "status", "--porcelain=v1", "-z")
@@ -133,7 +208,7 @@ def launch(directory, args):
             contract = {k: t[k] for k in ("id", "goal", "paths", "checks", "contracts", "base")}
             prompt = ("Implement only this task in this worktree. Run checks and report evidence. "
                       "No delegation, push or merge. " + json.dumps(contract))
-            receipt = {"status": "running", "provider": args.provider, "argv": argv, "log": str(log)}
+            receipt = {**preferences(args), "status": "running", "provider": args.provider, "argv": argv, "log": str(log)}
             if t.get("execution"):
                 t.setdefault("attempts", []).append(t["execution"])
             t["execution"] = receipt
@@ -141,6 +216,9 @@ def launch(directory, args):
         outcome = {"status": "interrupted", "exit_code": None}
         try:
             outcome = run(argv, path, log, args.timeout, lease, prompt)
+            if args.pi_model and outcome["status"] == "passed":
+                outcome.update(preferences(args))
+                pi_result(log, outcome)
             if outcome["status"] == "passed":
                 outcome["status"] = "snapshot_failed"
                 outcome.update(capture_output(t))
@@ -157,12 +235,13 @@ def review(state, audit, args, path, run_dir, lease):
     head = audit["commit"]
     if state["mode"] == "native":
         fleet.need(args.review and not args.reviewer and not args.provider, "Require native peer session evidence")
+        fleet.need(not any(preferences(args)["requested"].values()), "Set native options in the host")
         record = fleet.read_json(args.review)
         fleet.need(isinstance(record, dict), "Invalid native review")
         session = record.pop("session", None)
         fleet.need(isinstance(session, str) and session.strip() and
                    all(session != t["worker"] for t in state["tasks"].values()), "Require separate native session")
-        audit["source"] = {"type": "native_assertion", "session": session}
+        audit["source"] = {**preferences(args), "type": "native_assertion", "session": session}
     else:
         fleet.need(not args.review and args.provider in state["providers"] and args.reviewer,
                    "Cross-provider review requires a live reviewer CLI")
@@ -187,9 +266,14 @@ def review(state, audit, args, path, run_dir, lease):
             fleet.need(not patch.is_symlink() and patch.is_file() and patch.read_bytes() == diff,
                        "Review input changed during execution")
             patch.unlink()
-        audit["source"] = {**source, "type": "cli", "argv": argv, "provider": args.provider, "reviewer": reviewer}
+        audit["source"] = {**preferences(args), **source, "type": "cli", "argv": argv, "provider": args.provider, "reviewer": reviewer}
         fleet.need(source["exit_code"] == 0, "Reviewer process failed or timed out")
-        record = fleet.read_json(log)
+        if args.pi_model:
+            answer = pi_result(log, audit["source"])
+            fleet.need(answer, "Missing Pi review or unconfirmed model")
+            record = json.loads(answer)
+        else:
+            record = fleet.read_json(log)
         fleet.need(isinstance(record, dict) and not {"reviewer", "provider"} & record.keys(),
                    "Expected review content without identity overrides")
         record.update(reviewer=reviewer, provider=args.provider)
