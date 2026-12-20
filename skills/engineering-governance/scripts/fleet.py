@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Local, provider-neutral fleet coordination. Never merges or deletes branches."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+import verify
+
+ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
+FINISHED = {"completed", "review_required"}
+
+
+def need(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def identifier(value):
+    need(isinstance(value, str) and ID.fullmatch(value), "Invalid fleet/task/agent identifier")
+    return value
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def names(value, field):
+    need(isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
+         and len(set(value)) == len(value), f"Invalid {field}")
+    return value
+
+
+def scope_path(path):
+    # Exact files or directory prefixes, not globs (case-fold conservatively).
+    need(isinstance(path, str) and path and not path.startswith("/")
+         and not any(c in path for c in "\\:*?[]\x00\n\r")
+         and all(p not in ("", ".", "..", ".git") for p in path.split("/")),
+         "Paths must be literal repository-relative files or directory prefixes")
+    return path
+
+
+def inside(path, prefix, conservative=False):
+    if conservative:
+        path, prefix = path.casefold(), prefix.casefold()
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def validate_plan(plan):
+    need(isinstance(plan, dict) and type(plan.get("version")) is int and plan["version"] == 1
+         and not set(plan) - {"version", "fleet", "tasks", "integration_checks"}, "Invalid fleet plan")
+    fleet = identifier(plan.get("fleet"))
+    raw = plan.get("tasks")
+    need(isinstance(raw, list) and 0 < len(raw) <= 100, "Plan must contain 1–100 tasks")
+    tasks = {}
+    for t in raw:
+        need(isinstance(t, dict) and not set(t) - {
+            "id", "goal", "paths", "depends_on", "contracts", "checks", "agent"}, "Invalid task")
+        tid = identifier(t.get("id"))
+        need(tid not in tasks, f"Duplicate task {tid}")
+        need(isinstance(t.get("goal"), str) and t["goal"].strip(), f"Missing goal for {tid}")
+        paths = [scope_path(p) for p in names(t.get("paths"), "paths")]
+        need(paths, f"Missing path scope for {tid}")
+        tasks[tid] = {"id": tid, "goal": t["goal"], "paths": paths,
+                      "depends_on": names(t.get("depends_on", []), "depends_on"),
+                      "contracts": names(t.get("contracts", []), "contracts"),
+                      "checks": names(t.get("checks", []), "checks"),
+                      "agent": identifier(t.get("agent", "manual"))}
+    # Compute ancestor sets once; a bounded DAG traversal prevents repeated exponential work.
+    prior, visiting = {}, set()
+    def visit(tid):
+        need(tid in tasks, f"Unknown dependency {tid}")
+        need(tid not in visiting, "Cyclic task dependencies")
+        if tid not in prior:
+            visiting.add(tid)
+            prior[tid] = set()
+            for dep in tasks[tid]["depends_on"]:
+                prior[tid].add(dep)
+                prior[tid].update(visit(dep))
+            visiting.remove(tid)
+        return prior[tid]
+    for tid in tasks:
+        visit(tid)
+    conflicts = []
+    for i, (a, ta) in enumerate(tasks.items()):
+        for b, tb in list(tasks.items())[i + 1:]:
+            if a in prior[b] or b in prior[a]:
+                continue
+            overlap = [(p, q) for p in ta["paths"] for q in tb["paths"]
+                       if inside(p, q, True) or inside(q, p, True)]
+            contracts = sorted(set(ta["contracts"]) & set(tb["contracts"]))
+            if overlap or contracts:
+                conflicts.append({"tasks": [a, b], "paths": overlap, "contracts": contracts})
+    need(not conflicts, "Unordered task scope conflicts: " + json.dumps(conflicts))
+    return {"version": 1, "fleet": fleet, "tasks": tasks,
+            "integration_checks": names(plan.get("integration_checks", []), "integration_checks")}
+
+
+def command(root, *args):
+    return verify.require(verify.git(str(root), *args), "Git operation failed: " + args[0])
+
+
+def commit(root, ref):
+    return verify.resolve_commit(str(root), ref)
+
+
+def is_ancestor(root, a, b):
+    result = verify.git(str(root), "merge-base", "--is-ancestor", a, b)
+    need(result.returncode in (0, 1), "Could not check commit ancestry")
+    return result.returncode == 0
+
+
+def repo_paths(repo, fleet):
+    root = Path(os.fsdecode(command(repo, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve()
+    common = Path(os.fsdecode(command(root, "rev-parse", "--path-format=absolute",
+                                    "--git-common-dir").rstrip(b"\n"))).resolve()
+    return root, common / "engineering-governance" / "fleets" / identifier(fleet)
+
+
+@contextmanager
+def locked(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = directory / "lock"
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            break
+        except FileExistsError as exc:
+            if time.monotonic() >= deadline:
+                raise ValueError("Fleet state locked; retry after the active coordinator exits") from exc
+            time.sleep(0.05)
+    try:
+        os.close(fd)
+        yield
+    finally:
+        lock.unlink()
+
+
+def save(directory, state):
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    # Atomic replacement: readers see either the old or new complete JSON.
+    fd, name = tempfile.mkstemp(prefix="state-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, directory / "state.json")
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def load(directory):
+    need((directory / "state.json").is_file(), "Fleet not initialized")
+    return read_json(directory / "state.json")
+
+
+def task_of(state, task):
+    need(task in state["tasks"], f"Unknown task {task}")
+    return state["tasks"][task]
+
+
+def plan_tasks(root, args):
+    argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    need(argv and "{task_prompt}" in argv, "Supply a trusted planner command with {task_prompt}")
+    need(not command(root, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
+         "Use a clean checkout for automated planning")
+    original_head = commit(root, "HEAD")
+    original_branch = verify.git(str(root), "symbolic-ref", "-q", "HEAD").stdout
+    prompt = ("Inspect this repository in read-only mode and decompose the goal into a minimal DAG. "
+              "Return ONLY a JSON object (no Markdown). Schema: "
+              '{"version":1,"fleet":"' + args.fleet + '","tasks":[{"id":"lowercase-id",'
+              '"goal":"clear acceptance criteria","paths":["literal/repo/path"],'
+              '"depends_on":[],"contracts":[],"checks":[],"agent":"manual"}],'
+              '"integration_checks":[]}. '
+              "Use exact file or directory prefixes, not globs. Overlapping paths or contracts "
+              "must be ordered by dependencies. Prefer few independent tasks. "
+              "Use agent=manual unless the goal explicitly names hosts. Do not edit files, "
+              "change Git state, or execute implementation tasks. Goal: " + args.goal)
+    candidate = subprocess.run([prompt if x == "{task_prompt}" else x for x in argv],
+                               cwd=str(root), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=sys.stderr, text=True, shell=False, check=False)
+    need(commit(root, "HEAD") == original_head
+         and verify.git(str(root), "symbolic-ref", "-q", "HEAD").stdout == original_branch
+         and not command(root, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
+         "Planner modified the checkout; inspect its changes manually")
+    need(candidate.returncode == 0, "Planner command failed")
+    plan = json.loads(candidate.stdout)
+    checked = validate_plan(plan)
+    need(checked["fleet"] == args.fleet, "Planner returned a different fleet")
+    if args.output:
+        with open(args.output, "x", encoding="utf-8") as f:
+            json.dump(plan, f, indent=2)
+            f.write("\n")
+    return plan
+
+
+def init(root, directory, args):
+    plan = validate_plan(read_json(args.plan))
+    need(plan["fleet"] == args.fleet, "Plan fleet does not match --fleet")
+    base = commit(root, args.base)
+    integration_ref = args.integration_ref if args.integration_ref.startswith("refs/heads/") else "refs/heads/" + args.integration_ref
+    need(not integration_ref.startswith("refs/heads/fleet/"), "Use a separate integration branch")
+    command(root, "show-ref", "--verify", integration_ref)
+    integration = commit(root, integration_ref)
+    need(is_ancestor(root, base, integration), "Integration must descend from base")
+    with locked(directory):
+        need(not (directory / "state.json").exists(), "Fleet already initialized")
+        state = {"version": 1, "fleet": args.fleet, "repo": str(root),
+                 "base": base, "integration_ref": integration_ref,
+                 "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
+                 "integration_checks": plan["integration_checks"],
+                 "tasks": {k: {**v, "status": "pending"} for k, v in plan["tasks"].items()}}
+        save(directory, state)
+    return state
+
+
+def blocked_by(state, task, integration):
+    blocked = []
+    for dep in task["depends_on"]:
+        predecessor = state["tasks"][dep]
+        if predecessor["status"] not in FINISHED:
+            blocked.append({"task": dep, "reason": "not_finished"})
+        elif not is_ancestor(state["repo"], predecessor["commit"], integration):
+            blocked.append({"task": dep, "reason": "not_integrated"})
+    return blocked
+
+
+def status(directory):
+    state = load(directory)
+    integration = commit(state["repo"], state["integration_ref"])
+    need(is_ancestor(state["repo"], state["base"], integration), "Integration ref moved outside base")
+    for task in state["tasks"].values():
+        if task["status"] == "pending":
+            task["blocked_by"] = blocked_by(state, task, integration)
+            task["ready"] = not task["blocked_by"]
+    state["integration_head"] = integration
+    return state
+
+
+def schedule(directory, limit):
+    need(1 <= limit <= 100, "Limit must be 1–100")
+    with locked(directory):
+        state = load(directory)
+        root = state["repo"]
+        integration = commit(root, state["integration_ref"])
+        need(is_ancestor(root, state["base"], integration), "Integration ref moved outside base")
+        active = sum(t["status"] in ("running", "creating") for t in state["tasks"].values())
+        started = []
+        for t in state["tasks"].values():
+            if active >= limit:
+                break
+            if t["status"] != "pending":
+                continue
+            if blocked_by(state, t, integration):
+                continue
+            path = Path(state["workspace"]) / t["id"]
+            branch = f"fleet/{state['fleet']}/{t['id']}"
+            # Refuse collisions, symlinks or existing paths; never forcibly reuse a worktree.
+            need(not path.exists() and not path.is_symlink(), f"Worktree path already exists: {path}")
+            need(not any(p.is_symlink() for p in [path.parent, path.parent.parent]),
+                 "Worktree parent is a symlink")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            t.update(status="creating", branch=branch, worktree=str(path), base=integration)
+            save(directory, state)
+            result = verify.git(root, "worktree", "add", "-b", branch, str(path), integration)
+            if result.returncode:
+                t["creation_error"] = "Git worktree add failed; inspect manually"
+                save(directory, state)
+                raise ValueError(t["creation_error"])
+            t["status"] = "running"
+            save(directory, state)
+            started.append(dict(t))
+            active += 1
+        return {"started": started, "integration": integration}
+
+
+def check_evidence(required, evidence_file):
+    supplied = read_json(evidence_file) if evidence_file else {}
+    need(isinstance(supplied, dict) and not set(supplied) - set(required),
+         "Evidence must map declared check names to nonempty descriptions")
+    need(all(isinstance(v, str) and v.strip() for v in supplied.values()), "Invalid evidence description")
+    return [{"name": n, "status": "asserted_pass" if n in supplied else "not_run",
+             "evidence": supplied.get(n)} for n in required]
+
+
+def inspect_task(t):
+    path = t["worktree"]
+    branch = command(path, "symbolic-ref", "--short", "HEAD").decode().strip()
+    need(branch == t["branch"], "Task worktree is on an unexpected branch")
+    need(not command(path, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
+         "Task worktree has uncommitted changes")
+    code, report = verify.run(argparse.Namespace(repo=path, base=t["base"], head=None,
+                                                  worktree=True, protect=[]))
+    need(not report["index_visibility_flags"], "Task index has hidden paths")
+    need(report["tracked_diff_check_passed"] and not report["unmerged_paths"], "Task diff check failed")
+    need(report["changed_paths"], "Task has no committed change")
+    outside = [p for p in report["changed_paths"] if not any(inside(p, s) for s in t["paths"])]
+    need(not outside, "Task changed paths outside its contract: " + json.dumps(outside))
+    return code, report
+
+
+def finish(directory, args):
+    with locked(directory):
+        state = load(directory)
+        t = task_of(state, args.task)
+        need(t["status"] == "running", "Task is not running")
+        execution = t.get("execution", {})
+        need(execution.get("status") != "running", "Agent still running")
+        need(execution.get("status") in (None, "exited") and execution.get("exit_code", 0) == 0,
+             "Agent execution failed or was interrupted; fix or rerun before finishing")
+        code, report = inspect_task(t)
+        evidence = check_evidence(t["checks"], args.evidence)
+        need(all(c["status"] == "asserted_pass" for c in evidence), "Required checks lack evidence")
+        t.update(status="review_required" if code == 3 else "completed",
+                 commit=report["head"], verification=report, evidence=evidence)
+        save(directory, state)
+        return t
+
+
+def run_agent(directory, task, argv):
+    need(argv and all(isinstance(a, str) and a and "\0" not in a for a in argv),
+         "Agent command must be a nonempty argv array")
+    with locked(directory):
+        state = load(directory)
+        t = task_of(state, task)
+        need(t["status"] == "running", "Task is not running")
+        need(t.get("execution", {}).get("status") != "running", "Agent already running")
+        path = t["worktree"]
+        need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
+             "Task worktree is on an unexpected branch")
+        t["execution"] = {"status": "running"}
+        save(directory, state)
+        contract = {k: t[k] for k in ("id", "goal", "paths", "contracts", "checks",
+                                     "agent", "branch", "base", "worktree")}
+    # Only the operator-supplied argv chooses the executable. No shell, no plan commands,
+    # no model/token configuration. The exact prompt is an optional single argv element.
+    prompt = ("Implement this approved task contract. Stay in its path scope, run its checks, "
+              "commit the result locally, and report evidence. Do not merge or push.\n"
+              + json.dumps(contract, ensure_ascii=True))
+    env = dict(os.environ, EG_TASK_CONTRACT=json.dumps(contract))
+    resolved = [prompt if a == "{task_prompt}" else a for a in argv]
+    outcome = {"status": "interrupted", "exit_code": None}
+    try:
+        completed = subprocess.run(resolved, cwd=path, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=sys.stderr, stderr=sys.stderr, shell=False, check=False)
+        outcome = {"status": "exited", "exit_code": completed.returncode}
+    except OSError:
+        outcome = {"status": "launch_failed", "exit_code": None}
+    finally:
+        with locked(directory):
+            state = load(directory)
+            task_of(state, task)["execution"] = outcome
+            save(directory, state)
+    return {"task": task, **outcome}
+
+
+def dispatch(directory, args):
+    agents = read_json(args.agents)
+    need(isinstance(agents, dict) and all(isinstance(v, list) and v and
+         all(isinstance(x, str) and x and "\0" not in x for x in v) for v in agents.values()),
+         "Agent map must contain nonempty argv arrays")
+    state = load(directory)
+    need(all(t["agent"] in agents for t in state["tasks"].values() if t["status"] == "pending"),
+         "Missing operator-defined command for a pending task agent")
+    batch = schedule(directory, args.limit)["started"]
+    if not batch:
+        return {"executions": []}
+    # CLI invocations run simultaneously, independently of the model or provider.
+    with ThreadPoolExecutor(max_workers=len(batch)) as workers:
+        jobs = [workers.submit(run_agent, directory, t["id"], agents[t["agent"]]) for t in batch]
+        return {"executions": [j.result() for j in jobs]}
+
+
+def transition(directory, args):
+    with locked(directory):
+        state = load(directory)
+        t = task_of(state, args.task)
+        need(t.get("execution", {}).get("status") != "running", "Agent still running")
+        if args.action == "fail":
+            need(t["status"] == "running", "Task is not running")
+            t.update(status="failed", failure=args.reason)
+        else:
+            need(t["status"] == "failed", "Task is not failed")
+            t["status"] = "running"
+            t.pop("failure", None)
+        save(directory, state)
+        return t
+
+
+def cleanup_task(state, t):
+    need(t["status"] in FINISHED, "Only finished tasks can be cleaned")
+    need(not t.get("cleaned"), "Task already cleaned")
+    path = t["worktree"]
+    need(commit(path, "HEAD") == t["commit"], "Worktree commit changed after finish")
+    need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
+         "Unexpected task branch")
+    need(not command(path, "status", "--porcelain=v1", "-z",
+                     "--untracked-files=all", "--ignored=matching"),
+         "Worktree contains dirty, untracked or ignored files; clean manually")
+    _, report = verify.run(argparse.Namespace(repo=path, base=t["base"], head=None,
+                                               worktree=True, protect=[]))
+    need(not report["index_visibility_flags"] and not report["unmerged_paths"],
+         "Index has hidden or unmerged paths")
+    command(state["repo"], "worktree", "remove", path)
+    t["cleaned"] = True
+
+
+def cleanup(directory, args):
+    with locked(directory):
+        state = load(directory)
+        if not args.all:
+            t = task_of(state, args.task)
+            cleanup_task(state, t)
+            save(directory, state)
+            return t
+        cleaned, blocked = [], []
+        for tid, t in state["tasks"].items():
+            if t["status"] not in FINISHED or t.get("cleaned"):
+                continue
+            try:
+                cleanup_task(state, t)
+            except (ValueError, OSError) as exc:
+                blocked.append({"task": tid, "reason": str(exc)})
+                continue
+            save(directory, state)
+            cleaned.append(tid)
+        return {"cleaned": cleaned, "blocked": blocked}
+
+
+def gate(directory, args):
+    state = load(directory)
+    root = state["repo"]
+    head = commit(root, state["integration_ref"])
+    need(is_ancestor(root, state["base"], head), "Integration ref moved outside base")
+    missing = [tid for tid, t in state["tasks"].items() if t["status"] not in FINISHED
+               or not is_ancestor(root, t["commit"], head)]
+    code, report = verify.run(argparse.Namespace(repo=root, base=state["base"], head=head,
+                                                  worktree=False, protect=[]))
+    outside = [p for p in report["changed_paths"] if not any(
+        inside(p, s) for t in state["tasks"].values() for s in t["paths"])]
+    required = list(dict.fromkeys(state["integration_checks"] +
+                                 [c["name"] for c in report["required_checks"]]))
+    evidence = check_evidence(required, args.evidence)
+    failed = bool(missing or outside or any(c["status"] != "asserted_pass" for c in evidence)
+                  or not report["tracked_diff_check_passed"])
+    return {"status": "fail" if failed else "review_required" if code == 3 or any(
+                t["status"] == "review_required" for t in state["tasks"].values()) else "pass",
+            "missing_tasks": missing, "outside_scope": outside, "verification": report,
+            "evidence": evidence, "note": "Local evidence is asserted; CI and owner review remain authoritative."}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--repo", default=".")
+    p.add_argument("--fleet", required=True)
+    sub = p.add_subparsers(dest="action", required=True)
+    a = sub.add_parser("plan")
+    a.add_argument("--goal", required=True)
+    a.add_argument("--output")
+    a.add_argument("argv", nargs=argparse.REMAINDER)
+    a = sub.add_parser("init")
+    a.add_argument("--plan", required=True)
+    a.add_argument("--base", required=True)
+    a.add_argument("--integration-ref", required=True)
+    sub.add_parser("status")
+    a = sub.add_parser("schedule")
+    a.add_argument("--limit", type=int, default=4)
+    a = sub.add_parser("dispatch")
+    a.add_argument("--limit", type=int, default=4)
+    a.add_argument("--agents", required=True)
+    a = sub.add_parser("run")
+    a.add_argument("--task", required=True)
+    a.add_argument("argv", nargs=argparse.REMAINDER)
+    a = sub.add_parser("finish")
+    a.add_argument("--task", required=True)
+    a.add_argument("--evidence")
+    a = sub.add_parser("cleanup")
+    group = a.add_mutually_exclusive_group(required=True)
+    group.add_argument("--task")
+    group.add_argument("--all", action="store_true")
+    a = sub.add_parser("fail")
+    a.add_argument("--task", required=True)
+    a.add_argument("--reason", required=True)
+    a = sub.add_parser("retry")
+    a.add_argument("--task", required=True)
+    a = sub.add_parser("gate")
+    a.add_argument("--evidence")
+    args = p.parse_args()
+    try:
+        root, directory = repo_paths(args.repo, args.fleet)
+        if args.action == "plan":
+            result = plan_tasks(root, args)
+        elif args.action == "init":
+            result = init(root, directory, args)
+        elif args.action == "status":
+            result = status(directory)
+        elif args.action == "schedule":
+            result = schedule(directory, args.limit)
+        elif args.action == "dispatch":
+            result = dispatch(directory, args)
+        elif args.action == "run":
+            argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+            result = run_agent(directory, args.task, argv)
+        elif args.action in ("fail", "retry"):
+            result = transition(directory, args)
+        else:
+            result = {"finish": finish, "cleanup": cleanup, "gate": gate}[args.action](directory, args)
+        print(json.dumps(result, indent=2))
+        if args.action == "gate":
+            return {"pass": 0, "fail": 1, "review_required": 3}[result["status"]]
+        if args.action == "cleanup" and args.all:
+            return 1 if result["blocked"] else 0
+        if args.action == "run":
+            return 0 if result["exit_code"] == 0 else 1
+        if args.action == "dispatch":
+            return 0 if all(r["exit_code"] == 0 for r in result["executions"]) else 1
+        return 0
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -58,6 +58,18 @@ This is a read-only checker, not a complete security scanner or a CI service. Gi
 
 Use a trusted/pinned version of the checker and base policy in CI; enforce required tests, branch protections, and owner review via your repository platform. Never run candidate-controlled governance scripts in privileged workflows.
 
+## Optional fleet development
+
+For parallel, multi-agent work, the separate standard-library `scripts/fleet.py` coordinator supports:
+
+- Task DAG generation through an authorized planner CLI, or a plan authored by the host agent.
+- Dependency-aware scheduling and detection of overlapping path scopes/shared contracts.
+- Independent Git worktrees and branches with safe individual or bulk cleanup.
+- Local cross-agent state and optional concurrent invocation of different CLI/model hosts (Codex, Claude Code, OpenCode, or another explicitly configured executable).
+- Per-task scope and evidence checks, followed by an integration gate.
+
+See the [fleet workflow](skills/engineering-governance/references/fleet.md) for plan format, agent mapping and commands. A dedicated integration branch is required; dependent tasks start only once prerequisite commits are integrated. The coordinator never merges or pushes, does not manage model credentials, and does not provide hard sandboxing or a cloud scheduler. Ordinary single-agent changes do not need fleet state.
+
 ## Test
 
 ```sh
