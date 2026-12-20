@@ -1,7 +1,5 @@
-"""Independent test and review of a single immutable fleet integration commit."""
-from concurrent.futures import ThreadPoolExecutor
+"""Measure trusted checks and validate native review evidence at one commit."""
 import argparse
-import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,50 +16,6 @@ def intact(path, head):
             and not report["index_visibility_flags"]
             and fleet.command(path, "status", "--porcelain=v1", "-z",
                               "--untracked-files=all") == b"")
-
-
-def developer_hosts(state):
-    developers = {t.get("execution", {}).get("selection", {}).get("host") or t.get("agent")
-                  for t in state["tasks"].values()}
-    for task in state["tasks"].values():
-        developers.update(task.get("developers", []))
-    return developers
-
-
-def choose_roles(state, hosts, args):
-    developers = developer_hosts(state)
-    preferred = sorted(hosts, key=lambda host: host in developers)
-    reviewer = args.reviewer or preferred[0]
-    fleet.need(reviewer not in developers or not set(hosts).difference(developers),
-               "Use a non-developer reviewer when available")
-    tester = args.tester or next((host for host in preferred if host != reviewer), reviewer)
-    fleet.need(reviewer in hosts and tester in hosts, "Audit role host is not authorized")
-    # Different providers when the authorized pool permits independent roles.
-    fleet.need(len(hosts) == 1 or reviewer != tester, "Select different reviewer and tester hosts")
-    return {"review": fleet.auto_command({"agent": reviewer, "profile": "deep",
-                                           "model": args.review_model}, hosts, read_only=True),
-            "test": fleet.auto_command({"agent": tester, "profile": "balanced",
-                                         "model": args.test_model}, hosts, read_only=True)}
-
-
-def agent_verdict(argv, prompt, path, timeout, host, lease):
-    try:
-        result = subprocess.run([prompt if a == "{task_prompt}" else a for a in argv],
-                                cwd=path, stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=timeout, check=False, pass_fds=(lease,))
-        if result.returncode:
-            return {"verdict": "fail", "reason": "Agent exited nonzero", "exit_code": result.returncode}
-        response = fleet.parse_agent_json(result.stdout, host)
-        if (not isinstance(response, dict) or set(response) != {"verdict", "findings"}
-                or response["verdict"] not in ("pass", "fail")
-                or not isinstance(response["findings"], list)
-                or not all(isinstance(v, str) and v.strip() for v in response["findings"])):
-            raise ValueError("Invalid verdict")
-        if response["findings"]:
-            response["verdict"] = "fail"
-        return response
-    except (ValueError, OSError, subprocess.TimeoutExpired):
-        return {"verdict": "fail", "reason": "Agent failed, timed out or returned invalid JSON"}
 
 
 def test_commands(checks, path, run_dir, timeout, lease):
@@ -81,10 +35,8 @@ def test_commands(checks, path, run_dir, timeout, lease):
 
 
 def close(directory, args):
-    """Run trusted argv checks and two independent agents; never merge or push."""
     checks = fleet.check_commands(args.check)
     fleet.need(1 <= args.timeout <= 3600, "Timeout must be 1–3600 seconds")
-    hosts = fleet.available_hosts(args.host)
     with fleet.locked(directory) as lease:
         state = fleet.load(directory)
         root = state["repo"]
@@ -98,89 +50,43 @@ def close(directory, args):
         fleet.need(checks, "At least one trusted check command is required for fleet closure")
         digest = fleet.check_digest(checks)
         fleet.need(digest == state["check_digest"], "Checks differ from pinned init commands")
-        # Protected candidates cannot earn a clean pass through model assertions.
+        if state.get("audit"):
+            if state["audit"]["status"] == "running":
+                state["audit"]["status"] = "interrupted"
+            state.setdefault("audit_history", []).append(state["audit"])
         if baseline["status"] == "review_required":
-            result = {"status": "review_required", "commit": head,
-                      "reason": "Protected or cancelled changes require owner review", "verification": baseline["verification"]}
-            if state.get("audit"):
-                fleet.need(state["audit"]["status"] != "running", "An earlier audit requires recovery")
-                state.setdefault("audit_history", []).append(state["audit"])
-            state["audit"] = result
+            state["audit"] = {"status": "review_required", "commit": head}
             fleet.save(directory, state)
-            return result
-        routes = choose_roles(state, hosts, args)
+            return state["audit"]
+        review = fleet.read_json(args.review)
+        passed = fleet.review_passes(state, review, head)
         workspace = Path(state["workspace"])
         fleet.need(not workspace.is_symlink() and not workspace.parent.is_symlink(),
                    "Audit workspace is a symlink")
         workspace.mkdir(parents=True, exist_ok=True)
         run_dir = Path(tempfile.mkdtemp(prefix="audit-", dir=directory))
-        name = run_dir.name
-        developers = developer_hosts(state)
-        reviewer = routes["review"][1]["host"]
-        audit = {**fleet.owner(), "check_digest": digest, "independence": "limited" if reviewer in developers or None in developers or "manual" in developers
-                 or len(hosts) == 1 else "separate_host", "status": "running", "commit": head, "id": name, "roles": {},
-                 "note": "Agent verdicts are advisory; actual checks and trusted CI remain authoritative."}
-        if state.get("audit"):
-            fleet.need(state["audit"]["status"] != "running", "An earlier audit requires recovery")
-            state.setdefault("audit_history", []).append(state["audit"])
+        path = workspace / run_dir.name
+        fleet.need(not path.exists() and not path.is_symlink(), "Audit worktree collision")
+        audit = {"check_digest": digest, "status": "running", "commit": head,
+                 "review": review, "worktree": str(path), "cleaned": False}
         state["audit"] = audit
         fleet.save(directory, state)
         try:
-            for role, (_, selection) in routes.items():
-                path = workspace / (name + "-" + role)
-                fleet.need(not path.exists() and not path.is_symlink(), "Audit worktree collision")
-                fleet.command(root, "worktree", "add", "--detach", str(path), head)
-                audit["roles"][role] = {"selection": selection, "worktree": str(path)}
-                fleet.save(directory, state)
-
-            def run_role(role):
-                path = audit["roles"][role]["worktree"]
-                argv, selection = routes[role]
-                results = test_commands(checks, path, run_dir, args.timeout, lease) if role == "test" else {}
-                # The tester evaluates coverage independently of the developer; it receives
-                # measured exit codes, not potentially sensitive raw logs.
-                if role == "test":
-                    instruction = ("Independently assess regression tests and whether the measured checks "
-                                   "cover the acceptance criteria. Missing coverage is a finding. "
-                                   "Measured check exit codes: " + json.dumps(
-                                       {k: v["exit_code"] for k, v in results.items()}))
-                else:
-                    instruction = ("Independently review the whole diff for defects, excessive code, "
-                                   "security, policy bypass, missing tests and broken contracts.")
-                prompt = (f"Read-only {role} of commit {head} against base {state['base']}. "
-                          f"{instruction} Do not edit, commit, push or merge. "
-                          "Return only JSON: {\"verdict\":\"pass\" or \"fail\",\"findings\":[strings]}. "
-                          "Task acceptance contracts: " + json.dumps(
-                              [{"goal": t["goal"], "paths": t["paths"], "checks": t["checks"]}
-                               for t in state["tasks"].values()]))
-                verdict = agent_verdict(argv, prompt, path, args.timeout, selection["host"], lease)
-                unchanged = intact(path, head)
-                return {**verdict, "checks": results, "unchanged": unchanged}
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures = {role: pool.submit(run_role, role) for role in routes}
-                for role, future in futures.items():
-                    audit["roles"][role].update(future.result())
-                    fleet.save(directory, state)
-            test = audit["roles"]["test"]
-            success = (all(r["verdict"] == "pass" and r["unchanged"] for r in audit["roles"].values())
-                       and all(r["exit_code"] == 0 for r in test["checks"].values())
+            fleet.command(root, "worktree", "add", "--detach", str(path), head)
+            audit["checks"] = test_commands(checks, path, run_dir, args.timeout, lease)
+            audit["unchanged"] = intact(path, head)
+            success = (passed and audit["unchanged"]
+                       and all(r["exit_code"] == 0 for r in audit["checks"].values())
                        and fleet.commit(root, state["integration_ref"]) == head)
             audit["status"] = "pass" if success else "fail"
+            if audit["unchanged"] and not fleet.command(path, "status", "--porcelain=v1",
+                    "-z", "--untracked-files=all", "--ignored=matching"):
+                fleet.command(root, "worktree", "remove", str(path))
+                audit["cleaned"] = True
         except BaseException:
             audit["status"] = "fail"
             raise
         finally:
-            # Preserve dirty/ignored artifacts for inspection; never force-remove.
-            for info in audit["roles"].values():
-                path = info["worktree"]
-                try:
-                    if (intact(path, head) and not fleet.command(path, "status", "--porcelain=v1",
-                            "-z", "--untracked-files=all", "--ignored=matching")):
-                        fleet.command(root, "worktree", "remove", path)
-                        info["cleaned"] = True
-                except (ValueError, OSError):
-                    info["cleaned"] = False
             fleet.save(directory, state)
         final = fleet.gate(directory, None)
         if final["status"] != audit["status"]:
@@ -205,7 +111,7 @@ def repair(directory, args):
                    and bool(raw["tasks"]) and not set(raw) - {"version", "fleet", "tasks", "integration_checks"},
                    "Invalid repair plan")
         combined = [{k: t[k] for k in ("id", "goal", "paths", "depends_on", "contracts",
-                                       "checks", "agent", "profile", "model", "effort")
+                                       "checks")
                      if t.get(k) is not None} for t in existing.values()]
         original_scopes = [path for t in existing.values() for path in t["paths"]]
         for task in raw["tasks"]:

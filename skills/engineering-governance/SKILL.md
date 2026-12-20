@@ -23,9 +23,9 @@ Deliver the smallest **complete, correct, maintainable** change. Treat code volu
 - Keep a single sequential task in its existing authorized checkout when safe. Never switch, reset, stash, or overwrite unrelated user changes.
 - Use separate branches and Git worktrees for concurrent independent tasks only when authorized or consistent with the repository workflow. Define ownership of paths and shared contracts before execution.
 - For concurrent work, follow [isolation](references/isolation.md). Do not assume worktrees isolate databases, credentials, ports, external resources, or semantic changes.
-- Prefer the host's native planning and subagents. Choose roles, models and effort from known capabilities within the user's authorization. Use one worker for sequential work. Avoid asking users to supply a routing table.
-- For a requested fleet, follow the [fleet workflow](references/fleet.md). Author scoped task contracts in the current session, including the actual worker host and exclusive resources. Pin trusted checks at init and repeat them at close. Prefer native workers in assigned worktrees. Record their actual host at finish. Never self-approve protected changes. Use the CLI adapters only for authorized cross-host execution or fleet closure. Confirm the allowed providers if unclear before transmitting code.
-- Use `next` to resume. Inspect task evidence and integrate approved commits on a dedicated branch. Run `close` with trusted test commands, then require `gate` on the same SHA before delivery. Disclose limited review independence. Stop on protected changes, unavailable permissions or unresolved issues after two repair waves.
+- Leave task decomposition, worker and model selection, scheduling, retries and cancellation to the native host. Respect the user's provider permissions. Never assume cross-provider access. If delegation is unavailable, work sequentially and report any missing independent review.
+- Use the [fleet workflow](references/fleet.md) when shared handoff state or a commit-bound gate is needed. Pin trusted checks at init. Claim only host-selected tasks and pass their worktrees to the assigned workers. Resume from `status`. Never self-approve protected changes.
+- Integrate approved commits on a dedicated branch. Obtain a separate native review of that exact SHA, including coverage and open findings. Supply its record and the pinned checks to `close`, then require `gate` on the same SHA. Stop on missing approvals or unresolved issues after two repairs.
 
 ## 3. Implement with restraint
 
