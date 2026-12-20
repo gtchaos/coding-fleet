@@ -61,6 +61,16 @@ if command -v gemini >/dev/null 2>&1; then
     link_skill "${HOME}/.gemini/skills" engineering-governance || failed=1
     link_skill "${HOME}/.gemini/skills" fleet || failed=1
 fi
+if command -v pi >/dev/null 2>&1; then
+    installed=1
+    link_skill "${HOME}/.pi/agent/skills" engineering-governance || failed=1
+    link_skill "${HOME}/.pi/agent/skills" fleet || failed=1
+fi
+if command -v opencode >/dev/null 2>&1; then
+    installed=1
+    link_skill "${HOME}/.config/opencode/skills" engineering-governance || failed=1
+    link_skill "${HOME}/.config/opencode/skills" fleet || failed=1
+fi
 if [ "$installed" -eq 0 ]; then
     echo "No supported Agent CLI found on PATH. Install one and rerun this script." >&2
     exit 1

@@ -493,7 +493,9 @@ def execution_options(parser):
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--model")
     parser.add_argument("--effort", choices=("low", "medium", "high"))
-    parser.add_argument("--opencode-model")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--opencode-model")
+    transport.add_argument("--pi-model")
 
 
 def main():
