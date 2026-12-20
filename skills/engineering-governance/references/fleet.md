@@ -2,6 +2,18 @@
 
 Use the optional `scripts/fleet.py` coordinator for multi-agent tasks. It uses Git and Python's standard library only; sequential changes do not need fleet state.
 
+## Start from any host
+
+Tell your current Agent: "Use engineering-governance, launch a fleet for this feature with my Codex, Gemini and DeepSeek subscriptions; choose roles/models yourself." The current host is the coordinator, not a separate orchestrator service. Use the commands below internally; users do not need to author a plan or model matrix.
+
+```sh
+python3 /path/to/skill/scripts/fleet.py discover
+# Only after DeepSeek is authorized:
+python3 /path/to/skill/scripts/fleet.py discover --host deepseek
+```
+
+Discovery checks PATH for Codex (`codex`), Claude Code (`claude`), Gemini (`gemini`) and OpenCode (`opencode`). A DeepSeek route is a potential OpenCode route, not proof that DeepSeek is configured. Explicit DeepSeek discovery queries `opencode models deepseek` for configured catalog IDs, without sending repository source or reading credentials. It may contact the provider catalog and does not establish account eligibility or remaining quota. The host authorizes the intersection of installed and user-approved providers once, then uses that set for dispatch and closure; never invoke unapproved CLIs merely because discovered.
+
 ## Plan and approve
 
 The host agent inspects the repository and decomposes the requested change into a small DAG. Use concrete acceptance criteria, literal paths (file or directory prefix without a trailing slash; no globs), shared contract identifiers, dependency IDs, check names and select execution profile, host, model and reasoning effort autonomously. Users need not configure per-task profiles or model mappings. Minimize tasks and serialize overlapping changes. A plan cannot contain executable commands.
@@ -74,7 +86,7 @@ No agent map, provider account setup, or model matrix is required. During task d
  "profile":"deep","agent":"codex","model":"<known-available-model-id>","effort":"high"}
 ```
 
-The coordinator replaces the example model ID with an actually available one; the user need not choose it. If no alternate model is confirmed, Codex and Claude use the existing host model deliberately and derive effort (low/medium/high) from profile. No profile means balanced. Explicit effort cannot be below the balanced/deep profile's minimum. OpenCode requires a known exact `model#variant` to control reasoning; never invent a variant, or silently substitute a default when the requested setting is unavailable.
+The coordinator replaces the example model ID with an actually available one; the user need not choose it. If no alternate model is confirmed, Codex and Claude use the existing host model deliberately and derive effort (low/medium/high) from profile. No profile means balanced. Explicit effort cannot be below the balanced/deep profile's minimum. Gemini maps profiles to official flash/auto/pro aliases unless the coordinator selects a known model; it does not claim to set an independent effort flag. DeepSeek via OpenCode selects a catalog model matching the speed/reasoning intent (flash/chat versus pro/reasoner/R1), or an exact discovered model/variant. Actual effort is model-managed unless a verified variant provides it; an explicit effort request needs a known variant. Generic OpenCode requires a known exact `model#variant` to control reasoning. Never invent a variant or silently substitute a default on failure.
 
 ```sh
 python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch
@@ -86,7 +98,7 @@ Auto resolves the one supported installed CLI and constructs its standard nonint
 python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch --host codex
 ```
 
-For an explicitly authorized cross-host fleet, repeat `--host codex --host claude --host opencode`; the first is the default for tasks without an explicit host, and no unlisted host may be called. Installed does not imply authenticated or permitted—ensure host/provider access and budget are authorized before invoking. Model IDs and effort are requests to the host, not guarantees; host unavailability or rejection fails the task without silent fallback. Model catalog discovery and actual provider behavior remain the host's responsibility, not a new SDK or gateway.
+For an explicitly authorized cross-host fleet, repeat `--host codex --host gemini --host deepseek`. Explicit task routes take precedence; tasks without a route spread across the authorized hosts. The planner should choose explicit hosts for capability-specific tasks (exact model IDs require an explicit host in a multi-host fleet). No unlisted host may be called. Installed does not imply authenticated or permitted—ensure host/provider access and budget are authorized before invoking. Model IDs and effort are requests to the host, not guarantees; host unavailability or rejection fails the task without silent fallback. Apart from the authorized OpenCode DeepSeek catalog lookup, exact model discovery and actual provider behavior remain the host’s responsibility, not a new SDK or gateway.
 
 ### Adaptive escalation
 
@@ -137,6 +149,25 @@ python3 /path/to/skill/scripts/fleet.py --fleet feature gate --evidence /tmp/int
 ```
 
 The gate verifies recorded task commit ancestry, aggregate path scope, built-in diff checks and supplied evidence. It still requires normal independent review and trusted CI for correctness or approval. Exit 3 means protected changes need review; 1 indicates failed gate/agent or blocked bulk cleanup; 2 indicates invalid input or operation error. The gate reads a committed integration ref, not uncommitted local changes.
+
+## Close the loop: independent test and review
+
+The host discovers actual repository test commands from trusted base instructions and CI, not from candidate agent output, then supplies named argv strings to the close operation. This is internal to the skill workflow, not human configuration. Use one name per declared integration or base-policy check. Example for a Go repository:
+
+```sh
+python3 /path/to/skill/scripts/fleet.py --fleet feature close \
+  --host codex --host gemini --host deepseek --check 'integration-tests=go test ./...'
+```
+
+Close checks the complete integrated task ancestry and scope, rejects missing required check commands, and holds protected changes for human review. It creates two independent detached worktrees at the exact integration commit. It prefers providers other than recorded developers and distinct reviewer/tester providers where possible; the coordinator can choose `--reviewer`, `--tester`, `--review-model` or `--test-model` based on capabilities. Review uses deep routing; testing uses balanced routing. Both are read-only agent sessions: the tester evaluates coverage, while the script executes the trusted checks in the test worktree and records actual exit codes and local log paths. Model output must be a structured verdict; findings, invalid/missing output, failing commands, detectable changes to tracked/untracked files or a moved integration ref fail closure. No raw check logs are sent to the reviewer. A start/exit is not a test pass. Scripts do not run commands from model verdicts.
+
+For a fixable failed audit, write a small repair plan using the original schema with **new task IDs** and paths within the original scopes, then:
+
+```sh
+python3 /path/to/skill/scripts/fleet.py --fleet feature repair --plan /tmp/repair.json
+```
+
+The repair appends tasks depending on all previous tasks; the original base, task state and audit history remain. Dispatch, finish, and integrate the repair, then close again. At most two repair waves are allowed; stop for a human decision beyond that. Do not auto-merge the target branch. Clean unchanged audit worktrees automatically; retain dirty/ignored artifacts. Status includes routes, commit, results and log paths. A clean local close is not equivalent to trusted CI or approval; the host still follows the repository PR workflow.
 
 ## Clean up safely
 

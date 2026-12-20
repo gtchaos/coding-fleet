@@ -66,10 +66,16 @@ For parallel, multi-agent work, the separate standard-library `scripts/fleet.py`
 - Dependency-aware scheduling and detection of overlapping path scopes/shared contracts.
 - Independent Git worktrees and branches with safe individual or bulk cleanup.
 - Adaptive model routing by default: the coordinator chooses fast/balanced/deep, host-visible model and reasoning effort, with explicit escalation and no silent downgrade; optional operator route maps for advanced control.
-- Local cross-agent state and optional concurrent invocation of different CLI/model hosts (Codex, Claude Code, OpenCode, or another explicitly configured executable).
-- Per-task scope and evidence checks, followed by an integration gate.
+- Local cross-agent state, installed-host discovery, and concurrent invocation of Codex, Claude Code, Gemini CLI, and DeepSeek via OpenCode (or an explicitly configured executable).
+- Per-task scope and evidence checks, then parallel independent review and testing on the same integration commit, with measured exit codes and a bounded repair loop.
 
-Auto dispatch requires only an installed, authorized CLI; no additional agent map is required. The coordinator selects an authorized host if several are installed. See the [fleet workflow](skills/engineering-governance/references/fleet.md) for plan format, agent mapping and commands. A dedicated integration branch is required; dependent tasks start only once prerequisite commits are integrated. The coordinator never merges or pushes, does not manage model credentials, and does not provide hard sandboxing or a cloud scheduler. Ordinary single-agent changes do not need fleet state.
+**Start from any supported Agent Skill host** (for example Codex or Claude Code):
+
+> Use engineering-governance to launch a fleet for this feature. My authorized local subscriptions are Codex, Gemini and DeepSeek. Choose models, reasoning and roles yourself; develop, test, independently review and prepare a PR.
+
+The host discovers installed CLIs, confirms the authorized subset, plans and drives the workflow. No separate interactive CLI, provider SDK, config file or daemon. Discovery does not establish login or subscription eligibility; DeepSeek uses an already configured OpenCode provider, not a separate DeepSeek web subscription.
+
+Auto dispatch requires only an installed, authorized CLI; no additional agent map is required. The coordinator selects an authorized host if several are installed. See the [fleet workflow](skills/engineering-governance/references/fleet.md) for plan format, agent mapping and commands. A dedicated integration branch is required; dependent tasks start only once prerequisite commits are integrated. The scripts never merge or push; the host integrates task commits only onto the authorized dedicated branch. They do not manage model credentials or provide hard sandboxing or a cloud scheduler. Ordinary single-agent changes do not need fleet state.
 
 ## Test
 

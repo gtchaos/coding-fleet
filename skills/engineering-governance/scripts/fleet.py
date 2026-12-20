@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -22,7 +23,9 @@ PROFILES = {"fast", "balanced", "deep"}
 EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
 EFFORTS = set(EFFORT_ORDER)
 PROFILE_EFFORT = {"fast": "low", "balanced": "medium", "deep": "high"}
-HOSTS = ("codex", "claude", "opencode")
+HOSTS = ("codex", "claude", "gemini", "deepseek", "opencode")
+BINARIES = {"deepseek": "opencode"}
+GEMINI_MODELS = {"fast": "flash", "balanced": "auto", "deep": "pro"}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,159}\Z")
 
 
@@ -201,20 +204,68 @@ def task_of(state, task):
     return state["tasks"][task]
 
 
+def discover(requested=()):
+    """Discover executable availability without reading credentials or contacting providers."""
+    return [{"host": host, "binary": path, "installed": bool(path),
+             "authentication": "unverified",
+             "model_selection": {"codex": "host default or known ID",
+                                 "claude": "host default or known ID",
+                                 "gemini": "flash/auto/pro aliases or known ID",
+                                 "deepseek": "authorized OpenCode DeepSeek catalog",
+                                 "opencode": "known model#variant"}[host]}
+            for host in (requested or HOSTS)
+            for path in [shutil.which(BINARIES.get(host, host))]]
+
+
+@lru_cache(maxsize=16)
+def deepseek_catalog(binary):
+    try:
+        result = subprocess.run([binary, "models", "deepseek"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("DeepSeek catalog timed out") from exc
+    need(result.returncode == 0, "DeepSeek catalog unavailable; configure OpenCode first")
+    models = sorted({line.strip() for line in result.stdout.splitlines()
+                     if line.strip().startswith("deepseek/") and MODEL_ID.fullmatch(line.strip())})
+    need(models, "No DeepSeek models found in authorized OpenCode catalog")
+    return models
+
+
 def available_hosts(requested):
-    """Only resolve already-installed allowlisted CLIs; never probe accounts or install tools."""
+    """Explicit host list is consent; discovery alone does not authorize provider calls."""
     if requested:
         hosts = list(dict.fromkeys(requested))
     else:
-        hosts = [host for host in HOSTS if shutil.which(host)]
+        hosts = [host for host in HOSTS if host != "deepseek" and shutil.which(host)]
         need(len(hosts) == 1, "Auto host is ambiguous or unavailable; coordinator must select an authorized --host")
     commands = {}
     for host in hosts:
         need(host in HOSTS, "Unsupported auto host; use an explicit operator agent map")
-        binary = shutil.which(host)
+        binary = shutil.which(BINARIES.get(host, host))
         need(binary, f"Authorized CLI not installed: {host}")
         commands[host] = str(Path(binary).absolute())
     return commands
+
+
+def provider_models(host, binary):
+    if host == "deepseek":
+        return deepseek_catalog(binary)
+    if host == "gemini":
+        return list(GEMINI_MODELS.values())
+    return []  # catalog unavailable; do not invent concrete model names
+
+
+def deepseek_model(binary, profile, explicit):
+    models = deepseek_catalog(binary)
+    if explicit:
+        need(explicit in models, "DeepSeek model/variant is not in the discovered catalog")
+        return explicit
+    hints = ("pro", "reasoner", "r1") if profile == "deep" else ("flash", "chat")
+    candidates = [m for m in models if any(h in m.lower().split("/", 1)[1] for h in hints)]
+    need(candidates, f"No known DeepSeek model for {profile}; coordinator must select an exact catalog model")
+    # Prefer the catalog's model default; never fabricate a variant.
+    return next((m for m in candidates if "#" not in m), candidates[0])
+
 
 
 def auto_command(task, hosts, planning=False, override_profile=None, override_model=None):
@@ -250,10 +301,26 @@ def auto_command(task, hosts, planning=False, override_profile=None, override_mo
         if planning:
             argv += ["--permission-mode", "plan"]
         applied = effort
+    elif host == "gemini":
+        need(not task.get("effort"), "Gemini uses model aliases, not an independent reasoning effort flag")
+        if override_profile and not override_model:
+            model = GEMINI_MODELS[profile]
+        model = model or GEMINI_MODELS[profile]
+        argv += ["--approval-mode", "plan" if planning else "auto_edit", "--output-format", "text"]
+        note = "Gemini model selection controls speed/reasoning; effort is host-managed"
+    elif host == "deepseek":
+        model = deepseek_model(hosts[host], profile, override_model or (
+            None if override_profile else model))
+        need(not task.get("effort") or model.endswith("#" + effort),
+             "Explicit DeepSeek effort requires a matching catalog model variant")
+        argv += ["run"]
+        if planning:
+            argv += ["--agent", "plan", "--format", "json"]
+        note = "DeepSeek via OpenCode; actual effort is model/variant-managed"
     else:  # OpenCode uses model-specific variants; never guess a variant ID.
         argv += ["run"]
         if planning:
-            argv += ["--agent", "plan"]
+            argv += ["--agent", "plan", "--format", "json"]
         if override_profile:
             need(override_model and "#" in override_model,
                  "OpenCode profile escalation needs a newly selected known model variant")
@@ -264,6 +331,8 @@ def auto_command(task, hosts, planning=False, override_profile=None, override_mo
             note = "Planner uses the host-configured model; choose known execution variants in task contracts"
     if model:
         argv += ["--model", model]
+    if host == "gemini":
+        argv.append("--prompt")
     argv.append("{task_prompt}")
     selection = {"mode": "auto", "host": host, "profile": profile,
                  "model": model or "host_default", "requested_effort": effort,
@@ -271,6 +340,21 @@ def auto_command(task, hosts, planning=False, override_profile=None, override_mo
     if note:
         selection["note"] = note
     return argv, selection
+
+
+
+def parse_agent_json(stdout, host=None):
+    if host in {"opencode", "deepseek"}:
+        # OpenCode headless JSONL includes tool and reasoning events. Use only the
+        # final assistant text event; never parse tool output as a verdict.
+        events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+        need(all(isinstance(event, dict) for event in events), "Invalid OpenCode event stream")
+        need(not any(event.get("type") == "error" for event in events), "OpenCode reported an error")
+        parts = [event.get("part", {}).get("text") for event in events
+                 if event.get("type") == "text" and isinstance(event.get("part"), dict)]
+        need(parts and isinstance(parts[-1], str), "OpenCode returned no final text")
+        stdout = parts[-1]
+    return json.loads(stdout)
 
 
 def plan_tasks(root, args):
@@ -313,7 +397,7 @@ def plan_tasks(root, args):
          and not command(root, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
          "Planner modified the checkout; inspect its changes manually")
     need(candidate.returncode == 0, "Planner command failed")
-    plan = json.loads(candidate.stdout)
+    plan = parse_agent_json(candidate.stdout, planning_host)
     checked = validate_plan(plan)
     need(checked["fleet"] == args.fleet, "Planner returned a different fleet")
     if args.output:
@@ -505,7 +589,15 @@ def dispatch(directory, args):
         choices = {t["id"]: (agents[task_route(t)], {"mode": "operator_route"}) for t in pending}
     else:
         hosts = available_hosts(args.host)
-        choices = {t["id"]: auto_command(t, hosts) for t in pending}
+        # Spread unassigned work across authorized independent hosts; the host agent
+        # may choose explicit routes for capability-specific tasks in the DAG.
+        choices = {}
+        for i, t in enumerate(pending):
+            need(len(hosts) == 1 or t.get("agent") not in (None, "manual") or not t.get("model"),
+                 "Exact model IDs need an explicit host in a cross-host fleet")
+            routed = t if t.get("agent") not in (None, "manual") else {
+                **t, "agent": list(hosts)[i % len(hosts)]}
+            choices[t["id"]] = auto_command(routed, hosts)
     batch = schedule(directory, args.limit)["started"]
     if not batch:
         return {"executions": []}
@@ -617,8 +709,10 @@ def gate(directory, args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo", default=".")
-    p.add_argument("--fleet", required=True)
+    p.add_argument("--fleet")
     sub = p.add_subparsers(dest="action", required=True)
+    a = sub.add_parser("discover")
+    a.add_argument("--host", choices=HOSTS, action="append", help="Authorize catalog lookup for named hosts")
     a = sub.add_parser("plan")
     a.add_argument("--goal", required=True)
     a.add_argument("--output")
@@ -656,8 +750,28 @@ def main():
     a.add_argument("--task", required=True)
     a = sub.add_parser("gate")
     a.add_argument("--evidence")
+    a = sub.add_parser("repair")
+    a.add_argument("--plan", required=True, help="New scoped tasks to address failed audit")
+    a = sub.add_parser("close")
+    a.add_argument("--host", choices=HOSTS, action="append", required=True)
+    a.add_argument("--reviewer", choices=HOSTS)
+    a.add_argument("--tester", choices=HOSTS)
+    a.add_argument("--review-model")
+    a.add_argument("--test-model")
+    a.add_argument("--check", action="append", default=[], metavar="NAME=ARGV",
+                   help="Trusted repository check command; parsed as argv, never shell")
+    a.add_argument("--timeout", type=int, default=900)
     args = p.parse_args()
     try:
+        if args.action == "discover":
+            rows = discover(args.host or ())
+            if args.host:
+                for row in rows:
+                    if row["installed"]:
+                        row["models"] = provider_models(row["host"], row["binary"])
+            print(json.dumps({"hosts": rows}, indent=2))
+            return 0
+        need(args.fleet, "--fleet is required for fleet operations")
         root, directory = repo_paths(args.repo, args.fleet)
         if args.action == "plan":
             result = plan_tasks(root, args)
@@ -671,12 +785,15 @@ def main():
             result = dispatch(directory, args)
         elif args.action == "run":
             result = execute_task(directory, args)
+        elif args.action in ("close", "repair"):
+            from fleet_audit import close, repair
+            result = (close if args.action == "close" else repair)(directory, args)
         elif args.action in ("fail", "retry"):
             result = transition(directory, args)
         else:
             result = {"finish": finish, "cleanup": cleanup, "gate": gate}[args.action](directory, args)
         print(json.dumps(result, indent=2))
-        if args.action == "gate":
+        if args.action in ("gate", "close"):
             return {"pass": 0, "fail": 1, "review_required": 3}[result["status"]]
         if args.action == "cleanup" and args.all:
             return 1 if result["blocked"] else 0
