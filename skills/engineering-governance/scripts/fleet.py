@@ -104,8 +104,8 @@ def validate_plan(plan):
             "integration_checks": names(plan.get("integration_checks", []), "integration_checks")}
 
 
-def command(root, *args):
-    return verify.require(verify.git(str(root), *args), "Git operation failed: " + args[0])
+def command(root, *args, env=None):
+    return verify.require(verify.git(str(root), *args, env=env), "Git operation failed: " + args[0])
 
 
 def commit(root, ref):
@@ -337,6 +337,14 @@ def finish(directory, args):
                  and run.get("provider") == t["provider"], "Require successful external execution")
         need(is_ancestor(t["worktree"], t["base"], commit(t["worktree"], "HEAD")), "Task base lost")
         code, report = inspect_task(t)
+        if t["external"]:
+            head = report["head"]
+            tree = command(t["worktree"], "rev-parse", head + "^{tree}").decode().strip()
+            origin = head
+            if run.get("uncommitted"):
+                origin = command(t["worktree"], "show", "-s", "--format=%P", head).decode().strip()
+            need(tree == run.get("tree") and origin == run.get("head"),
+                 "Finished commit differs from the worker output")
         evidence = check_evidence(t["checks"], args.evidence)
         need(all(c["status"] == "asserted_pass" for c in evidence), "Required checks lack evidence")
         t.update(status="review_required" if code == 3 else "completed",

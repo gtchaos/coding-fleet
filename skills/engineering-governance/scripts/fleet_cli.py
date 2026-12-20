@@ -89,6 +89,21 @@ def run(argv, cwd, log, timeout, lease, prompt=None):
     return result
 
 
+def capture_output(task):
+    """Snapshot what a normal git add -A would commit, without touching the real index."""
+    path = task["worktree"]
+    head = fleet.commit(path, "HEAD")
+    committed = fleet.command(path, "rev-parse", head + "^{tree}").decode().strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        fleet.command(path, "read-tree", head, env=env)
+        fleet.command(path, "add", "-A", "--", ".", env=env)
+        tree = fleet.command(path, "write-tree", env=env).decode().strip()
+    base = fleet.command(path, "rev-parse", task["base"] + "^{tree}").decode().strip()
+    return {"head": head, "tree": tree, "uncommitted": tree != committed,
+            "status": "no_output" if tree == base else "passed"}
+
+
 def launch(directory, args):
     with fleet.locked(directory, "worker-" + fleet.identifier(args.task), wait=0) as lease:
         with fleet.locked(directory):
@@ -113,6 +128,9 @@ def launch(directory, args):
         outcome = {"status": "interrupted", "exit_code": None}
         try:
             outcome = run(argv, path, log, args.timeout, lease, prompt)
+            if outcome["status"] == "passed":
+                outcome["status"] = "snapshot_failed"
+                outcome.update(capture_output(t))
         finally:
             with fleet.locked(directory):
                 state = fleet.load(directory)

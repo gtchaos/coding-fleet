@@ -44,6 +44,8 @@ def close(directory, args):
             state.setdefault("audit_history", []).append(state["audit"])
         audit = {"status": "running", "commit": head}
         state["audit"] = audit
+        if state.get("delivery"):
+            state["delivery"]["status"] = "stale"
         fleet.save(directory, state)
         try:
             baseline = fleet.inspect_integration(state, head)

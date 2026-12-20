@@ -115,6 +115,7 @@ class FleetTests(unittest.TestCase):
             t = self.claim(tid, provider=vendor)
             binary = self.parent / "bin" / cli
             binary.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                              f"open({tid!r}, 'w').write('output')\n"
                               "print(json.dumps([os.getcwd(), sys.argv[1:]]))\n")
             args = ["launch", "--task", tid, "--provider", vendor]
             if cli == "opencode":
@@ -125,7 +126,7 @@ class FleetTests(unittest.TestCase):
             self.assertEqual(path, t["worktree"])
             self.assertEqual(argv[:-1], flags)
             self.assertIn(t["goal"], argv[-1])
-            self.write(path, tid + "/a", "pending")
+            self.write(path, tid, "pending")
             self.call(*args, code=2)
 
     def test_launch_cannot_switch_providers_or_replace_native_workers(self):
@@ -172,6 +173,73 @@ class FleetTests(unittest.TestCase):
         self.close_audit({"coverage": "", "verdict": "fail"}, code=2)
         self.call("gate", code=1)
 
+    def test_noop_worker_cannot_claim_later_commit(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="openai")
+        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
+        self.call("launch", "--task", "one", "--provider", "openai", code=1)
+        self.commit_task(t, "src/a")
+        self.call("finish", "--task", "one", code=2)
+
+    def test_worker_snapshot_rejects_replaced_content_without_staging(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="openai")
+        self.worker_output("src/a")
+        self.call("launch", "--task", "one", "--provider", "openai")
+        self.assertEqual(self.git(t["worktree"], "diff", "--cached", "--name-only"), "")
+        self.commit_task(t, "src/a", "replacement\n")
+        self.call("finish", "--task", "one", code=2)
+
+    def test_worker_commit_matches_receipt(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=())
+        t = self.claim(provider="openai")
+        self.worker_output("src/a", commit=True)
+        run = self.call("launch", "--task", "one", "--provider", "openai")
+        result = self.call("finish", "--task", "one")
+        self.assertEqual(result["commit"], run["head"])
+        self.assertEqual(run["tree"], self.git(t["worktree"], "rev-parse", "HEAD^{tree}"))
+
+    def worker_output(self, name, commit=False):
+        script = (f"#!{sys.executable}\nfrom pathlib import Path\np=Path({name!r})\n"
+                  "p.parent.mkdir(exist_ok=True)\np.write_text('new\\n')\n")
+        if commit:
+            script += "import subprocess\nsubprocess.check_call(['git','add','.'])\nsubprocess.check_call(['git','commit','-qm','worker'])\n"
+        (self.parent / "bin/codex").write_text(script)
+
+    def delivery_snapshot(self, head, **changes):
+        pr = dict(state="OPEN", url="https://github.com/example/orders/pull/42",
+                  baseRefName="main", baseRefOid=self.base, headRefName="integration",
+                  headRefOid=head, isCrossRepository=False, reviewDecision="APPROVED",
+                  statusCheckRollup=[{"conclusion": "SUCCESS"}])
+        pr.update(changes)
+        file = self.write(self.parent, "snapshot.json", json.dumps(pr))
+        return ("deliver", "--github", "example/orders", "--base-branch", "main", "--snapshot", str(file))
+
+    def test_same_sha_reaudit_invalidates_delivery_until_refreshed(self):
+        head = self.prepare_audit()
+        self.close_audit()
+        self.call(*self.delivery_snapshot(head))
+        self.close_audit({"verdict": "fail"}, code=1)
+        self.assertEqual(self.call("status")["delivery"]["status"], "stale")
+        self.close_audit()
+        self.assertEqual(self.call("status")["delivery"]["status"], "stale")
+        self.call(*self.delivery_snapshot(head))
+        self.close_audit({"coverage": ""}, code=2)
+        self.assertEqual(self.call("status")["delivery"]["status"], "stale")
+
+    def test_delivery_rejects_moved_or_unknown_base(self):
+        head = self.prepare_audit()
+        self.close_audit()
+        for base in (head, None):
+            self.call(*self.delivery_snapshot(head, baseRefOid=base), code=2)
+        result = self.call(*self.delivery_snapshot(head))
+        self.assertEqual(result["base_sha"], self.base)
+        self.call(*self.delivery_snapshot(head, baseRefOid=head), code=2)
+        self.assertNotEqual(self.call("status")["delivery"]["status"], "passed")
+
     def test_external_failure_blocks_host_commit(self):
         self.local_tools("codex", "claude")
         self.init([self.task("one", ["src"])], providers=())
@@ -186,7 +254,7 @@ class FleetTests(unittest.TestCase):
         self.local_tools("codex", "claude")
         self.init([self.task("one", ["src"])], providers=())
         t = self.claim(provider="openai")
-        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
+        self.worker_output("src/api")
         self.call("launch", "--task", "one", "--provider", "openai")
         self.commit_task(t, "src/api")
         self.call("finish", "--task", "one")
@@ -218,7 +286,7 @@ class FleetTests(unittest.TestCase):
         state["tasks"]["one"]["execution"]["status"] = "running"
         statefile.write_text(json.dumps(state))
         self.assertEqual(self.call("recover", "--task", "one")["status"], "interrupted")
-        binary.write_text("#!/bin/sh\nexit 0\n")
+        self.worker_output("src/a")
         self.assertEqual(self.call(*args)["exit_code"], 0)
         self.commit_task(t, "src/a")
         self.call("finish", "--task", "one")
@@ -227,7 +295,7 @@ class FleetTests(unittest.TestCase):
         self.local_tools("codex", "gemini")
         self.init([self.task("one", ["src"])], providers=())
         t = self.claim(provider="openai")
-        (self.parent / "bin/codex").write_text("#!/bin/sh\nexit 0\n")
+        self.worker_output("src/a")
         self.call("launch", "--task", "one", "--provider", "openai")
         head = self.commit_task(t, "src/a")
         self.call("finish", "--task", "one")
@@ -251,6 +319,7 @@ class FleetTests(unittest.TestCase):
         bare = self.parent / "remote.git"
         self.git(self.repo, "init", "--bare", str(bare))
         self.git(self.repo, "remote", "add", "origin", str(bare))
+        self.git(self.repo, "push", "origin", self.base + ":refs/heads/main")
         self.local_tools("claude", "codex", "gemini", "gh")
         folder = self.parent / "bin"
         # Only the origin identity response is synthetic. Pushes go to a real local bare repo.
@@ -258,6 +327,7 @@ class FleetTests(unittest.TestCase):
         self.write(folder, "git", f"""#!/bin/sh
 case " $* " in
   *" remote get-url "*) echo https://github.com/example/orders.git ;;
+  *" ls-remote "*) exec "{git}" ls-remote --exit-code --refs "{bare}" refs/heads/main ;;
   *) exec "{git}" "$@" ;;
 esac
 """).chmod(0o755)
@@ -268,7 +338,7 @@ root=Path(__file__).parent
 url='https://github.com/example/orders/pull/42'
 created=root/'created'
 ref=subprocess.check_output(['git','-C',{str(bare)!r},'rev-parse','refs/heads/integration'],text=True,stderr=subprocess.DEVNULL).strip() if created.exists() else None
-pr=dict(state='OPEN',url=url,baseRefName='main',headRefName='integration',headRefOid=ref,isCrossRepository=False,reviewDecision='APPROVED',statusCheckRollup=[dict(conclusion=(root/'ci').read_text())])
+pr=dict(state='OPEN',url=url,baseRefName='main',baseRefOid={self.base!r},headRefName='integration',headRefOid=ref,isCrossRepository=False,reviewDecision='APPROVED',statusCheckRollup=[dict(conclusion=(root/'ci').read_text())])
 if sys.argv[2]=='list': print(json.dumps([pr] if ref else []))
 elif sys.argv[2]=='create': created.touch(exist_ok=False); print(url)
 elif sys.argv[2]=='view': print(json.dumps(pr))
@@ -328,7 +398,10 @@ print(json.dumps(dict(commit=head,verdict='pass',coverage='cursor boundary',find
         (folder / "ci").write_text("SUCCESS")
         final = self.call(*delivery)
         self.assertEqual((final["url"], final["commit"]), (pr["url"], fix))
-        snapshot = dict(state="OPEN", url=pr["url"], baseRefName="main", headRefName="integration",
+        self.git(bare, "update-ref", "refs/heads/main", old)
+        self.call(*delivery, code=2)
+        self.assertEqual(self.git(bare, "rev-parse", "refs/heads/integration"), fix)
+        snapshot = dict(state="OPEN", url=pr["url"], baseRefName="main", baseRefOid=self.base, headRefName="integration",
                         headRefOid=old, isCrossRepository=False, reviewDecision="APPROVED", statusCheckRollup=[])
         file = self.write(self.parent, "pr.json", json.dumps(snapshot))
         self.call(*delivery, "--snapshot", str(file), code=2)
