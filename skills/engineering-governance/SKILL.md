@@ -26,7 +26,7 @@ Deliver the smallest **complete, correct, maintainable** change. Treat code volu
 - When the user requests a fleet, run `python3 <skill-directory>/scripts/fleet.py discover` and follow the [fleet workflow](references/fleet.md). Use the user's authorized, configured providers. Confirm actual backends for multi-provider tools. Never infer permission from installation or ask for a routing table.
 - The current host owns planning, concurrency, model choice, timeouts and retries. With one provider use its native subagents. With multiple providers actually launch workers across vendors, using native delegation where supported and `launch` for external CLIs. Do not stop at a plan or substitute same-vendor sessions. Report unavailable roles and never fabricate activity.
 - Pin trusted checks at init, claim scoped worktrees, inspect worker exits and diffs, and resume from `status`. Never self-approve protected changes.
-- Integrate approved commits on a dedicated branch. Obtain a separate review of that exact SHA, including coverage and open findings. Supply its record and the pinned checks to `close`, then require `gate` on the same SHA. Stop on missing approvals or unresolved issues after two repairs.
+- Integrate approved commits on a dedicated branch. Obtain a separate review of that exact SHA, including coverage and open findings. Use `close --provider … --reviewer …` for live external review or `close --review FILE` for a separate native session. Repeat pinned checks and require `gate` at that SHA. Stop on missing approvals or unresolved issues after two repairs.
 
 ## 3. Implement with restraint
 
@@ -51,5 +51,6 @@ Deliver the smallest **complete, correct, maintainable** change. Treat code volu
 
 - Review the actual diff, including new files, deletions, and changed tests. Verify scope, correctness, failure modes, compatibility, and risk.
 - Use [review checklist](references/review-checklist.md) before delivery. Request a separate reviewer when required and available; label self-review accurately.
+- For authorized fleet delivery, use native GitHub or `deliver` with gh. Create or reuse one PR, verify its head against the gated commit, monitor CI and report the URL and approval status. On failure repair within scope and repeat verification on the same branch.
 - Create a branch, commit, push, or PR only within the user's authorization and repository policy. Never bypass required checks, approve your own protected changes, or merge without authority.
 - Conclude with changes, verification results, remaining risks, and any required human decision. If approval, required checks, or independent review are unavailable, do not describe the work as ready for a protected merge. Do not disguise partial completion.

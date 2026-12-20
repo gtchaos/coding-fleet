@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Validate native task contracts and delivery evidence. Never merges or deletes branches."""
+"""Validate native task contracts and delivery evidence. Only explicit deliver can publish. Never merges."""
 import argparse
 import fcntl
 import hashlib
 import shlex
-import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -162,7 +161,7 @@ def save(directory, state):
 def load(directory):
     need((directory / "state.json").is_file(), "Fleet not initialized")
     state = read_json(directory / "state.json")
-    need(state.get("version") == 2, "Start a new fleet with a fresh ID")
+    need(state.get("version") == 3, "Start a new fleet with a fresh ID")
     return state
 
 
@@ -187,19 +186,14 @@ def check_digest(checks):
     return hashlib.sha256(json.dumps(checks, sort_keys=True).encode()).hexdigest()
 
 
-def discover():
-    """Look up executables only. Hosts verify configured backends and permissions."""
-    tools = {vendor: path for vendor, cli in (("openai", "codex"), ("anthropic", "claude"),
-             ("google", "gemini"), ("deepseek", "deepseek")) if (path := shutil.which(cli))}
-    return {"tools": tools, "opencode": shutil.which("opencode"),
-            "mode": "cross_provider" if len(tools) > 1 else "native"}
-
-
 def init(root, directory, args):
+    import fleet_cli
     plan = validate_plan(read_json(args.plan))
-    selected = args.provider or list(discover()["tools"]) or ["native"]
+    selected = args.provider or list(fleet_cli.discover()["tools"]) or ["native"]
     providers = [identifier(p) for p in names(selected, "providers")]
     mode = "cross_provider" if len(providers) > 1 else "native"
+    native = args.native_provider if mode == "cross_provider" else providers[0]
+    need(not native or native in providers, "Native provider outside approved set")
     need(plan["fleet"] == args.fleet, "Plan fleet does not match --fleet")
     base = commit(root, args.base)
     checks = check_commands(args.check)
@@ -213,9 +207,9 @@ def init(root, directory, args):
     need(is_ancestor(root, base, integration), "Integration must descend from base")
     with locked(directory):
         need(not (directory / "state.json").exists(), "Fleet already initialized")
-        state = {"mode": mode, "providers": providers,
+        state = {"mode": mode, "native_provider": native, "providers": providers,
                  "check_digest": check_digest(checks), "check_names": sorted(checks),
-                 "version": 2, "fleet": args.fleet, "repo": str(root),
+                 "version": 3, "fleet": args.fleet, "repo": str(root),
                  "base": base, "integration_ref": integration_ref,
                  "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
                  "integration_checks": plan["integration_checks"],
@@ -252,6 +246,8 @@ def status(directory):
     audit = state.get("audit")
     if audit and audit["commit"] != integration:
         audit["previous_status"], audit["status"] = audit["status"], "stale"
+    if state.get("delivery") and state["delivery"]["commit"] != integration:
+        state["delivery"]["status"] = "stale"
     state["integration_head"] = integration
     return state
 
@@ -277,42 +273,32 @@ def claim(directory, args):
         path = workspace / args.task
         need(not path.exists() and not path.is_symlink(), "Worktree path already exists")
         branch = f"fleet/{state['fleet']}/{args.task}"
-        t.update(worker=identifier(args.worker), provider=args.provider, branch=branch,
+        t.update(external=args.provider != state["native_provider"], worker=identifier(args.worker),
+                 provider=args.provider, branch=branch,
                  worktree=str(path), base=head, status="claimed")
         command(root, "worktree", "add", "-b", branch, str(path), head)
         save(directory, state)
         return t
 
 
-def launch(directory, args):
-    """Replace this process with one authorized CLI. The host owns its lifecycle."""
-    with locked(directory, "worker-" + identifier(args.task), wait=0) as lease:
-        state = load(directory)
-        t = task_of(state, args.task)
-        need(state["mode"] == "cross_provider" and t["status"] == "claimed",
-             "Launch requires a cross-provider claim")
-        provider = t["provider"]
-        need(provider == args.provider, "Provider differs from claim")
-        path = t["worktree"]
-        need(commit(path, "HEAD") == t["base"] and not command(path, "status", "--porcelain=v1", "-z")
-             and command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
-             "Inspect existing work before starting a worker")
-        tools = discover()
-        if args.opencode_model:
-            need(args.opencode_model.startswith(provider + "/") and args.opencode_model.split("/", 1)[1],
-                 "Expected a confirmed provider/model ID")
-            binary = tools["opencode"]
-            flags = ["run", "--model", args.opencode_model]
-        else:
-            binary = tools["tools"].get(provider)
-            flags = {"openai": ["exec", "--sandbox", "workspace-write"],
-                     "anthropic": ["-p"], "google": ["-p"]}.get(provider)
-        need(binary and os.path.isabs(binary) and flags, "No supported local CLI for this provider")
-        prompt = ("Implement this task only in the current worktree. Respect its literal path scope, "
-                  "run checks and report evidence. No delegation, push or merge. " + json.dumps(t))
-        os.chdir(path)
-        os.set_inheritable(lease, True)
-        os.execv(binary, [binary, *flags, prompt])
+def recover(directory, args):
+    name = "worker-" + identifier(args.task) if args.task else "lock"
+    with locked(directory, name, wait=0):
+        if not args.task:
+            state = load(directory)
+            audit = state.get("audit", {})
+            need(audit.get("status") == "running", "No interrupted audit")
+            audit["status"] = "interrupted"
+            save(directory, state)
+            return audit
+        with locked(directory):
+            state = load(directory)
+            t = task_of(state, args.task)
+            run = t.get("execution", {})
+            need(run.get("status") == "running", "No interrupted worker")
+            run.update(status="interrupted", exit_code=None)
+            save(directory, state)
+            return run
 
 
 def check_evidence(required, evidence_file):
@@ -345,6 +331,10 @@ def finish(directory, args):
         state = load(directory)
         t = task_of(state, args.task)
         need(t["status"] == "claimed", "Task is not claimed")
+        if t["external"]:
+            run = t.get("execution", {})
+            need(run.get("status") == "passed" and run.get("exit_code") == 0
+                 and run.get("provider") == t["provider"], "Require successful external execution")
         need(is_ancestor(t["worktree"], t["base"], commit(t["worktree"], "HEAD")), "Task base lost")
         code, report = inspect_task(t)
         evidence = check_evidence(t["checks"], args.evidence)
@@ -358,6 +348,12 @@ def finish(directory, args):
 def approve(directory, args):
     with locked(directory):
         state = load(directory)
+        if not args.task:
+            need(args.commit == commit(state["repo"], state["integration_ref"]) and args.record.strip(),
+                 "Require external approval of current integration SHA")
+            state["owner"] = {"commit": args.commit, "record": args.record}
+            save(directory, state)
+            return state["owner"]
         t = task_of(state, args.task)
         need(needs_owner(t) and args.commit == t["commit"] and args.record.strip(),
              "Record owner approval for the exact protected commit")
@@ -421,10 +417,20 @@ def inspect_integration(state, head):
     cancelled = [tid for tid, t in state["tasks"].items() if t["status"] in FINISHED
                  and changed.isdisjoint(t["verification"]["changed_paths"])]
     failed = missing or outside or not changed or not report["tracked_diff_check_passed"]
-    review = cancelled or code == 3 or any(t["status"] == "review_required" for t in state["tasks"].values())
+    protected = cancelled or code == 3 or any(t["status"] == "review_required" for t in state["tasks"].values())
+    review = protected and (state.get("owner", {}).get("commit") != head or
+                            any(needs_owner(t) for t in state["tasks"].values()))
     return {"status": "fail" if failed else "review_required" if review else "ready",
+            "approval": "required" if review else "approved" if protected else "not_required",
             "missing_tasks": missing, "outside_scope": outside, "cancelled_tasks": cancelled,
             "verification": report, "required": required}
+
+
+def check_peer(state, reviewer, provider):
+    need(provider in state["providers"], "Reviewer outside authorized fleet")
+    need(state["mode"] == "native" or any(t["provider"] != provider for t in state["tasks"].values()),
+         "Require work and review spanning at least two providers")
+    need(all(reviewer != t["worker"] for t in state["tasks"].values()), "Developer cannot review own changes")
 
 
 def review_passes(state, review, head):
@@ -433,12 +439,8 @@ def review_passes(state, review, head):
          and isinstance(review["coverage"], str) and review["coverage"].strip(),
          "Require native review and coverage assessment for the current commit")
     identifier(review["reviewer"])
-    need(review["provider"] in state["providers"], "Reviewer outside authorized fleet")
-    need(state["mode"] == "native" or any(t["provider"] != review["provider"] for t in state["tasks"].values()),
-         "Require work and review spanning at least two providers")
+    check_peer(state, review["reviewer"], review["provider"])
     names(review["findings"], "findings")
-    need(all(review["reviewer"] != t["worker"] for t in state["tasks"].values()),
-         "Developer cannot review their own changes")
     return review["verdict"] == "pass" and not review["findings"]
 
 
@@ -452,30 +454,57 @@ def gate(directory, args):
                            "stale" if result["audit_status"] == "stale" else
                            "passed" if checks[n]["exit_code"] == 0 else "failed"}
                           for n in result["required"]]
-    if result["status"] == "ready":
-        ok = (result["audit_status"] == "pass" and audit.get("check_digest") == state["check_digest"]
+    result["commit"] = state["integration_head"]
+    result["technical"] = audit.get("technical", "not_run")
+    result["peer_review"] = audit.get("peer_review", "not_run")
+    if result["audit_status"] == "stale":
+        result["technical"] = result["peer_review"] = "stale"
+    if result["status"] != "fail":
+        source = audit.get("source", {})
+        verified = (source.get("type") == "cli" and source.get("exit_code") == 0
+                    and source.get("provider") == audit.get("review", {}).get("provider")
+                    and source.get("reviewer") == audit.get("review", {}).get("reviewer")
+                    if state["mode"] == "cross_provider" else
+                    source.get("type") == "native_assertion" and source.get("session"))
+        ok = (verified and result["audit_status"] == "pass"
+              and audit.get("check_digest") == state["check_digest"]
               and checks and set(state["check_names"]) == checks.keys() and set(result["required"]) <= checks.keys()
               and all(c["exit_code"] == 0 for c in checks.values())
               and audit.get("unchanged") is True and audit["commit"] == state["integration_head"]
               and review_passes(state, audit.get("review"), state["integration_head"]))
-        result["status"] = "pass" if ok else "fail"
+        if ok:
+            result["status"] = "review_required" if result["approval"] == "required" else "pass"
+        elif audit or result["status"] == "ready":
+            result["status"] = "fail"
     if commit(state["repo"], state["integration_ref"]) != state["integration_head"]:
         result["status"] = "fail"
     return result
 
 
+def execution_options(parser):
+    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--model")
+    parser.add_argument("--effort", choices=("low", "medium", "high"))
+    parser.add_argument("--opencode-model")
+
+
 def main():
+    import fleet_cli
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo", default=".")
     p.add_argument("--fleet")
     sub = p.add_subparsers(dest="action", required=True)
-    sub.add_parser("discover")
+    a = sub.add_parser("discover")
+    a.add_argument("--probe", action="store_true")
+    a = sub.add_parser("recover")
+    a.add_argument("--task")
     a = sub.add_parser("init")
     a.add_argument("--plan", required=True)
     a.add_argument("--base", required=True)
     a.add_argument("--integration-ref", required=True)
     a.add_argument("--check", action="append", required=True, metavar="NAME=ARGV")
     a.add_argument("--provider", action="append", help="Authorized vendor ID, repeat for each")
+    a.add_argument("--native-provider")
     sub.add_parser("status")
     a = sub.add_parser("claim")
     a.add_argument("--task", required=True)
@@ -484,12 +513,12 @@ def main():
     a = sub.add_parser("launch")
     a.add_argument("--task", required=True)
     a.add_argument("--provider", required=True)
-    a.add_argument("--opencode-model")
+    execution_options(a)
     a = sub.add_parser("finish")
     a.add_argument("--task", required=True)
     a.add_argument("--evidence")
     a = sub.add_parser("approve")
-    a.add_argument("--task", required=True)
+    a.add_argument("--task")
     a.add_argument("--commit", required=True)
     a.add_argument("--record", required=True)
     a = sub.add_parser("cleanup")
@@ -497,17 +526,25 @@ def main():
     group.add_argument("--task")
     group.add_argument("--all", action="store_true")
     sub.add_parser("gate")
+    a = sub.add_parser("deliver")
+    a.add_argument("--github", required=True, help="OWNER/REPO")
+    a.add_argument("--base-branch", required=True)
+    a.add_argument("--snapshot", help="Validate a native GitHub snapshot without publishing")
+    a.add_argument("--title")
+    a.add_argument("--body-file")
     a = sub.add_parser("repair")
     a.add_argument("--plan", required=True, help="New scoped tasks to address failed audit")
     a = sub.add_parser("close")
-    a.add_argument("--review", required=True, help="Native review JSON for this commit")
+    a.add_argument("--reviewer")
+    a.add_argument("--provider")
+    a.add_argument("--review", help="Native review JSON for this commit")
     a.add_argument("--check", action="append", default=[], metavar="NAME=ARGV",
                    help="Trusted repository check command; parsed as argv, never shell")
-    a.add_argument("--timeout", type=int, default=900)
+    execution_options(a)
     args = p.parse_args()
     try:
         if args.action == "discover":
-            print(json.dumps(discover(), indent=2))
+            print(json.dumps(fleet_cli.discover(args.probe), indent=2))
             return 0
         need(args.fleet, "--fleet is required")
         root, directory = repo_paths(args.repo, args.fleet)
@@ -515,13 +552,20 @@ def main():
             result = init(root, directory, args)
         elif args.action == "status":
             result = status(directory)
+        elif args.action == "deliver":
+            from fleet_delivery import deliver
+            result = deliver(directory, args)
         elif args.action in ("close", "repair"):
             from fleet_audit import close, repair
             result = (close if args.action == "close" else repair)(directory, args)
         else:
-            actions = {"launch": launch, "claim": claim, "finish": finish, "approve": approve, "cleanup": cleanup, "gate": gate}
+            actions = {"launch": fleet_cli.launch, "recover": recover, "claim": claim, "finish": finish, "approve": approve, "cleanup": cleanup, "gate": gate}
             result = actions[args.action](directory, args)
         print(json.dumps(result, indent=2))
+        if args.action == "deliver":
+            return {"passed": 0, "failed": 1, "pending": 3}[result["status"]]
+        if args.action == "launch":
+            return 0 if result["status"] == "passed" else 1
         if args.action in ("gate", "close"):
             return {"pass": 0, "fail": 1, "review_required": 3}[result["status"]]
         if args.action == "cleanup" and args.all:
@@ -533,4 +577,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.modules["fleet"] = sys.modules[__name__]
     sys.exit(main())

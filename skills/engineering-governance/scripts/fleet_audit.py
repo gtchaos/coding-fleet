@@ -1,10 +1,11 @@
 """Measure trusted checks and validate native review evidence at one commit."""
 import argparse
 from pathlib import Path
-import subprocess
+from contextlib import contextmanager
 import tempfile
 
 import fleet
+import fleet_cli
 import verify
 
 
@@ -18,81 +19,79 @@ def intact(path, head):
                               "--untracked-files=all") == b"")
 
 
-def test_commands(checks, path, run_dir, timeout, lease):
-    outcomes = {}
-    for i, (name, argv) in enumerate(checks.items()):
-        log = run_dir / f"check-{i}.log"
-        with log.open("xb") as output:
-            try:
-                result = subprocess.run(argv, cwd=path, stdin=subprocess.DEVNULL,
-                                        stdout=output, stderr=subprocess.STDOUT,
-                                        timeout=timeout, check=False, pass_fds=(lease,))
-                code = result.returncode
-            except (OSError, subprocess.TimeoutExpired):
-                code = None
-        outcomes[name] = {"exit_code": code, "log": str(log)}
-    return outcomes
+@contextmanager
+def snapshot(root, path, head, record):
+    fleet.need(not path.exists() and not path.is_symlink(), "Audit worktree collision")
+    fleet.command(root, "worktree", "add", "--detach", str(path), head)
+    try:
+        yield path
+    finally:
+        if intact(path, head) and not fleet.command(path, "status", "--porcelain=v1",
+                "-z", "--untracked-files=all", "--ignored=matching"):
+            fleet.command(root, "worktree", "remove", str(path))
+            record["cleaned"] = True
 
 
 def close(directory, args):
-    checks = fleet.check_commands(args.check)
-    fleet.need(1 <= args.timeout <= 3600, "Timeout must be 1–3600 seconds")
+    """Supersede prior evidence before parsing any new result."""
     with fleet.locked(directory) as lease:
         state = fleet.load(directory)
         root = state["repo"]
         head = fleet.commit(root, state["integration_ref"])
-        baseline = fleet.inspect_integration(state, head)
-        fleet.need(baseline["status"] != "fail",
-                   "Require integrated, scoped tasks and a non-empty effective diff")
-        required = set(baseline["required"])
-        fleet.need(required <= set(checks), "Missing trusted check commands: " +
-                   ", ".join(sorted(required - set(checks))))
-        fleet.need(checks, "At least one trusted check command is required for fleet closure")
-        digest = fleet.check_digest(checks)
-        fleet.need(digest == state["check_digest"], "Checks differ from pinned init commands")
         if state.get("audit"):
             if state["audit"]["status"] == "running":
                 state["audit"]["status"] = "interrupted"
             state.setdefault("audit_history", []).append(state["audit"])
-        if baseline["status"] == "review_required":
-            state["audit"] = {"status": "review_required", "commit": head}
-            fleet.save(directory, state)
-            return state["audit"]
-        review = fleet.read_json(args.review)
-        passed = fleet.review_passes(state, review, head)
-        workspace = Path(state["workspace"])
-        fleet.need(not workspace.is_symlink() and not workspace.parent.is_symlink(),
-                   "Audit workspace is a symlink")
-        workspace.mkdir(parents=True, exist_ok=True)
-        run_dir = Path(tempfile.mkdtemp(prefix="audit-", dir=directory))
-        path = workspace / run_dir.name
-        fleet.need(not path.exists() and not path.is_symlink(), "Audit worktree collision")
-        audit = {"check_digest": digest, "status": "running", "commit": head,
-                 "review": review, "worktree": str(path), "cleaned": False}
+        audit = {"status": "running", "commit": head}
         state["audit"] = audit
         fleet.save(directory, state)
         try:
-            fleet.command(root, "worktree", "add", "--detach", str(path), head)
-            audit["checks"] = test_commands(checks, path, run_dir, args.timeout, lease)
-            audit["unchanged"] = intact(path, head)
-            success = (passed and audit["unchanged"]
-                       and all(r["exit_code"] == 0 for r in audit["checks"].values())
+            baseline = fleet.inspect_integration(state, head)
+            fleet.need(baseline["status"] != "fail",
+                       "Require integrated, scoped tasks and a non-empty effective diff")
+            checks = fleet.check_commands(args.check)
+            missing = set(baseline["required"]) - checks.keys()
+            fleet.need(not missing, "Missing trusted check commands: " + ", ".join(sorted(missing)))
+            digest = fleet.check_digest(checks)
+            fleet.need(digest == state["check_digest"], "Checks differ from pinned init commands")
+            workspace = Path(state["workspace"])
+            fleet.need(not workspace.is_symlink() and not workspace.parent.is_symlink(),
+                       "Audit workspace is a symlink")
+            workspace.mkdir(parents=True, exist_ok=True)
+            run_dir = Path(tempfile.mkdtemp(prefix="audit-", dir=directory))
+            path = workspace / run_dir.name
+            audit.update(check_digest=digest, worktree=str(path), cleaned=False, approval=baseline["approval"])
+            fleet.save(directory, state)
+            with snapshot(root, path, head, audit):
+                audit["checks"] = {}
+                for i, (name, argv) in enumerate(checks.items()):
+                    audit["checks"][name] = fleet_cli.run(argv, path, run_dir / f"check-{i}.log", args.timeout, lease)
+                audit["unchanged"] = intact(path, head)
+                technical = audit["unchanged"] and all(r["exit_code"] == 0 for r in audit["checks"].values())
+                audit["technical"] = "pass" if technical else "fail"
+            if technical:
+                audit["peer_review"] = "fail"
+                fleet.save(directory, state)
+                if state["mode"] == "native":
+                    passed = fleet_cli.review(state, audit, args, None, run_dir, lease)
+                else:
+                    peer = workspace / (run_dir.name + "-review")
+                    audit["peer_snapshot"] = {"worktree": str(peer), "cleaned": False}
+                    fleet.save(directory, state)
+                    with snapshot(root, peer, head, audit["peer_snapshot"]):
+                        passed = fleet_cli.review(state, audit, args, peer, run_dir, lease)
+                        passed = passed and intact(peer, head)
+                if passed:
+                    audit["peer_review"] = "pass"
+            success = (technical and audit["peer_review"] == "pass"
                        and fleet.commit(root, state["integration_ref"]) == head)
             audit["status"] = "pass" if success else "fail"
-            if audit["unchanged"] and not fleet.command(path, "status", "--porcelain=v1",
-                    "-z", "--untracked-files=all", "--ignored=matching"):
-                fleet.command(root, "worktree", "remove", str(path))
-                audit["cleaned"] = True
         except BaseException:
             audit["status"] = "fail"
             raise
         finally:
             fleet.save(directory, state)
-        final = fleet.gate(directory, None)
-        if final["status"] != audit["status"]:
-            audit["status"] = "fail"
-            fleet.save(directory, state)
-        return audit
+        return {**audit, "status": fleet.gate(directory, None)["status"]}
 
 
 def repair(directory, args):
@@ -101,7 +100,9 @@ def repair(directory, args):
     with fleet.locked(directory):
         state = fleet.load(directory)
         audit = state.get("audit", {})
-        fleet.need(audit.get("status") == "fail", "Repair requires a failed close audit")
+        delivery = state.get("delivery", {})
+        fleet.need(audit.get("status") == "fail" or (delivery.get("status") == "failed"
+                   and delivery["commit"] == audit.get("commit")), "Repair requires a failed audit or PR")
         fleet.need(state.get("repair_count", 0) < 2, "Repair limit reached; request human decision")
         fleet.need(fleet.commit(state["repo"], state["integration_ref"]) == audit["commit"],
                    "Integration changed since audit; inspect before repairing")
