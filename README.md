@@ -72,12 +72,21 @@ Use the host's [Codex subagents](https://developers.openai.com/codex/subagents/)
 
 ## Install
 
-Review and pin a revision. Copy the entire [skill directory](skills/engineering-governance/) into your host's discovery directory. Keep its scripts and references together.
+On macOS or Linux, install for all detected Codex, Claude Code and Gemini CLI users with one command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gtchaos/engineering-governance-skill/main/install.sh | sh
+```
+
+The installer requires Git and Python 3, clones or fast-forward updates `~/.engineering-governance`, and links the skill into each detected CLI's user directory. It preserves existing conflicting skill paths and local checkout changes. Install another CLI later and rerun the command. Restart your agent session after installation. Review the [installer](install.sh) before running it.
+
+For a manual installation, review and pin a revision. Copy the entire [skill directory](skills/engineering-governance/) into your host's discovery directory. Keep its scripts and references together.
 
 | Host | Project | User |
 | --- | --- | --- |
 | [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/` | `~/.agents/skills/` |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` | `~/.claude/skills/` |
+| [Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/) | `.gemini/skills/` | `~/.gemini/skills/` |
 
 For other hosts, load [SKILL.md](skills/engineering-governance/SKILL.md) through their supported mechanism. The checker requires Python 3 and recent Git. Fleet operations use POSIX file locks on macOS/Linux. No third-party Python packages are required.
 
