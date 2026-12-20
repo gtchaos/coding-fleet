@@ -4,7 +4,7 @@ Use the optional `scripts/fleet.py` coordinator for multi-agent tasks. It uses G
 
 ## Plan and approve
 
-The host agent inspects the repository and decomposes the requested change into a small DAG. Use concrete acceptance criteria, literal paths (file or directory prefix without a trailing slash; no globs), shared contract identifiers, dependency IDs, check names and optionally the execution profile and assigned agent. Minimize tasks and serialize overlapping changes. A plan cannot contain executable commands.
+The host agent inspects the repository and decomposes the requested change into a small DAG. Use concrete acceptance criteria, literal paths (file or directory prefix without a trailing slash; no globs), shared contract identifiers, dependency IDs, check names and select execution profile, host, model and reasoning effort autonomously. Users need not configure per-task profiles or model mappings. Minimize tasks and serialize overlapping changes. A plan cannot contain executable commands.
 
 Example plan:
 
@@ -26,13 +26,13 @@ Example plan:
 }
 ```
 
-Either author this plan in the host agent or optionally invoke an approved read-only planner CLI to generate it:
+Default: the host agent authors the plan, automatically choosing profiles and model/effort from known available and authorized host capabilities. Prefer host-native delegation when it supports isolated worktrees and the desired selection. Alternatively invoke the approved planner CLI in Auto mode:
 
 ```sh
-python3 /path/to/skill/scripts/fleet.py --fleet feature plan --goal "Implement the feature" --output /tmp/feature-plan.json -- codex exec --sandbox read-only "{task_prompt}"
+python3 /path/to/skill/scripts/fleet.py --fleet feature plan --goal "Implement the feature" --output /tmp/feature-plan.json --host codex
 ```
 
-Use a clean checkout and the host's read-only sandbox/permissions for planning. Planner stdout must be JSON only. The command checks the resulting DAG and refuses detectable checkout changes; it is not a security sandbox. Review the plan before initialization or dispatch, and never overwrite an existing output file. No model API or SDK is built in.
+Use a clean checkout and the host's read-only sandbox/permissions for planning. With a single supported installed CLI, omit `--host`. If several hosts are installed, the coordinator selects its current authorized host explicitly. Planner stdout must be JSON only. An advanced explicit argv planner is still possible. The command checks the resulting DAG and refuses detectable checkout changes; it is not a security sandbox. Review the plan before initialization or dispatch, and never overwrite an existing output file. No model API or SDK is built in.
 
 ## Schedule and execute
 
@@ -47,10 +47,10 @@ python3 /path/to/skill/scripts/fleet.py --fleet feature status
 
 The coordinator validates cycles, unknown dependencies, parallel path overlaps (conservative case-insensitive comparison), and shared contract conflicts. Ordered overlaps are permitted. It allocates a branch and sibling worktree per ready task, never reusing an existing path/branch. A dependent task waits until its prerequisites are finished **and their recorded commits are ancestors of the integration branch**. This ensures the task starts with prerequisite code. The integration ref must continue descending from the original base.
 
-Use the returned worktree with a native agent, or invoke an explicitly authorized local CLI:
+Use the returned worktree with a native agent, or invoke the default Auto CLI on an already authorized host:
 
 ```sh
-python3 /path/to/skill/scripts/fleet.py --fleet feature run --task backend -- codex exec --sandbox workspace-write "{task_prompt}"
+python3 /path/to/skill/scripts/fleet.py --fleet feature run --task backend --host codex
 ```
 
 ## Model, reasoning and speed profiles
@@ -65,9 +65,42 @@ Choose a profile per task during planning, based on its complexity and risk:
 
 These are routing intents, not measured latency or provider guarantees. Profiles never change repository verification or review requirements.
 
-Keep the operator-controlled agent map outside the target checkout. For a task with only `profile`, the route is the profile name; for `agent` plus `profile`, the exact route is `agent:profile`. Legacy tasks with only `agent` still use that alias, and tasks with neither default to `manual`. Missing routes stop dispatch before worktree creation; no silent fallback, downgrade, or provider switch occurs.
+### Auto routing (default)
 
-For the example plan, an operator map could look like this (replace model placeholders with IDs available in your account):
+No agent map, provider account setup, or model matrix is required. During task decomposition the coordinator sets `profile` and, if the host makes its available model choices known, optional `agent`, `model`, and `effort`. The host must already be installed, authenticated and authorized to process repository content. For example, a coordinator could choose:
+
+```json
+{"id":"review-fix","goal":"Fix an authorization boundary","paths":["src/auth"],
+ "profile":"deep","agent":"codex","model":"<known-available-model-id>","effort":"high"}
+```
+
+The coordinator replaces the example model ID with an actually available one; the user need not choose it. If no alternate model is confirmed, Codex and Claude use the existing host model deliberately and derive effort (low/medium/high) from profile. No profile means balanced. Explicit effort cannot be below the balanced/deep profile's minimum. OpenCode requires a known exact `model#variant` to control reasoning; never invent a variant, or silently substitute a default when the requested setting is unavailable.
+
+```sh
+python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch
+```
+
+Auto resolves the one supported installed CLI and constructs its standard noninteractive argv. If several are installed, the coordinator selects the already authorized host (the human does not choose per task):
+
+```sh
+python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch --host codex
+```
+
+For an explicitly authorized cross-host fleet, repeat `--host codex --host claude --host opencode`; the first is the default for tasks without an explicit host, and no unlisted host may be called. Installed does not imply authenticated or permitted—ensure host/provider access and budget are authorized before invoking. Model IDs and effort are requests to the host, not guarantees; host unavailability or rejection fails the task without silent fallback. Model catalog discovery and actual provider behavior remain the host's responsibility, not a new SDK or gateway.
+
+### Adaptive escalation
+
+If verification or debugging reveals that a task needs stronger reasoning, the coordinator can explicitly rerun it with a higher profile and, if it knows an available stronger model, pass `--model MODEL`. It must remain within authorized budget/retry limits and must not retry indefinitely or downgrade an already selected effort.
+
+```sh
+python3 /path/to/skill/scripts/fleet.py --fleet feature run --task backend --host codex --profile deep
+```
+
+The improved selection is kept for subsequent Auto retries on the same host. OpenCode escalation requires a newly selected known model variant. A rejected command never automatically switches model, host or account.
+
+### Advanced manual routing (optional)
+
+An operator may still supply an explicit local agent map, outside the target checkout, via `dispatch --agents /path/to/approved-agents.json` instead of Auto. For a task with only `profile`, the key is the profile; for `agent` and `profile`, it is `agent:profile`. Example:
 
 ```json
 {
@@ -78,17 +111,11 @@ For the example plan, an operator map could look like this (replace model placeh
 }
 ```
 
-Use the native host's supported model, reasoning effort, variant, latency or service-tier flags. Model capabilities and account availability differ; the coordinator passes argv unchanged rather than translating provider flags or guaranteeing speed. See [Codex configuration](https://developers.openai.com/codex/config-reference), [Claude Code settings](https://code.claude.com/docs/en/settings), and [OpenCode models](https://opencode.ai/docs/models). Use the same host with different model/effort settings if desired, or different hosts for different profiles.
+This map overrides Auto for the wave, including model/effort; missing routes fail before allocation. Use the native host's supported flags. See [Codex configuration](https://developers.openai.com/codex/config-reference), [Claude Code settings](https://code.claude.com/docs/en/settings), and [OpenCode models](https://opencode.ai/docs/models).
 
-For concurrent execution in one wave:
+All commands run with the task worktree as cwd, without a shell. Exact `{task_prompt}` tokens become the contract prompt, and `EG_TASK_CONTRACT` carries the JSON contract. Commands inherit the invoking environment; use least-privilege credentials and avoid unrelated secrets. Configure the host's authorized access to linked-worktree Git metadata if it needs to commit. Never disable safety controls to make dispatch work. No tokens, API keys, subscriptions, provider SDKs or background daemon are managed. Tests use mock CLI commands, not real model calls.
 
-```sh
-python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch --agents /path/to/approved-agents.json --limit 3
-```
-
-The map is explicit input, not executable content from the plan. Each command runs with the task worktree as cwd, without a shell; exact `{task_prompt}` argv tokens become the contract prompt, and `EG_TASK_CONTRACT` carries the JSON contract. Choose model flags per the installed CLI, e.g. OpenCode's `--model provider/model`. Commands inherit the invoking process environment; run with least-privilege credentials and avoid unrelated secrets in that environment. You must install/login/configure each host (including authorized access to linked-worktree Git metadata if it needs to commit) and authorize provider access to repo context, costs and noninteractive permissions. Never disable safety controls just to make dispatch work. No tokens, API keys, provider SDKs, subscriptions or background daemon are managed by the coordinator. Mock CLI integration tests cover the command interface, not actual provider calls.
-
-Dispatch starts a ready wave (bounded by the number of active tasks), waits for subprocess exits, and records their exit results and selected route alias (not provider-confirmed model identity or reasoning metrics). It does not automatically accept their changes. Use separate shell sessions or the host's native tools for async execution; this local CLI has no server or persistent background execution.
+Dispatch starts a ready wave (bounded by active tasks), waits for subprocess exits, and records their exit results, chosen route and requested model/effort (not provider-confirmed telemetry). It does not automatically accept changes. Use native tools for async execution; this local CLI has no persistent server.
 
 ## Collect and integrate
 

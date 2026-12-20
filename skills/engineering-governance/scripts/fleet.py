@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,11 @@ import verify
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
 FINISHED = {"completed", "review_required"}
 PROFILES = {"fast", "balanced", "deep"}
+EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
+EFFORTS = set(EFFORT_ORDER)
+PROFILE_EFFORT = {"fast": "low", "balanced": "medium", "deep": "high"}
+HOSTS = ("codex", "claude", "opencode")
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,159}\Z")
 
 
 def need(condition, message):
@@ -61,6 +67,11 @@ def task_route(task):
     return f"{agent}:{profile}" if agent and profile else profile or agent or "manual"
 
 
+def model_id(value):
+    need(isinstance(value, str) and MODEL_ID.fullmatch(value), "Invalid model identifier")
+    return value
+
+
 def validate_plan(plan):
     need(isinstance(plan, dict) and type(plan.get("version")) is int and plan["version"] == 1
          and not set(plan) - {"version", "fleet", "tasks", "integration_checks"}, "Invalid fleet plan")
@@ -70,21 +81,29 @@ def validate_plan(plan):
     tasks = {}
     for t in raw:
         need(isinstance(t, dict) and not set(t) - {
-            "id", "goal", "paths", "depends_on", "contracts", "checks", "agent", "profile"}, "Invalid task")
+            "id", "goal", "paths", "depends_on", "contracts", "checks", "agent", "profile",
+            "model", "effort"}, "Invalid task")
         tid = identifier(t.get("id"))
         need(tid not in tasks, f"Duplicate task {tid}")
         need(isinstance(t.get("goal"), str) and t["goal"].strip(), f"Missing goal for {tid}")
         paths = [scope_path(p) for p in names(t.get("paths"), "paths")]
         need(paths, f"Missing path scope for {tid}")
-        profile = t.get("profile")
+        profile = t.get("profile", "balanced" if "agent" not in t else None)
         need(profile is None or isinstance(profile, str) and profile in PROFILES,
              f"Invalid profile for {tid}; choose fast, balanced or deep")
         agent = identifier(t["agent"]) if "agent" in t else (None if profile else "manual")
+        model = model_id(t["model"]) if "model" in t else None
+        effort = t.get("effort")
+        need(effort is None or isinstance(effort, str) and effort in EFFORTS,
+             f"Invalid reasoning effort for {tid}")
+        need(not effort or not profile or profile == "fast" or
+             EFFORT_ORDER.index(effort) >= EFFORT_ORDER.index(PROFILE_EFFORT[profile]),
+             f"Reasoning effort is below the selected {profile} profile")
         tasks[tid] = {"id": tid, "goal": t["goal"], "paths": paths,
                       "depends_on": names(t.get("depends_on", []), "depends_on"),
                       "contracts": names(t.get("contracts", []), "contracts"),
                       "checks": names(t.get("checks", []), "checks"),
-                      "agent": agent, "profile": profile}
+                      "agent": agent, "profile": profile, "model": model, "effort": effort}
     # Compute ancestor sets once; a bounded DAG traversal prevents repeated exponential work.
     prior, visiting = {}, set()
     def visit(tid):
@@ -182,9 +201,88 @@ def task_of(state, task):
     return state["tasks"][task]
 
 
+def available_hosts(requested):
+    """Only resolve already-installed allowlisted CLIs; never probe accounts or install tools."""
+    if requested:
+        hosts = list(dict.fromkeys(requested))
+    else:
+        hosts = [host for host in HOSTS if shutil.which(host)]
+        need(len(hosts) == 1, "Auto host is ambiguous or unavailable; coordinator must select an authorized --host")
+    commands = {}
+    for host in hosts:
+        need(host in HOSTS, "Unsupported auto host; use an explicit operator agent map")
+        binary = shutil.which(host)
+        need(binary, f"Authorized CLI not installed: {host}")
+        commands[host] = str(Path(binary).absolute())
+    return commands
+
+
+def auto_command(task, hosts, planning=False, override_profile=None, override_model=None):
+    host = task.get("agent")
+    if host in (None, "manual"):
+        host = next(iter(hosts))
+    need(host in hosts, f"Task host {host} is not authorized; select it explicitly or use --agents")
+    previous = task.get("execution", {}).get("selection", {})
+    same_host = previous.get("mode") == "auto" and previous.get("host") == host
+    old_profile = previous.get("profile") if same_host else None
+    profile = override_profile or old_profile or task.get("profile") or "balanced"
+    effort = task.get("effort") or PROFILE_EFFORT[profile]
+    if override_profile:
+        effort = max(effort, PROFILE_EFFORT[profile], key=EFFORT_ORDER.index)
+    if same_host and previous.get("requested_effort") in EFFORTS:
+        effort = max(effort, previous["requested_effort"], key=EFFORT_ORDER.index)
+    previous_model = previous.get("model") if same_host else None
+    model = model_id(override_model) if override_model else (
+        previous_model if previous_model and previous_model != "host_default" else task.get("model"))
+    argv = [hosts[host]]
+    applied = None
+    note = None
+    if host == "codex":
+        need(effort in {"minimal", "low", "medium", "high", "xhigh"},
+             "Requested reasoning effort is not a Codex option")
+        argv += ["exec", "--sandbox", "read-only" if planning else "workspace-write",
+                 "--config", f"model_reasoning_effort={effort}"]
+        applied = effort
+    elif host == "claude":
+        need(effort in {"low", "medium", "high", "xhigh", "max"},
+             "Requested reasoning effort is not a Claude Code option")
+        argv += ["-p", "--effort", effort]
+        if planning:
+            argv += ["--permission-mode", "plan"]
+        applied = effort
+    else:  # OpenCode uses model-specific variants; never guess a variant ID.
+        argv += ["run"]
+        if planning:
+            argv += ["--agent", "plan"]
+        if override_profile:
+            need(override_model and "#" in override_model,
+                 "OpenCode profile escalation needs a newly selected known model variant")
+        if model and "#" in model:
+            note = "Explicit model variant controls reasoning; host determines its actual effort"
+        else:
+            need(planning, "OpenCode execution requires a known model#variant selected by the coordinator")
+            note = "Planner uses the host-configured model; choose known execution variants in task contracts"
+    if model:
+        argv += ["--model", model]
+    argv.append("{task_prompt}")
+    selection = {"mode": "auto", "host": host, "profile": profile,
+                 "model": model or "host_default", "requested_effort": effort,
+                 "effort_flag": applied}
+    if note:
+        selection["note"] = note
+    return argv, selection
+
+
 def plan_tasks(root, args):
     argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-    need(argv and "{task_prompt}" in argv, "Supply a trusted planner command with {task_prompt}")
+    if argv:
+        need(not args.host and "{task_prompt}" in argv,
+             "Supply a trusted planner command with {task_prompt}, or select --host")
+        planning_host = "the explicitly authorized planner host"
+    else:
+        hosts = available_hosts([args.host] if args.host else None)
+        argv, _ = auto_command({"profile": "deep"}, hosts, planning=True)
+        planning_host = next(iter(hosts))
     need(not command(root, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
          "Use a clean checkout for automated planning")
     original_head = commit(root, "HEAD")
@@ -199,7 +297,12 @@ def plan_tasks(root, args):
               "must be ordered by dependencies. Prefer few independent tasks. "
               "Choose profile=fast for small mechanical/low-risk changes; balanced for ordinary "
               "implementation; deep for architecture, security, concurrency, data migrations or "
-              "complex debugging/review. Include agent only if the goal explicitly names a host. "
+              "complex debugging/review. You may choose an exact model and effort for a task only "
+              "from the host-confirmed available and authorized model catalog; use model and effort keys. "
+              "If no alternate model is known, deliberately select the current host default for Codex/Claude "
+              "and let the profile derive effort. OpenCode execution needs an exact known model#variant. "
+              "Planning host: " + planning_host + ". "
+              "Include agent only if the goal explicitly authorizes that host. "
               "Do not guess model IDs or CLI flags. Do not edit files, "
               "change Git state, or execute implementation tasks. Goal: " + args.goal)
     candidate = subprocess.run([prompt if x == "{task_prompt}" else x for x in argv],
@@ -344,7 +447,7 @@ def finish(directory, args):
         return t
 
 
-def run_agent(directory, task, argv, route=None):
+def run_agent(directory, task, argv, route=None, selection=None):
     need(argv and all(isinstance(a, str) and a and "\0" not in a for a in argv),
          "Agent command must be a nonempty argv array")
     with locked(directory):
@@ -356,13 +459,15 @@ def run_agent(directory, task, argv, route=None):
         need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
              "Task worktree is on an unexpected branch")
         execution_route = route or "manual"
-        t["execution"] = {"status": "running", "route": execution_route}
+        t["execution"] = {"status": "running", "route": execution_route,
+                          "selection": selection or {"mode": "manual"}}
         save(directory, state)
         contract = {k: t[k] for k in ("id", "goal", "paths", "contracts", "checks",
                                      "agent", "branch", "base", "worktree")}
-        contract.update(profile=t.get("profile"), requested_route=task_route(t))
-    # Only the operator-supplied argv chooses the executable. No shell, no plan commands,
-    # no model/token configuration. The exact prompt is an optional single argv element.
+        contract.update(profile=t.get("profile"), model=t.get("model"), effort=t.get("effort"),
+                        requested_route=task_route(t), selection=selection or {"mode": "manual"})
+    # Auto commands use allowlisted installed hosts; explicit maps are operator-owned.
+    # No shell, no plan commands, no credential management. Prompt is one argv element.
     prompt = ("Implement this approved task contract. Stay in its path scope, run its checks, "
               "commit the result locally, and report evidence. Do not merge or push.\n"
               + json.dumps(contract, ensure_ascii=True))
@@ -378,28 +483,57 @@ def run_agent(directory, task, argv, route=None):
     finally:
         with locked(directory):
             state = load(directory)
+            outcome["selection"] = selection or {"mode": "manual"}
             task_of(state, task)["execution"] = outcome
             save(directory, state)
     return {"task": task, **outcome}
 
 
 def dispatch(directory, args):
-    agents = read_json(args.agents)
-    need(isinstance(agents, dict) and all(isinstance(v, list) and v and
-         all(isinstance(x, str) and x and "\0" not in x for x in v) for v in agents.values()),
-         "Agent map must contain nonempty argv arrays")
     state = load(directory)
-    missing = sorted({task_route(t) for t in state["tasks"].values()
-                      if t["status"] == "pending" and task_route(t) not in agents})
-    need(not missing, "Missing operator-defined profile/agent routes: " + ", ".join(missing))
+    pending = [t for t in state["tasks"].values() if t["status"] == "pending"]
+    if not pending:
+        return {"executions": []}
+    choices = {}
+    if args.agents:
+        agents = read_json(args.agents)
+        need(isinstance(agents, dict) and all(isinstance(v, list) and v and
+             all(isinstance(x, str) and x and "\0" not in x for x in v) for v in agents.values()),
+             "Agent map must contain nonempty argv arrays")
+        missing = sorted({task_route(t) for t in pending if task_route(t) not in agents})
+        need(not missing, "Missing operator-defined profile/agent routes: " + ", ".join(missing))
+        choices = {t["id"]: (agents[task_route(t)], {"mode": "operator_route"}) for t in pending}
+    else:
+        hosts = available_hosts(args.host)
+        choices = {t["id"]: auto_command(t, hosts) for t in pending}
     batch = schedule(directory, args.limit)["started"]
     if not batch:
         return {"executions": []}
-    # CLI invocations run simultaneously, independently of the model or provider.
     with ThreadPoolExecutor(max_workers=len(batch)) as workers:
-        jobs = [workers.submit(run_agent, directory, t["id"], agents[t["route"]], t["route"])
-                for t in batch]
+        jobs = []
+        for t in batch:
+            argv, selection = choices[t["id"]]
+            route = t["route"] if args.agents else f"{selection['host']}:{selection['profile']}"
+            jobs.append(workers.submit(run_agent, directory, t["id"], argv, route, selection))
         return {"executions": [j.result() for j in jobs]}
+
+
+def execute_task(directory, args):
+    argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    if argv:
+        need(not (args.host or args.profile or args.model), "Explicit argv cannot be combined with auto options")
+        return run_agent(directory, args.task, argv)
+    task = task_of(load(directory), args.task)
+    # An authorized coordinator can escalate a failed task explicitly, never auto-retry
+    # or silently downgrade. Retry remains an operator/host decision.
+    if args.profile:
+        previous = task.get("execution", {}).get("selection", {}).get("profile") or task.get("profile") or "balanced"
+        order = list(PROFILE_EFFORT)
+        need(order.index(args.profile) >= order.index(previous), "Refusing automatic profile downgrade")
+    previous_host = task.get("execution", {}).get("selection", {}).get("host")
+    hosts = available_hosts([args.host or previous_host] if args.host or previous_host else None)
+    argv, selection = auto_command(task, hosts, override_profile=args.profile, override_model=args.model)
+    return run_agent(directory, args.task, argv, f"{selection['host']}:{selection['profile']}", selection)
 
 
 def transition(directory, args):
@@ -488,6 +622,7 @@ def main():
     a = sub.add_parser("plan")
     a.add_argument("--goal", required=True)
     a.add_argument("--output")
+    a.add_argument("--host", choices=HOSTS)
     a.add_argument("argv", nargs=argparse.REMAINDER)
     a = sub.add_parser("init")
     a.add_argument("--plan", required=True)
@@ -498,9 +633,14 @@ def main():
     a.add_argument("--limit", type=int, default=4)
     a = sub.add_parser("dispatch")
     a.add_argument("--limit", type=int, default=4)
-    a.add_argument("--agents", required=True)
+    mode = a.add_mutually_exclusive_group()
+    mode.add_argument("--agents")
+    mode.add_argument("--host", choices=HOSTS, action="append")
     a = sub.add_parser("run")
     a.add_argument("--task", required=True)
+    a.add_argument("--host", choices=HOSTS)
+    a.add_argument("--profile", choices=tuple(PROFILE_EFFORT))
+    a.add_argument("--model")
     a.add_argument("argv", nargs=argparse.REMAINDER)
     a = sub.add_parser("finish")
     a.add_argument("--task", required=True)
@@ -530,8 +670,7 @@ def main():
         elif args.action == "dispatch":
             result = dispatch(directory, args)
         elif args.action == "run":
-            argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-            result = run_agent(directory, args.task, argv)
+            result = execute_task(directory, args)
         elif args.action in ("fail", "retry"):
             result = transition(directory, args)
         else:

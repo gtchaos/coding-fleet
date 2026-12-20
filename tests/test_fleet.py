@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -35,9 +37,9 @@ class FleetTests(unittest.TestCase):
         file.write_text(content, encoding="utf-8")
         return file
 
-    def call(self, *args, repo=None, code=0):
+    def call(self, *args, repo=None, code=0, env=None):
         r = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(repo or self.repo),
-                            "--fleet", "demo", *args], capture_output=True, text=True)
+                            "--fleet", "demo", *args], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return json.loads(r.stdout)
 
@@ -231,6 +233,95 @@ class FleetTests(unittest.TestCase):
             self.assertEqual((Path(t["worktree"]) / filename).read_text(), label + "\n")
             self.assertEqual(t["execution"]["exit_code"], 0)
             self.call("finish", "--task", tid)
+
+    def fake_hosts(self, *hosts):
+        """Use isolated PATH and local fake CLI binaries; never invoke real models."""
+        directory = self.parent / "bin"
+        directory.mkdir(exist_ok=True)
+        git = directory / "git"
+        if not git.exists():
+            git.symlink_to(shutil.which("git"))
+        for host in hosts:
+            p = self.write(directory, host, f"#!{sys.executable}\n" + (
+                "import json,os,sys,pathlib\n"
+                "if 'EG_TASK_CONTRACT' not in os.environ:\n"
+                "    assert '--sandbox' in sys.argv and 'read-only' in sys.argv\n"
+                "    print(json.dumps({'version':1,'fleet':'demo','tasks':[{'id':'one','goal':'test','paths':['a.txt'],'profile':'deep','model':'known-model','effort':'high'}]}))\n"
+                "else:\n"
+                "    t=json.loads(os.environ['EG_TASK_CONTRACT'])\n"
+                "    pathlib.Path(t['paths'][0]).write_text(json.dumps(sys.argv[1:]))\n"))
+            p.chmod(0o755)
+        return dict(os.environ, PATH=str(directory))
+
+    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
+    def test_auto_plan_and_dispatch_no_agent_map(self):
+        env = self.fake_hosts("codex")
+        output = self.parent / "auto-plan.json"
+        plan = self.call("plan", "--goal", "implement feature", "--output", str(output), env=env)
+        self.assertEqual(plan["tasks"][0]["model"], "known-model")
+        self.call("init", "--plan", str(output), "--base", self.base,
+                  "--integration-ref", "integration")
+        result = self.call("dispatch", env=env)["executions"][0]
+        self.assertEqual(result["selection"]["host"], "codex")
+        self.assertEqual(result["selection"]["model"], "known-model")
+        self.assertEqual(result["selection"]["requested_effort"], "high")
+        t = self.call("status")["tasks"]["one"]
+        flags = json.loads((Path(t["worktree"]) / "a.txt").read_text())
+        self.assertIn("model_reasoning_effort=high", flags)
+        self.assertIn("known-model", flags)
+
+    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
+    def test_auto_per_task_effort_and_default_model(self):
+        env = self.fake_hosts("codex")
+        self.init([self.task("docs", ["a.txt"], profile="fast"),
+                   self.task("ordinary", ["b.txt"]),
+                   self.task("critical", ["c.txt"], profile="deep", model="strong-model")])
+        r = self.call("dispatch", env=env)["executions"]
+        self.assertEqual([x["selection"]["requested_effort"] for x in r], ["low", "medium", "high"])
+        self.assertEqual([x["selection"]["model"] for x in r], ["host_default", "host_default", "strong-model"])
+
+    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
+    def test_auto_explicit_cross_host_routes_and_variants(self):
+        env = self.fake_hosts("codex", "claude", "opencode")
+        self.init([self.task("a", ["a.txt"], profile="fast", agent="codex"),
+                   self.task("b", ["b.txt"], profile="deep", agent="claude", model="opus", effort="high"),
+                   self.task("c", ["c.txt"], profile="balanced", agent="opencode",
+                             model="provider/model#medium")])
+        # Ambiguous/unauthorized host sets never launch or allocate worktrees.
+        self.call("dispatch", env=env, code=2)
+        self.call("dispatch", "--host", "codex", env=env, code=2)
+        self.assertTrue(all(t["status"] == "pending" for t in self.call("status")["tasks"].values()))
+        r = self.call("dispatch", "--host", "codex", "--host", "claude", "--host",
+                      "opencode", env=env)["executions"]
+        self.assertEqual([x["selection"]["host"] for x in r], ["codex", "claude", "opencode"])
+        self.assertEqual(r[1]["selection"]["effort_flag"], "high")
+        self.assertEqual(r[2]["selection"]["model"], "provider/model#medium")
+        self.assertIsNone(r[2]["selection"]["effort_flag"])
+
+    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
+    def test_auto_missing_opencode_variant_fails_without_fallback(self):
+        env = self.fake_hosts("opencode")
+        self.init([self.task("one", ["a.txt"], profile="deep")])
+        r = self.call("dispatch", env=env, code=2)
+        self.assertIn("known model#variant", r["message"])
+        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
+
+    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
+    def test_coordinator_escalation_persists_without_silent_downgrade(self):
+        env = self.fake_hosts("codex")
+        self.init([self.task("one", ["a.txt"], profile="fast")])
+        self.call("schedule")
+        self.call("run", "--task", "one", env=env)
+        self.call("run", "--task", "one", "--profile", "deep", "--model", "strong-model", env=env)
+        self.call("run", "--task", "one", "--profile", "fast", env=env, code=2)
+        r = self.call("run", "--task", "one", env=env)
+        self.assertEqual(r["selection"]["profile"], "deep")
+        self.assertEqual(r["selection"]["model"], "strong-model")
+        self.assertEqual(r["selection"]["requested_effort"], "high")
+
+    def test_invalid_model_and_effort_below_profile(self):
+        self.init([self.task("one", ["src"], profile="deep", model="--danger")], code=2)
+        self.init([self.task("one", ["src"], profile="deep", effort="low")], code=2)
 
     def test_profiles_route_different_models_efforts_and_speeds(self):
         self.init([
