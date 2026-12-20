@@ -57,6 +57,8 @@ python3 /path/to/skill/scripts/fleet.py --fleet feature schedule --limit 3
 python3 /path/to/skill/scripts/fleet.py --fleet feature status
 ```
 
+For a shared database, port or Compose project, add matching `resource:db`, `resource:port-3000` or `resource:compose-demo` entries to task contracts. The planner adds serial dependencies in topological order within the fleet. Use consistent identifiers. This does not lock unrelated fleets or external applications.
+
 The coordinator validates cycles, unknown dependencies, parallel path overlaps (conservative case-insensitive comparison), and shared contract conflicts. Ordered overlaps are permitted. It allocates a branch and sibling worktree per ready task, never reusing an existing path/branch. A dependent task waits until its prerequisites are finished **and their recorded commits are ancestors of the integration branch**. This ensures the task starts with prerequisite code. The integration ref must continue descending from the original base.
 
 Use the returned worktree with a native agent, or invoke the default Auto CLI on an already authorized host:
@@ -98,7 +100,7 @@ Auto resolves the one supported installed CLI and constructs its standard nonint
 python3 /path/to/skill/scripts/fleet.py --fleet feature dispatch --host codex
 ```
 
-For an explicitly authorized cross-host fleet, repeat `--host codex --host gemini --host deepseek`. Explicit task routes take precedence; tasks without a route spread across the authorized hosts. The planner should choose explicit hosts for capability-specific tasks (exact model IDs require an explicit host in a multi-host fleet). No unlisted host may be called. Installed does not imply authenticated or permitted—ensure host/provider access and budget are authorized before invoking. Model IDs and effort are requests to the host, not guarantees; host unavailability or rejection fails the task without silent fallback. Apart from the authorized OpenCode DeepSeek catalog lookup, exact model discovery and actual provider behavior remain the host’s responsibility, not a new SDK or gateway.
+For an explicitly authorized cross-host fleet, repeat `--host codex --host gemini --host deepseek`. Explicit task routes take precedence; unassigned tasks filter unsupported effort controls and prefer direct reasoning controls for deep work or speed aliases for fast work, then balance load. Discovery reports executable presence and control support. Availability stays unknown without a verified account signal. The planner should choose explicit hosts for capability-specific tasks (exact model IDs require an explicit host in a multi-host fleet). No unlisted host may be called. Installed does not imply authenticated or permitted—ensure host/provider access and budget are authorized before invoking. Model IDs and effort are requests to the host, not guarantees; host unavailability or rejection fails the task without silent fallback. Apart from the authorized OpenCode DeepSeek catalog lookup, exact model discovery and actual provider behavior remain the host’s responsibility, not a new SDK or gateway.
 
 ### Adaptive escalation
 
@@ -140,15 +142,15 @@ python3 /path/to/skill/scripts/fleet.py --fleet feature finish --task backend --
 
 The checker rejects dirty worktrees, hidden index flags, outside-scope changes and failed tracked-diff checks. Protected changes become `review_required`. Evidence strings are recorded as operator assertions, not verified test results. A successful process exit alone is not task completion. Use `fail --task ID --reason TEXT` and `retry --task ID` to pause and resume an unsuccessful task without deleting its worktree. A CLI failure must be corrected/rerun before finishing.
 
-Review, then integrate the recorded task branches through normal authorized Git operations into the dedicated integration branch. Keep their commit ancestry (fast-forward or merge; squash/rebase changes commit identities and is intentionally not accepted by this gate). Resolve shared-contract conflicts deliberately. Repeat `schedule` or `dispatch` for the next ready wave. The coordinator never merges, pushes, approves changes, or changes branch protection.
+Review, then integrate the recorded task branches through normal authorized Git operations into the dedicated integration branch. Keep their commit ancestry (fast-forward or merge; squash/rebase changes commit identities and is intentionally not accepted by this gate). Resolve shared-contract conflicts deliberately. Repeat `schedule` or `dispatch` for the next ready wave. The scripts never merge, push, approve changes or change branch protection.
 
-When all tasks are integrated, run the repository's integrated tests and record evidence for the declared integration checks and the trusted base repository policy's required checks, then run:
+Once integrated, run `close` below. Then call `gate` before delivery. It requires the current integration SHA, nonempty effective changes, complete ancestry, scoped changes, successful measured checks and passing verdicts. An evidence string cannot override missing, failed or stale audits. A task whose changed files all disappear from the final diff requires owner review. Same-file semantic reversals still need targeted tests. Exit 1 blocks delivery, 2 indicates an operational error and 3 requires owner review.
 
-```sh
-python3 /path/to/skill/scripts/fleet.py --fleet feature gate --evidence /tmp/integration-evidence.json
-```
+## Handoff and recovery
 
-The gate verifies recorded task commit ancestry, aggregate path scope, built-in diff checks and supplied evidence. It still requires normal independent review and trusted CI for correctness or approval. Exit 3 means protected changes need review; 1 indicates failed gate/agent or blocked bulk cleanup; 2 indicates invalid input or operation error. The gate reads a committed integration ref, not uncommitted local changes.
+Use `next` to get the next action and affected task IDs without launching a worker. Read `status` for the underlying evidence. A moved integration head marks an audit stale. Rerun closure for the new commit. Review must use an authorized non-developer host if available. Separate sessions on a single host or unknown developer identity limit independence. Host identity does not attest to an underlying model or account.
+
+On macOS/Linux, kernel locks are released when the last holder exits. Worker and audit processes inherit their lease. Never unlink lock files. After interruption use `recover` to mark abandoned executions failed or an abandoned audit interrupted. Live leases block recovery. Inspect preserved worktrees before retry. If creation left a branch or directory, inspect it manually. Recovery never deletes files or starts a new process on its own.
 
 ## Close the loop: independent test and review
 

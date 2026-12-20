@@ -170,7 +170,7 @@ class FleetTests(unittest.TestCase):
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         self.call("gate", code=1)
         ev = self.write(self.parent, "integration.json", '{"integration":"integration test exit 0"}')
-        self.assertEqual(self.call("gate", "--evidence", str(ev))["status"], "pass")
+        self.assertEqual(self.call("gate", "--evidence", str(ev), code=1)["audit_status"], "missing")
         self.write(self.repo, "unrelated.txt", "extra\n")
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "unrelated")
@@ -189,7 +189,7 @@ class FleetTests(unittest.TestCase):
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         self.assertEqual(self.call("gate", code=1)["evidence"][0]["status"], "not_run")
         evidence = self.write(self.parent, "repo-evidence.json", '{"repo-tests":"exit 0"}')
-        self.assertEqual(self.call("gate", "--evidence", str(evidence))["status"], "pass")
+        self.assertEqual(self.call("gate", "--evidence", str(evidence), code=1)["audit_status"], "missing")
 
     def test_protected_change_preserves_review_required(self):
         t = self.start_one("AGENTS.md")
@@ -386,10 +386,10 @@ class FleetTests(unittest.TestCase):
 
     def test_gemini_routes_and_cross_host_spread(self):
         env = self.fake_hosts("codex", "gemini")
-        self.init([self.task("one", ["a.txt"]), self.task("two", ["b.txt"], profile="deep")])
+        self.init([self.task("one", ["a.txt"]), self.task("two", ["b.txt"], profile="fast")])
         r = self.call("dispatch", "--host", "codex", "--host", "gemini", env=env)["executions"]
         self.assertEqual([x["selection"]["host"] for x in r], ["codex", "gemini"])
-        self.assertEqual(r[1]["selection"]["model"], "pro")
+        self.assertEqual(r[1]["selection"]["model"], "flash")
         self.assertIsNone(r[1]["selection"]["effort_flag"])
 
     def audit_hosts(self, verdict="pass", mutation=False):
@@ -510,6 +510,81 @@ class FleetTests(unittest.TestCase):
         self.call("finish", "--task", "fix")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         self.assertEqual(self.close_audit(self.audit_hosts())["status"], "pass")
+
+
+    def test_close_failure_beats_evidence_and_stale_pass(self):
+        self.prepare_audit()
+        env = self.audit_hosts()
+        self.close_audit(env, f"{sys.executable} -c 'raise SystemExit(7)'", 1)
+        evidence = self.write(self.parent, "ok.json", '{"unit":"ok"}')
+        self.assertEqual(self.call("gate", "--evidence", str(evidence), code=1)["audit_status"], "fail")
+        self.assertEqual(self.call("next")["next_action"], "repair")
+        self.close_audit(env)
+        self.assertEqual(self.call("gate")["status"], "pass")
+        self.assertEqual(self.call("next")["next_action"], "prepare_pr")
+        self.git(self.repo, "commit", "--allow-empty", "-qm", "new head")
+        self.assertEqual(self.call("status")["audit"]["status"], "stale")
+        self.assertEqual(self.call("gate", code=1)["audit_status"], "stale")
+        self.assertEqual(self.call("next")["next_action"], "close")
+
+    def test_reverted_delivery_is_blocked(self):
+        head = self.prepare_audit()
+        self.git(self.repo, "revert", "--no-edit", head)
+        self.assertEqual(self.call("gate", code=1)["cancelled_tasks"], ["one"])
+        self.assertIn("non-empty", self.close_audit(self.audit_hosts(), None, 2)["message"])
+
+    def test_partial_revert_requires_owner(self):
+        head = self.prepare_audit()
+        self.write(self.repo, "src/extra", "other")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "other")
+        self.git(self.repo, "revert", "--no-edit", head)
+        self.assertEqual(self.call("gate", code=3)["cancelled_tasks"], ["one"])
+        self.close_audit(self.audit_hosts(), None, 3)
+
+    def test_reject_developer_review_and_mark_single_host(self):
+        self.prepare_audit()
+        args = ("close", "--host", "codex", "--check", f"unit={sys.executable} -c pass")
+        env = self.audit_hosts()
+        self.call(*args, "--host", "gemini", "--reviewer", "codex", env=env, code=2)
+        self.assertEqual(self.call(*args, env=env)["independence"], "limited")
+
+    def test_exclusive_resources_follow_dependency_order(self):
+        key = ["resource:db"]
+        self.init([self.task("later", ["a"], depends_on=["first"], contracts=key),
+                   self.task("first", ["b"], contracts=key),
+                   self.task("last", ["c"], contracts=key),
+                   self.task("other", ["d"], contracts=["resource:port-88"])])
+        self.assertEqual(self.call("next")["tasks"], ["first", "other"])
+        self.assertEqual(self.call("status")["tasks"]["last"]["depends_on"], ["later"])
+        self.assertEqual([t["id"] for t in self.call("schedule")["started"]], ["first", "other"])
+
+    def test_recover_only_abandoned_worker(self):
+        import fcntl
+        t = self.start_one()
+        directory = self.repo / ".git/engineering-governance/fleets/demo"
+        state = self.call("status")
+        state["tasks"]["one"]["execution"] = {"status": "running"}
+        self.write(directory, "state.json", json.dumps(state))
+        dirty = self.write(t["worktree"], "src/file", "preserve")
+        with (directory / "worker-one").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertEqual(self.call("next")["next_action"], "wait")
+            self.call("recover", code=2)
+        self.assertEqual(self.call("next")["next_action"], "recover")
+        self.assertEqual(self.call("recover")["recovered"], ["one"])
+        self.assertEqual(self.call("next")["next_action"], "retry")
+        self.assertEqual(dirty.read_text(), "preserve")
+
+    def test_routing_prefers_supported_effort_over_host_order(self):
+        env = self.fake_hosts("gemini", "claude", "codex")
+        self.init([self.task("one", ["a"], profile="deep", effort="xhigh"),
+                   self.task("two", ["b"], profile="deep", effort="max"),
+                   self.task("three", ["c"], profile="fast")])
+        result = self.call("dispatch", "--host", "gemini", "--host", "codex",
+                           "--host", "claude", env=env)
+        self.assertEqual([r["selection"]["host"] for r in result["executions"]],
+                         ["codex", "claude", "gemini"])
 
 
 if __name__ == "__main__":

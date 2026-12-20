@@ -75,6 +75,8 @@ For parallel, multi-agent work, the separate standard-library `scripts/fleet.py`
 
 The host discovers installed CLIs, confirms the authorized subset, plans and drives the workflow. No separate interactive CLI, provider SDK, config file or daemon. Discovery does not establish login or subscription eligibility; DeepSeek uses an already configured OpenCode provider, not a separate DeepSeek web subscription.
 
+Prefer native host orchestration when it meets the repository's isolation and review needs. Use the optional scripts to share state and enforce the same acceptance rules across hosts. Fleet operations use POSIX file locks on macOS/Linux. Shared `resource:` contracts serialize tasks within a fleet. Use `next` after handoff and `recover` after interruption. Only a successful `close` at the current integration commit can satisfy `gate`.
+
 Auto dispatch requires only an installed, authorized CLI; no additional agent map is required. The coordinator selects an authorized host if several are installed. See the [fleet workflow](skills/engineering-governance/references/fleet.md) for plan format, agent mapping and commands. A dedicated integration branch is required; dependent tasks start only once prerequisite commits are integrated. The scripts never merge or push; the host integrates task commits only onto the authorized dedicated branch. They do not manage model credentials or provide hard sandboxing or a cloud scheduler. Ordinary single-agent changes do not need fleet state.
 
 ## Test
