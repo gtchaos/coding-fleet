@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local, provider-neutral fleet coordination. Never merges or deletes branches."""
 import argparse
+import fcntl
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -108,7 +109,7 @@ def validate_plan(plan):
                       "checks": names(t.get("checks", []), "checks"),
                       "agent": agent, "profile": profile, "model": model, "effort": effort}
     # Compute ancestor sets once; a bounded DAG traversal prevents repeated exponential work.
-    prior, visiting = {}, set()
+    prior, visiting, order = {}, set(), []
     def visit(tid):
         need(tid in tasks, f"Unknown dependency {tid}")
         need(tid not in visiting, "Cyclic task dependencies")
@@ -119,7 +120,22 @@ def validate_plan(plan):
                 prior[tid].add(dep)
                 prior[tid].update(visit(dep))
             visiting.remove(tid)
+            order.append(tid)
         return prior[tid]
+    for tid in tasks:
+        visit(tid)
+    # Topological order prevents a resource edge from reversing an existing dependency.
+    last = {}
+    for tid in order:
+        t = tasks[tid]
+        for key in t["contracts"]:
+            if key.startswith("resource:"):
+                need(key[9:].strip(), "Empty resource contract")
+                if key in last and last[key] not in t["depends_on"]:
+                    t["depends_on"].append(last[key])
+                last[key] = tid
+    prior.clear()
+    order.clear()
     for tid in tasks:
         visit(tid)
     conflicts = []
@@ -159,23 +175,24 @@ def repo_paths(repo, fleet):
 
 
 @contextmanager
-def locked(directory):
+def locked(directory, name="lock", wait=10):
+    # Kernel releases the lease after the last holder (including a worker) exits.
     directory.mkdir(parents=True, exist_ok=True)
-    lock = directory / "lock"
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            break
-        except FileExistsError as exc:
-            if time.monotonic() >= deadline:
-                raise ValueError("Fleet state locked; retry after the active coordinator exits") from exc
-            time.sleep(0.05)
-    try:
-        os.close(fd)
-        yield
-    finally:
-        lock.unlink()
+    deadline = time.monotonic() + wait
+    with (directory / name).open("a") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise ValueError("Fleet lease still held: " + name) from exc
+                time.sleep(0.05)
+        yield handle.fileno()
+
+
+def owner():
+    return {"pid": os.getpid(), "started_at": datetime.now(timezone.utc).isoformat()}
 
 
 def save(directory, state):
@@ -207,7 +224,8 @@ def task_of(state, task):
 def discover(requested=()):
     """Discover executable availability without reading credentials or contacting providers."""
     return [{"host": host, "binary": path, "installed": bool(path),
-             "authentication": "unverified",
+             "authentication": "unverified", "availability": "unknown" if path else "missing",
+             "effort_control": host in ("codex", "claude"),
              "model_selection": {"codex": "host default or known ID",
                                  "claude": "host default or known ID",
                                  "gemini": "flash/auto/pro aliases or known ID",
@@ -447,6 +465,9 @@ def status(directory):
         if task["status"] == "pending":
             task["blocked_by"] = blocked_by(state, task, integration)
             task["ready"] = not task["blocked_by"]
+    audit = state.get("audit")
+    if audit and audit["commit"] != integration and audit["status"] != "running":
+        audit["previous_status"], audit["status"] = audit["status"], "stale"
     state["integration_head"] = integration
     return state
 
@@ -532,6 +553,11 @@ def finish(directory, args):
 
 
 def run_agent(directory, task, argv, route=None, selection=None):
+    with locked(directory, "worker-" + identifier(task), wait=0) as lease:
+        return run_worker(directory, task, argv, route, selection, lease)
+
+
+def run_worker(directory, task, argv, route, selection, lease):
     need(argv and all(isinstance(a, str) and a and "\0" not in a for a in argv),
          "Agent command must be a nonempty argv array")
     with locked(directory):
@@ -543,7 +569,9 @@ def run_agent(directory, task, argv, route=None, selection=None):
         need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
              "Task worktree is on an unexpected branch")
         execution_route = route or "manual"
-        t["execution"] = {"status": "running", "route": execution_route,
+        if selection and selection.get("host"):
+            t["developers"] = sorted(set(t.get("developers", [])) | {selection["host"]})
+        t["execution"] = {**owner(), "status": "running", "route": execution_route,
                           "selection": selection or {"mode": "manual"}}
         save(directory, state)
         contract = {k: t[k] for k in ("id", "goal", "paths", "contracts", "checks",
@@ -560,7 +588,7 @@ def run_agent(directory, task, argv, route=None, selection=None):
     outcome = {"status": "interrupted", "exit_code": None, "route": execution_route}
     try:
         completed = subprocess.run(resolved, cwd=path, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=sys.stderr, stderr=sys.stderr, shell=False, check=False)
+                                   stdout=sys.stderr, stderr=sys.stderr, shell=False, check=False, pass_fds=(lease,))
         outcome = {"status": "exited", "exit_code": completed.returncode, "route": execution_route}
     except OSError:
         outcome = {"status": "launch_failed", "exit_code": None, "route": execution_route}
@@ -568,7 +596,8 @@ def run_agent(directory, task, argv, route=None, selection=None):
         with locked(directory):
             state = load(directory)
             outcome["selection"] = selection or {"mode": "manual"}
-            task_of(state, task)["execution"] = outcome
+            target = task_of(state, task)
+            target["execution"].update(outcome)
             save(directory, state)
     return {"task": task, **outcome}
 
@@ -589,15 +618,33 @@ def dispatch(directory, args):
         choices = {t["id"]: (agents[task_route(t)], {"mode": "operator_route"}) for t in pending}
     else:
         hosts = available_hosts(args.host)
-        # Spread unassigned work across authorized independent hosts; the host agent
-        # may choose explicit routes for capability-specific tasks in the DAG.
-        choices = {}
-        for i, t in enumerate(pending):
-            need(len(hosts) == 1 or t.get("agent") not in (None, "manual") or not t.get("model"),
-                 "Exact model IDs need an explicit host in a cross-host fleet")
-            routed = t if t.get("agent") not in (None, "manual") else {
-                **t, "agent": list(hosts)[i % len(hosts)]}
-            choices[t["id"]] = auto_command(routed, hosts)
+        # The coordinator selects models. For unspecified hosts prefer supported
+        # controls, then balance the active workload among equally capable hosts.
+        load_by_host = {h: 0 for h in hosts}
+        for t in state["tasks"].values():
+            active = t.get("execution", {}).get("selection", {}).get("host")
+            if t["status"] == "running" and active in hosts:
+                load_by_host[active] += 1
+        for t in pending:
+            host = t.get("agent")
+            if host in (None, "manual"):
+                need(len(hosts) == 1 or not t.get("model"), "Choose a host for an exact model")
+                candidates = [h for h in hosts if (h != "opencode" or t.get("model"))
+                              and (not t.get("effort") or h in ("codex", "claude"))]
+                need(candidates, "No capable host: OpenCode needs a known model#variant")
+                effort = t.get("effort")
+                if effort in ("minimal", "max"):
+                    candidates = [h for h in candidates if h == ("codex" if effort == "minimal" else "claude")]
+                need(candidates, "No authorized host supports requested effort")
+                def rank(h):
+                    if t.get("profile") == "deep":
+                        return (h not in ("codex", "claude"), load_by_host[h])
+                    if t.get("profile") == "fast":
+                        return (h not in ("gemini", "deepseek"), load_by_host[h])
+                    return (load_by_host[h],)
+                host = min(candidates, key=rank)
+            choices[t["id"]] = auto_command({**t, "agent": host}, hosts)
+            load_by_host[host] += 1
     batch = schedule(directory, args.limit)["started"]
     if not batch:
         return {"executions": []}
@@ -684,10 +731,8 @@ def cleanup(directory, args):
         return {"cleaned": cleaned, "blocked": blocked}
 
 
-def gate(directory, args):
-    state = load(directory)
+def inspect_integration(state, head):
     root = state["repo"]
-    head = commit(root, state["integration_ref"])
     need(is_ancestor(root, state["base"], head), "Integration ref moved outside base")
     missing = [tid for tid, t in state["tasks"].items() if t["status"] not in FINISHED
                or not is_ancestor(root, t["commit"], head)]
@@ -697,13 +742,103 @@ def gate(directory, args):
         inside(p, s) for t in state["tasks"].values() for s in t["paths"])]
     required = list(dict.fromkeys(state["integration_checks"] +
                                  [c["name"] for c in report["required_checks"]]))
-    evidence = check_evidence(required, args.evidence)
-    failed = bool(missing or outside or any(c["status"] != "asserted_pass" for c in evidence)
-                  or not report["tracked_diff_check_passed"])
-    return {"status": "fail" if failed else "review_required" if code == 3 or any(
-                t["status"] == "review_required" for t in state["tasks"].values()) else "pass",
-            "missing_tasks": missing, "outside_scope": outside, "verification": report,
-            "evidence": evidence, "note": "Local evidence is asserted; CI and owner review remain authoritative."}
+    changed = set(report["changed_paths"])
+    cancelled = [tid for tid, t in state["tasks"].items() if t["status"] in FINISHED
+                 and changed.isdisjoint(t["verification"]["changed_paths"])]
+    failed = missing or outside or not changed or not report["tracked_diff_check_passed"]
+    review = cancelled or code == 3 or any(t["status"] == "review_required" for t in state["tasks"].values())
+    return {"status": "fail" if failed else "review_required" if review else "ready",
+            "missing_tasks": missing, "outside_scope": outside, "cancelled_tasks": cancelled,
+            "verification": report, "required": required}
+
+
+def gate(directory, args):
+    state = status(directory)
+    result = inspect_integration(state, state["integration_head"])
+    audit = state.get("audit", {})
+    result["audit_status"] = audit.get("status", "missing")
+    checks = audit.get("roles", {}).get("test", {}).get("checks", {})
+    result["evidence"] = [{"name": n, "status": "not_run" if n not in checks else
+                           "stale" if result["audit_status"] == "stale" else
+                           "passed" if checks[n]["exit_code"] == 0 else "failed"}
+                          for n in result["required"]]
+    if result["status"] == "ready":
+        ok = (result["audit_status"] == "pass" and checks and set(result["required"]) <= checks.keys()
+              and all(c["exit_code"] == 0 for c in checks.values())
+              and all(audit["roles"].get(r, {}).get("verdict") == "pass" for r in ("review", "test")))
+        result["status"] = "pass" if ok else "fail"
+    if commit(state["repo"], state["integration_ref"]) != state["integration_head"]:
+        result["status"] = "fail"
+    return result
+
+
+def recover(directory):
+    with locked(directory, wait=0):
+        state = load(directory)
+        recovered, inspect = [], []
+        for tid, t in state["tasks"].items():
+            execution = t.get("execution", {})
+            if t["status"] == "creating":
+                path = Path(t["worktree"])
+                if not path.exists() and not path.is_symlink() and verify.git(
+                        state["repo"], "show-ref", "--verify", "--quiet", "refs/heads/" + t["branch"]).returncode == 1:
+                    t["status"] = "pending"
+                    recovered.append(tid)
+                else:
+                    inspect.append(tid)
+            elif execution.get("status") == "running":
+                with locked(directory, "worker-" + tid, wait=0):
+                    path = t["worktree"]
+                    need(command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"]
+                         and is_ancestor(path, t["base"], commit(path, "HEAD")), "Inspect unexpected worktree")
+                    execution.update(status="interrupted", exit_code=None)
+                    t.update(status="failed", failure="Worker interrupted; inspect before retry")
+                    recovered.append(tid)
+        if state.get("audit", {}).get("status") == "running":
+            state["audit"].update(status="interrupted")
+            recovered.append("audit")
+        save(directory, state)
+        return {"recovered": recovered, "inspect": inspect}
+
+
+def next_action(directory):
+    state = status(directory)
+    tasks = state["tasks"]
+    def action(name, ids=()):
+        return {"next_action": name, "tasks": list(ids), "commit": state["integration_head"]}
+    for tid, t in tasks.items():
+        execution = t.get("execution", {})
+        if t["status"] == "creating" or execution.get("status") == "running":
+            try:
+                with locked(directory, "worker-" + tid if t["status"] == "running" else "lock", wait=0):
+                    return action("recover", [tid])
+            except ValueError:
+                return action("wait", [tid])
+        if t["status"] == "failed":
+            return action("retry", [tid])
+        if t["status"] == "running":
+            return action("finish" if execution.get("exit_code") == 0 else "run", [tid])
+        if t["status"] == "review_required":
+            return action("owner_review", [tid])
+        if t["status"] in FINISHED and not is_ancestor(state["repo"], t["commit"], state["integration_head"]):
+            return action("integrate", [tid])
+    ready = [tid for tid, t in tasks.items() if t.get("ready")]
+    if ready:
+        return action("dispatch", ready)
+    result = gate(directory, None)
+    if result["status"] == "pass":
+        return action("prepare_pr")
+    if result["status"] == "review_required" or result["outside_scope"] or not result["verification"]["changed_paths"]:
+        return action("owner_review")
+    if result["audit_status"] == "running":
+        try:
+            with locked(directory, wait=0):
+                return action("recover")
+        except ValueError:
+            return action("wait")
+    if result["audit_status"] == "fail":
+        return action("repair" if state.get("repair_count", 0) < 2 else "owner_review")
+    return action("close")
 
 
 def main():
@@ -723,6 +858,8 @@ def main():
     a.add_argument("--base", required=True)
     a.add_argument("--integration-ref", required=True)
     sub.add_parser("status")
+    sub.add_parser("next")
+    sub.add_parser("recover")
     a = sub.add_parser("schedule")
     a.add_argument("--limit", type=int, default=4)
     a = sub.add_parser("dispatch")
@@ -779,6 +916,10 @@ def main():
             result = init(root, directory, args)
         elif args.action == "status":
             result = status(directory)
+        elif args.action == "next":
+            result = next_action(directory)
+        elif args.action == "recover":
+            result = recover(directory)
         elif args.action == "schedule":
             result = schedule(directory, args.limit)
         elif args.action == "dispatch":

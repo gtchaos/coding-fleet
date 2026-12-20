@@ -33,11 +33,20 @@ def intact(path, head):
                               "--untracked-files=all") == b"")
 
 
-def choose_roles(state, hosts, args):
+def developer_hosts(state):
     developers = {t.get("execution", {}).get("selection", {}).get("host") or t.get("agent")
                   for t in state["tasks"].values()}
+    for task in state["tasks"].values():
+        developers.update(task.get("developers", []))
+    return developers
+
+
+def choose_roles(state, hosts, args):
+    developers = developer_hosts(state)
     preferred = sorted(hosts, key=lambda host: host in developers)
     reviewer = args.reviewer or preferred[0]
+    fleet.need(reviewer not in developers or not set(hosts).difference(developers),
+               "Use a non-developer reviewer when available")
     tester = args.tester or next((host for host in preferred if host != reviewer), reviewer)
     fleet.need(reviewer in hosts and tester in hosts, "Audit role host is not authorized")
     # Different providers when the authorized pool permits independent roles.
@@ -48,11 +57,11 @@ def choose_roles(state, hosts, args):
                                          "model": args.test_model}, hosts, planning=True)}
 
 
-def agent_verdict(argv, prompt, path, timeout, host):
+def agent_verdict(argv, prompt, path, timeout, host, lease):
     try:
         result = subprocess.run([prompt if a == "{task_prompt}" else a for a in argv],
                                 cwd=path, stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=timeout, check=False)
+                                text=True, timeout=timeout, check=False, pass_fds=(lease,))
         if result.returncode:
             return {"verdict": "fail", "reason": "Agent exited nonzero", "exit_code": result.returncode}
         response = fleet.parse_agent_json(result.stdout, host)
@@ -68,7 +77,7 @@ def agent_verdict(argv, prompt, path, timeout, host):
         return {"verdict": "fail", "reason": "Agent failed, timed out or returned invalid JSON"}
 
 
-def test_commands(checks, path, run_dir, timeout):
+def test_commands(checks, path, run_dir, timeout, lease):
     outcomes = {}
     for i, (name, argv) in enumerate(checks.items()):
         log = run_dir / f"check-{i}.log"
@@ -76,7 +85,7 @@ def test_commands(checks, path, run_dir, timeout):
             try:
                 result = subprocess.run(argv, cwd=path, stdin=subprocess.DEVNULL,
                                         stdout=output, stderr=subprocess.STDOUT,
-                                        timeout=timeout, check=False)
+                                        timeout=timeout, check=False, pass_fds=(lease,))
                 code = result.returncode
             except (OSError, subprocess.TimeoutExpired):
                 code = None
@@ -89,23 +98,21 @@ def close(directory, args):
     checks = check_commands(args.check)
     fleet.need(1 <= args.timeout <= 3600, "Timeout must be 1–3600 seconds")
     hosts = fleet.available_hosts(args.host)
-    with fleet.locked(directory):
+    with fleet.locked(directory) as lease:
         state = fleet.load(directory)
         root = state["repo"]
         head = fleet.commit(root, state["integration_ref"])
-        baseline = fleet.gate(directory, argparse.Namespace(evidence=None))
-        fleet.need(not baseline["missing_tasks"] and not baseline["outside_scope"]
-                   and baseline["verification"]["tracked_diff_check_passed"],
-                   "Integrate every scoped task before closing the fleet")
-        required = {c["name"] for c in baseline["evidence"]}
+        baseline = fleet.inspect_integration(state, head)
+        fleet.need(baseline["status"] != "fail",
+                   "Require integrated, scoped tasks and a non-empty effective diff")
+        required = set(baseline["required"])
         fleet.need(required <= set(checks), "Missing trusted check commands: " +
                    ", ".join(sorted(required - set(checks))))
         fleet.need(checks, "At least one trusted check command is required for fleet closure")
         # Protected candidates cannot earn a clean pass through model assertions.
-        if baseline["verification"]["protected_paths"] or any(
-                t["status"] == "review_required" for t in state["tasks"].values()):
+        if baseline["status"] == "review_required":
             result = {"status": "review_required", "commit": head,
-                      "reason": "Protected changes require owner review", "verification": baseline["verification"]}
+                      "reason": "Protected or cancelled changes require owner review", "verification": baseline["verification"]}
             if state.get("audit"):
                 fleet.need(state["audit"]["status"] != "running", "An earlier audit requires recovery")
                 state.setdefault("audit_history", []).append(state["audit"])
@@ -119,7 +126,10 @@ def close(directory, args):
         workspace.mkdir(parents=True, exist_ok=True)
         run_dir = Path(tempfile.mkdtemp(prefix="audit-", dir=directory))
         name = run_dir.name
-        audit = {"status": "running", "commit": head, "id": name, "roles": {},
+        developers = developer_hosts(state)
+        reviewer = routes["review"][1]["host"]
+        audit = {**fleet.owner(), "independence": "limited" if reviewer in developers or None in developers or "manual" in developers
+                 or len(hosts) == 1 else "separate_host", "status": "running", "commit": head, "id": name, "roles": {},
                  "note": "Agent verdicts are advisory; actual checks and trusted CI remain authoritative."}
         if state.get("audit"):
             fleet.need(state["audit"]["status"] != "running", "An earlier audit requires recovery")
@@ -137,7 +147,7 @@ def close(directory, args):
             def run_role(role):
                 path = audit["roles"][role]["worktree"]
                 argv, selection = routes[role]
-                results = test_commands(checks, path, run_dir, args.timeout) if role == "test" else {}
+                results = test_commands(checks, path, run_dir, args.timeout, lease) if role == "test" else {}
                 # The tester evaluates coverage independently of the developer; it receives
                 # measured exit codes, not potentially sensitive raw logs.
                 if role == "test":
@@ -154,7 +164,7 @@ def close(directory, args):
                           "Task acceptance contracts: " + json.dumps(
                               [{"goal": t["goal"], "paths": t["paths"], "checks": t["checks"]}
                                for t in state["tasks"].values()]))
-                verdict = agent_verdict(argv, prompt, path, args.timeout, selection["host"])
+                verdict = agent_verdict(argv, prompt, path, args.timeout, selection["host"], lease)
                 unchanged = intact(path, head)
                 return {**verdict, "checks": results, "unchanged": unchanged}
 
@@ -182,6 +192,10 @@ def close(directory, args):
                         info["cleaned"] = True
                 except (ValueError, OSError):
                     info["cleaned"] = False
+            fleet.save(directory, state)
+        final = fleet.gate(directory, None)
+        if final["status"] != audit["status"]:
+            audit["status"] = "fail"
             fleet.save(directory, state)
         return audit
 
