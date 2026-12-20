@@ -62,23 +62,8 @@ class FleetTests(unittest.TestCase):
         self.init([self.task("one", [path])])
         return self.call("schedule")["started"][0]
 
-    def test_planner_uses_explicit_command_and_validates_json(self):
-        output = self.parent / "generated.json"
-        plan = {"version": 1, "fleet": "demo", "tasks": [self.task("one", ["src"])]}
-        worker = "import sys; assert 'minimal DAG' in sys.argv[1]; print(" + repr(json.dumps(plan)) + ")"
-        self.assertEqual(self.call("plan", "--goal", "new feature", "--output", str(output),
-                                   "--", sys.executable, "-c", worker, "{task_prompt}"), plan)
-        self.assertEqual(json.loads(output.read_text()), plan)
-        self.call("plan", "--goal", "new feature", "--output", str(output),
-                  "--", sys.executable, "-c", worker, "{task_prompt}", code=2)
-        self.call("plan", "--goal", "new feature", "--", sys.executable,
-                  "-c", "print('not JSON')", "{task_prompt}", code=2)
-
-    def test_planner_mutation_not_accepted(self):
-        self.call("plan", "--goal", "new feature", "--", sys.executable,
-                  "-c", "from pathlib import Path; Path('changed').write_text('x')",
-                  "{task_prompt}", code=2)
-        self.assertTrue((self.repo / "changed").exists())
+    def test_native_contract_cannot_inject_commands(self):
+        self.init([self.task("one", ["src"], argv=["echo", "unsafe"])], code=2)
 
     def test_scope_and_contract_conflicts(self):
         r = self.init([self.task("one", ["src"]),
@@ -169,12 +154,11 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(self.call("gate", code=1)["missing_tasks"], ["one"])
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         self.call("gate", code=1)
-        ev = self.write(self.parent, "integration.json", '{"integration":"integration test exit 0"}')
-        self.assertEqual(self.call("gate", "--evidence", str(ev), code=1)["audit_status"], "missing")
+        self.assertEqual(self.call("gate", code=1)["audit_status"], "missing")
         self.write(self.repo, "unrelated.txt", "extra\n")
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "unrelated")
-        self.assertEqual(self.call("gate", "--evidence", str(ev), code=1)["outside_scope"],
+        self.assertEqual(self.call("gate", code=1)["outside_scope"],
                          ["unrelated.txt"])
 
     def test_gate_requires_trusted_repo_policy_checks(self):
@@ -188,8 +172,7 @@ class FleetTests(unittest.TestCase):
         self.call("finish", "--task", "one")
         self.git(self.repo, "merge", "--ff-only", t["branch"])
         self.assertEqual(self.call("gate", code=1)["evidence"][0]["status"], "not_run")
-        evidence = self.write(self.parent, "repo-evidence.json", '{"repo-tests":"exit 0"}')
-        self.assertEqual(self.call("gate", "--evidence", str(evidence), code=1)["audit_status"], "missing")
+        self.assertEqual(self.call("gate", code=1)["audit_status"], "missing")
 
     def test_protected_change_preserves_review_required(self):
         t = self.start_one("AGENTS.md")
@@ -222,10 +205,11 @@ class FleetTests(unittest.TestCase):
                   "subprocess.run(['git','commit','-qm','mock agent'],check=True)")
         barrier = self.parent / "barrier"
         barrier.mkdir()
-        agents = self.write(self.parent, "agents.json", json.dumps({
-            name: [sys.executable, "-c", worker, name, "{task_prompt}", str(barrier)]
-            for name in ("codex", "claude")}))
-        r = self.call("dispatch", "--agents", str(agents), "--limit", "2")
+        env = self.fake_hosts("codex", "claude")
+        for name in ("codex", "claude"):
+            binary = Path(env["PATH"]) / name
+            binary.write_text(f"#!{sys.executable}\nimport sys\nsys.argv = [sys.argv[0], {name!r}, sys.argv[-1], {str(barrier)!r}]\n" + worker)
+        r = self.call("dispatch", "--host", "codex", "--host", "claude", "--limit", "2", env=env)
         self.assertEqual([a["exit_code"] for a in r["executions"]], [0, 0])
         state = self.call("status")
         for tid, filename, label in (("one", "a.txt", "codex"), ("two", "b.txt", "claude")):
@@ -244,23 +228,14 @@ class FleetTests(unittest.TestCase):
         for host in hosts:
             p = self.write(directory, host, f"#!{sys.executable}\n" + (
                 "import json,os,sys,pathlib\n"
-                "if 'EG_TASK_CONTRACT' not in os.environ:\n"
-                "    assert '--sandbox' in sys.argv and 'read-only' in sys.argv\n"
-                "    print(json.dumps({'version':1,'fleet':'demo','tasks':[{'id':'one','goal':'test','paths':['a.txt'],'profile':'deep','model':'known-model','effort':'high'}]}))\n"
-                "else:\n"
-                "    t=json.loads(os.environ['EG_TASK_CONTRACT'])\n"
-                "    pathlib.Path(t['paths'][0]).write_text(json.dumps(sys.argv[1:]))\n"))
+                "t=json.loads(os.environ['EG_TASK_CONTRACT'])\n"
+                "pathlib.Path(t['paths'][0]).write_text(json.dumps(sys.argv[1:]))\n"))
             p.chmod(0o755)
         return dict(os.environ, PATH=str(directory))
 
-    @unittest.skipIf(os.name == "nt", "Requires POSIX executable fixtures")
-    def test_auto_plan_and_dispatch_no_agent_map(self):
+    def test_host_authored_plan_dispatch(self):
         env = self.fake_hosts("codex")
-        output = self.parent / "auto-plan.json"
-        plan = self.call("plan", "--goal", "implement feature", "--output", str(output), env=env)
-        self.assertEqual(plan["tasks"][0]["model"], "known-model")
-        self.call("init", "--plan", str(output), "--base", self.base,
-                  "--integration-ref", "integration")
+        self.init([self.task("one", ["a.txt"], profile="deep", model="known-model")])
         result = self.call("dispatch", env=env)["executions"][0]
         self.assertEqual(result["selection"]["host"], "codex")
         self.assertEqual(result["selection"]["model"], "known-model")
@@ -323,58 +298,22 @@ class FleetTests(unittest.TestCase):
         self.init([self.task("one", ["src"], profile="deep", model="--danger")], code=2)
         self.init([self.task("one", ["src"], profile="deep", effort="low")], code=2)
 
-    def test_profiles_route_different_models_efforts_and_speeds(self):
-        self.init([
-            self.task("docs", ["docs.txt"], profile="fast"),
-            self.task("feature", ["feature.txt"], profile="balanced"),
-            self.task("security", ["security.txt"], agent="codex", profile="deep"),
-        ])
-        state = self.call("status")
-        self.assertEqual([t["route"] for t in state["tasks"].values()],
-                         ["fast", "balanced", "codex:deep"])
-        # Stand-in CLI records the exact independently configured model, effort and speed.
-        worker = ("import json,os,sys,pathlib;"
-                  "t=json.loads(os.environ['EG_TASK_CONTRACT']);"
-                  "assert t['requested_route']==sys.argv[1];"
-                  "pathlib.Path(t['paths'][0]).write_text(json.dumps(sys.argv[2:]))")
-        settings = {
-            "fast": ["fast-model", "low", "fast"],
-            "balanced": ["general-model", "medium", "standard"],
-            "codex:deep": ["reasoning-model", "high", "standard"],
-        }
-        agents = self.write(self.parent, "profiles.json", json.dumps({
-            route: [sys.executable, "-c", worker, route, *flags]
-            for route, flags in settings.items()}))
-        result = self.call("dispatch", "--agents", str(agents), "--limit", "3")
-        self.assertEqual([x["route"] for x in result["executions"]], list(settings))
-        for t in self.call("status")["tasks"].values():
-            self.assertEqual(t["execution"]["route"], t["route"])
-            output = Path(t["worktree"]) / t["paths"][0]
-            self.assertEqual(json.loads(output.read_text()), settings[t["route"]])
-
-    def test_missing_profile_route_does_not_silently_downgrade(self):
-        self.init([self.task("security", ["src"], agent="codex", profile="deep")])
-        agents = self.write(self.parent, "agents.json", json.dumps({
-            "codex": [sys.executable, "-c", "pass"],
-            "fast": [sys.executable, "-c", "pass"]}))
-        result = self.call("dispatch", "--agents", str(agents), code=2)
-        self.assertIn("codex:deep", result["message"])
-        task = self.call("status")["tasks"]["security"]
-        self.assertEqual(task["status"], "pending")
-        self.assertNotIn("worktree", task)
-
     def test_invalid_profile_rejected(self):
         result = self.init([self.task("one", ["src"], profile="turbo")], code=2)
         self.assertIn("Invalid profile", result["message"])
 
     def test_failed_cli_can_be_retried(self):
         self.start_one()
-        self.call("run", "--task", "one", "--", sys.executable, "-c", "raise SystemExit(7)", code=1)
+        env = self.fake_hosts("codex")
+        binary = Path(env["PATH"]) / "codex"
+        binary.write_text(f"#!{sys.executable}\nraise SystemExit(7)")
+        self.call("run", "--task", "one", env=env, code=1)
         self.call("finish", "--task", "one", code=2)
         self.call("fail", "--task", "one", "--reason", "agent exited 7")
         self.assertEqual(self.call("status")["tasks"]["one"]["status"], "failed")
         self.call("retry", "--task", "one")
-        self.call("run", "--task", "one", "--", sys.executable, "-c", "pass")
+        binary.write_text(f"#!{sys.executable}\npass")
+        self.call("run", "--task", "one", env=env)
         self.assertEqual(self.call("status")["tasks"]["one"]["execution"]["exit_code"], 0)
 
     def test_discovery_does_not_call_installed_hosts(self):
@@ -384,9 +323,9 @@ class FleetTests(unittest.TestCase):
                          {"codex", "gemini", "opencode", "deepseek"})
         self.assertTrue(all(h["authentication"] == "unverified" for h in rows))
 
-    def test_gemini_routes_and_cross_host_spread(self):
+    def test_coordinator_selected_cross_host_routes(self):
         env = self.fake_hosts("codex", "gemini")
-        self.init([self.task("one", ["a.txt"]), self.task("two", ["b.txt"], profile="fast")])
+        self.init([self.task("one", ["a.txt"], agent="codex"), self.task("two", ["b.txt"], profile="fast", agent="gemini")])
         r = self.call("dispatch", "--host", "codex", "--host", "gemini", env=env)["executions"]
         self.assertEqual([x["selection"]["host"] for x in r], ["codex", "gemini"])
         self.assertEqual(r[1]["selection"]["model"], "flash")
@@ -516,8 +455,7 @@ class FleetTests(unittest.TestCase):
         self.prepare_audit()
         env = self.audit_hosts()
         self.close_audit(env, f"{sys.executable} -c 'raise SystemExit(7)'", 1)
-        evidence = self.write(self.parent, "ok.json", '{"unit":"ok"}')
-        self.assertEqual(self.call("gate", "--evidence", str(evidence), code=1)["audit_status"], "fail")
+        self.assertEqual(self.call("gate", code=1)["audit_status"], "fail")
         self.assertEqual(self.call("next")["next_action"], "repair")
         self.close_audit(env)
         self.assertEqual(self.call("gate")["status"], "pass")
@@ -576,15 +514,21 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(self.call("next")["next_action"], "retry")
         self.assertEqual(dirty.read_text(), "preserve")
 
-    def test_routing_prefers_supported_effort_over_host_order(self):
-        env = self.fake_hosts("gemini", "claude", "codex")
-        self.init([self.task("one", ["a"], profile="deep", effort="xhigh"),
-                   self.task("two", ["b"], profile="deep", effort="max"),
-                   self.task("three", ["c"], profile="fast")])
-        result = self.call("dispatch", "--host", "gemini", "--host", "codex",
-                           "--host", "claude", env=env)
-        self.assertEqual([r["selection"]["host"] for r in result["executions"]],
-                         ["codex", "claude", "gemini"])
+    def test_no_provider_guessing(self):
+        env = self.fake_hosts("gemini", "codex")
+        self.init([self.task("one", ["a"], profile="deep")])
+        self.call("dispatch", "--host", "gemini", "--host", "codex", env=env, code=2)
+        self.assertEqual(self.call("status")["tasks"]["one"]["status"], "pending")
+
+    def test_reject_unsupported_selection(self):
+        self.init([self.task("one", ["a"], agent="gemini", effort="high")])
+        self.call("dispatch", env=self.fake_hosts("gemini"), code=2)
+
+    def test_gate_rejects_external_evidence(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--fleet", "demo", "gate",
+                            "--evidence", "ok.json"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unrecognized arguments", r.stderr)
 
 
 if __name__ == "__main__":

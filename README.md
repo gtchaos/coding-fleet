@@ -1,31 +1,107 @@
 # Engineering Governance
 
-A lightweight, host-agnostic Agent Skill for **minimal implementation, isolated execution, and deterministic verification**. Cover common engineering governance needs without imposing an agent runtime, a new CI stack, or third-party Python packages.
+**A portable engineering governance layer for coding agents.**
 
-| Layer | Responsibility |
+Use the same acceptance rules when you change coding agents, hand off work, or split a feature across several worktrees. Start with one agent. Add coordination only when independent work justifies it.
+
+> A test exits with code 7. The agent reports success. Which result should a teammate trust?
+>
+> The fleet gate blocks delivery. A passing audit applies only to the commit it checked. A new commit needs a new audit.
+
+[Install](#install) · [Verify a change](#verify-a-change) · [Fleet workflow](skills/engineering-governance/references/fleet.md) · [Design influences](#design-influences)
+
+## Design philosophy
+
+**Let the host plan. Let the repository define acceptance.** The host already knows the conversation, available tools, model choices and permission boundaries. The repository knows its protected files, tests and approval rules. This skill connects the two.
+
+- Prefer the smallest complete change. Reuse code before adding dependencies. Keep validation, accessibility and regression tests intact.
+- Use native delegation when the host can enforce the required isolation. A small fix needs no fleet state.
+- Preserve evidence across sessions. A successful process exit, a model's opinion and an actual test result answer different questions.
+- Keep the final decision with the repository's trusted CI and reviewers. Loading this skill grants no permission to publish, merge or deploy.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U["User goal and authorized providers"] --> H["Host agent · plan, delegate, choose models"]
+    H --> S["SKILL.md · scope, risk and minimal change"]
+    S --> A["Single agent or native subagents"]
+    S --> F["Optional fleet.py · task contracts and worktrees"]
+    F --> N["Native workers or approved local CLIs"]
+    N --> I["Host integrates task commits on a dedicated branch"]
+    I --> V
+    A --> V["verify.py · Git diff and trusted base policy"]
+    V --> D{"Delivery path"}
+    D -->|Single change| E["Report checks and review evidence"]
+    D -->|Fleet| C["fleet_audit.py · tests and review at one SHA"]
+    C --> G["gate · require current passing audit"]
+    G -->|Findings| H
+    G -->|Pass| P["Repository CI and owner approval"]
+    E --> P
+```
+
+### Three layers
+
+| Layer | Question | What enforces it |
+| --- | --- | --- |
+| L3 · Execution isolation | Who can change which paths, and when? | The host assigns ownership. Optional fleet checks validate the dependency graph, order shared resources and check task diffs. |
+| L2 · Engineering minimalism | Can we solve this with less code? | [Implementation guidance](skills/engineering-governance/references/minimalism.md) and [review checklist](skills/engineering-governance/references/review-checklist.md). These require judgment. |
+| L1 · Verification | What passed on this exact revision? | Git checks, policy from the trusted base, measured fleet test exits and commit-bound audit records. CI enforces merge requirements. |
+
+### What belongs where
+
+| Owner | Responsibility |
 | --- | --- |
-| L3 — Execution isolation | Independent worktrees when needed; task and contract boundaries |
-| L2 — Engineering minimalism | Reuse first, smallest complete change, dependency restraint |
-| L1 — Deterministic verification | Risk-based tests, evidence, protected-path checks, trusted CI |
+| Host agent | Understand the goal, split work, select authorized models and reasoning effort, delegate, resolve conflicts and decide which fixes to attempt. |
+| Skill and scripts | Define contracts, check scope and protected paths, preserve handoff state, measure checks and reject missing or stale evidence. |
+| Repository | Define checks and owners. Enforce approval, branch protection and deployment policy. |
+
+Use the host's [Codex subagents](https://developers.openai.com/codex/subagents/), [Claude Code teams](https://code.claude.com/docs/en/agent-teams) or [Gemini CLI subagents](https://geminicli.com/docs/core/subagents/) where available. The optional CLI adapters bridge hosts when native delegation cannot reach an approved worker. There is no account manager, model gateway, daemon or separate interactive shell.
 
 ## Install
 
-Review and pin a trusted revision before copying the entire `skills/engineering-governance/` directory into the host's skill discovery directory.
+Review and pin a revision. Copy the entire [skill directory](skills/engineering-governance/) into your host's discovery directory. Keep its scripts and references together.
 
-| Host | Project scope | User scope |
+| Host | Project | User |
 | --- | --- | --- |
-| Codex | `.agents/skills/` | `~/.agents/skills/` |
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/` | `~/.agents/skills/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` | `~/.claude/skills/` |
 
-See [Codex documentation](https://developers.openai.com/api/reference/cli) and [Claude Code documentation](https://code.claude.com/docs/en/skills) for host-specific details. Other Agent Skills hosts can load the same directory; or explicitly reference SKILL.md.
+For other hosts, load [SKILL.md](skills/engineering-governance/SKILL.md) through their supported mechanism. The checker requires Python 3 and recent Git. Fleet operations use POSIX file locks on macOS/Linux. No third-party Python packages are required.
 
-Example request: “Use engineering-governance to implement this feature, reuse existing code, verify it, and prepare a PR.”
+Try a single change first.
 
-For always-on core principles, add a short instruction to your repository's AGENTS.md or CLAUDE.md: follow engineering-governance for code changes, preserve existing checks, and run repository-defined verification. Keep your existing local rules and build commands. The skill never grants authority to deploy, change security settings, or merge.
+> Use engineering-governance to fix the pagination bug. Reuse the existing parser, add a regression test and show what passed.
 
-## Repository policy (optional)
+For parallel work, name the providers allowed to receive repository context.
 
-Commit `.engineering-governance.json` at the repository root:
+> Use engineering-governance for this feature. You may use Codex, Gemini and DeepSeek. Choose the roles and effort, test the integrated commit and prepare a PR.
+
+Discovery checks installed executables. It cannot confirm subscription entitlement or quota. DeepSeek requires an existing OpenCode provider connection. No model account is created by this skill.
+
+## Verify a change
+
+From a target checkout, set `SKILL` to the trusted skill directory and `BASE` to a trusted ancestor SHA, typically the merge base with the target branch.
+
+```sh
+python3 "$SKILL/scripts/verify.py" --base "$BASE" --worktree
+python3 "$SKILL/scripts/verify.py" --base "$BASE" --head HEAD
+```
+
+Worktree mode checks committed, staged, unstaged and non-ignored untracked paths, including index visibility flags. Commit mode compares the two commits. Add protected patterns with repeated `--protect` arguments. The JSON report separates built-in checks from external checks marked `not_run`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Built-in checks passed |
+| 1 | Diff or index failure |
+| 2 | Invalid input, Git or policy error |
+| 3 | Owner review required. Inspect all findings for concurrent failures. |
+
+Git attributes can affect whitespace checks. Ignored files, untracked contents and submodule internals are outside the checker's coverage. Worktrees share credentials and Git metadata. Treat local reports as evidence and use a pinned checker in trusted CI. Avoid executing candidate code with privileged credentials.
+
+### Optional repository policy
+
+Add `.engineering-governance.json` at the repository root to extend defaults. A candidate cannot weaken its own checks by editing this file because policy is read from the base commit.
 
 ```json
 {
@@ -36,57 +112,21 @@ Commit `.engineering-governance.json` at the repository root:
 }
 ```
 
-Defaults protect common governance files; tests and lockfiles are advisory review signals. Local policy extends these rules, not replaces them, and is loaded only from the trusted base. The named checks document required evidence; the checker never executes them. Run the repository's existing tools. No policy file is necessary to start.
+Protected changes require review. Test and lockfile edits are advisory signals by default. Check names are labels. The host supplies trusted commands separately during fleet closure. See [verification guidance](skills/engineering-governance/references/verification.md).
 
-## Verify changes
+## Design influences
 
-Run from the target repository using an explicit trusted ancestor commit, typically its merge base with the target branch:
+| Source | Idea we adopted | Boundary we chose |
+| --- | --- | --- |
+| [Orca](https://github.com/stablyai/orca) | Isolate parallel changes in Git worktrees and reuse existing agent access. | Leave sessions, accounts and UI to the host. |
+| [Ponytail](https://github.com/DietrichGebert/ponytail) | Look for existing solutions before writing code. | Preserve correctness and test coverage. Avoid line-count quotas. |
+| [ECC](https://github.com/affaan-m/ECC) | Move repeatable engineering checks into executable controls. | Keep a small checker and reuse repository CI. |
+| [Agent Skills](https://agentskills.io/specification) | Package instructions with focused references and scripts. | Load fleet guidance only for work that needs it. |
 
-```sh
-python3 /path/to/engineering-governance/scripts/verify.py --base <commit> --worktree
-python3 /path/to/engineering-governance/scripts/verify.py --base <commit> --head HEAD
-```
+These are conceptual influences. The skill has no runtime dependency on those projects.
 
-- Worktree mode checks committed, staged, unstaged and non-ignored untracked paths separately, plus index visibility flags.
-- Commit mode inspects the given commit pair, avoiding mutable worktree state.
-- Add protected paths with repeatable `--protect` patterns.
-- Machine-readable JSON reports per-scope checks, policy source, protected/advisory paths, and required external checks marked `not_run`.
+## Contributing
 
-Exit codes: 0 built-in checks passed; 1 tracked diff/unmerged-index failure; 2 input/Git/policy error; 3 authorized review required (may coexist with other failure).
+Run `python3 -m unittest discover -s tests -v` from the repository root. Tests use temporary Git repositories and simulated agent CLIs. They do not verify live subscriptions.
 
-This is a read-only checker, not a complete security scanner or a CI service. Git attributes may affect whitespace diagnostics; untracked file contents, ignored files and submodule internals are not scanned. Sparse-checkout flags require review. The report's pass status does not establish that external tests or security checks passed.
-
-Use a trusted/pinned version of the checker and base policy in CI; enforce required tests, branch protections, and owner review via your repository platform. Never run candidate-controlled governance scripts in privileged workflows.
-
-## Optional fleet development
-
-For parallel, multi-agent work, the separate standard-library `scripts/fleet.py` coordinator supports:
-
-- Task DAG generation through an authorized planner CLI, or a plan authored by the host agent.
-- Dependency-aware scheduling and detection of overlapping path scopes/shared contracts.
-- Independent Git worktrees and branches with safe individual or bulk cleanup.
-- Adaptive model routing by default: the coordinator chooses fast/balanced/deep, host-visible model and reasoning effort, with explicit escalation and no silent downgrade; optional operator route maps for advanced control.
-- Local cross-agent state, installed-host discovery, and concurrent invocation of Codex, Claude Code, Gemini CLI, and DeepSeek via OpenCode (or an explicitly configured executable).
-- Per-task scope and evidence checks, then parallel independent review and testing on the same integration commit, with measured exit codes and a bounded repair loop.
-
-**Start from any supported Agent Skill host** (for example Codex or Claude Code):
-
-> Use engineering-governance to launch a fleet for this feature. My authorized local subscriptions are Codex, Gemini and DeepSeek. Choose models, reasoning and roles yourself; develop, test, independently review and prepare a PR.
-
-The host discovers installed CLIs, confirms the authorized subset, plans and drives the workflow. No separate interactive CLI, provider SDK, config file or daemon. Discovery does not establish login or subscription eligibility; DeepSeek uses an already configured OpenCode provider, not a separate DeepSeek web subscription.
-
-Prefer native host orchestration when it meets the repository's isolation and review needs. Use the optional scripts to share state and enforce the same acceptance rules across hosts. Fleet operations use POSIX file locks on macOS/Linux. Shared `resource:` contracts serialize tasks within a fleet. Use `next` after handoff and `recover` after interruption. Only a successful `close` at the current integration commit can satisfy `gate`.
-
-Auto dispatch requires only an installed, authorized CLI; no additional agent map is required. The coordinator selects an authorized host if several are installed. See the [fleet workflow](skills/engineering-governance/references/fleet.md) for plan format, agent mapping and commands. A dedicated integration branch is required; dependent tasks start only once prerequisite commits are integrated. The scripts never merge or push; the host integrates task commits only onto the authorized dedicated branch. They do not manage model credentials or provide hard sandboxing or a cloud scheduler. Ordinary single-agent changes do not need fleet state.
-
-## Test
-
-```sh
-python3 -m unittest discover -s tests -v
-```
-
-Requires Python 3 and a recent Git for the optional checker and tests. The repository workflow runs these tests on push and pull requests; consuming repos remain responsible for their own gates.
-
-## Inspiration
-
-The design draws on the ideas of worktree-based parallel development, engineering minimalism, and deterministic governance—not on external projects' code. No third-party runtime or copied skill bundle is required.
+Before adding a new command, identify the repository rule it enforces, the failure it prevents and why native host tools cannot already do the job.
