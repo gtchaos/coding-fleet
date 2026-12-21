@@ -14,7 +14,13 @@ Run `python3 "$SKILL/scripts/fleet.py" discover` on the execution machine. This 
 - Pass each confirmed backend explicitly at init. Use `--provider openai --provider company=openai` for two routes to OpenAI, with `--native-provider openai` for the host. A bare ID asserts its vendor identity subject to known aliases. Verify custom gateways and bind each to one vendor for the run. Skip ambiguous routes. For a native host without a CLI, pass its verified ID. Mode is decided at init from distinct vendors.
 - Use the exact route ID after init, e.g. `--provider deepseek --pi-model deepseek/<confirmed-id>` or `--provider moonshotai --opencode-model moonshotai/<confirmed-id>`. Honor explicit user choices. Report unavailable roles and never broaden access to work around failure.
 
+Before dispatch, list each candidate’s CLI or native session, underlying vendor, confirmed model or native default, effort support and access status. Include Pi and OpenCode backends even when a direct CLI is present. Report excluded or unknown routes briefly. The host performs these checks without asking the user to select models.
+
 ## Choose the team before dispatch
+
+Reserve an independent reviewer first. A cross-vendor review needs an executable CLI with read-only access. With a native-only host and a single other vendor CLI, let the host implement and reserve that CLI for review. If there is no feasible pairing, stop before assigning work. Keep review separate from all developer sessions.
+
+For cross-vendor runs, `init` defaults to installed direct CLIs among approved providers. Narrow the candidates with repeated `--review-route ID` or specify a confirmed transport such as `--review-route pi:deepseek/MODEL` or `--review-route opencode:moonshotai/MODEL`. These are host decisions. Fleet rechecks paths and rejects a final assignment that leaves no cross-vendor pairing. Reconfirm account and model access before calling `close` with a viable authorized reviewer.
 
 1. Honor explicit constraints. For trivial work outside Fleet, delegate nothing. For an explicit Fleet fix, the host can implement in a claimed native worktree and delegate only the later review. For a feature start one implementation worker, adding a test writer only for a stable contract. For large changes run up to three independent owners in waves. Keep shared contracts sequential. Stop adding workers when coordination costs outweigh independent work. Reserve a separate reviewer for the integrated SHA, preferably from another vendor.
 2. For each role, filter by confirmed access, tools, permissions and context needs. Prefer native delegation where it meets isolation and vendor requirements. Use known task fit, then observed availability, latency or cost to break ties. Never rank by brand or invent quota data. Use the provider default when capabilities are uncertain. For transports confirm the exact model first.
@@ -43,7 +49,7 @@ Start a fresh fleet ID. Set absolute paths for SKILL and PLAN. Select a trusted 
 F="$SKILL/scripts/fleet.py"
 git branch integration/pagination "$BASE"
 python3 "$F" --fleet pagination init --plan "$PLAN" --base "$BASE" --integration-ref integration/pagination \
-  --provider openai --provider anthropic --provider google --native-provider openai --check 'unit=go test ./...'
+  --provider openai --provider anthropic --provider google --native-provider openai --review-route google --check 'unit=go test ./...'
 python3 "$F" --fleet pagination status
 python3 "$F" --fleet pagination claim --task api --worker dev-api --provider anthropic
 python3 "$F" --fleet pagination claim --task tests --worker dev-tests --provider openai
@@ -78,7 +84,7 @@ Use the same task and worker ID for `launch`, `recover`, `release` and `finish`.
 
 1. **Resume.** For a transient network failure retry once. For interruption or timeout inspect progress first. Repeat the original launch with identical options. A recorded ID requests a resume. Report `confirmed` only for matching observed IDs, `unverified` when the CLI supplies no evidence, and `fresh` for new sessions. Stop on `mismatch` and inspect before further work. Without an ID the worker starts a new session in the same worktree. For native tasks resume through the host. Default timeout is 900 seconds (1–3600).
 2. **New session, same worktree.** If resume fails or settings must change, pass `--fresh "completed work, remaining steps, checks and decisions"` to launch. Rediscover an unavailable model before retrying. For reasoning errors consider higher supported effort.
-3. **Handoff.** On quota or login failure skip retries on that route. Select another approved backend. Confirm that sharing the partial work and local artifacts with it is authorized. For native workers confirm they have stopped and add `--native-stopped`. Pass a short sanitized summary, never credentials or transcripts. Inspect the actual diff including untracked files for sensitive information before release. The same vendor reuses the checked worktree. A different vendor receives a new worktree on the task base with the pinned snapshot staged, leaving the old directory, ignored files and intermediate commits behind. Recheck authorization for the whole checkout. Git history and metadata remain shared. Use a new worker ID and recheck reviewer independence.
+3. **Handoff.** On quota or login failure skip retries on that route. Select another approved backend. Confirm that sharing the partial work and local artifacts with it is authorized. For native workers confirm they have stopped and add `--native-stopped`. Pass a short sanitized summary, never credentials or transcripts. Inspect the actual diff including untracked files for sensitive information before release. The same vendor reuses the checked worktree. A different vendor receives a new worktree on the task base with the pinned snapshot staged, leaving the old directory, ignored files and intermediate commits behind. Fleet compares the handoff tree at claim and immediately before the first external launch. Recheck authorization for the whole checkout. Git history and metadata remain shared. Use a new worker ID and recheck reviewer independence.
 4. **New worktree.** If no progress exists, release without flags and reclaim. If work is unsafe to reuse, `release --quarantine` leaves the old checkout untouched and the next claim starts from the integration branch. Inspect quarantined work manually. Never reset or discard partial work.
 
 ```sh
@@ -87,9 +93,9 @@ python3 "$F" --fleet pagination claim --task api --worker backup-api --provider 
 python3 "$F" --fleet pagination launch --task api --worker backup-api --provider google
 ```
 
-If only testing remains after a failed attempt, add `--verify-only` to the next launch. The recorded output tree must match exactly, include a net change from base and stay unchanged. Finish normally, then run pinned checks and independent review. Never add filler edits. If `finish` rejects a successful run, inspect `acceptance`. Retry the same worker on its exact output to correct the rejection or use `release --quarantine` to preserve the checkout.
+If only testing remains after a failed attempt, add `--verify-only` to the next launch. The first verification checkpoint stays fixed across retries, even after failure or interruption. If a verification changed files, inspect and restore the exact checkpoint, perform an explicit corrective implementation, or quarantine. A changed tree cannot be passed on as verified work. Finish normally, then run pinned checks and independent review. Never add filler edits. If `finish` rejects a successful run, inspect `acceptance`. Retry the same worker on its exact output to correct the rejection or use `release --quarantine` to preserve the checkout.
 
-Share four external launches per task across the initial worker and replacements. Allocate retries by failure type. For example, after a failed resume use a fresh session in place and reserve the last launch for handoff. Count native attempts in the host. The separate two-repair limit applies after audit or CI failures. Inspect `status` for attempt outcomes. Read each owner’s `attempts` and latest `execution`, including prior owners in `releases`. Summarize available `usage` by vendor and flag missing runs. Do not infer cost or savings. Do not create a fresh fleet to evade a retry limit.
+Share four external launches per task across the initial worker and replacements. Allocate retries by failure type. For example, after a failed resume use a fresh session in place and reserve the last launch for handoff. Count native attempts in the host. A separate two-repair limit covers failed audits and external feedback. Inspect `status` for attempt outcomes. Read each owner’s `attempts` and latest `execution`, including prior owners in `releases`. Summarize available `usage` by vendor and flag missing runs. Do not infer cost or savings. Do not create a fresh fleet to evade a retry limit.
 
 Hold protected tasks for owner review. Only after external approval, record `approve --task ID --commit SHA --record REVIEW_URL` for that exact task. This unlocks dependents after integration. Integrate accepted commits on the dedicated branch with authorized Git operations preserving ancestry. Resolve conflicts deliberately. Repeat for unblocked work.
 
@@ -109,20 +115,24 @@ In native mode obtain a real separate session's result and use `close --review "
  "verdict":"pass","findings":[],"coverage":"Reviewed empty, boundary and final pages."}
 ```
 
-A negative verdict or any open finding blocks delivery. Starting another audit immediately marks the old delivery stale, even at the same SHA. Refresh delivery after the new gate passes. Tests and review can proceed while approval is pending. For protected changes or fully reverted task paths, obtain the required external integration approval before recording `approve --commit SHA --record REVIEW_URL` and checking gate again. A new integration SHA requires fresh evidence. Task approval and final approval have different scopes. Repository-side PR approvals still apply.
+A negative verdict or any open finding blocks delivery. Starting another audit supersedes the previous result even at the same SHA. Tests and review can proceed while approval is pending. For protected changes or fully reverted task paths, obtain the required external integration approval before recording `approve --commit SHA --record REVIEW_URL` and checking gate again. A new integration SHA requires fresh evidence. Task approval and final approval have different scopes. Repository-side PR approvals still apply.
 
-## 5. Submit and track one PR
+## 5. Publish only when requested
 
-Only publish with user authorization. Require a passing `gate` immediately before pushing. Confirm the intended repository, remote, branch, exact gated SHA and pinned base SHA. If the target moved, revalidate on its current tip. Use native GitHub tools or gh to push without force and create or reuse one open PR. Check the pinned PR before repairs. Stop if it is missing, closed or targets another branch.
+A passing `gate` completes local acceptance. Report the exact SHA, checks, peer and any remaining approvals. No remote, hosting account or CI is required. Gate exit codes are 0 for pass, 1 for failure, 2 for an operation error and 3 for pending approval.
 
-Fetch a fresh same-repository PR snapshot outside the checkout. Include `url`, `state`, `baseRefName`, `baseRefOid`, `headRefName`, `headRefOid`, `isCrossRepository`, `reviewDecision` and `statusCheckRollup`. Verify the base and head against the same PR. The first PR URL and target remain pinned. Fleet validates local evidence only.
+For authorized publication, the host verifies repository, remote, target branch and current base, then rechecks the gate immediately before pushing the exact commit without force. Use native tools to create or update one PR. Verify its head and base. Reuse its branch and URL for repairs. Stop on conflicting or missing PRs or a changed base and revalidate before proceeding.
 
-Prefer a live refresh. For host snapshots supply `observedAt` (UTC Unix milliseconds at fetch, at most five minutes old). Include a unique stable `name`, check run `id`, `updatedAt` (UTC Unix milliseconds from GitHub), `runAttempt` when available, and the actual status or conclusion per check. Never substitute fetch time for a missing check timestamp. Missing freshness evidence cannot prove success. Older, conflicting or incomplete histories are rejected. Host snapshots are assertions. GitHub and repository rules remain authoritative.
+- When the repository has no configured CI, report that fact and the local outcome. Do not wait for checks that do not exist.
+- When CI is configured, track checks for this revision and respect required approvals. Pending checks, missing access and query failures remain unresolved. Never infer that CI is absent from an empty response alone.
+- Only merge when authorized and all applicable repository requirements are satisfied.
+
+For a failed local audit run `repair --plan FILE`. After a passing audit, the host can record a specific review finding or failed external check for the audited revision.
 
 ```sh
-python3 "$F" --fleet pagination deliver --github OWNER/REPO --base-branch main --snapshot "$SNAPSHOT"
+python3 "$F" --fleet pagination repair --plan "$FIX" --commit "$AUDITED_SHA" --reason "Review requested a regression test for empty pages"
 ```
 
-Use native CI monitoring or `gh pr checks PR_URL --watch --fail-fast` and refresh delivery with the same command. Pending or missing checks cannot prove success. On CI failure or changes requested, inspect findings, use `repair --plan FILE` with fresh IDs within the original scope, and repeat integration, closure and delivery on the same branch. Stop after two repairs. Use `status` to summarize workers, retries, settings, checks, review, PR, SHA and CI. Include outstanding approvals and blockers. Never merge automatically.
+Use new task IDs within the original paths. Keep the reason concise and free of credentials. Fleet records this as host feedback, archives the audit and requires integration, checks and independent review again. Never reuse an earlier pass. Both paths share a two-repair budget.
 
-Exit 1 indicates failure, 2 an operation error and 3 pending review or CI. After delivery, `cleanup --all` removes finished clean worktrees and retains branches. Inspect preserved dirty or ignored files manually. Worktrees share Git metadata and credentials. Local logs and records under the common Git directory in `engineering-governance/fleets/<fleet>/` are mutable. Model identity and approvals require trusted external systems. The pinned command digest covers arguments only. Repository policy and CI remain authoritative.
+After delivery, `cleanup --all` removes finished clean worktrees and retains branches. Inspect preserved dirty or ignored files manually. Worktrees share Git metadata and credentials. Local logs and records under the common Git directory in `engineering-governance/fleets/<fleet>/` are mutable. Model identity and approvals require trusted external systems. The pinned command digest covers arguments only. Repository policy and CI remain authoritative.

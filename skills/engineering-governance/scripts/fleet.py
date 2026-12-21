@@ -161,7 +161,7 @@ def save(directory, state):
 def load(directory):
     need((directory / "state.json").is_file(), "Fleet not initialized")
     state = read_json(directory / "state.json")
-    need(state.get("version") == 8, "Start a new fleet with a fresh ID")
+    need(state.get("version") == 9, "Start a new fleet with a fresh ID")
     return state
 
 
@@ -204,6 +204,11 @@ def init(root, directory, args):
     if mode == "native":
         native = native or providers[0]
     need(plan["fleet"] == args.fleet, "Plan fleet does not match --fleet")
+    routes = {}
+    if mode == "cross_provider":
+        routes = fleet_cli.review_routes(providers, args.review_route)
+    else:
+        need(not args.review_route, "Use a native peer session for one vendor")
     base = commit(root, args.base)
     checks = check_commands(args.check)
     policy, _ = verify.read_policy(str(root), base)
@@ -216,9 +221,9 @@ def init(root, directory, args):
     need(is_ancestor(root, base, integration), "Integration must descend from base")
     with locked(directory):
         need(not (directory / "state.json").exists(), "Fleet already initialized")
-        state = {"mode": mode, "vendors": vendors, "native_provider": native, "providers": providers,
+        state = {"mode": mode, "review_routes": routes, "vendors": vendors, "native_provider": native, "providers": providers,
                  "check_digest": check_digest(checks), "check_names": sorted(checks),
-                 "version": 8, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
+                 "version": 9, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
                  "base": base, "integration_ref": integration_ref,
                  "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
                  "integration_checks": plan["integration_checks"],
@@ -259,8 +264,6 @@ def status(directory):
     audit = state.get("audit")
     if audit and audit["commit"] != integration:
         audit["previous_status"], audit["status"] = audit["status"], "stale"
-    if state.get("delivery") and state["delivery"]["commit"] != integration:
-        state["delivery"]["status"] = "stale"
     state["available_slots"] = available_slots(state)
     state["integration_head"] = integration
     return state
@@ -281,6 +284,14 @@ def claim(directory, args):
             args.provider = args.provider or state["native_provider"]
             need(args.provider == state["native_provider"], "Use the native route for this vendor")
         need(args.provider in state["providers"], "Provider outside authorized fleet")
+        if state["mode"] == "cross_provider":
+            import fleet_cli
+            peers = fleet_cli.review_routes(state["providers"], state["review_routes"], recheck=True)
+            authors = {state["vendors"][x["provider"]] for x in state["tasks"].values() if "provider" in x}
+            authors.add(state["vendors"][args.provider])
+            if not any(x is not t and x["status"] == "pending" for x in state["tasks"].values()):
+                need(any(authors - {state["vendors"][p]} for p in peers.values()),
+                     "Reserve a different vendor for review before assigning the last task")
         need(all(r["worker"] != args.worker for r in t.get("releases", [])), "Use a fresh worker ID")
         need(all(x.get("worker") != args.worker or x["provider"] == args.provider
                  for x in state["tasks"].values()), "Worker belongs to another provider")
@@ -361,6 +372,9 @@ def release(directory, args):
         if args.handoff is not None:
             need(args.handoff.strip() and len(args.handoff) <= 2000, "Supply a concise handoff")
             snapshot = scoped_tree(t)
+            run = t.get("execution", {})
+            need(not run.get("verification_only") or snapshot == run["checkpoint"],
+                 "Restore the verification baseline or quarantine before handoff")
         elif not args.quarantine:
             check_clean(t, t["base"])
         keys = ("worker", "native_session", "provider", "external", "branch", "worktree", "base", "execution", "attempts", "handoff", "handoff_tree", "acceptance")
@@ -631,6 +645,7 @@ def main():
     a.add_argument("--check", action="append", required=True, metavar="NAME=ARGV")
     a.add_argument("--provider", action="append", help="Authorized backend ID or ID=vendor, repeat for each")
     a.add_argument("--native-provider")
+    a.add_argument("--review-route", action="append", help="Eligible reviewer ID or pi:ID/MODEL or opencode:ID/MODEL")
     a.add_argument("--max-workers", type=int, default=3, help="Concurrent task reservations (default 3)")
     sub.add_parser("status")
     a = worker_parser("claim")
@@ -651,12 +666,10 @@ def main():
     group.add_argument("--task")
     group.add_argument("--all", action="store_true")
     sub.add_parser("gate")
-    a = sub.add_parser("deliver")
-    a.add_argument("--github", required=True, help="OWNER/REPO")
-    a.add_argument("--base-branch", required=True)
-    a.add_argument("--snapshot", required=True, help="Host GitHub snapshot to validate locally")
     a = sub.add_parser("repair")
-    a.add_argument("--plan", required=True, help="New scoped tasks to address failed audit")
+    a.add_argument("--commit", help="Audited SHA for external feedback")
+    a.add_argument("--reason", help="Host-reported review finding or failed check")
+    a.add_argument("--plan", required=True, help="Scoped follow-up tasks")
     a = sub.add_parser("close")
     a.add_argument("--reviewer")
     a.add_argument("--provider")
@@ -677,14 +690,11 @@ def main():
             result = status(directory)
         else:
             from fleet_audit import close, repair
-            from fleet_delivery import deliver
             actions = {"release": release, "launch": fleet_cli.launch, "recover": recover, "claim": claim,
                        "finish": finish, "approve": approve, "cleanup": cleanup, "gate": gate,
-                       "close": close, "repair": repair, "deliver": deliver}
+                       "close": close, "repair": repair}
             result = actions[args.action](directory, args)
         print(json.dumps(result, indent=2))
-        if args.action == "deliver":
-            return {"passed": 0, "failed": 1, "pending": 3}[result["status"]]
         if args.action == "launch":
             return 0 if result["status"] == "passed" else 1
         if args.action in ("gate", "close"):

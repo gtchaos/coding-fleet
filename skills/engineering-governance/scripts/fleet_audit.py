@@ -44,8 +44,6 @@ def close(directory, args):
             state.setdefault("audit_history", []).append(state["audit"])
         audit = {"status": "running", "commit": head}
         state["audit"] = audit
-        if state.get("delivery"):
-            state["delivery"]["status"] = "stale"
         fleet.save(directory, state)
         try:
             baseline = fleet.inspect_integration(state, head)
@@ -102,9 +100,13 @@ def repair(directory, args):
     with fleet.locked(directory):
         state = fleet.load(directory)
         audit = state.get("audit", {})
-        delivery = state.get("delivery", {})
-        fleet.need(audit.get("status") == "fail" or (delivery.get("status") == "failed"
-                   and delivery["commit"] == audit.get("commit")), "Repair requires a failed audit or PR")
+        if args.commit is not None or args.reason is not None:
+            fleet.need(audit.get("status") == "pass" and args.commit == audit["commit"]
+                       and args.reason and 0 < len(args.reason.strip()) <= 2000,
+                       "External feedback requires the passing audit SHA and a concise reason")
+            audit["external_feedback"] = args.reason.strip()
+        else:
+            fleet.need(audit.get("status") == "fail", "Require failed audit or external feedback")
         fleet.need(state.get("repair_count", 0) < 2, "Repair limit reached; request human decision")
         fleet.need(fleet.commit(state["repo"], state["integration_ref"]) == audit["commit"],
                    "Integration changed since audit; inspect before repairing")

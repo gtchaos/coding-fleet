@@ -34,6 +34,29 @@ def discover():
     return {"pi": paths.pop("pi", None), "opencode": paths.pop("opencode", None), "tools": paths}
 
 
+def review_routes(providers, requested, *, recheck=False):
+    """The host confirms accounts. Validate authorized routes without invoking any CLI."""
+    tools = discover()
+    routes = requested or [p for p in providers if p in tools["tools"]]
+    available = {}
+    for route in routes:
+        transport, sep, spec = route.partition(":")
+        if sep:
+            provider, _, model = spec.partition("/")
+            fleet.need(transport in ("pi", "opencode") and re.fullmatch(MODEL, model),
+                       "Invalid reviewer transport or model")
+            path = tools[transport]
+        else:
+            provider, path = route, tools["tools"].get(route)
+        fleet.need(provider in providers, "Reviewer outside authorized fleet")
+        if path:
+            available[route] = provider
+        elif not recheck:
+            raise ValueError("Reviewer CLI unavailable")
+    fleet.need(available, "No eligible reviewer CLI. Confirm an authorized review route")
+    return available
+
+
 def preferences(args):
     # An argv proves what was requested. Never infer effective settings from an exit code.
     return {"requested": {"model": args.pi_model or args.opencode_model or args.model,
@@ -247,11 +270,14 @@ def launch(directory, args):
             argv = receipt["argv"]
             if previous or t.get("handoff"):
                 receipt["checkpoint"] = capture_output(t)["tree"]
+            if not previous and t.get("handoff"):
+                fleet.need(receipt["checkpoint"] == t["handoff_tree"], "Handoff changed before launch")
             if correcting:
                 fleet.need(receipt["checkpoint"] == previous["tree"], "Inspect changed rejected work before retrying")
             if args.verify_only:
                 source = previous or (t["releases"][-1].get("execution", {}) if t.get("handoff") else {})
-                fleet.need(source.get("tree") and source["tree"] == receipt.get("checkpoint")
+                baseline = source.get("checkpoint") if source.get("verification_only") else source.get("tree")
+                fleet.need(baseline and baseline == receipt.get("checkpoint")
                            and source.get("status") not in ("session_mismatch", "unconfirmed_model"),
                            "Verification requires a recorded matching worker tree")
                 receipt["verification_only"] = True
@@ -284,12 +310,12 @@ def launch(directory, args):
                 outcome["status"] = "snapshot_failed"
                 outcome.update(capture_output(t))
                 unchanged = receipt.get("checkpoint") == outcome["tree"]
-                if args.verify_only and not unchanged:
-                    outcome["status"] = "verification_modified_tree"
-                elif unchanged and not args.verify_only:
+                if unchanged and not args.verify_only:
                     outcome["status"] = "no_output"
             elif outcome["status"] in ("failed", "timed_out"):
                 outcome["tree"] = capture_output(t)["tree"]
+            if args.verify_only and "tree" in outcome and outcome["tree"] != receipt["checkpoint"]:
+                outcome["status"] = "verification_modified_tree"
         finally:
             with fleet.locked(directory):
                 state = fleet.load(directory)

@@ -4,13 +4,16 @@
 
 ### Changed
 
-- The host selects workers, checks accounts and model catalogs, publishes the authorized PR and monitors CI. Fleet still launches external workers for hosts with same-vendor subagents.
+- The host selects workers, checks accounts and model catalogs, publishes the authorized PR and monitors configured CI. Fleet still launches external workers for hosts with same-vendor subagents.
 - `discover` only resolves paths. Use `status` in place of `report`. Per-attempt token observations remain available to the host. Peak and aggregate counters are removed.
-- `deliver` now requires a [GitHub snapshot](skills/engineering-governance/references/fleet.md#5-submit-and-track-one-pr). It validates evidence locally and never pushes or opens a PR.
-- Finish older runs before upgrading. Start new runs with a fresh fleet ID and state version 8.
+- Fleet ends at the local `gate`. Removed the GitHub delivery module, PR snapshots, `deliver` and live sandbox publishing. The host handles optional publication and any configured checks.
+- External feedback uses `repair --plan FILE --commit SHA --reason TEXT` after a passing audit. Repairs share the original scope and two-round limit. Recheck and review the new revision.
+- Finish older runs before upgrading. Start new runs with a fresh fleet ID and state version 9.
 
 ### Fixed
 
+- Cross-vendor planning checks reviewer availability before dispatch. The host confirms account access and model catalogs, including Pi and OpenCode routes.
+- Verification retries retain the original checkpoint even when a failed verification changes files. External workers recheck the handoff tree before starting.
 - A task shares four external launches across all workers. A failed resume leaves room for a fresh session on the same worker when budget remains.
 - Recovery captures a separate, scope-checked snapshot for verification after coordinator interruption. The host must inspect recovered work.
 - Native review rejects current and former worker IDs and recorded developer sessions, including after handoff.
