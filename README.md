@@ -1,23 +1,37 @@
-# Engineering Governance
+# Fleet
 
-**Start a fleet with one prompt. Get a pull request backed by tests and independent review.**
+**One prompt for implementation, regression tests and independent review on one pull request.**
 
-Give your coding agent the feature and your acceptance criteria. It can use the agents you already have on your machine. You don't need to assign each task to a model or tune its reasoning effort.
+Fleet is a skill for coding agents. Your current agent chooses the team, models and reasoning effort from the tools you authorize. Engineering Governance is the design philosophy behind Fleet. The repository defines what must pass before a change can ship.
 
-> Start a fleet to add cursor pagination to the orders API. Automatically choose from my authorized local agents. Split implementation, regression testing and independent review. Open a PR after local checks and review pass. Track CI and report any pending approvals.
+**[v0.1.0 Early Preview](CHANGELOG.md)** · [Install](#install) · [Worker selection](#how-fleet-chooses-workers) · [Recovery](#resume-first) · [Architecture](#architecture) · [Contributing](#contributing)
 
-> 启动 Fleet，给订单 API 加上游标分页。自动选择我本机已授权的 Agent，分工完成开发、回归测试和独立评审。本地检查和评审通过后提交 PR，跟踪 CI 并报告待审批事项。
+## Quick start
 
-**How the host adapts to your setup**
+On macOS or Linux with Git and Python 3, review the [installer](install.sh) and run this once for all your repositories.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gtchaos/engineering-governance-skill/main/install.sh | sh
+```
+
+Restart your agent in a Git repository. Use `$fleet` in Codex, `/fleet` in Claude Code or ask your host to use Fleet.
+
+> $fleet Add cursor pagination to the orders API. Use my authorized local agents. Test empty pages and invalid cursors. Get independent review, open one PR when checks pass and report CI status.
+
+> /fleet 给订单 API 加游标分页。使用我已授权的本地 Agent，覆盖空页和无效游标。通过测试和独立评审后提交一个 PR，跟踪 CI。
+
+The installer follows `main`. See [Install](#install) for a pinned preview. You control which providers may see your code. Worktrees share host access. Use a sandbox for sensitive work.
+
+## What happens next
 
 - **One provider.** The host uses native subagents when available. For example, Codex can delegate implementation and review to separate agents.
 - **Multiple providers.** With Codex, Claude Code and Gemini CLI available, the host could assign the API to Claude, regression tests to Codex and independent review to Gemini. The host chooses roles based on the task and your permissions.
 
 **What you get back.** The host reports who did what, which checks ran, their exit codes and the exact commit reviewed. A new commit invalidates the previous audit. Failed local checks or missing review block submission. After submission, the host tracks CI and updates the same PR for repairs.
 
-[Install](#install) · [Verify a change](#verify-a-change) · [Fleet workflow](skills/engineering-governance/references/fleet.md) · [Design influences](#design-influences)
+[Verify a change](#verify-a-change) · [Fleet workflow](skills/engineering-governance/references/fleet.md) · [Design influences](#design-influences)
 
-## Design philosophy
+## Engineering Governance
 
 **Native agents orchestrate. The repository defines acceptance.** The host already knows the conversation, available tools, model choices and permission boundaries. The repository knows its protected files, tests and approval rules. This skill connects the two.
 
@@ -109,15 +123,15 @@ Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination report` for per-attemp
 
 ## Install
 
-On macOS or Linux, install for all detected Codex, Claude Code, Gemini CLI, Pi and OpenCode users with one command:
+The [quick start](#quick-start) links both skills into the user directories of detected hosts. It creates or fast-forwards `~/.engineering-governance`. Rerun after adding a CLI or to update. Keep the checkout clean and on `main`. The installer preserves local edits and conflicting paths. Restart your host after installation.
+
+**Pin v0.1.0** by cloning the tag into a separate directory.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gtchaos/engineering-governance-skill/main/install.sh | sh
+git clone --depth 1 --branch v0.1.0 https://github.com/gtchaos/engineering-governance-skill.git fleet-preview
 ```
 
-The installer requires Git and Python 3, clones or fast-forward updates `~/.engineering-governance`, and links the skill into each detected CLI's user directory. It preserves existing conflicting skill paths and local checkout changes. Install another CLI later and rerun the command. The checkout must remain on main and clean. Changes and conflicting skill paths are preserved, with each result reported. Restart your agent session after installation. Review the [installer](install.sh) before running it.
-
-After restarting the host, use `$fleet` in Codex or `/fleet` in Claude Code followed by your request. Gemini can select the fleet skill when asked, and `/skills list` shows available skills. For a manual installation, copy both `skills/fleet` and `skills/engineering-governance` into the discovery directory. Review and pin a revision. Copy the entire [skill directory](skills/engineering-governance/) into your host's discovery directory. Keep its scripts and references together.
+Copy both `fleet-preview/skills/fleet` and `fleet-preview/skills/engineering-governance` into one directory below. Keep scripts and references together. Choose either the manual copy or the installer for a given host. In Gemini CLI, check discovery with `/skills list`.
 
 | Host | Project | User |
 | --- | --- | --- |
