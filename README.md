@@ -86,7 +86,7 @@ The host explains its choices before starting and revisits them as tasks finish.
 
 The host verifies repository permissions and account access, then supplies an explicit provider list. Discovery alone cannot authorize a worker. The host can request native Pi and OpenCode catalogs with `discover --catalog pi:deepseek --catalog opencode:moonshotai`. Pi checks account readiness without refreshing credentials. Catalogs may contact providers. The host verifies unknowns and groups routes by actual vendor before dispatch. For example, `--provider company=openai` identifies a custom OpenAI route. Custom vendor mappings are host assertions.
 
-Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. Finish existing runs before upgrading. New runs use state version 6.
+Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. Finish existing runs before upgrading. New runs use state version 7.
 
 ### Resume first
 
@@ -99,9 +99,13 @@ If a worker times out halfway through a change, the host inspects progress and r
 | Account unavailable or out of quota | Skip that route. Hand scoped work to another authorized worker without sending the transcript. |
 | Unsafe or unrelated local changes | Preserve the old checkout in quarantine. Start clean only when needed. |
 
-The host supplies the worker ID for each operation. A replacement must have a new ID. The worker lease prevents concurrent managed writes. The script caps external launches at three per task across replacements. See [recovery examples](skills/engineering-governance/references/fleet.md#resume-first).
+The host supplies the worker ID for each operation. A replacement must have a new ID. The worker lease prevents concurrent managed writes. Each external worker gets up to two attempts on a task, with four attempts total across replacements. The separate CI repair budget is unchanged. See [recovery examples](skills/engineering-governance/references/fleet.md#resume-first).
 
-Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination report` for per-attempt outcomes, requested and verified settings, peak claims, reassignments, checks, reviewer and delivery status. The first PR URL and base branch stay fixed across repairs. GitHub CLI delivery reads the base SHA through `gh api`. The host still owns CI monitoring and permission to publish.
+A resumed worker reports `confirmed` only if its native ID matches the request. A missing observation yields `unverified`. A mismatched ID blocks acceptance. An ID match alone cannot prove recall. If acceptance rejects a successful execution, the original worker can correct its unchanged output or the host can quarantine it. For a recorded change interrupted during testing, `launch --verify-only` allows verification without extra edits. Pinned checks and independent review still gate delivery.
+
+A cross-vendor handoff starts a new worktree from the task base and applies the checked Git tree. Local ignored artifacts stay behind. Review the snapshot for secrets before authorizing the handoff. Worktrees share Git metadata and host access. Use separate sandbox permissions for sensitive repositories.
+
+Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination report` for per-attempt outcomes, requested and verified settings, peak claims, reassignments, checks, reviewer and delivery status. The report counts resume outcomes and sums only reported worker tokens. Missing values are null. Cache and input accounting vary across providers. These figures do not estimate savings. The first PR URL and base branch stay fixed across repairs. GitHub CLI delivery reads the base SHA through `gh api`. The host still owns CI monitoring and permission to publish. Host snapshots require fresh check metadata as described in the [delivery workflow](skills/engineering-governance/references/fleet.md#5-submit-and-track-one-pr). Prefer live checks when metadata is unavailable.
 
 ## Install
 
@@ -193,6 +197,12 @@ python3 tests/smoke_fleet.py --live --worker openai --effort medium --reviewer a
 
 Use `openai`, `anthropic` or `google` with an optional `:MODEL` suffix, or `pi:PROVIDER/MODEL` and `opencode:PROVIDER/MODEL`. Use `--review-effort` for supported reviewers. The test uses a temporary Git repository, asks for a file containing 42, checks it, runs a second vendor's independent review and verifies the gate. Without a sandbox it stops before publication. Run in an isolated environment with trusted CLI settings and read-only reviewer permissions. The temporary directory is removed on exit. Normal CI uses simulated CLIs only.
 
-For a **real GitHub PR** append `--sandbox OWNER/REPO` only for a disposable trusted repository with a main branch, Git push access, authenticated gh and CI. This shares the sandbox checkout with both agents, pushes a unique branch, opens a PR and polls checks. The PR and remote branch remain for inspection. It never merges. To exercise one repair, also pass `--exercise-repair` and configure the sandbox CI to fail until `verified.txt` contains 42. The second worker adds that file and repeats checks and review on the same PR. Keep both answer.txt and verified.txt absent from the initial checkout.
+To test actual session recall, run the following from a trusted checkout with one authorized CLI. Repeat with each worker selector you use. This sends two paid or quota-consuming prompts. The second turn must return the random code from the first turn without receiving it again. The test checks assistant output and reports ID evidence separately. Use an isolated environment. The CLI may retain its transcript.
+
+```sh
+python3 tests/smoke_fleet.py --live --worker openai --continuity
+```
+
+For a **real GitHub PR** append `--sandbox OWNER/REPO` to the two-vendor reviewer command only for a disposable trusted repository with a main branch, Git push access, authenticated gh and CI. This shares the sandbox checkout with both agents, pushes a unique branch, opens a PR and polls checks. The PR and remote branch remain for inspection. It never merges. To exercise one repair, also pass `--exercise-repair` and configure the sandbox CI to fail until `verified.txt` contains 42. The second worker adds that file and repeats checks and review on the same PR. Keep both answer.txt and verified.txt absent from the initial checkout.
 
 Before adding a new command, identify the repository rule it enforces, the failure it prevents and why native host tools cannot already do the job.
