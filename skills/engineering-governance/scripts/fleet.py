@@ -161,7 +161,7 @@ def save(directory, state):
 def load(directory):
     need((directory / "state.json").is_file(), "Fleet not initialized")
     state = read_json(directory / "state.json")
-    need(state.get("version") == 5, "Start a new fleet with a fresh ID")
+    need(state.get("version") == 6, "Start a new fleet with a fresh ID")
     return state
 
 
@@ -218,7 +218,7 @@ def init(root, directory, args):
         need(not (directory / "state.json").exists(), "Fleet already initialized")
         state = {"mode": mode, "vendors": vendors, "native_provider": native, "providers": providers,
                  "check_digest": check_digest(checks), "check_names": sorted(checks),
-                 "version": 5, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
+                 "version": 6, "fleet": args.fleet, "max_workers": args.max_workers, "repo": str(root),
                  "base": base, "integration_ref": integration_ref,
                  "workspace": str(root.parent / (root.name + "-fleet-worktrees") / args.fleet),
                  "integration_checks": plan["integration_checks"],
@@ -266,6 +266,30 @@ def status(directory):
     return state
 
 
+def report_fleet(state):
+    workers = []
+    reassignments = 0
+    for task in state["tasks"].values():
+        reassignments += max(0, len(task.get("releases", [])) - int("worker" not in task))
+        for owner in [*task.get("releases", []), task]:
+            if "worker" not in owner:
+                continue
+            runs = owner.get("attempts", []) + [owner.get("execution", {})]
+            for run in runs:
+                workers.append(dict(task=task["id"], worker=owner["worker"], provider=owner["provider"],
+                                    status=run.get("status", owner.get("disposition", task["status"])),
+                                    resumed=run.get("resumed"), requested=run.get("requested"),
+                                    effective=run.get("effective")))
+    audit = state.get("audit", {})
+    return dict(fleet=state["fleet"], authorized_vendors=sorted(set(state["vendors"].values())),
+                peak_claims=state.get("peak_claims", 0), workers=workers,
+                reassignments=reassignments,
+                tasks={k: t["status"] for k, t in state["tasks"].items()},
+                audit=audit.get("status"), checks={k: v["status"] for k, v in audit.get("checks", {}).items()},
+                reviewer=audit.get("source", {}).get("provider"), review=audit.get("peer_review"),
+                delivery=state.get("delivery"))
+
+
 def claim(directory, args):
     """Reserve only the task selected by the native host."""
     with locked(directory):
@@ -287,30 +311,57 @@ def claim(directory, args):
         need(available_slots(state) > 0, "Worker limit reached. Finish a claimed task first.")
         workspace = Path(state["workspace"])
         need(not workspace.is_symlink() and not workspace.parent.is_symlink(), "Worktree parent is a symlink")
-        suffix = f".r{len(t['releases'])}" if t.get("releases") else ""
-        path = workspace / (args.task + suffix)
-        need(not path.exists() and not path.is_symlink(), "Worktree path already exists")
-        branch = f"fleet/{state['fleet']}/{args.task}{suffix}"
+        if t.get("handoff"):
+            check_progress(t)
+        else:
+            suffix = f".r{len(t['releases'])}" if t.get("releases") else ""
+            path = workspace / (args.task + suffix)
+            need(not path.exists() and not path.is_symlink(), "Worktree path already exists")
+            branch = f"fleet/{state['fleet']}/{args.task}{suffix}"
+            command(root, "worktree", "add", "-b", branch, str(path), head)
+            t.update(branch=branch, worktree=str(path), base=head)
         t.update(external=args.provider != state["native_provider"], worker=identifier(args.worker),
-                 provider=args.provider, branch=branch,
-                 worktree=str(path), base=head, status="claimed")
-        command(root, "worktree", "add", "-b", branch, str(path), head)
+                 provider=args.provider, status="claimed")
+        state["peak_claims"] = max(state.get("peak_claims", 0), state["max_workers"] - available_slots(state))
         save(directory, state)
         return t
 
 
+def assignment(state, args):
+    t = task_of(state, args.task)
+    need(t["status"] == "claimed" and t["worker"] == args.worker, "Stale assignment")
+    return t
+
+
+def check_progress(t):
+    path = t["worktree"]
+    need(not Path(path).is_symlink() and command(path, "symbolic-ref", "--short", "HEAD").decode().strip()
+         == t["branch"] and is_ancestor(path, t["base"], commit(path, "HEAD")), "Task branch or base changed")
+    _, report = verify.run(argparse.Namespace(repo=path, base=t["base"], head=None, worktree=True, protect=[]))
+    need(not report["index_visibility_flags"] and not report["unmerged_paths"], "Inspect hidden or conflicted paths")
+    need(all(any(inside(p, scope) for scope in t["paths"]) for p in report["changed_paths"]),
+         "Inspect out-of-scope work before continuing")
+
+
 def release(directory, args):
-    """Retire a stopped, unchanged assignment. Keep its worktree and evidence."""
+    """Retire a stopped assignment without discarding any work."""
     with locked(directory, "worker-" + identifier(args.task), wait=0), locked(directory):
         state = load(directory)
-        t = task_of(state, args.task)
-        need(t["status"] == "claimed" and t["worker"] == args.worker, "Stale assignment")
+        t = assignment(state, args)
         need(t["external"] or args.native_stopped, "Confirm native session stopped")
         need(t.get("execution", {}).get("status") not in ("running", "passed"),
              "Recover interrupted execution or finish successful work")
-        check_clean(t, t["base"])
-        keys = ("worker", "provider", "external", "branch", "worktree", "base", "execution", "attempts")
-        t.setdefault("releases", []).append({k: t.pop(k) for k in keys if k in t})
+        if args.handoff is not None:
+            need(args.handoff.strip() and len(args.handoff) <= 2000, "Supply a concise handoff")
+            check_progress(t)
+        elif not args.quarantine:
+            check_clean(t, t["base"])
+        keys = ("worker", "provider", "external", "branch", "worktree", "base", "execution", "attempts", "handoff")
+        record = {k: t.pop(k) for k in keys if k in t}
+        record["disposition"] = "handoff" if args.handoff else "quarantine" if args.quarantine else "clean"
+        t.setdefault("releases", []).append(record)
+        if args.handoff:
+            t.update(handoff=args.handoff, **{k: record[k] for k in ("branch", "worktree", "base")})
         t["status"] = "pending"
         save(directory, state)
         return t
@@ -328,9 +379,11 @@ def recover(directory, args):
             return audit
         with locked(directory):
             state = load(directory)
-            t = task_of(state, args.task)
+            t = assignment(state, args)
             run = t.get("execution", {})
             need(run.get("status") == "running", "No interrupted worker")
+            import fleet_cli
+            fleet_cli.record_session(run)
             run.update(status="interrupted", exit_code=None)
             save(directory, state)
             return run
@@ -364,8 +417,7 @@ def inspect_task(t):
 def finish(directory, args):
     with locked(directory, "worker-" + identifier(args.task), wait=0), locked(directory):
         state = load(directory)
-        t = task_of(state, args.task)
-        need(t["status"] == "claimed", "Task is not claimed")
+        t = assignment(state, args)
         if t["external"]:
             run = t.get("execution", {})
             need(run.get("status") == "passed" and run.get("exit_code") == 0
@@ -478,7 +530,8 @@ def check_peer(state, reviewer, provider):
     need(state["mode"] == "native" or any(
         state["vendors"][t["provider"]] != state["vendors"][provider] for t in state["tasks"].values()),
          "Require work and review spanning at least two providers")
-    need(all(reviewer != t["worker"] for t in state["tasks"].values()), "Developer cannot review own changes")
+    need(all(reviewer != r["worker"] for t in state["tasks"].values()
+             for r in [t, *t.get("releases", [])]), "Developer cannot review own changes")
 
 
 def review_passes(state, review, head):
@@ -546,12 +599,17 @@ def main():
     sub = p.add_subparsers(dest="action", required=True)
     a = sub.add_parser("discover")
     a.add_argument("--probe", action="store_true")
+    a.add_argument("--account", action="append", choices=("openai","anthropic"), default=[])
     a.add_argument("--catalog", action="append", default=[], metavar="pi:ID|opencode:ID")
     a = sub.add_parser("release")
     a.add_argument("--task", required=True)
     a.add_argument("--worker", required=True)
     a.add_argument("--native-stopped", action="store_true")
+    choice = a.add_mutually_exclusive_group()
+    choice.add_argument("--handoff", metavar="SUMMARY")
+    choice.add_argument("--quarantine", action="store_true")
     a = sub.add_parser("recover")
+    a.add_argument("--worker")
     a.add_argument("--task")
     a = sub.add_parser("init")
     a.add_argument("--plan", required=True)
@@ -562,15 +620,19 @@ def main():
     a.add_argument("--native-provider")
     a.add_argument("--max-workers", type=int, default=3, help="Concurrent task reservations (default 3)")
     sub.add_parser("status")
+    sub.add_parser("report")
     a = sub.add_parser("claim")
     a.add_argument("--task", required=True)
     a.add_argument("--worker", required=True)
     a.add_argument("--provider")
     a = sub.add_parser("launch")
+    a.add_argument("--worker", required=True)
+    a.add_argument("--fresh", metavar="SUMMARY")
     a.add_argument("--task", required=True)
     a.add_argument("--provider", required=True)
     execution_options(a)
     a = sub.add_parser("finish")
+    a.add_argument("--worker", required=True)
     a.add_argument("--task", required=True)
     a.add_argument("--evidence")
     a = sub.add_parser("approve")
@@ -600,12 +662,14 @@ def main():
     args = p.parse_args()
     try:
         if args.action == "discover":
-            print(json.dumps(fleet_cli.discover(args.probe, args.catalog), indent=2))
+            print(json.dumps(fleet_cli.discover(args.probe, args.catalog, args.account), indent=2))
             return 0
         need(args.fleet, "--fleet is required")
         root, directory = repo_paths(args.repo, args.fleet)
         if args.action == "init":
             result = init(root, directory, args)
+        elif args.action == "report":
+            result = report_fleet(status(directory))
         elif args.action == "status":
             result = status(directory)
         elif args.action == "deliver":
