@@ -86,7 +86,22 @@ The host explains its choices before starting and revisits them as tasks finish.
 
 The host verifies repository permissions and account access, then supplies an explicit provider list. Discovery alone cannot authorize a worker. The host can request native Pi and OpenCode catalogs with `discover --catalog pi:deepseek --catalog opencode:moonshotai`. Pi checks account readiness without refreshing credentials. Catalogs may contact providers. The host verifies unknowns and groups routes by actual vendor before dispatch. For example, `--provider company=openai` identifies a custom OpenAI route. Custom vendor mappings are host assertions.
 
-Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. A failed worker can retry, or the host can release its clean, stopped assignment and claim it with a new worker. Old worktrees and receipts are preserved. See [recovery instructions](skills/engineering-governance/references/fleet.md#3-execute-and-integrate). Finish existing runs before upgrading. New runs use state version 5.
+Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. Finish existing runs before upgrading. New runs use state version 6.
+
+### Resume first
+
+If a worker times out halfway through a change, the host inspects progress and repeats the launch with the same settings. Fleet uses the recorded Codex thread, Claude or Pi session, Gemini session or OpenCode session when available. Native subagents use the host's own resume controls. CLI support varies by version. Fleet never selects a global latest session.
+
+| Situation | Next action |
+| --- | --- |
+| Temporary interruption | Resume the same session in the same worktree. |
+| Session missing or expired | Start a fresh session in place with a short progress summary. |
+| Account unavailable or out of quota | Skip that route. Hand scoped work to another authorized worker without sending the transcript. |
+| Unsafe or unrelated local changes | Preserve the old checkout in quarantine. Start clean only when needed. |
+
+The host supplies the worker ID for each operation. A replacement must have a new ID. The worker lease prevents concurrent managed writes. The script caps external launches at three per task across replacements. See [recovery examples](skills/engineering-governance/references/fleet.md#resume-first).
+
+Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination report` for per-attempt outcomes, requested and verified settings, peak claims, reassignments, checks, reviewer and delivery status. The first PR URL and base branch stay fixed across repairs. GitHub CLI delivery reads the base SHA through `gh api`. The host still owns CI monitoring and permission to publish.
 
 ## Install
 
@@ -176,6 +191,8 @@ From a trusted checkout with two authorized CLIs, run this only if you consent t
 python3 tests/smoke_fleet.py --live --worker openai --effort medium --reviewer anthropic
 ```
 
-Use `openai`, `anthropic` or `google` with an optional `:MODEL` suffix, or `pi:PROVIDER/MODEL` and `opencode:PROVIDER/MODEL`. Use `--review-effort` for supported reviewers. The test uses a temporary Git repository, asks for a file containing 42, checks it, runs a second vendor's independent review and verifies the gate. It never requests publication. Run in an isolated environment with trusted CLI settings and read-only reviewer permissions. The temporary directory is removed on exit. Normal CI uses simulated CLIs only.
+Use `openai`, `anthropic` or `google` with an optional `:MODEL` suffix, or `pi:PROVIDER/MODEL` and `opencode:PROVIDER/MODEL`. Use `--review-effort` for supported reviewers. The test uses a temporary Git repository, asks for a file containing 42, checks it, runs a second vendor's independent review and verifies the gate. Without a sandbox it stops before publication. Run in an isolated environment with trusted CLI settings and read-only reviewer permissions. The temporary directory is removed on exit. Normal CI uses simulated CLIs only.
+
+For a **real GitHub PR** append `--sandbox OWNER/REPO` only for a disposable trusted repository with a main branch, Git push access, authenticated gh and CI. This shares the sandbox checkout with both agents, pushes a unique branch, opens a PR and polls checks. The PR and remote branch remain for inspection. It never merges. To exercise one repair, also pass `--exercise-repair` and configure the sandbox CI to fail until `verified.txt` contains 42. The second worker adds that file and repeats checks and review on the same PR. Keep both answer.txt and verified.txt absent from the initial checkout.
 
 Before adding a new command, identify the repository rule it enforces, the failure it prevents and why native host tools cannot already do the job.

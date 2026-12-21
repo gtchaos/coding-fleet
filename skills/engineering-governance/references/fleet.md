@@ -8,7 +8,7 @@ Run `python3 "$SKILL/scripts/fleet.py" discover` on the execution machine. This 
 
 - One eligible provider uses native subagents and an independent reviewer. With no recognized CLI, use the current native host if capable. Disclose any missing delegation or review capability.
 - With several providers, assign work across vendors. In a two-provider setup, one can implement and the other can review. The combined worker and reviewer records must span at least two vendors.
-- Check authorized accounts with native status commands such as `codex login status`. Inspect only the result needed for access. Skip unavailable accounts. Account access alone never grants permission to share code.
+- After verifying executable paths, check authorized accounts with `discover --account openai --account anthropic` or equivalent native status commands. These probes report status only. Check CLI help for the installed version, exact model and effort support. Exclude known unavailable routes and recent authentication or quota failures for this run. Inspect only the result needed for access. Skip unavailable accounts. Account access alone never grants permission to share code.
 - For authorized catalogs use `discover --catalog pi:deepseek --catalog opencode:moonshotai` with the actual backend IDs. Pi checks auth without refresh and filters its full native listing locally. OpenCode lists the requested backend. These commands may contact providers. Unknown account status or an unconfirmed listing requires native verification before dispatch. Never guess IDs or read secrets.
 - Pass each confirmed backend explicitly at init. Use `--provider openai --provider company=openai` for two routes to OpenAI, with `--native-provider openai` for the host. A bare ID asserts its vendor identity subject to known aliases. Verify custom gateways and bind each to one vendor for the run. Skip ambiguous routes. For a native host without a CLI, pass its verified ID. Mode is decided at init from distinct vendors.
 - Use the exact route ID after init, e.g. `--provider deepseek --pi-model deepseek/<confirmed-id>` or `--provider moonshotai --opencode-model moonshotai/<confirmed-id>`. Honor explicit user choices. Report unavailable roles and never broaden access to work around failure.
@@ -57,7 +57,7 @@ Use stable distinct worker IDs with lowercase letters, digits and hyphens. A cla
 In this example delegate tests to a native subagent in its claimed worktree. In parallel start the external implementation worker.
 
 ```sh
-python3 "$F" --fleet pagination launch --task api --provider anthropic
+python3 "$F" --fleet pagination launch --task api --worker dev-api --provider anthropic
 ```
 
 The host picks the lowest sufficient model and effort based on confirmed CLI support. Omit overrides for vendor defaults. Both launch and external review accept `--model ID` for Codex, Claude and Gemini, or `--effort low|medium|high` for Codex, Claude and Pi (mapped to `--thinking` on Pi). Leave effort unset for Gemini and OpenCode. Pi and OpenCode use their respective provider/model flags. Pi reviews restrict built-in tools and disable MCP. OpenCode review requires a separately configured read-only policy and isolation. Keep credentials out of plans and arguments. Use isolated, least-privilege environments, especially for hooks, MCP servers and candidate tests. Never bypass provider permissions.
@@ -67,20 +67,26 @@ Compare `requested` with `effective` on the execution or reviewer source. Pi JSO
 Inspect actual exit codes, logs and diffs before accepting work. For external workers, launch records the exit commit and Git tree using a temporary index. No net change returns `no_output` even on exit 0. If the worker committed everything, finish that exact commit. Otherwise commit the reviewed output as one direct child of the exit commit, preserving its recorded tree. Treat further edits as new work. For tasks with declared checks add `--evidence FILE` containing assertions such as `{"api-tests":"go test ./internal/orders passed at <sha>"}`. These cannot replace integration tests.
 
 ```sh
-python3 "$F" --fleet pagination finish --task api
-python3 "$F" --fleet pagination finish --task tests
+python3 "$F" --fleet pagination finish --task api --worker dev-api
+python3 "$F" --fleet pagination finish --task tests --worker dev-tests
 ```
 
-A failed or interrupted external attempt cannot finish. Inspect and preserve partial changes. Retry only on the clean original task base with the same assignment. Use `status` and the native session log to resume. After an abandoned process, `recover --task ID` or `recover` for an audit marks the interrupted attempt once its lease is free. Never delete lock files. Timeouts default to 900 seconds per invocation and accept 1–3600 seconds.
+### Resume first
 
-For a stopped worker that cannot retry, release its slot and choose another authorized backend. Confirm the native session has stopped before adding `--native-stopped` for a native assignment. Release requires the current worker ID, a free lease, the original base and a clean worktree including ignored files. Preserve and inspect partial work manually if blocked. Never reset or discard edits to force release.
+Use the same task and worker ID for `launch`, `recover`, `release` and `finish`. Keep the session reference from the native host for native assignments. Confirm the process has stopped. For an abandoned running receipt use `recover --task api --worker dev-api` after the lease is free. Use plain `recover` for an abandoned audit. Never delete locks. Inspect the status, diff, untracked files and trusted logs. A failed attempt cannot finish.
+
+1. **Resume.** For a transient network failure retry once. For interruption or timeout inspect progress first. Repeat the original launch with identical options. A recorded session is resumed automatically. Without an ID the worker starts a new session in the same worktree. For native tasks resume through the host. Default timeout is 900 seconds (1–3600).
+2. **New session, same worktree.** If resume fails or settings must change, pass `--fresh "completed work, remaining steps, checks and decisions"` to launch. Rediscover an unavailable model before retrying. For reasoning errors consider higher supported effort.
+3. **Handoff.** On quota or login failure skip retries on that route. Select another approved backend. Confirm that sharing the partial work and local artifacts with it is authorized. For native workers confirm they have stopped and add `--native-stopped`. Pass a short sanitized summary, never credentials or transcripts. A handoff preserves the original branch, commits and local edits. Use a new worker ID and recheck reviewer independence.
+4. **New worktree.** If no progress exists, release without flags and reclaim. If work is unsafe to reuse, `release --quarantine` leaves the old checkout untouched and the next claim starts from the integration branch. Inspect quarantined work manually. Never reset or discard partial work.
 
 ```sh
-python3 "$F" --fleet pagination release --task api --worker dev-api
+python3 "$F" --fleet pagination release --task api --worker dev-api --handoff "Cursor parsed. Finish boundary checks and run unit tests."
 python3 "$F" --fleet pagination claim --task api --worker backup-api --provider google
+python3 "$F" --fleet pagination launch --task api --worker backup-api --provider google
 ```
 
-Use a fresh worker ID. Old receipts, branches and worktrees remain available under the task's `releases` history for manual inspection and cleanup. Recheck vendor diversity for final review after reassignment.
+Stop and report after three failed worker attempts per task. The script counts external launches across sessions and owners. Count native attempts in the host. The separate two-repair limit applies after audit or CI failures. Inspect `report` for attempt outcomes. Do not create a fresh fleet to evade a retry limit.
 
 Hold protected tasks for owner review. Only after external approval, record `approve --task ID --commit SHA --record REVIEW_URL` for that exact task. This unlocks dependents after integration. Integrate accepted commits on the dedicated branch with authorized Git operations preserving ancestry. Resolve conflicts deliberately. Repeat for unblocked work.
 
@@ -104,7 +110,7 @@ A negative verdict or any open finding blocks delivery. Starting another audit i
 
 ## 5. Submit and track one PR
 
-Only publish if the user authorizes it. Verify the repository, remote, target branch and exact passing SHA. Use the host's native GitHub integration when available. Check that the target branch still points to the exact BASE pinned at init. Push the gated SHA without force, reuse the open PR for this head and base or create one, then fetch its base and head SHAs, checks and review decision. Pass a fresh GitHub snapshot to `deliver --github OWNER/REPO --base-branch main --snapshot FILE`. This path performs local validation only. Match the JSON fields from `gh pr view --json url,state,baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup`.
+Only publish if the user authorizes it. Verify the repository, remote, target branch and exact passing SHA. Use the host's native GitHub integration when available. Check that the target branch still points to the exact BASE pinned at init. Push the gated SHA without force, reuse the open PR for this head and base or create one, then fetch its base and head SHAs, checks and review decision. Pass a fresh GitHub snapshot to `deliver --github OWNER/REPO --base-branch main --snapshot FILE`. This path performs local validation only. Use `gh pr view --json url,state,baseRefName,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup` and include `baseRefOid` from the matching PR API response (base.sha). The first PR URL and target are pinned. Never replace a closed or missing PR silently.
 
 For a same-repository GitHub.com PR with a matching origin, the optional gh path performs the push, lookup, creation and status check. It compares the remote base before push and the PR base after publication. A missing or changed base blocks delivery. If the target advanced, start a fresh fleet against its new tip and repeat verification. Use absolute file paths and an approved PR description.
 
@@ -112,6 +118,6 @@ For a same-repository GitHub.com PR with a matching origin, the optional gh path
 python3 "$F" --fleet pagination deliver --github OWNER/REPO --base-branch main --title "Add cursor pagination" --body-file "$BODY"
 ```
 
-Use native CI monitoring or `gh pr checks PR_URL --watch --fail-fast` and refresh delivery with the same command. Pending or missing checks cannot prove success. On CI failure or changes requested, inspect findings, use `repair --plan FILE` with fresh IDs within the original scope, and repeat integration, closure and delivery on the same branch. Stop after two repairs. Report PR URL, SHA, measured results, outstanding approvals and blockers. Never merge automatically.
+Use native CI monitoring or `gh pr checks PR_URL --watch --fail-fast` and refresh delivery with the same command. Pending or missing checks cannot prove success. On CI failure or changes requested, inspect findings, use `repair --plan FILE` with fresh IDs within the original scope, and repeat integration, closure and delivery on the same branch. Stop after two repairs. Use `report` to summarize workers, peak claims, reassignments, settings, checks, review, PR, SHA and CI. Include outstanding approvals and blockers. Never merge automatically.
 
 Exit 1 indicates failure, 2 an operation error and 3 pending review or CI. After delivery, `cleanup --all` removes finished clean worktrees and retains branches. Inspect preserved dirty or ignored files manually. Worktrees share Git metadata and credentials. Local logs and records under the common Git directory in `engineering-governance/fleets/<fleet>/` are mutable. Model identity and approvals require trusted external systems. The pinned command digest covers arguments only. Repository policy and CI remain authoritative.

@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import uuid
 
 import fleet
 
@@ -60,7 +61,7 @@ def catalog(transports, spec):
     return result
 
 
-def discover(probe=False, catalogs=()):
+def discover(probe=False, catalogs=(), accounts=()):
     tools, capabilities = {}, {}
     for backend, cli in CLIS.items():
         path = shutil.which(cli)
@@ -73,6 +74,11 @@ def discover(probe=False, catalogs=()):
         if status != "unavailable":
             tools[backend] = path
         capabilities[backend] = {"cli": status, "account": "unknown"}
+    for backend in set(accounts):
+        flags = ["login", "status"] if backend == "openai" else ["auth", "status"]
+        result = probe_cli(tools.get(backend), *flags)
+        if result and result.returncode in (0, 1):
+            capabilities[backend]["account"] = "ready" if result.returncode == 0 else "not_ready"
     transports = {name: shutil.which(name) for name in ("pi", "opencode")}
     listings = [catalog(transports, spec) for spec in dict.fromkeys(catalogs)]
     return {"tools": tools, "capabilities": capabilities, **transports, "catalogs": listings}
@@ -192,23 +198,85 @@ def capture_output(task):
             "status": "no_output" if tree == base else "passed"}
 
 
+def record_session(receipt):
+    """Read native event IDs only. Do not use a global most-recent session."""
+    tool = receipt.get("tool")
+    log = Path(receipt["log"])
+    if tool not in ("codex", "gemini", "opencode") or not log.is_file():
+        return
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if tool == "opencode":
+                sid = event.get("sessionID")
+                if isinstance(sid, str) and re.fullmatch(r"ses_[A-Za-z0-9_-]+", sid):
+                    receipt["session"] = sid
+                    return
+            elif event.get("type") == ("thread.started" if tool == "codex" else "init"):
+                sid = event.get("thread_id" if tool == "codex" else "session_id")
+                if isinstance(sid, str) and re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", sid):
+                    receipt["session"] = sid
+                    return
+
+
+def worker_command(args, previous):
+    argv = command(args, False)
+    tool = "pi" if args.pi_model else "opencode" if args.opencode_model else CLIS[args.provider]
+    if previous and not args.fresh:
+        fleet.need(previous["tool"] == tool and previous["argv"][0] == argv[0] and
+                   previous["requested"] == preferences(args)["requested"], "Use --fresh SUMMARY to change settings")
+    session = previous.get("session") if not args.fresh else None
+    resumed = bool(session)
+    if tool in ("claude", "pi"):
+        session = session or str(uuid.uuid4())
+        flags = ["--session-id" if not resumed else "--resume" if tool == "claude" else "--session", session]
+        if tool == "pi":
+            argv[2:3] = flags
+        else:
+            argv[-1:-1] = flags
+    elif tool == "codex":
+        argv += ["--json"] + (["resume", session] if resumed else [])
+    elif tool == "gemini":
+        argv[-1:-1] = ["--output-format", "stream-json"] + (["--resume", session] if resumed else [])
+    else:
+        argv += ["--format", "json"] + (["--session", session] if resumed else [])
+    return dict(argv=argv, tool=tool, session=session, resumed=resumed, **preferences(args))
+
+
 def launch(directory, args):
     with fleet.locked(directory, "worker-" + fleet.identifier(args.task), wait=0) as lease:
         with fleet.locked(directory):
             state = fleet.load(directory)
-            t = fleet.task_of(state, args.task)
-            fleet.need(t["status"] == "claimed" and t["external"] and args.provider == t["provider"],
-                       "Launch requires the claimed external provider")
+            t = fleet.assignment(state, args)
+            fleet.need(t["external"] and args.provider == t["provider"], "Require assigned external provider")
+            previous = t.get("execution", {})
+            fleet.need(previous.get("status") not in ("running", "passed"), "Recover or finish existing work")
+            attempts = sum(len(r.get("attempts", [])) + int("execution" in r)
+                           for r in [*t.get("releases", []), t])
+            fleet.need(attempts < 3, "Three worker attempts exhausted. Report the blocker.")
+            fleet.need(args.fresh is None or (args.fresh.strip() and len(args.fresh) <= 2000), "Invalid summary")
             path = t["worktree"]
-            fleet.need(fleet.commit(path, "HEAD") == t["base"] and not fleet.command(path, "status", "--porcelain=v1", "-z")
-                       and fleet.command(path, "symbolic-ref", "--short", "HEAD").decode().strip() == t["branch"],
-                       "Inspect existing work before starting a worker")
-            argv = command(args, False)
+            fleet.check_progress(t)
+            if not previous and not t.get("handoff"):
+                fleet.need(fleet.commit(path, "HEAD") == t["base"] and not fleet.command(
+                    path, "status", "--porcelain=v1", "-z"), "Inspect existing work before starting a worker")
+            receipt = worker_command(args, previous)
+            argv = receipt["argv"]
+            if previous or t.get("handoff"):
+                receipt["checkpoint"] = capture_output(t)["tree"]
             log = Path(tempfile.mkdtemp(prefix="worker-", dir=directory)) / "output.log"
             contract = {k: t[k] for k in ("id", "goal", "paths", "checks", "contracts", "base")}
             prompt = ("Implement only this task in this worktree. Run checks and report evidence. "
                       "No delegation, push or merge. " + json.dumps(contract))
-            receipt = {**preferences(args), "status": "running", "provider": args.provider, "argv": argv, "log": str(log)}
+            if previous or t.get("handoff"):
+                prompt += (" Continue existing changes. Inspect Git status and diff first. Preserve progress. "
+                           + (args.fresh or t.get("handoff", "")))
+            receipt.update(status="running", provider=args.provider, log=str(log))
             if t.get("execution"):
                 t.setdefault("attempts", []).append(t["execution"])
             t["execution"] = receipt
@@ -222,11 +290,14 @@ def launch(directory, args):
             if outcome["status"] == "passed":
                 outcome["status"] = "snapshot_failed"
                 outcome.update(capture_output(t))
+                if receipt.get("checkpoint") == outcome["tree"]:
+                    outcome["status"] = "no_output"
         finally:
             with fleet.locked(directory):
                 state = fleet.load(directory)
                 t = fleet.task_of(state, args.task)
                 t["execution"].update(outcome)
+                record_session(t["execution"])
                 fleet.save(directory, state)
         return t["execution"]
 
