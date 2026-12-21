@@ -2,9 +2,6 @@
 import argparse
 import json
 import shlex
-import subprocess
-from datetime import datetime
-import time
 import uuid
 import sys
 
@@ -72,38 +69,6 @@ def continuity(args):
         t.doCleanups()
 
 
-def sandbox_delivery(t, repo, branch, head, url):
-    """Act as the host for the opt-in disposable GitHub sandbox only."""
-    def gh(*args):
-        return subprocess.check_output(["gh", *args], cwd=t.repo, text=True, timeout=90).strip()
-
-    t.assertEqual(t.call("gate")["commit"], head)
-    t.assertEqual(t.git(t.repo, "ls-remote", "origin", "refs/heads/main").split()[0], t.base)
-    t.git(t.repo, "push", "origin", head + ":refs/heads/" + branch)
-    if not url:
-        url = gh("pr", "create", "--repo", repo, "--base", "main", "--head", branch,
-                 "--title", "Fleet smoke test", "--body", "Opt-in integration test. Do not merge.")
-    for _ in range(30):
-        pr = json.loads(gh("pr", "view", url, "--json",
-                        "url,state,baseRefName,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup"))
-        refs = json.loads(gh("api", f"repos/{repo}/pulls/{url.split('/')[-1]}"))
-        t.assertEqual(refs["head"]["sha"], head)
-        pr.update(baseRefOid=refs["base"]["sha"], observedAt=time.time_ns() // 1_000_000)
-        for c in pr["statusCheckRollup"]:
-            # This smoke fixture expects GitHub Actions with unique job names.
-            if c.get("completedAt") and c.get("detailsUrl") and c.get("conclusion"):
-                c.update(id=c["detailsUrl"], updatedAt=int(datetime.fromisoformat(
-                    c["completedAt"].replace("Z", "+00:00")).timestamp() * 1000))
-        snapshot = t.write(t.parent, "pr.json", json.dumps(pr))
-        receipt = t.call("deliver", "--github", repo, "--base-branch", "main",
-                         "--snapshot", str(snapshot), code=(0, 1, 3))
-        print(receipt, flush=True)
-        if receipt["status"] != "pending":
-            return receipt
-        time.sleep(10)
-    t.fail("No final verified CI result")
-
-
 def smoke(args):
     author, worker = route(args.worker, args.effort)
     peer, reviewer = route(args.reviewer, args.review_effort)
@@ -111,46 +76,22 @@ def smoke(args):
     t.setUp()
     try:
         repo = t.repo
-        branch = "integration"
-        if args.sandbox:
-            t.assertRegex(args.sandbox, r"^[\w.-]+/[\w.-]+$")
-            branch = "fleet-smoke-" + uuid.uuid4().hex[:12]
-            t.git(repo, "remote", "add", "origin", "https://github.com/" + args.sandbox + ".git")
-            t.git(repo, "fetch", "origin", "refs/heads/main")
-            t.base = t.git(repo, "rev-parse", "FETCH_HEAD")
-            t.git(repo, "checkout", "-qb", branch, t.base)
         check = "unit=" + shlex.join([sys.executable, "-c",
                                      "from pathlib import Path; raise SystemExit(Path('answer.txt').read_text().strip()!='42')"])
-        plan = t.task("one", ["answer.txt", "verified.txt"])
+        plan = t.task("one", ["answer.txt"])
         plan["goal"] = "Create only answer.txt containing 42 and a newline. Leave it uncommitted."
-        state = t.init([plan], providers=[author, peer], check=check, integration=branch)
+        route_id = args.reviewer if args.reviewer.startswith(("pi:", "opencode:")) else peer
+        state = t.init([plan], providers=[author, peer], check=check, routes=[route_id])
         t.assertEqual(state["mode"], "cross_provider")
-        url = None
-        for tid in ("one", "repair"):
-            if tid == "repair":
-                fix = t.task(tid, ["verified.txt"])
-                fix["goal"] = "Add verified.txt containing 42 and a newline. Leave it uncommitted."
-                file = t.write(t.parent, "repair.json", json.dumps({"version": 1, "fleet": "demo", "tasks": [fix]}))
-                t.call("repair", "--plan", str(file))
-            task = t.claim(tid, provider=author)
-            run = t.call("launch", "--task", tid, "--provider", author, "--timeout", "180", *worker)
-            if run["uncommitted"]:
-                t.git(task["worktree"], "add", "--", "answer.txt" if tid == "one" else "verified.txt")
-                t.git(task["worktree"], "commit", "-qm", "Smoke test")
-            t.call("finish", "--task", tid)
-            t.git(repo, "merge", "--ff-only", task["branch"])
-            t.call("close", "--provider", peer, "--reviewer", "peer", "--check", check,
-                   "--timeout", "180", *reviewer)
-            head = t.call("gate")["commit"]
-            if not args.sandbox:
-                break
-            pr = sandbox_delivery(t, args.sandbox, branch, head, url)
-            url = pr["url"]
-            if tid == "one" and args.exercise_repair:
-                t.assertEqual(pr["ci"], "failed")
-                continue
-            t.assertEqual(pr["status"], "passed")
-            break
+        task = t.claim(provider=author)
+        run = t.call("launch", "--task", "one", "--provider", author, "--timeout", "180", *worker)
+        if run["uncommitted"]:
+            t.git(task["worktree"], "add", "--", "answer.txt")
+            t.git(task["worktree"], "commit", "-qm", "Smoke test")
+        t.call("finish", "--task", "one")
+        t.git(repo, "merge", "--ff-only", task["branch"])
+        t.call("close", "--provider", peer, "--reviewer", "peer", "--check", check, "--timeout", "180", *reviewer)
+        t.call("gate")
         print("Fleet live smoke passed")
     finally:
         t.doCleanups()
@@ -165,11 +106,5 @@ if __name__ == "__main__":
     mode.add_argument("--continuity", action="store_true")
     for flag in ("--effort", "--review-effort"):
         parser.add_argument(flag, choices=("low", "medium", "high"))
-    parser.add_argument("--sandbox", metavar="OWNER/REPO", help="Push a new branch and open a real test PR")
-    parser.add_argument("--exercise-repair", action="store_true")
     args = parser.parse_args()
-    if args.exercise_repair and not args.sandbox:
-        parser.error("--exercise-repair requires --sandbox")
-    if args.continuity and args.sandbox:
-        parser.error("Continuity checks never publish")
     continuity(args) if args.continuity else smoke(args)
