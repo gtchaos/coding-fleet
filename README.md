@@ -2,9 +2,9 @@
 
 **One prompt for implementation, regression tests and independent review on one pull request.**
 
-Fleet is a skill for coding agents. Your current agent chooses the team, models and reasoning effort from the tools you authorize. Engineering Governance is the design philosophy behind Fleet. The repository defines what must pass before a change can ship.
+Fleet is the team of coding agents working on your change. **Your current agent orchestrates the team.** This skill lets it launch other vendors’ local CLIs, preserve interrupted work and check the evidence for one pull request. Engineering Governance is the design philosophy behind those checks.
 
-**[v0.1.0 Early Preview](CHANGELOG.md)** · [Install](#install) · [Worker selection](#how-fleet-chooses-workers) · [Recovery](#resume-first) · [Architecture](#architecture) · [Contributing](#contributing)
+**[Early Preview](CHANGELOG.md)** · [Install](#install) · [Worker selection](#how-fleet-chooses-workers) · [Recovery](#resume-first) · [Architecture](#architecture) · [Contributing](#contributing)
 
 ## Quick start
 
@@ -26,6 +26,8 @@ The installer follows `main`. See [Install](#install) for a pinned preview. You 
 
 - **One provider.** The host uses native subagents when available. For example, Codex can delegate implementation and review to separate agents.
 - **Multiple providers.** With Codex, Claude Code and Gemini CLI available, the host could assign the API to Claude, regression tests to Codex and independent review to Gemini. The host chooses roles based on the task and your permissions.
+
+With multiple eligible vendors, the host should use at least two across development and review. Even a host with only same-vendor subagents can run `fleet.py launch` for another vendor or `close` for external review. This requires local command access. If a route is blocked, the host should explain why. Fleet can verify participation among declared providers, but cannot detect a provider omitted by the host.
 
 **What you get back.** The host reports who did what, which checks ran, their exit codes and the exact commit reviewed. A new commit invalidates the previous audit. Failed local checks or missing review block submission. After submission, the host tracks CI and updates the same PR for repairs.
 
@@ -62,6 +64,7 @@ flowchart TD
     G -->|Findings| H
     G -->|Pass| PR["Native GitHub or gh · create or update PR"]
     PR --> P["Repository CI and owner approval"]
+    P --> D2["deliver · validate PR and CI snapshot"]
     P -->|Changes requested| H
     E --> P
 ```
@@ -78,7 +81,7 @@ flowchart TD
 
 | Owner | Responsibility |
 | --- | --- |
-| Host agent | Understand the goal, split work, select authorized models and reasoning effort, delegate, resolve conflicts and decide which fixes to attempt. |
+| Host agent | Understand the goal, split work, select authorized models and reasoning effort, delegate, resolve conflicts, choose retries, publish the authorized PR and monitor CI. |
 | Skill and scripts | Define contracts, check scope and protected paths, preserve handoff state, measure checks and reject missing or stale evidence. |
 | Repository | Define checks and owners. Enforce approval, branch protection and deployment policy. |
 
@@ -98,9 +101,9 @@ The host explains its choices before starting and revisits them as tasks finish.
 
 ### Authorization and failure recovery
 
-The host verifies repository permissions and account access, then supplies an explicit provider list. Discovery alone cannot authorize a worker. The host can request native Pi and OpenCode catalogs with `discover --catalog pi:deepseek --catalog opencode:moonshotai`. Pi checks account readiness without refreshing credentials. Catalogs may contact providers. The host verifies unknowns and groups routes by actual vendor before dispatch. For example, `--provider company=openai` identifies a custom OpenAI route. Custom vendor mappings are host assertions.
+The host verifies repository permissions and account access, then supplies an explicit provider list. Discovery alone cannot authorize a worker. The host checks installed CLI capabilities and account readiness with native tools. For Pi and OpenCode, confirm model IDs using authorized catalogs, which may contact providers. Group routes by actual vendor before dispatch. For example, `--provider company=openai` identifies a custom OpenAI route. Custom vendor mappings are host assertions.
 
-Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. Finish existing runs before upgrading. New runs use state version 7.
+Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. Finish existing runs before upgrading. New runs use state version 8.
 
 ### Resume first
 
@@ -113,22 +116,29 @@ If a worker times out halfway through a change, the host inspects progress and r
 | Account unavailable or out of quota | Skip that route. Hand scoped work to another authorized worker without sending the transcript. |
 | Unsafe or unrelated local changes | Preserve the old checkout in quarantine. Start clean only when needed. |
 
-The host supplies the worker ID for each operation. A replacement must have a new ID. The worker lease prevents concurrent managed writes. Each external worker gets up to two attempts on a task, with four attempts total across replacements. The separate CI repair budget is unchanged. See [recovery examples](skills/engineering-governance/references/fleet.md#resume-first).
+The host supplies the worker ID for each operation. A replacement must have a new ID. The worker lease prevents concurrent managed writes. The host allocates four external launches per task across attempts and replacements. A failed resume can be followed by a fresh session on the same worker. The separate CI repair budget is unchanged. See [recovery examples](skills/engineering-governance/references/fleet.md#resume-first).
 
 A resumed worker reports `confirmed` only if its native ID matches the request. A missing observation yields `unverified`. A mismatched ID blocks acceptance. An ID match alone cannot prove recall. If acceptance rejects a successful execution, the original worker can correct its unchanged output or the host can quarantine it. For a recorded change interrupted during testing, `launch --verify-only` allows verification without extra edits. Pinned checks and independent review still gate delivery.
 
 A cross-vendor handoff starts a new worktree from the task base and applies the checked Git tree. Local ignored artifacts stay behind. Review the snapshot for secrets before authorizing the handoff. Worktrees share Git metadata and host access. Use separate sandbox permissions for sensitive repositories.
 
-Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination report` for per-attempt outcomes, requested and verified settings, peak claims, reassignments, checks, reviewer and delivery status. The report counts resume outcomes and sums only reported worker tokens. Missing values are null. Cache and input accounting vary across providers. These figures do not estimate savings. The first PR URL and base branch stay fixed across repairs. GitHub CLI delivery reads the base SHA through `gh api`. The host still owns CI monitoring and permission to publish. Host snapshots require fresh check metadata as described in the [delivery workflow](skills/engineering-governance/references/fleet.md#5-submit-and-track-one-pr). Prefer live checks when metadata is unavailable.
+After a coordinator crash, `recover` checks the stopped worker’s branch, index and scope. A snapshot marked `tree_source=recovery` describes files at recovery time. Inspect the diff before using `--verify-only`. Unsafe snapshots cannot establish completion.
+
+Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination status` for assignments, attempts, review and delivery. The host summarizes reported worker usage by vendor. Missing usage is unknown. Token counts vary by CLI and cannot establish savings.
+
+### Delivery
+
+The host checks `gate` before pushing the exact commit, creates or updates one authorized PR and monitors CI. [Delivery validation](skills/engineering-governance/references/fleet.md#5-submit-and-track-one-pr) checks a fresh host snapshot against the pinned PR, base and head. Missing check metadata cannot establish success. Repository protections enforce the final merge decision.
 
 ## Install
 
 The [quick start](#quick-start) links both skills into the user directories of detected hosts. It creates or fast-forwards `~/.engineering-governance`. Rerun after adding a CLI or to update. Keep the checkout clean and on `main`. The installer preserves local edits and conflicting paths. Restart your host after installation.
 
-**Pin v0.1.0** by cloning the tag into a separate directory.
+**Pin this revision** by cloning into a separate directory and checking out a reviewed commit.
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/gtchaos/engineering-governance-skill.git fleet-preview
+git clone https://github.com/gtchaos/engineering-governance-skill.git fleet-preview
+git -C fleet-preview checkout --detach "${REVIEWED_SHA:?Set REVIEWED_SHA to the reviewed commit}"
 ```
 
 Copy both `fleet-preview/skills/fleet` and `fleet-preview/skills/engineering-governance` into one directory below. Keep scripts and references together. Choose either the manual copy or the installer for a given host. In Gemini CLI, check discovery with `/skills list`.
@@ -149,7 +159,7 @@ Try a single change first.
 
 For [fleet work](skills/engineering-governance/references/fleet.md), the host discovers local CLIs and checks access and authorization before sharing code. For Pi and OpenCode, confirm the actual backend and model, such as DeepSeek, Kimi, GLM or MiniMax, before counting a distinct provider. The host selects among configured authorized providers. A CLI alone does not establish model availability.
 
-Cross-provider fleets measure CLI exits and run an independent reviewer on a fresh snapshot. Single-provider fleets use a native peer session record, labelled as a host assertion. The host handles PR delivery through GitHub or the optional `gh` integration. No command merges a PR. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
+Cross-provider fleets measure CLI exits and run an independent reviewer on a fresh snapshot. Single-provider fleets use a native peer session record, labelled as a host assertion. Supply native developer sessions with `--session` on finish or release when available. Current and former developers cannot serve as independent peers. The host must verify identities that it cannot expose to Fleet. No command merges a PR. Start a fresh fleet ID after upgrading. Existing worktrees and branches remain on disk.
 
 ## Verify a change
 
@@ -185,6 +195,18 @@ Add `.engineering-governance.json` at the repository root to extend defaults. A 
 ```
 
 Protected changes require review. Test and lockfile edits are advisory signals by default. Check names are labels. The host pins trusted commands with `init --check` and repeats them at `close`. This binds argument lists only. CI must still control executable content and environment. See [verification guidance](skills/engineering-governance/references/verification.md).
+
+## Why these boundaries?
+
+We apply [policy and mechanism separation](https://dl.acm.org/doi/10.1145/800213.806531) to worker selection and recovery. The host knows why a request failed. Fleet enforces the shared attempt budget and preserves the checkout. The [end-to-end argument](https://web.mit.edu/Saltzer/www/publications/endtoend/endtoend.pdf) also informs delivery. A successful push alone cannot establish that the reviewed commit passed CI on the intended PR.
+
+| Host responsibility | What Fleet keeps | Why |
+| --- | --- | --- |
+| Inspect accounts and catalogs | PATH lookup, authorized routes and external CLI launch | Native tools know account state. A local executable alone proves no access. |
+| Choose retries and summarize usage | Worker lease, session IDs, scoped Git trees and per-attempt receipts | These observations can disappear when the process exits. |
+| Publish and monitor one PR | Commit-bound audit, PR identity and freshness checks | Both native integrations and gh must satisfy the same delivery rules. |
+
+Before moving another responsibility, identify the equivalent host operation, the evidence still available after interruption and a regression test that would catch lost guarantees.
 
 ## Design influences
 

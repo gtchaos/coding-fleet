@@ -1,12 +1,8 @@
-"""Publish a gated commit with Git and gh, or validate a host-provided GitHub snapshot."""
-import json
+"""Validate a host-provided GitHub snapshot against the current gate. No network writes."""
 import re
-import subprocess
 import time
 
 import fleet
-
-FIELDS = "url,state,baseRefName,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup"
 
 
 def ci_status(checks):
@@ -20,63 +16,12 @@ def ci_status(checks):
                                                     for s in states) else "pending"
 
 
-def pin(directory, state, args, url):
-    fleet.need(re.fullmatch(r"https://github\.com/" + re.escape(args.github) + r"/pull/\d+", str(url), re.I),
-               "Unexpected PR URL")
-    identity = {"url": url, "base": args.base_branch}
-    fleet.need(state.get("pr", identity) == identity, "Fleet already bound to another PR")
-    state["pr"] = identity
-    fleet.save(directory, state)
-
-
-def publish(directory, state, args, head, branch):
-    root = state["repo"]
-    origin = fleet.command(root, "remote", "get-url", "--push", "--all", "origin").decode().splitlines()
-    fleet.need(len(origin) == 1 and re.fullmatch(r"(https://github\.com/|git@github\.com:)" +
-               re.escape(args.github) + r"(\.git)?", origin[0], re.I), "Verify the origin push URL")
-
-    def gh(*argv):
-        cmd = list(argv) if argv[0] == "api" else ["pr", *argv, "--repo", args.github]
-        try:
-            result = subprocess.run(["gh", *cmd], cwd=root, text=True,
-                                    capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("gh timed out; check remote state before retrying") from exc
-        fleet.need(result.returncode == 0, f"gh {argv[0]} failed; inspect remote state before retrying")
-        return result.stdout.strip()
-
-    prs = json.loads(gh("list", "--state", "open", "--head", branch, "--json", FIELDS))
-    matches = [pr for pr in prs if pr["headRefName"] == branch and not pr["isCrossRepository"]]
-    fleet.need(len(matches) <= 1 and all(p["baseRefName"] == args.base_branch for p in matches),
-               "Conflicting PR for this branch")
-    if "pr" in state:
-        fleet.need(matches and matches[0]["url"] == state["pr"]["url"] and
-                   state["pr"]["base"] == args.base_branch, "Pinned PR missing or changed")
-    fleet.need(matches or (args.title and args.body_file), "Supply a title and body file for a new PR")
-    target = fleet.command(root, "ls-remote", "--exit-code", "--refs", origin[0],
-                           "refs/heads/" + args.base_branch).decode().split()
-    fleet.need(target == [state["base"], "refs/heads/" + args.base_branch],
-               "Target branch moved before push; revalidate on its current base")
-    fleet.need(fleet.commit(root, state["integration_ref"]) == head, "Integration moved")
-    fleet.command(root, "push", "origin", head + ":" + state["integration_ref"])
-    url = matches[0]["url"] if matches else gh("create", "--base", args.base_branch, "--head", branch,
-                                             "--title", args.title, "--body-file", args.body_file)
-    pin(directory, state, args, url)
-    pr = json.loads(gh("view", url, "--json", FIELDS))
-    refs = json.loads(gh("api", "repos/" + args.github + "/pulls/" + url.split("/")[-1]))
-    fleet.need(refs.get("head", {}).get("sha") == head, "Remote PR head changed")
-    pr["baseRefOid"] = refs.get("base", {}).get("sha")
-    return pr
-
-
 def snapshot_fresh(state, head, pr, checks):
     """Host evidence must be recent and cannot rewind a previously observed check."""
     now = time.time_ns() // 1_000_000
     observed = pr.get("observedAt")
     history = state.setdefault("snapshots", {})
     prior = history.get(head, {})
-    if prior.get("live"):
-        return False
     if type(observed) is not int or not now - 300_000 <= observed <= now:
         return False
     fleet.need(observed > prior.get("at", 0), "Stale GitHub snapshot")
@@ -112,7 +57,7 @@ def deliver(directory, args):
         if state.get("delivery", {}).get("status") == "passed":
             state["delivery"]["status"] = "stale"
             fleet.save(directory, state)
-        pr = fleet.read_json(args.snapshot) if args.snapshot else publish(directory, state, args, head, branch)
+        pr = fleet.read_json(args.snapshot)
         fleet.need(isinstance(pr, dict) and pr.get("baseRefOid") == state["base"],
                    "Missing or changed PR base SHA; revalidate on the current target branch")
         fleet.need(pr.get("state") == "OPEN" and pr.get("isCrossRepository") is False
@@ -122,13 +67,12 @@ def deliver(directory, args):
                        str(pr.get("url")), re.I)
                    and fleet.commit(state["repo"], state["integration_ref"]) == head,
                    "PR repository, branches, state or commit mismatch")
-        pin(directory, state, args, pr["url"])
+        identity = {"url": pr["url"], "base": args.base_branch}
+        fleet.need(state.setdefault("pr", identity) == identity, "Fleet already bound to another PR")
         checks = pr.get("statusCheckRollup")
         fleet.need(isinstance(checks, list) and all(isinstance(c, dict) for c in checks), "Missing CI data")
-        fresh = not args.snapshot or snapshot_fresh(state, head, pr, checks)
+        fresh = snapshot_fresh(state, head, pr, checks)
         ci = ci_status(checks)
-        if not args.snapshot:
-            state.setdefault("snapshots", {})[head] = {"live": True}
         if not fresh:
             ci = "unverified"
         decision = pr.get("reviewDecision")
@@ -136,7 +80,7 @@ def deliver(directory, args):
             "pending" if ci != "passed" or decision not in ("APPROVED", "") else "passed")
         receipt = {"url": pr["url"], "commit": head, "base": args.base_branch,
                    "base_sha": state["base"], "ci": ci,
-                   "review": decision, "status": status, "source": "host" if args.snapshot else "gh"}
+                   "review": decision, "status": status, "source": "host"}
         if fresh or state.get("delivery", {}).get("status") != "failed":
             state["delivery"] = receipt
             fleet.save(directory, state)
