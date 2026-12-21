@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/engineering-governance/scripts/fleet.py"
@@ -131,6 +132,7 @@ class FleetTests(unittest.TestCase):
             if cli == "claude":
                 self.assertEqual(argv[:2], ["--session-id", result["session"]])
                 del argv[:2]
+                flags = ["--output-format", "json", "-p"]
             elif cli == "codex":
                 flags += ["--json"]
             elif cli == "gemini":
@@ -313,10 +315,13 @@ sys.exit(1)
 """)
         launch = ["launch", "--task", "one", "--provider", "openai"]
         self.assertEqual(self.call(*launch, code=1)["session"], sid)
-        self.assertTrue(self.call(*launch, code=1)["resumed"])
+        self.assertEqual(self.call(*launch, code=1)["resume_status"], "unverified")
+        self.write(first["worktree"], "cache/private", "local only")
         self.call("release", "--task", "one", "--worker", "dev-one", "--handoff", "Finish the last line")
         current = self.call("claim", "--task", "one", "--provider", "anthropic", "--worker", "next")
-        self.assertEqual(current["worktree"], first["worktree"])
+        self.assertNotEqual(current["worktree"], first["worktree"])
+        self.assertFalse((Path(current["worktree"]) / "cache/private").exists())
+        self.assertTrue((Path(first["worktree"]) / "cache/private").exists())
         (self.parent / "bin/claude").write_text(f"""#!{sys.executable}
 import sys
 from pathlib import Path
@@ -325,11 +330,11 @@ assert Path('src').read_text()=='continued'
 Path('src').write_text('done')
 """)
         self.call("launch", "--task", "one", "--provider", "anthropic", "--worker", "next")
-        self.git(first["worktree"], "add", "src")
-        self.git(first["worktree"], "commit", "-qm", "completed")
+        self.git(current["worktree"], "add", "src")
+        self.git(current["worktree"], "commit", "-qm", "completed")
         self.call("finish", "--task", "one", "--worker", "next")
         report = self.call("report")
-        self.assertEqual([r["resumed"] for r in report["workers"]], [False, True, False])
+        self.assertEqual([r["resume_status"] for r in report["workers"]], ["fresh", "unverified", "fresh"])
         self.assertEqual(report["peak_claims"], 1)
 
     def test_same_vendor_rotation_rejects_every_stale_request(self):
@@ -354,11 +359,12 @@ Path('src').write_text('done')
         binary.write_text("#!/bin/sh\nexit 1\n")
         cmd = ["launch", "--task", "one", "--provider", "anthropic"]
         first = self.call(*cmd, code=1)
+        binary.write_text(f"#!{sys.executable}\nimport sys,json\n"
+                          "print(json.dumps(dict(type='result', session_id=sys.argv[2])))\nraise SystemExit(1)\n")
         second = self.call(*cmd, code=1)
         self.assertEqual(first["session"], second["session"])
         self.assertIn("--resume", second["argv"])
-        third = self.call(*cmd, "--fresh", "Retry after expired session", code=1)
-        self.assertNotEqual(first["session"], third["session"])
+        self.assertEqual(second["resume_status"], "confirmed")
         self.assertIn("exhausted", self.call(*cmd, code=2)["message"])
 
     def test_resume_gemini_pi_and_opencode_sessions(self):
@@ -378,8 +384,12 @@ Path('src').write_text('done')
             self.worker_output(tid, cli=tool)
             if tool == "pi":
                 self.pi_message(binary, provider, "test")
+            if tool == "pi":
+                event = {"type": "session", "id": first["session"]}
+            with binary.open("a") as output:
+                output.write(f"print({json.dumps(event)!r})\n")
             second = self.call(*args)
-            self.assertTrue(second["resumed"])
+            self.assertEqual(second["resume_status"], "confirmed")
             self.assertEqual(second["argv"][second["argv"].index(switch) + 1], first["session"])
 
     def test_failed_partial_work_requires_scope_and_real_progress(self):
@@ -407,12 +417,127 @@ Path('src').write_text('done')
         self.assertEqual(info["capabilities"]["openai"]["account"], "ready")
         self.assertEqual(info["capabilities"]["anthropic"]["account"], "not_ready")
 
+    def test_resume_identity_and_usage(self):
+        self.local_tools("codex")
+        self.init([self.task(i, [i]) for i in ("one", "two")], providers=["openai", "google"])
+        sid = "12345678-1234-1234-1234-123456789abc"
+        binary = self.parent / "bin/codex"
+        for tid in ("one", "two"):
+            self.claim(tid, provider="openai")
+            cmd = ["launch", "--task", tid, "--provider", "openai"]
+            binary.write_text(f"#!{sys.executable}\nimport json\n"
+                              f"print(json.dumps(dict(type='thread.started',thread_id={sid!r})))\nraise SystemExit(1)\n")
+            self.call(*cmd, code=1)
+            observed = sid if tid == "one" else sid[:-1] + "d"
+            binary.write_text(f"#!{sys.executable}\nimport json\n"
+                              f"print(json.dumps(dict(type='thread.started',thread_id={observed!r})))\n"
+                              "print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=20,"
+                              "cached_input_tokens=15,output_tokens=3))))\n"
+                              f"open({tid!r},'w').write('done')\n")
+            result = self.call(*cmd, code=0 if tid == "one" else 1)
+            self.assertEqual(result["session"], sid)
+            self.assertEqual(result["observed_session"], observed)
+            self.assertEqual(result["resume_status"], "confirmed" if tid == "one" else "mismatch")
+        self.call("finish", "--task", "two", code=2)
+        report = self.call("report")
+        self.assertEqual(report["sessions"], dict(fresh=2, confirmed=1, mismatch=1, unverified=0))
+        self.assertEqual(report["reported_usage"], dict(input_tokens=40, cached_input_tokens=30, output_tokens=6))
+
+    def test_acceptance_rejection_allows_correction_or_quarantine(self):
+        self.local_tools("codex")
+        self.init([self.task(i, [i]) for i in ("one", "two")], providers=["openai", "google"])
+        for tid in ("one", "two"):
+            task = self.claim(tid, provider="openai")
+            self.worker_output("outside", commit=True)
+            cmd = ["launch", "--task", tid, "--provider", "openai"]
+            self.call(*cmd)
+            self.call("finish", "--task", tid, code=2)
+            self.assertEqual(self.call("status")["tasks"][tid]["acceptance"], "rejected")
+            if tid == "two":
+                self.call("release", "--task", tid, "--worker", "dev-two", "--quarantine")
+                self.assertTrue((Path(task["worktree"]) / "outside").exists())
+            else:
+                (self.parent / "bin/codex").write_text("#!/bin/sh\ngit rm -q outside\necho fixed > one\ngit add one\ngit commit -qm fix\n")
+                self.call(*cmd)
+                self.assertEqual(self.call("finish", "--task", tid)["acceptance"], "accepted")
+
+    def test_verification_only_preserves_output_and_requires_real_gate(self):
+        self.local_tools("codex", "gemini")
+        check = f"unit={sys.executable} -c 'raise SystemExit(1)'"
+        self.init([self.task("one", ["src"])], providers=["openai", "google"], check=check)
+        task = self.claim(provider="openai")
+        cmd = ["launch", "--task", "one", "--provider", "openai"]
+        binary = self.parent / "bin/codex"
+        binary.write_text("#!/bin/sh\necho done > src\nexit 1\n")
+        self.call(*cmd, code=1)
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        p = Path(task["worktree"]) / "src"
+        p.write_text("other")
+        self.call(*cmd, "--verify-only", code=2)
+        p.write_text("done\n")
+        self.call(*cmd, "--verify-only")
+        self.git(task["worktree"], "add", "src")
+        self.git(task["worktree"], "commit", "-qm", "done")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", task["branch"])
+        self.call("close", "--check", check, "--provider", "google", "--reviewer", "peer", code=1)
+        self.call("gate", code=1)
+
+    def test_replacement_has_own_budget_and_task_cap(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
+        for vendor, tool in (("openai","codex"), ("anthropic","claude")):
+            (self.parent / "bin" / tool).write_text("#!/bin/sh\nexit 1\n")
+            self.call("claim", "--task", "one", "--provider", vendor, "--worker", tool)
+            cmd = ["launch", "--task", "one", "--worker", tool, "--provider", vendor]
+            self.call(*cmd, code=1)
+            self.call(*cmd, "--fresh", "missing session", code=1)
+            self.call(*cmd, code=2)
+            self.call("release", "--task", "one", "--worker", tool)
+        self.claim(provider="openai", code=2)
+
+    def test_snapshot_replay_cannot_reverse_failure(self):
+        head = self.prepare_audit()
+        self.close_audit()
+        args = self.delivery_snapshot(head)
+        file = Path(args[-1])
+        old = json.loads(file.read_text())
+        self.call(*args)
+        self.call(*self.delivery_snapshot(head, statusCheckRollup=[{"conclusion":"FAILURE"}]), code=1)
+        file.write_text(json.dumps(old))
+        self.call(*args, code=2)
+        old["observedAt"] = time.time_ns() // 1_000_000
+        file.write_text(json.dumps(old))
+        self.call(*args, code=2)
+        del old["observedAt"]
+        file.write_text(json.dumps(old))
+        self.assertEqual(self.call(*args, code=3)["ci"], "unverified")
+        self.assertEqual(self.call("report")["delivery"]["status"], "failed")
+
+    def test_session_continuity_uses_separate_turns(self):
+        self.local_tools("codex")
+        (self.parent / "bin/codex").write_text(f"""#!{sys.executable}
+import json,sys
+from pathlib import Path
+p=Path(__file__).parent/'memory'
+print(json.dumps(dict(type='thread.started',thread_id='12345678-1234-1234-1234-123456789abc')))
+if 'resume' in sys.argv:
+    answer=p.read_text()
+    assert answer not in sys.argv[-1]
+    print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=answer))))
+else:
+    p.write_text(sys.argv[-1].split()[-1])
+""")
+        cmd = [sys.executable, str(Path(__file__).with_name("smoke_fleet.py")), "--live",
+               "--worker", "openai", "--continuity"]
+        self.assertIn("recall passed", subprocess.check_output(cmd, text=True))
+
     def test_reject_pr_replacement_after_ci_failure(self):
         head = self.prepare_audit()
         self.close_audit()
         self.call(*self.delivery_snapshot(head, statusCheckRollup=[{"conclusion":"FAILURE"}]), code=1)
         self.call(*self.delivery_snapshot(head, url="https://github.com/example/orders/pull/99"), code=2)
-        self.assertEqual(self.call("report")["delivery"]["status"], "stale")
+        self.assertEqual(self.call("report")["delivery"]["status"], "failed")
         self.assertEqual(self.call(*self.delivery_snapshot(head))["status"], "passed")
 
     def test_release_failed_worker_then_reassign(self):
@@ -559,6 +684,9 @@ Path('src').write_text('done')
                   headRefOid=head, isCrossRepository=False, reviewDecision="APPROVED",
                   statusCheckRollup=[{"conclusion": "SUCCESS"}])
         pr.update(changes)
+        pr["observedAt"] = time.time_ns() // 1_000_000
+        for check in pr["statusCheckRollup"]:
+            check.update(id=42, name="unit", updatedAt=pr["observedAt"])
         file = self.write(self.parent, "snapshot.json", json.dumps(pr))
         return ("deliver", "--github", "example/orders", "--base-branch", "main", "--snapshot", str(file))
 
@@ -753,7 +881,7 @@ print(json.dumps(dict(commit=head,verdict='pass',coverage='cursor boundary',find
         report = self.call("report")
         self.assertEqual(report["delivery"], final)
         self.assertEqual(report["checks"], {"unit": "passed"})
-        self.assertTrue(any(r["resumed"] for r in report["workers"]))
+        self.assertEqual(report["sessions"]["unverified"], 1)
         self.git(bare, "update-ref", "refs/heads/main", old)
         self.call(*delivery, code=2)
         self.assertEqual(self.git(bare, "rev-parse", "refs/heads/integration"), fix)

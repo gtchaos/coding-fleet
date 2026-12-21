@@ -198,11 +198,8 @@ def capture_output(task):
             "status": "no_output" if tree == base else "passed"}
 
 
-def record_session(receipt):
-    """Read native event IDs only. Do not use a global most-recent session."""
-    tool = receipt.get("tool")
-    log = Path(receipt["log"])
-    if tool not in ("codex", "gemini", "opencode") or not log.is_file():
+def events(log):
+    if not log.is_file():
         return
     with log.open(errors="replace") as stream:
         for line in stream:
@@ -210,18 +207,53 @@ def record_session(receipt):
                 event = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(event, dict):
-                continue
-            if tool == "opencode":
-                sid = event.get("sessionID")
-                if isinstance(sid, str) and re.fullmatch(r"ses_[A-Za-z0-9_-]+", sid):
-                    receipt["session"] = sid
-                    return
-            elif event.get("type") == ("thread.started" if tool == "codex" else "init"):
-                sid = event.get("thread_id" if tool == "codex" else "session_id")
-                if isinstance(sid, str) and re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", sid):
-                    receipt["session"] = sid
-                    return
+            if isinstance(event, dict):
+                yield event
+
+
+def record_session(receipt):
+    """Separate native observations from requested IDs and retain mismatches."""
+    tool = receipt["tool"]
+    expected = receipt["requested_session"]
+    seen, totals = set(), {}
+    for event in events(Path(receipt["log"])):
+        kind = event.get("type")
+        sid = None
+        if tool == "opencode":
+            sid = event.get("sessionID")
+        elif tool == "codex" and kind == "thread.started":
+            sid = event.get("thread_id")
+        elif tool == "pi" and kind == "session":
+            sid = event.get("id")
+        elif (tool, kind) in (("gemini", "init"), ("claude", "result")):
+            sid = event.get("session_id")
+        pattern = r"ses_[A-Za-z0-9_-]+" if tool == "opencode" else r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
+        if isinstance(sid, str) and re.fullmatch(pattern, sid):
+            seen.add(sid)
+        usage = None
+        keys = ("input_tokens", "cached_input_tokens", "output_tokens")
+        fields = keys
+        if tool == "pi" and kind == "message_end" and isinstance(event.get("message"), dict):
+            if event["message"].get("role") == "assistant":
+                usage = event["message"].get("usage")
+                fields = ("input", "cacheRead", "output")
+        elif (tool, kind) in (("codex", "turn.completed"), ("claude", "result")):
+            usage = event.get("usage")
+            if tool == "claude":
+                fields = ("input_tokens", "cache_read_input_tokens", "output_tokens")
+        if isinstance(usage, dict):
+            for field, key in zip(fields, keys):
+                value = usage.get(field)
+                if type(value) is int and value >= 0:
+                    totals[key] = totals.get(key, 0) + value
+    observed = next(iter(seen)) if len(seen) == 1 else None
+    receipt.update(observed_session=observed, usage=totals or None)
+    if len(seen) > 1 or (expected and observed and observed != expected):
+        receipt.update(resume_status="mismatch", status="session_mismatch")
+    elif observed:
+        receipt["session"] = observed
+        if receipt["resume_requested"]:
+            receipt["resume_status"] = "confirmed"
 
 
 def worker_command(args, previous):
@@ -238,14 +270,16 @@ def worker_command(args, previous):
         if tool == "pi":
             argv[2:3] = flags
         else:
-            argv[-1:-1] = flags
+            argv[-1:-1] = flags + ["--output-format", "json"]
     elif tool == "codex":
         argv += ["--json"] + (["resume", session] if resumed else [])
     elif tool == "gemini":
         argv[-1:-1] = ["--output-format", "stream-json"] + (["--resume", session] if resumed else [])
     else:
         argv += ["--format", "json"] + (["--session", session] if resumed else [])
-    return dict(argv=argv, tool=tool, session=session, resumed=resumed, **preferences(args))
+    return dict(argv=argv, tool=tool, session=session, requested_session=session,
+                resume_requested=resumed, resume_status="unverified" if resumed else "fresh",
+                observed_session=None, **preferences(args))
 
 
 def launch(directory, args):
@@ -255,13 +289,14 @@ def launch(directory, args):
             t = fleet.assignment(state, args)
             fleet.need(t["external"] and args.provider == t["provider"], "Require assigned external provider")
             previous = t.get("execution", {})
-            fleet.need(previous.get("status") not in ("running", "passed"), "Recover or finish existing work")
-            attempts = sum(len(r.get("attempts", [])) + int("execution" in r)
-                           for r in [*t.get("releases", []), t])
-            fleet.need(attempts < 3, "Three worker attempts exhausted. Report the blocker.")
+            correcting = previous.get("status") == "passed" and t.get("acceptance") == "rejected"
+            fleet.need(correcting or previous.get("status") not in ("running", "passed"),
+                       "Recover or finish existing work")
+            fleet.need(fleet.attempts(t) < 4, "Task attempt budget exhausted")
+            fleet.need(not t.get("attempts"), "Worker attempt budget exhausted. Hand off to a replacement.")
             fleet.need(args.fresh is None or (args.fresh.strip() and len(args.fresh) <= 2000), "Invalid summary")
             path = t["worktree"]
-            fleet.check_progress(t)
+            fleet.check_progress(t, correcting=correcting)
             if not previous and not t.get("handoff"):
                 fleet.need(fleet.commit(path, "HEAD") == t["base"] and not fleet.command(
                     path, "status", "--porcelain=v1", "-z"), "Inspect existing work before starting a worker")
@@ -269,6 +304,14 @@ def launch(directory, args):
             argv = receipt["argv"]
             if previous or t.get("handoff"):
                 receipt["checkpoint"] = capture_output(t)["tree"]
+            if correcting:
+                fleet.need(receipt["checkpoint"] == previous["tree"], "Inspect changed rejected work before retrying")
+            if args.verify_only:
+                source = previous or (t["releases"][-1].get("execution", {}) if t.get("handoff") else {})
+                fleet.need(source.get("tree") and source["tree"] == receipt.get("checkpoint")
+                           and source.get("status") not in ("session_mismatch", "unconfirmed_model"),
+                           "Verification requires a recorded matching worker tree")
+                receipt["verification_only"] = True
             log = Path(tempfile.mkdtemp(prefix="worker-", dir=directory)) / "output.log"
             contract = {k: t[k] for k in ("id", "goal", "paths", "checks", "contracts", "base")}
             prompt = ("Implement only this task in this worktree. Run checks and report evidence. "
@@ -276,6 +319,13 @@ def launch(directory, args):
             if previous or t.get("handoff"):
                 prompt += (" Continue existing changes. Inspect Git status and diff first. Preserve progress. "
                            + (args.fresh or t.get("handoff", "")))
+            if correcting:
+                prompt += " Acceptance failed. Correct only your own rejected edits, including reverting any scope violations."
+            if args.verify_only:
+                prompt += " Only run verification. Do not change files."
+            if previous:
+                previous["acceptance"] = t.get("acceptance")
+            t["acceptance"] = "pending"
             receipt.update(status="running", provider=args.provider, log=str(log))
             if t.get("execution"):
                 t.setdefault("attempts", []).append(t["execution"])
@@ -290,8 +340,13 @@ def launch(directory, args):
             if outcome["status"] == "passed":
                 outcome["status"] = "snapshot_failed"
                 outcome.update(capture_output(t))
-                if receipt.get("checkpoint") == outcome["tree"]:
+                unchanged = receipt.get("checkpoint") == outcome["tree"]
+                if args.verify_only and not unchanged:
+                    outcome["status"] = "verification_modified_tree"
+                elif unchanged and not args.verify_only:
                     outcome["status"] = "no_output"
+            elif outcome["status"] in ("failed", "timed_out"):
+                outcome["tree"] = capture_output(t)["tree"]
         finally:
             with fleet.locked(directory):
                 state = fleet.load(directory)
