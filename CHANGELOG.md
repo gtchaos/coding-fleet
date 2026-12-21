@@ -1,5 +1,20 @@
 # Fleet changelog
 
+## Unreleased
+
+### Changed
+
+- The host selects workers, checks accounts and model catalogs, publishes the authorized PR and monitors CI. Fleet still launches external workers for hosts with same-vendor subagents.
+- `discover` only resolves paths. Use `status` in place of `report`. Per-attempt token observations remain available to the host. Peak and aggregate counters are removed.
+- `deliver` now requires a [GitHub snapshot](skills/engineering-governance/references/fleet.md#5-submit-and-track-one-pr). It validates evidence locally and never pushes or opens a PR.
+- Finish older runs before upgrading. Start new runs with a fresh fleet ID and state version 8.
+
+### Fixed
+
+- A task shares four external launches across all workers. A failed resume leaves room for a fresh session on the same worker when budget remains.
+- Recovery captures a separate, scope-checked snapshot for verification after coordinator interruption. The host must inspect recovered work.
+- Native review rejects current and former worker IDs and recorded developer sessions, including after handoff.
+
 ## v0.1.0 — Early Preview (2026-12-21)
 
 First public preview of Fleet. Start with a development request and let your coding agent coordinate implementation, tests and independent review. Engineering Governance supplies the rules for accepting the result.

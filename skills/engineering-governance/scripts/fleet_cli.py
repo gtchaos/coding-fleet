@@ -27,61 +27,11 @@ def vendor(route, declared=None):
     return declared or known
 
 
-def probe_cli(binary, *args):
-    if not binary or not os.path.isabs(binary):
-        return None
-    try:
-        return subprocess.run([binary, *args], timeout=5, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-
-def catalog(transports, spec):
-    transport, _, route = spec.partition(":")
-    fleet.need(transport in transports, "Expected pi:ID or opencode:ID")
-    fleet.identifier(route)
-    binary = transports[transport]
-    result = {"transport": transport, "provider": route, "vendor": vendor(route),
-              "models": [], "account": "unknown", "status": "unavailable"}
-    if transport == "pi":
-        auth = probe_cli(binary, "auth", "check", "--provider", route, "--json", "--no-refresh")
-        if auth and auth.returncode in (0, 1):
-            result["account"] = "ready" if auth.returncode == 0 else "not_ready"
-        listing = probe_cli(binary, "--list-models")
-    else:
-        listing = probe_cli(binary, "models", route)
-    if listing and listing.returncode == 0:
-        models = set()
-        for line in listing.stdout.decode(errors="replace").splitlines():
-            fields = line.split() if transport == "pi" else line.strip().split("/", 1)
-            if len(fields) >= 2 and fields[0] == route and re.fullmatch(MODEL, fields[1]):
-                models.add(route + "/" + fields[1])
-        result.update(status="listed" if models else "unconfirmed", models=sorted(models))
-    return result
-
-
-def discover(probe=False, catalogs=(), accounts=()):
-    tools, capabilities = {}, {}
-    for backend, cli in CLIS.items():
-        path = shutil.which(cli)
-        status = "installed" if path else "unavailable"
-        if path and not os.path.isabs(path):
-            status = "unavailable"
-        elif path and probe:
-            result = probe_cli(path, "--version")
-            status = "available" if result and result.returncode == 0 else "unavailable"
-        if status != "unavailable":
-            tools[backend] = path
-        capabilities[backend] = {"cli": status, "account": "unknown"}
-    for backend in set(accounts):
-        flags = ["login", "status"] if backend == "openai" else ["auth", "status"]
-        result = probe_cli(tools.get(backend), *flags)
-        if result and result.returncode in (0, 1):
-            capabilities[backend]["account"] = "ready" if result.returncode == 0 else "not_ready"
-    transports = {name: shutil.which(name) for name in ("pi", "opencode")}
-    listings = [catalog(transports, spec) for spec in dict.fromkeys(catalogs)]
-    return {"tools": tools, "capabilities": capabilities, **transports, "catalogs": listings}
+def discover():
+    """Only resolve absolute executable paths. The host checks access and catalogs."""
+    paths = {name: path for name, binary in {**CLIS, "pi": "pi", "opencode": "opencode"}.items()
+             if (path := shutil.which(binary)) and os.path.isabs(path)}
+    return {"pi": paths.pop("pi", None), "opencode": paths.pop("opencode", None), "tools": paths}
 
 
 def preferences(args):
@@ -162,16 +112,10 @@ def run(argv, cwd, log, timeout, lease, prompt=None):
 def pi_result(log, receipt):
     """Use final assistant metadata, never a model claim in generated text."""
     message = {}
-    with log.open(encoding="utf-8") as stream:
-        for line in stream:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict) and event.get("type") == "message_end":
-                item = event.get("message")
-                if isinstance(item, dict) and item.get("role") == "assistant":
-                    message = item
+    for event in events(log):
+        item = event.get("message")
+        if event.get("type") == "message_end" and isinstance(item, dict) and item.get("role") == "assistant":
+            message = item
     provider, model = message.get("provider"), message.get("model")
     if provider and model:
         receipt["effective"]["model"] = f"{provider}/{model}"
@@ -293,7 +237,6 @@ def launch(directory, args):
             fleet.need(correcting or previous.get("status") not in ("running", "passed"),
                        "Recover or finish existing work")
             fleet.need(fleet.attempts(t) < 4, "Task attempt budget exhausted")
-            fleet.need(not t.get("attempts"), "Worker attempt budget exhausted. Hand off to a replacement.")
             fleet.need(args.fresh is None or (args.fresh.strip() and len(args.fresh) <= 2000), "Invalid summary")
             path = t["worktree"]
             fleet.check_progress(t, correcting=correcting)
@@ -365,8 +308,8 @@ def review(state, audit, args, path, run_dir, lease):
         record = fleet.read_json(args.review)
         fleet.need(isinstance(record, dict), "Invalid native review")
         session = record.pop("session", None)
-        fleet.need(isinstance(session, str) and session.strip() and
-                   all(session != t["worker"] for t in state["tasks"].values()), "Require separate native session")
+        fleet.need(isinstance(session, str) and session.strip() and session == session.strip()
+                   and session not in fleet.developers(state), "Require separate native session")
         audit["source"] = {**preferences(args), "type": "native_assertion", "session": session}
     else:
         fleet.need(not args.review and args.provider in state["providers"] and args.reviewer,

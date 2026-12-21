@@ -2,6 +2,8 @@
 import argparse
 import json
 import shlex
+import subprocess
+from datetime import datetime
 import time
 import uuid
 import sys
@@ -70,6 +72,38 @@ def continuity(args):
         t.doCleanups()
 
 
+def sandbox_delivery(t, repo, branch, head, url):
+    """Act as the host for the opt-in disposable GitHub sandbox only."""
+    def gh(*args):
+        return subprocess.check_output(["gh", *args], cwd=t.repo, text=True, timeout=90).strip()
+
+    t.assertEqual(t.call("gate")["commit"], head)
+    t.assertEqual(t.git(t.repo, "ls-remote", "origin", "refs/heads/main").split()[0], t.base)
+    t.git(t.repo, "push", "origin", head + ":refs/heads/" + branch)
+    if not url:
+        url = gh("pr", "create", "--repo", repo, "--base", "main", "--head", branch,
+                 "--title", "Fleet smoke test", "--body", "Opt-in integration test. Do not merge.")
+    for _ in range(30):
+        pr = json.loads(gh("pr", "view", url, "--json",
+                        "url,state,baseRefName,headRefName,headRefOid,isCrossRepository,reviewDecision,statusCheckRollup"))
+        refs = json.loads(gh("api", f"repos/{repo}/pulls/{url.split('/')[-1]}"))
+        t.assertEqual(refs["head"]["sha"], head)
+        pr.update(baseRefOid=refs["base"]["sha"], observedAt=time.time_ns() // 1_000_000)
+        for c in pr["statusCheckRollup"]:
+            # This smoke fixture expects GitHub Actions with unique job names.
+            if c.get("completedAt") and c.get("detailsUrl") and c.get("conclusion"):
+                c.update(id=c["detailsUrl"], updatedAt=int(datetime.fromisoformat(
+                    c["completedAt"].replace("Z", "+00:00")).timestamp() * 1000))
+        snapshot = t.write(t.parent, "pr.json", json.dumps(pr))
+        receipt = t.call("deliver", "--github", repo, "--base-branch", "main",
+                         "--snapshot", str(snapshot), code=(0, 1, 3))
+        print(receipt, flush=True)
+        if receipt["status"] != "pending":
+            return receipt
+        time.sleep(10)
+    t.fail("No final verified CI result")
+
+
 def smoke(args):
     author, worker = route(args.worker, args.effort)
     peer, reviewer = route(args.reviewer, args.review_effort)
@@ -91,6 +125,7 @@ def smoke(args):
         plan["goal"] = "Create only answer.txt containing 42 and a newline. Leave it uncommitted."
         state = t.init([plan], providers=[author, peer], check=check, integration=branch)
         t.assertEqual(state["mode"], "cross_provider")
+        url = None
         for tid in ("one", "repair"):
             if tid == "repair":
                 fix = t.task(tid, ["verified.txt"])
@@ -106,18 +141,11 @@ def smoke(args):
             t.git(repo, "merge", "--ff-only", task["branch"])
             t.call("close", "--provider", peer, "--reviewer", "peer", "--check", check,
                    "--timeout", "180", *reviewer)
-            t.call("gate")
-            print(t.call("report"))
+            head = t.call("gate")["commit"]
             if not args.sandbox:
                 break
-            body = t.write(t.parent, "pr.md", "Opt-in Fleet integration test. Do not merge.")
-            for _ in range(30):
-                pr = t.call("deliver", "--github", args.sandbox, "--base-branch", "main", "--title",
-                            "Fleet smoke test", "--body-file", str(body), code=(0, 1, 3))
-                print(pr, flush=True)
-                if pr["status"] != "pending":
-                    break
-                time.sleep(10)
+            pr = sandbox_delivery(t, args.sandbox, branch, head, url)
+            url = pr["url"]
             if tid == "one" and args.exercise_repair:
                 t.assertEqual(pr["ci"], "failed")
                 continue

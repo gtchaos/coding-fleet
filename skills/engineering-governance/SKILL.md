@@ -51,8 +51,8 @@ Deliver the smallest **complete, correct, maintainable** change. Treat code volu
 
 - Review the actual diff, including new files, deletions, and changed tests. Verify scope, correctness, failure modes, compatibility, and risk.
 - Use [review checklist](references/review-checklist.md) before delivery. Request a separate reviewer when required and available; label self-review accurately.
-- For authorized fleet delivery, use native GitHub or `deliver` with gh. Create or reuse one PR, verify its head against the gated commit, monitor CI and report the URL and approval status. On failure repair within scope and repeat verification on the same branch.
+- For authorized fleet delivery, require a passing `gate` for the exact SHA before using native GitHub tools or gh. Create or reuse one PR, monitor CI and validate a fresh snapshot with `deliver --snapshot FILE` before reporting success. On failure repair within scope and repeat verification on the same branch.
 - Create a branch, commit, push, or PR only within the user's authorization and repository policy. Never bypass required checks, approve your own protected changes, or merge without authority.
 - Conclude with changes, verification results, remaining risks, and any required human decision. If approval, required checks, or independent review are unavailable, do not describe the work as ready for a protected merge. Do not disguise partial completion.
 
-For Fleet delivery, summarize `report` with actual workers, retries, handoffs, tests, review, PR and CI. Report pending or stale evidence explicitly.
+For Fleet delivery, summarize `status` with actual workers, retries, handoffs, tests, review, PR and CI. Report pending or stale evidence explicitly. Summarize reported worker token usage by vendor, flag missing data and avoid cross-vendor totals.

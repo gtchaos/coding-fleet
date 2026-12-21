@@ -5,4 +5,4 @@ description: Start a governed coding fleet for implementation, testing, independ
 
 # Fleet
 
-Use the engineering-governance skill installed alongside this skill. Read ../engineering-governance/SKILL.md and follow its fleet workflow. Delegate planning, models, and execution to the current host, and apply its scope, review, test, and delivery gates. Respect user authorization and report unavailable providers.
+Use the engineering-governance skill installed alongside this skill. Read ../engineering-governance/SKILL.md and follow its fleet workflow. The host plans the work and selects models. Discover local CLIs and confirm authorized vendors. With multiple eligible vendors, use at least two across development and independent review. Even if native subagents only support one vendor, run the other vendor through the workflow's external CLI adapter. If execution is unavailable, explain the blocker before changing scope. Never report a native-only run as cross-vendor.
