@@ -23,7 +23,7 @@ The checker fixes the basic Git whitespace configuration for tracked diffs, but 
 
 ### Repository policy (optional)
 
-Commit a root-level `.coding-fleet.json` with `version: 1` and optional `protected_paths`, `review_paths`, and `required_checks` arrays of strings. Protected paths add to defaults, advisory review paths add to defaults, and required check names describe evidence to collect. Basename-only globs match at any depth; globs with slashes match root-relative paths (* and ? may cross separators). The checker loads the policy only from the chosen base commit; a proposed policy takes effect only once trusted. Use repeatable `--protect` for additional paths. Policy does not execute arbitrary commands.
+Commit a root-level `.coding-fleet.json` with `version: 1` and optional `protected_paths`, `review_paths`, and `required_checks` arrays of strings. Protected paths add to defaults, advisory review paths add to defaults, and each required name must bind to an argv array in the base `checks` object for Fleet delivery. Fleet audit executes the pinned checks in an isolated checkout. Basename-only globs match at any depth; globs with slashes match root-relative paths (* and ? may cross separators). The checker loads the policy only from the chosen base commit; a proposed policy takes effect only once trusted. Use repeatable `--protect` for additional paths. Standalone verify only reports the policy.
 
 Verification exit codes include 0 built-in checks pass; 1 tracked diff or unmerged-index failure; 2 invalid input/Git/policy error; 3 protected paths or index visibility require review (may coexist with other failure). Advisory changes alone do not change the exit code. Reported required checks are explicitly `not_run` until separately executed.
 

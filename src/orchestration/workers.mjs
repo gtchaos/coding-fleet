@@ -4,11 +4,12 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {git,commit,ancestor,need,text,snapshot} from '../governance/git.mjs'
 import {task,edit,slots,blockers,read} from '../store/store.mjs'
-import {post,reserve,settle} from './protocol.mjs'
+import {post,reserve,settle,failedDispatch} from './protocol.mjs'
 import {identified,invocation,execute,observe,route} from '../agents/agents.mjs'
 
-function ready(s,name) {
+export function ready(s,name) {
   const t=task(s,name)
+  need(!t.rejected,'Human approval rejected')
   need(!t.gate,'Human input required. Check fleet gates')
   return t
 }
@@ -25,7 +26,7 @@ function checkout(s,t,base,suffix='') {
   git(s.root,'worktree','add','-b',branch,worktree,base)
   Object.assign(t,{base,branch,worktree})
 }
-function available(s) {
+export function available(s) {
   need(s.audits.at(-1)?.state!=='running','Audit in progress')
 }
 export function claim(dir,name) {
@@ -88,7 +89,7 @@ function collect(t,run,state,s) {
     Object.assign(run,{tree,head,dirty})
     if (run.verifyOnly && tree!==run.before) state='modified'
     else if (state==='passed' && (!report.changed_paths.length || (!run.verifyOnly && tree===run.before))) state='no_output'
-  } catch(e) {state='inspection_required';run.error=e.message}
+  } catch(e) {state=run.verifyOnly?'modified':'inspection_required';run.error=e.message}
   t.state=run.state=state
   const report=typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
   settle(s,run)
@@ -124,7 +125,12 @@ export function control(dir,name,a,command) {
       audit.error='Audit interrupted. Inspect retained worktrees before retrying.'
       return audit
     }
-    const t=task(s,name), run=selected(t,a)
+    const t=task(s,name)
+    if (command==='recover' && t.dispatch) {
+      need(!alive(t.dispatch.pid),'Dispatch still active')
+      return failedDispatch(s,t,'Dispatcher exited before startup')
+    }
+    const run=selected(t,a)
     need(t.state==='running' && run.log,'Use the original host for native sessions. No running CLI')
     if (command==='stop') {
       need(alive(run.owner),'Controller gone. Inspect the worker before recovery')
@@ -140,7 +146,7 @@ export async function launch(dir,name,a,command) {
   const {run,t,prompt,fleet}=edit(dir,s=>{
     available(s)
     const t=ready(s,name)
-    if (a.checkout) need(a.checkout===t.worktree,'Assignment changed')
+    if (a.dispatch) need(t.dispatch?.id===a.dispatch && t.dispatch.pid===process.pid,'Stale dispatcher')
     need(t.agent.tool!=='native','Use the original native host')
     need(t.runs.length<4,'Task budget exhausted')
     const resume=command==='resume'
@@ -148,7 +154,7 @@ export async function launch(dir,name,a,command) {
     if (resume) {
       need(['failed','timed_out','interrupted','no_output'].includes(t.state),'Task is not resumable')
       need(!a.session || last.session===a.session,'Session changed')
-    } else need(t.state==='claimed','Claim a new assignment first')
+    } else need(a.dispatch?t.state==='dispatching':['claimed','dispatch_failed'].includes(t.state),'Claim a new assignment first')
     const {tree,head,dirty}=snapshot(t)
     if (resume) need(tree===last.tree && head===last.head,'Interrupted work changed. Inspect before handoff')
     else if (t.transfer) need(tree===t.transfer.tree && head===t.base,'Handoff snapshot changed')
@@ -166,6 +172,8 @@ export async function launch(dir,name,a,command) {
       'Messages: '+JSON.stringify(messages),
       resume || t.transfer?'Inspect the existing diff and preserve progress.':'',
       t.transfer?.summary??'',verifyOnly?'Only verify. Make no changes.':'Run relevant checks. Report evidence.'].join('\n')
+    delete t.dispatch
+    delete t.dispatchError
     t.runs.push(run)
     t.state='running'
     return {run,t,prompt,fleet:s.name}
@@ -184,26 +192,53 @@ export async function launch(dir,name,a,command) {
   })
 }
 
+function changeReviewer(s,agent,summary) {
+  need(!isDeepStrictEqual(agent,s.reviewer),'Reviewer unchanged')
+  if (s.cross) need(agent.tool!=='native' && s.tasks.some(t=>t.agent.vendor!==agent.vendor),
+    'Keep an independent CLI reviewer across vendors')
+  ;(s.reviewerChanges??=[]).push({previous:s.reviewer,summary,at:new Date().toISOString()})
+  s.reviewer=agent
+  const audit=s.audits.at(-1)
+  if (audit) audit.state='superseded'
+  delete s.owner
+  delete s.publication
+  return agent
+}
+
 // Carry tracked and non-ignored changes into a new checkout. Never reuse private files.
 export function handoff(dir,name,a) {
   return edit(dir,s=>{
     available(s)
-    const t=ready(s,name)
-    need(['failed','interrupted','no_output','timed_out','mismatch','inspection_required','native','claimed'].includes(t.state)
-      && t.runs.length<4 && text(a.summary) && a.summary.length<=2000,'Require a stopped assignment and summary')
-    if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
-    const agent=route({tool:a.tool,provider:a.provider,model:a.model,effort:a.effort})
-    need(s.routes.some(r=>isDeepStrictEqual(r,JSON.parse(JSON.stringify(agent)))),'Route not authorized in plan')
-    const {tree}=snapshot(t)
+    need(text(a.summary) && a.summary.length<=2000,'Supply a handoff summary')
+    const t=name==='review'?null:ready(s,name)
+    const agent=JSON.parse(JSON.stringify(route(a)))
+    need(s.routes.some(r=>isDeepStrictEqual(r,agent)),'Route not authorized in plan')
+    if (name==='review') return changeReviewer(s,agent,a.summary)
     const last=t.runs.at(-1)
-    need(!last?.verifyOnly || tree===last.before,'Verification modified work')
+    const resumable=['failed','interrupted','no_output','timed_out'].includes(t.state)
+    need((resumable || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state))
+      && t.runs.length<4,'Require a stopped assignment within budget')
+    if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
+    if (resumable && identified(last) && !last.resuming)
+      need(!process.env.FLEET_ROLE && text(a.reason),'Try fleet resume first or record a human override with --reason')
+    const tree=t.state==='modified'?last.before:snapshot(t).tree
+    if (t.state==='modified') git(s.root,'cat-file','-e',tree+'^{tree}')
     need(agent.vendor!==t.agent.vendor || agent.tool!==t.agent.tool || agent.model!==t.agent.model || agent.effort!==t.agent.effort || t.state!=='claimed','No change to assignment')
     need((t.retained?.length??0)<3,'Handoff limit reached')
+    t.agent=agent
+    if (a.reviewer) {
+      const matches=s.routes.filter(r=>r.tool===a.reviewer)
+      need(matches.length && matches.every(r=>isDeepStrictEqual(r,matches[0])),'Select one pinned reviewer route')
+      changeReviewer(s,matches[0],a.summary)
+    }
+    need(!s.cross || s.tasks.some(x=>x.agent.vendor!==s.reviewer.vendor),
+      'Keep vendor diversity. Swap to a pinned CLI with --reviewer TOOL')
+    delete t.dispatchError
     const previous=t.worktree
     checkout(s,t,t.base,'-'+randomUUID().slice(0,8))
     git(t.worktree,'read-tree','-m','-u',t.base,tree)
     ;(t.retained??=[]).push(previous)
-    Object.assign(t,{state:'claimed',agent,transfer:{tree,summary:a.summary}})
+    Object.assign(t,{state:'claimed',agent,transfer:{tree,summary:a.summary,reason:a.reason}})
     return {previous,worktree:t.worktree}
   })
 }

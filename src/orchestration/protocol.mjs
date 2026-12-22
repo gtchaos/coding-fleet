@@ -73,7 +73,11 @@ export function ack(dir,id) {
   })
 }
 
-export function openGate(dir,name,body,{key,option:options=[]}={}) {
+export function openGate(dir,name,body,{key,option:options=[],approval=false}={}) {
+  if (approval) {
+    need(!options.length,'Approval has fixed choices')
+    options=['approve','reject']
+  }
   need(options.length<=12 && options.every(v=>text(v) && v.length<=128) && new Set(options).size===options.length,
     'Use up to 12 distinct single-line options')
   return edit(dir,s=>{
@@ -82,12 +86,13 @@ export function openGate(dir,name,body,{key,option:options=[]}={}) {
     const prior=duplicate(s,who,key,'user','decision_gate',body,name)
     if (prior) {
       need(who!==name || prior.attempt===process.env.FLEET_TURN,'Decision belongs to an earlier attempt')
-      need(JSON.stringify(prior.options)===JSON.stringify(options),'Decision options changed')
+      need(!!prior.approval===approval && JSON.stringify(prior.options)===JSON.stringify(options),'Decision options changed')
       return prior
     }
+    need(!t.rejected || (approval && who==='user'),'Only a human may reopen a rejection for approval')
     need(!t.gate && t.state!=='done','Task completed or already waiting for input')
     const m=post(s,who,'user',body,t.state==='claimed'?undefined:t.runs.at(-1)?.id,
-      'decision_gate',{task:name,key,options})
+      'decision_gate',{task:name,key,options,approval})
     t.gate=m.id
     return m
   })
@@ -113,10 +118,23 @@ export function resolveGate(dir,id,body) {
     need(t.gate===id,'Stale decision')
     need(!q.options.length || q.options.includes(body),'Choose a listed decision option')
     delete t.gate
+    if (q.approval) {
+      if (body==='reject') t.rejected=q.id
+      else delete t.rejected
+    }
     confirm(q,'user')
     const fields={task:t.id,gateId:id,question:q.body}
     const m=post(s,'user',t.id,body,q.attempt,'decision_resolved',{...fields,reply:id})
     if (s.commander) post(s,'user','commander',body,q.attempt,'decision_resolved',fields)
     return m
   })
+}
+
+export function failedDispatch(s,t,error) {
+  t.state='dispatch_failed'
+  t.dispatchError=error.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,500) || 'Launch failed'
+  post(s,t.id,s.commander?'commander':'user',t.dispatchError,t.dispatch.id,'dispatch_failed',
+    {outcome:'failed',phase:t.state})
+  delete t.dispatch
+  return {state:t.state,error:t.dispatchError}
 }

@@ -59,6 +59,7 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   assert.equal(p.url,url)
   assert.equal(p.draft,true)
   assert.equal(p.ci,'none')
+  assert.equal(r.call('checks').ci,'none')
   assert.equal(r.git(r.bare,'rev-parse','integration'),r.head)
   assert.equal(r.call('pr','create').number,42)
   assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
@@ -68,13 +69,19 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   assert.ok(r.calls().at(-1).includes('--web'))
   r.fail('fix')
   r.patch({statusCheckRollup:[{name:'unit',conclusion:'FAILURE'}]})
-  assert.equal(r.call('checks').ci,'failed')
+  assert.equal(r.fail('checks').ci,'failed')
+  r.patch({statusCheckRollup:[{name:'unit',status:'QUEUED'}]})
+  assert.equal(r.invoke('checks').status,8)
+  r.patch({statusCheckRollup:null})
+  assert.equal(r.invoke('checks').status,2)
+  r.patch({statusCheckRollup:[{name:'unit',conclusion:'FAILURE'}]})
   assert.match(r.call('fix').action,/original host/)
   r.patch({statusCheckRollup:[],reviewDecision:'CHANGES_REQUESTED'})
   assert.match(r.call('fix').action,/repair/)
   assert.equal(r.call('status').pr.review,'CHANGES_REQUESTED')
   r.patch({headRefOid:r.base})
   assert.equal(r.call('pr').stale,true)
+  assert.equal(r.invoke('checks').status,2)
   r.fail('fix')
   r.fail('pr','create')
   assert.ok(!r.calls().some(a=>a.includes('merge')))
@@ -116,11 +123,12 @@ test('CI distinguishes absent, unknown, pending and failing contexts',()=>{
   assert.equal(checks([{state:'PENDING'},{conclusion:'CANCELLED'}]).ci,'failed')
 })
 
-test('TUI renders a verified OSC 8 link and opens it with p',
+test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
   {skip:process.platform!=='linux',timeout:20000},async t=>{
   const r=fixture(t)
   r.audit()
   r.call('pr','create')
+  r.patch({reviewDecision:'APPROVED'})
   const child=spawn('script',['-qec','stty rows 26 cols 120; node "'+cli+'"','/dev/null'],
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
@@ -128,15 +136,45 @@ test('TUI renders a verified OSC 8 link and opens it with p',
   await new Promise((resolve,reject)=>{
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if (!step && out.includes('\x1b]8;;'+url+'\x1b\\PR #42')) {step++;child.stdin.write('p')}
-      if (step===1 && out.includes('Opening '+url)) {step++; child.stdin.write('q')}
+      if (!step && out.includes('\x1b]8;;'+url+'\x1b\\PR #42')) {step++;child.stdin.write('u')}
+      if(step===1 && out.includes('Review APPROVED')) {step++;child.stdin.write('p')}
+      if (step===2 && out.includes('Opening '+url)) {step++; child.stdin.write('q')}
     })
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
-  assert.equal(step,2)
+  assert.equal(step,3)
   assert.ok(out.split('\x1b[?1049l').at(-1).includes(url))
   for(let n=0;n<60&&!r.calls().some(a=>a.includes('--web'));n++) await new Promise(resolve=>setTimeout(resolve,100))
   assert.ok(r.calls().some(a=>a.includes('--web')))
+})
+
+function managed(r,code='') {
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))\n"+code)
+  const state=r.call('history')
+  state.commander={id:'commander',state:'idle',timeout:10,
+    agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
+    runs:[{state:'passed',id:'prior',session:sid,evidence:'observed'}]}
+  state.mail=[]
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(state))
+}
+
+test('grant wakes the original commander to publish one draft on the exact head',async t=>{
+  const r=fixture(t)
+  r.audit()
+  managed(r,"require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'pr','create','--draft'])")
+  assert.equal(r.call('pr','allow','--draft').allowed.head,r.head)
+  let s
+  for(let i=0;i<80;i++) {
+    s=r.call('history')
+    if(s.commander.runs.length===2 && s.commander.state!=='running') break
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  assert.equal(s.commander.state,'idle')
+  assert.equal(s.publication,undefined)
+  assert.equal(s.pr.url,url)
+  assert.equal(s.pr.draft,true)
+  assert.equal(r.git(r.bare,'rev-parse','integration'),r.head)
+  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
 })
 
 test('fix wakes the original managed session once per PR head and does not publish',async t=>{
@@ -144,13 +182,7 @@ test('fix wakes the original managed session once per PR head and does not publi
   r.audit()
   r.call('pr','create')
   r.patch({reviewDecision:'CHANGES_REQUESTED'})
-  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))")
-  const state=r.call('history')
-  state.commander={id:'commander',state:'idle',timeout:10,
-    agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
-    runs:[{state:'passed',id:'prior',session:sid,evidence:'observed'}]}
-  state.mail=[]
-  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(state))
+  managed(r)
   assert.equal(r.call('fix').action,'queued')
   assert.equal(r.call('fix').action,'already requested')
   for(let n=0;n<40;n++){
@@ -161,5 +193,52 @@ test('fix wakes the original managed session once per PR head and does not publi
   const c=r.call('history').commander
   assert.equal(c.runs.length,2)
   assert.equal(c.runs[1].evidence,'confirmed')
+  assert.equal(r.call('fix','--retry').action,'queued')
+  for(let n=0;n<40;n++){
+    const c=r.call('history').commander
+    if(c.runs.length===3 && c.state==='idle') break
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  assert.equal(r.call('fix','--retry').action,'already requested')
+  assert.equal(r.call('history').commander.runs.length,3)
   assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+})
+
+test('commander needs a human one-shot grant bound to audit, head and draft',t=>{
+  const r=fixture(t)
+  r.audit()
+  const s=r.call('history')
+  s.commander={state:'running',id:'commander',runs:[{id:'turn'}]}
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
+  Object.assign(r.env,{FLEET_ROLE:'commander',FLEET_TURN:'turn',FLEET_NAME:'demo'})
+  r.fail('pr','create')
+  r.fail('pr','allow')
+  delete r.env.FLEET_ROLE
+  r.call('pr','allow','--draft')
+  r.audit()
+  r.env.FLEET_ROLE='commander'
+  r.fail('pr','create','--draft')
+  delete r.env.FLEET_ROLE
+  r.call('pr','allow','--draft')
+  r.env.FLEET_ROLE='commander'
+  r.fail('pr','create')
+  assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
+  assert.equal(r.call('pr','create','--draft').url,url)
+  r.fail('pr','create','--draft')
+})
+
+test('a reverted out-of-scope file in a merged side branch blocks publication',t=>{
+  const r=fixture(t)
+  r.git(r.cwd,'switch','-c','side')
+  const f=path.join(r.cwd,'outside')
+  fs.writeFileSync(f,'private')
+  r.commit(r.cwd)
+  fs.unlinkSync(f)
+  r.commit(r.cwd)
+  r.git(r.cwd,'switch','integration')
+  r.git(r.cwd,'merge','--no-ff','side','-m','merge')
+  const head=r.git(r.cwd,'rev-parse','HEAD')
+  assert.match(r.fail('audit','--review',r.review(head)).error,/history/)
+  r.fail('pr','create')
+  assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
 })

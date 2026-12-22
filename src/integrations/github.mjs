@@ -5,6 +5,12 @@ import {git,need} from '../governance/git.mjs'
 const fields='number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,reviewDecision,statusCheckRollup'
 const slug=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
 
+export function githubStatus(root) {
+  const auth=spawnSync('gh',['auth','status','--hostname','github.com'],{
+    cwd:root,stdio:'ignore',timeout:5000,env:{...process.env,GH_PROMPT_DISABLED:'1'}})
+  return auth.status===0?'ok':auth.error?.code==='ENOENT'?'gh not installed':'check gh auth status or connectivity'
+}
+
 function run(cwd,tool,args) {
   const p=spawnSync(tool,args,{cwd,encoding:'utf8',timeout:45000,maxBuffer:4*1024*1024,
     env:{...process.env,GH_HOST:'github.com',GH_PROMPT_DISABLED:'1',GIT_TERMINAL_PROMPT:'0',GH_PAGER:'cat'}})

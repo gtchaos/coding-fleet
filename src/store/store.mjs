@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {git,commit,ancestor,inside,text,need,json,unique,policy} from '../governance/git.mjs'
+import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.mjs'
 import {route,observe,identified} from '../agents/agents.mjs'
 
 export const id = value => {
@@ -66,7 +66,7 @@ export function planTasks(list) {
 }
 
 export function init(repo,plan) {
-  const {name,base,branch,checks,limit=3}=plan
+  const {name,base,branch,limit=3}=plan
   const {root,dir}=location(repo,id(name))
   need(text(branch) && !branch.startsWith('fleet/') && text(base),'Supply a trusted base and integration branch')
   git(root,'check-ref-format','--branch',branch)
@@ -75,10 +75,7 @@ export function init(repo,plan) {
   need(commit(root,ref)===sha,'Start with a dedicated integration branch at the base commit')
   const tasks=planTasks(plan.tasks), reviewer=route(plan.reviewer)
   need(Number.isInteger(limit)&&limit>0&&limit<=100,'Invalid concurrency limit')
-  need(checks && !Array.isArray(checks) && Object.keys(checks).length &&
-    Object.entries(checks).every(([k,v])=>text(k) && Array.isArray(v) && v.length && v.every(x=>typeof x==='string' && !x.includes('\0')) && text(v[0])),
-    'Pin trusted checks as named argv arrays')
-  need((policy(root,sha).required_checks??[]).every(k=>Object.hasOwn(checks,k)),'Missing required checks')
+  const checks=pinnedChecks(root,sha,plan.checks)
   const routes=[...tasks.map(t=>t.agent),reviewer,...(plan.alternates??[]).map(route)]
   const cross=unique(routes.map(a=>a.vendor)).length>1
   need(!cross || (reviewer.tool!=='native' && tasks.some(t=>t.agent.vendor!==reviewer.vendor)),
@@ -120,14 +117,14 @@ function row(t) {
   const counts=[...t.runs.slice(0,-1),run].map(r=>r.tokens).filter(Number.isSafeInteger)
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
-  const current=t.state==='claimed'?{}:run
+  const current=['claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
   return {task:t.id,goal:t.goal,state:t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
     resumable:identified(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
-    commit:t.commit,error:run.error}
+    commit:t.commit,error:t.dispatchError??current.error}
 }
 export function view(dir,selected) {
   const s=read(dir),head=s.ref?commit(s.root,s.ref):s.base
@@ -137,6 +134,7 @@ export function view(dir,selected) {
       item.blocked=blockers(s,t,head)
       item.state=item.blocked.length?'blocked':'ready'
     }
+    if (t.rejected) Object.assign(item,{state:'rejected',resumable:false})
     if (t.gate) {
       const q=s.mail.find(m=>m.id===t.gate)
       const question=q.body+(q.options.length?' ['+q.options.join(' / ')+']':'')

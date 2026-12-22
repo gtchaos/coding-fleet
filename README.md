@@ -37,7 +37,7 @@ Restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude
 
 ### Check before you start
 
-Run `fleet doctor` in a trusted Git checkout. It lists installed agents and tests temporary directory creation for local state, refs and worktrees. When Codex is present it repeats the checks via `codex sandbox` in workspace-write mode. This uses no model call and checks neither authentication nor quota. Use `fleet discover` for executable paths alone.
+Run `fleet doctor` in a trusted Git checkout. It lists installed agents and tests temporary directory creation for local state, refs and worktrees. When Codex is present it repeats the checks via `codex sandbox` in workspace-write mode. It also reports the result of `gh auth status --hostname github.com` without printing credentials. GitHub access is optional. The probes use no model calls and cannot confirm agent logins or quota. Use `fleet discover` for executable paths alone.
 
 Managed launches check local access automatically. A Codex commander also needs a successful sandbox probe. A read-only Git directory, an unwritable sibling workspace or an unavailable probe stops startup before creating a fleet. In this case use the fleet skill in an existing host with appropriate permissions, or explicitly select another authorized agent with `fleet start "Your task" --agent claude`. Fleet never relaxes sandbox policies or silently redirects the objective. A successful probe cannot guarantee permissions for every later Git operation.
 
@@ -58,7 +58,7 @@ A new fleet begins with a commander row. The agent reads the workflow, builds a 
 
 ### Orchestration boundary
 
-The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `commander.mjs` starts native turns and routes questions. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `commander.mjs` starts native turns and routes questions. `dispatch.mjs` reserves each launch and records startup failures. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
 
 ### Messages and wake-ups
 
@@ -97,6 +97,8 @@ fleet -f cursors gate-resolve GATE_ID --message array
 ```
 
 A managed worker can run `fleet ask "Which shape?"` for the commander or add `--human` to wait on a human gate. In the TUI select the `input_required` row and press **g**. The first valid human answer wins. If options were supplied, enter one exactly. Repeating the same answer returns its receipt. Other answers fail. Managed agent roles cannot resolve human gates. These local role checks assume trusted processes.
+
+Use `fleet gate-create api --approval --message "Proceed with the change?"` for an explicit veto. A worker can use `fleet ask "Proceed?" --approval`. Answer with `approve` or `reject` via **g** or `fleet gate-resolve ID --message reject`. Rejection makes the waiting command fail and keeps the task blocked. Only a human can open a fresh approval and approve it. Ordinary decisions accept guidance without interpreting its wording.
 
 One open decision per task blocks claim, dispatch, run, bind, resume, handoff and finish. Unrelated work, stop and recovery remain available. A timeout keeps the gate open. A running process must cooperate by waiting at `ask --human`. Opening a gate does not suspend an OS process. Resolution records guidance and notifies a managed commander. It grants no protected-edit, publish or merge permission. The separate `fleet gate` still checks delivery evidence.
 
@@ -138,12 +140,16 @@ fleet checks               # list the latest reported checks
 fleet fix                  # request one local repair for actionable feedback
 ```
 
-**You decide when to merge.** Ask the agent to “open a draft PR and leave it for me”. Click the PR link or press **p** in the TUI. The CLI prints the full URL last, including on reuse. The dashboard shows the last fetched state, review and CI. It prints the link again when you exit. Run `fleet pr` or `fleet checks` to refresh. A local SHA mismatch displays `STALE`. Dashboard refreshes never poll GitHub.
+**Publish yourself or delegate once.** Running `fleet pr create --draft` yourself authorizes that invocation. To let a managed commander publish instead, review the target and run `fleet pr allow --draft` after the gate passes. Add `--base BRANCH` for a different target. Fleet records one grant for this repository, base branch, integration branch, SHA, audit and draft mode. It notifies the commander and can wake an idle session within the turn budget. The matching create consumes the grant before writing to GitHub. After an uncertain result, inspect the remote and PR before granting again. A fresh audit needs fresh authorization.
+
+The local role checks assume trusted processes. An unmanaged host with the same account can run Git and gh directly. Use restricted credentials and GitHub branch protection for enforcement outside Fleet.
+
+**You decide when to merge.** Ask the agent to “open a draft PR and leave it for me”. Click the PR link or press **p** in the TUI. The CLI prints the full URL last, including on reuse. The dashboard shows the last fetched state, review and CI. It prints the link again when you exit. Press **u** or run `fleet pr` or `fleet checks` to refresh the timestamped snapshot. A local SHA mismatch displays `STALE`. Dashboard refreshes never poll GitHub.
 
 - `fleet pr create` publishes only after a passing gate for the exact integration SHA. Use a dedicated branch on the same GitHub.com `origin` as the target. Forks, custom SSH aliases and multiple push destinations are outside this integration. The base defaults to the repository default branch for new PRs. Supply `--base BRANCH`, `--title TEXT` or `--body TEXT` as needed.
 - The command uses a normal Git push, verifies the remote SHA, then creates or reuses one PR. A push can succeed before PR creation fails. Inspect the remote before retrying. A retry looks up the same branch first. Existing titles, bodies and draft status are preserved. Fleet never marks drafts ready or merges PRs.
-- `fleet checks` reports GitHub's check snapshot. `none` means no checks reported yet, `unknown` means incomplete data. Neither implies passing CI. Review decisions and required branch protections remain with GitHub.
-- `fleet fix` requires an open PR at the local SHA with failed checks or a changes-requested decision. It can use model quota. One request per PR head wakes the managed agent, subject to existing budgets. A native-only host receives instructions via the command output. Inspect, re-audit and explicitly publish any repair. There is no automatic retry or push loop.
+- `fleet checks` reports GitHub's check snapshot. `none` means no checks reported yet, `unknown` means incomplete data. Exit codes are 0 for passed or no reported checks, 1 for failures, 2 for stale, unknown or lookup errors, and 8 for pending. For mandatory CI inspect the JSON `ci` field for `passed`. Review decisions and required branch protections remain with GitHub.
+- `fleet fix` requires an open PR at the local SHA with failed checks or a changes-requested decision. It can use model quota. One request per PR head wakes the managed agent, subject to existing budgets. After the original turn completes, a human can request one additional attempt per head with `fleet fix --retry`. A native-only host receives instructions via the command output. Inspect, re-audit and explicitly publish any repair. There is no automatic retry or push loop.
 
 The [GitHub adapter](src/integrations/github.mjs) delegates authentication, PR queries, creation and browser navigation to `gh`. The [delivery workflow](src/orchestration/delivery.mjs) uses the existing local gate and inbox. [Terminal formatting](src/tui/format.mjs) handles clickable links. The workflow borrows explicit repository and branch selection and recovery after uncertain creation from [Orca's PR client](https://github.com/stablyai/orca/blob/main/src/main/github/client/create/create-github-pull-request.ts).
 
@@ -155,6 +161,7 @@ The [GitHub adapter](src/integrations/github.mjs) delegates authentication, PR q
 | n | Start a new objective |
 | m | Message the selected task or commander. For a waiting worker, answer its oldest open question. |
 | i | Read event history and receipt status |
+| u | Refresh GitHub status once |
 | p | Open the linked GitHub PR |
 | g | Answer the selected task’s pending human decision |
 | Enter | Inspect the selected task |
@@ -175,6 +182,12 @@ fleet diff tests
 fleet stop tests
 fleet resume tests
 ```
+
+### Recovery and reassignment
+
+- `fleet dispatch api` records a launch ID and PID before returning. A failed preflight emits `dispatch_failed` with the reason. Inspect the checkout and CLI, then dispatch again. Use `fleet recover api` if the dispatcher died before startup. Each task allows four dispatches and up to four worker attempts. No timer retries a model call.
+- For a confirmed stopped CLI session, try `fleet resume api` before switching. A human can supply a handoff `--reason` for an unavailable session. If verification modified the checkout, handoff restores the pre-verification tree and retains the original checkout for inspection.
+- To change the reviewer, run `fleet handoff review --tool gemini --summary "Quota exhausted"`. To move a Codex task to Claude and reserve Codex for independent review in one step, run `fleet handoff api --tool claude --reviewer codex --summary "Continue parser tests"`. Use pinned routes. The short reviewer selector must identify one route. A cross-vendor plan must retain an external reviewer and at least one different developer vendor. A reviewer change invalidates previous approval, audit and publication evidence. Run a new audit.
 
 Logs show the latest 100 stdout lines up to 64 KiB. Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. Missing or mismatched IDs block resume. Matching IDs cannot prove memory recall. Requested IDs alone cannot start a retry. A successful worker process without the expected identity enters `inspection_required`. Inspect its diff before handing it off. Finish and delivery also recheck identity. External reviews require a distinct observed session. Pi may instead use a fresh, restricted `--no-session` review in a separate checkout with a matching reported backend. Native reviews still rely on host attestation. Native subagents remain under the original host, including messaging, stopping and recovery.
 
@@ -217,6 +230,8 @@ The interface borrows command discovery and machine-readable output from [Orca](
 - Codex, Claude Code, Gemini CLI, Antigravity, Pi and OpenCode use their own binaries. DeepSeek, Kimi, GLM and MiniMax can use confirmed Pi or OpenCode backend IDs. Model catalogs and session support depend on local CLI versions. Antigravity here is restricted to confirmed Gemini models.
 - Local records and private logs live under the Git common directory in `fleet-node/NAME`. Worktrees share history, credentials and machine access. Always use isolated, least-privilege environments. No local state file is tamper-proof against a process with the same user privileges.
 - The host integrates commits. Checks and review run in separate detached checkouts for external reviewers. A native reviewer supplies host-attested evidence. Protected changes require an explicit human approval record. A changed integration SHA invalidates the gate. Local checks work without remote CI. Required repository checks and branch protections still apply.
+- Use a full Git checkout for delivery. Audit and gate check paths across all commits from the trusted base, including merge parents and reverted changes. Out-of-scope history blocks delivery. Protected paths require sign-off even when reverted. This path check cannot detect secrets in allowed files.
+- Pin mandatory command arrays in the trusted base [policy](.coding-fleet.json) under `checks`. Every `required_checks` name needs a matching entry. Fleet includes those commands automatically and rejects plan overrides. The gate compares executed arguments to the plan and policy. Check scripts and candidate code still need a trusted execution environment.
 - For standalone verification use `fleet verify --base SHA --worktree` or `fleet verify --base SHA --head HEAD`. Read [verification](skills/fleet/references/verification.md) for policy semantics.
 
 ## Development

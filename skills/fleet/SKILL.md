@@ -56,7 +56,7 @@ Use [the host workflow](references/fleet.md) when coordinating a fleet. With mul
 
 - Review the actual diff, including new files, deletions, and changed tests. Verify scope, correctness, failure modes, compatibility, and risk.
 - Use [review checklist](references/review-checklist.md) before delivery. Request a separate reviewer when required and available; label self-review accurately.
-- Fleet finishes at a passing local `gate` for the exact SHA. No remote, CI, or hosting CLI is required. For authorized publication use native tools to create or reuse one PR. Confirm its repository, base and head. Monitor configured checks and approvals. Distinguish no CI from pending or unknown results. Follow the [feedback workflow](references/fleet.md#5-publish-only-when-requested) to repair the same branch.
+- Fleet finishes at a passing local `gate` for the exact SHA. No remote, CI, or hosting CLI is required. For authorized GitHub.com publication use fleet pr create. Managed commanders need a one-time human fleet pr allow grant. Never bypass a denial with native tools. Confirm its repository, base and head. Monitor configured checks and approvals. Distinguish no CI from pending or unknown results. Follow the [feedback workflow](references/fleet.md#5-publish-only-when-requested) to repair the same branch.
 - Create a branch, commit, push, or PR only within the user's authorization and repository policy. Never bypass required checks, approve your own protected changes, or merge without authority.
 - Conclude with changes, verification results, remaining risks, and any required human decision. If approval, required checks, or independent review are unavailable, do not describe the work as ready for a protected merge. Do not disguise partial completion.
 

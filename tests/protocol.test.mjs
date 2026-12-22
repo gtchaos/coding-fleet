@@ -116,3 +116,23 @@ test('worker timeout leaves human gate in place across CLI exits',t=>{
   assert.match(r.fail('resume','api').message,/input required/)
   assert.equal(r.call('inbox').at(-1).outcome,'failed')
 })
+
+test('a negative approval stops the waiting worker and blocks resume',async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'ask','Proceed?','--approval','--timeout','10'])",
+    "require('fs').writeFileSync('api','not authorized')"
+  ].join('\n'))
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.call('claim','api')
+  r.call('dispatch','api')
+  let q
+  for(let i=0;i<40 && !q;i++) {await wait(80);q=r.call('gates')[0]}
+  assert.deepEqual(q.options,['approve','reject'])
+  r.call('gate-resolve',q.id,'--message','reject')
+  for(let i=0;i<40 && r.call('history').tasks[0].state==='running';i++) await wait(80)
+  assert.equal(r.call('history').tasks[0].state,'failed')
+  assert.match(r.fail('resume','api').message,/rejected/)
+  assert.equal(r.call('diff','api'),'')
+})

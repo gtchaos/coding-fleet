@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {git,gitResult,commit,inside,need,text,json,verify} from './git.mjs'
+import {git,gitResult,commit,inside,need,text,json,verify,pinnedChecks,historyProtected} from './git.mjs'
 import {edit,read,integrated,planTasks} from '../store/store.mjs'
 import {safeWorkspace} from '../orchestration/workers.mjs'
 import {piArgs,identified,invocation,execute,observe} from '../agents/agents.mjs'
@@ -10,11 +10,12 @@ function inspect(s,head) {
   need(s.tasks.every(t=>t.state!=='done' || t.agent.tool==='native' || identified(t.runs.at(-1))),
     'Worker session identity unconfirmed')
   need(s.tasks.every(t=>integrated(s,t,head)),'Integrate every task commit before review')
+  need(Object.keys(pinnedChecks(s.root,s.base,s.checks)).length===Object.keys(s.checks).length,'Missing required checks')
   const report=verify(s.root,s.base,head)
   const scopes=s.tasks.flatMap(t=>t.paths)
   need(report.tracked_diff_check_passed && report.changed_paths.length &&
     report.changed_paths.every(p=>scopes.some(root=>inside(p,root))),'Require a clean scoped integration diff')
-  const protectedChange=report.protected_paths.length || s.tasks.some(t=>t.protected.length ||
+  const protectedChange=historyProtected(s.root,s.base,head,scopes) || report.protected_paths.length || s.tasks.some(t=>t.protected.length ||
     !t.changed.some(p=>report.changed_paths.includes(p)))
   if (s.cross) need(s.tasks.some(t=>t.agent.vendor!==s.reviewer.vendor),'Missing independent vendor')
   return !!protectedChange
@@ -74,7 +75,8 @@ export async function audit(dir,options) {
     state.audits[state.audits.length-1]=a
   })
   const launch=async (argv,cwd,log)=>{
-    const result=await execute(argv,cwd,log,options.timeout,pid=>{a.pid=pid;publish()})
+    const result=await execute(argv,cwd,log,options.timeout,pid=>{a.pid=pid;publish()},
+      {...process.env,FLEET_ROLE:'review',FLEET_NAME:s.name,FLEET_TURN:a.id})
     delete a.pid
     return result
   }
@@ -84,7 +86,7 @@ export async function audit(dir,options) {
       for (const [name,argv] of Object.entries(s.checks)) {
         const log=path.join(dir,randomUUID()+'.log')
         const result=await launch(argv,cwd,log)
-        a.checks.push({name,log,...result})
+        a.checks.push({name,argv,log,...result})
         need(result.state==='passed','Failed check: '+name)
       }
     })
@@ -128,7 +130,8 @@ export function gate(dir) {
   const s=read(dir), head=commit(s.root,s.ref), a=s.audits.at(-1)
   const protectedChange=inspect(s,head)
   need(a?.commit===head && a.state==='pass' && a.checks.length===Object.keys(s.checks).length &&
-    a.checks.every(r=>r.code===0),'Missing, stale or failed audit')
+    Object.entries(s.checks).every(([name,argv],i)=>a.checks[i].name===name &&
+      a.checks[i].code===0 && JSON.stringify(a.checks[i].argv)===JSON.stringify(argv)),'Missing, stale or failed audit')
   validate(s,a,a.review)
   need(read(dir).audits.at(-1)?.id===a.id && commit(s.root,s.ref)===head,'Audit or branch changed')
   return {commit:head,state:protectedChange && s.owner?.commit!==head?'review_required':'pass'}

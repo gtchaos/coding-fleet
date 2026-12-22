@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require explicit, audit-bound managed publication, inspect full Git history and pin required check commands.
+- Record dispatch failures, honor approval vetoes, enforce Resume First and support reviewer handoffs.
+- Check optional gh login, refresh PRs with `u`, report actionable checks exit codes and allow one explicit repair retry per head.
+
 - Add optional GitHub CLI delivery, draft PRs, verified links, check summaries and explicit repair requests. Press `p` to open a linked PR for human review.
 
 - Add `fleet doctor`, check managed startup permissions, and allow one user-requested `fleet resume commander` within the original turn budget.

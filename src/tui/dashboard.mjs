@@ -9,6 +9,7 @@ import {inbox,resolveGate} from '../orchestration/protocol.mjs'
 import {view} from '../store/store.mjs'
 
 export function dashboard(dir,repo,cmd,roster,format,fit,options) {
+  let refreshing=false
   let data=view(dir), input=null
   const describe=m=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>inbox(dir).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
@@ -20,7 +21,7 @@ export function dashboard(dir,repo,cmd,roster,format,fit,options) {
     const [title, header, ...lines] = roster(data, w-2)
     const screen = [paint(fit(title,w),'1;36')]
     if (data.pr) {
-      const label=prSummary(data.pr)+(cmd==='tui'?' · p open':'')+'  '+data.pr.url
+      const label=prSummary(data.pr)+(cmd==='tui'?' · p open · u refresh':'')+'  '+data.pr.url
       screen.push(prLink(data.pr,fit(label,w).trimEnd()))
     }
     if (page) {
@@ -111,6 +112,17 @@ export function dashboard(dir,repo,cmd,roster,format,fit,options) {
             notice='Queued for '+to
           }
         } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && input.body.length<4000) input.body+=ch
+      } else if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
+        refreshing=true
+        notice='Refreshing PR'
+        const child=spawn(process.execPath,[fileURLToPath(new URL('../../bin/fleet.mjs',import.meta.url)),
+          'pr','--repo',repo,'-f',data.fleet],{stdio:'ignore'})
+        child.on('error',()=>{notice='Cannot start PR refresh'})
+        child.on('close',code=>{
+          refreshing=false
+          notice=code===0?'PR refreshed':'Refresh failed. Run fleet pr for details.'
+          refresh()
+        })
       } else if (!confirm && !page && cmd==='tui' && k==='p' && data.pr) {
         background(dir,'pr','open')
         notice='Opening '+data.pr.url

@@ -175,7 +175,12 @@ test('doctor runs the local probe without a model and denies a blocked commander
   const r=repo(t)
   const unexpected="require('fs').writeFileSync('unexpected','model')"
   r.stub('codex',unexpected,"const a=process.argv.slice(process.argv.indexOf('--')+1);require('child_process').execFileSync(a.shift(),a,{stdio:'inherit'});process.exit(0)")
-  assert.equal(r.call('doctor').codex,'ok')
+  r.stub('gh',"process.exit(process.argv.slice(2).join(' ')==='auth status --hostname github.com'?0:1)")
+  const d=r.call('doctor')
+  assert.equal(d.codex,'ok')
+  assert.equal(d.github,'ok')
+  r.stub('gh','process.exit(1)')
+  assert.match(r.call('doctor').github,/auth status/)
   r.stub('codex',unexpected,"process.stdout.write('Git refs: write denied');process.exit(0)")
   assert.match(r.fail('doctor').codex,/Git refs/)
   assert.match(r.fail('start','add feature','--agent','codex').message,/fleet doctor/)
