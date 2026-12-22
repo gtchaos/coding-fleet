@@ -109,6 +109,22 @@ class FleetTests(unittest.TestCase):
         self.call("finish", "--task", "one")
         self.assertIn("accepted", self.brief())
 
+    def test_bind_native_reference_and_guard_resume(self):
+        self.init([self.task("one", ["src"])])
+        self.claim()
+        args = ["--task", "one", "--worker", "dev-one", "--session"]
+        self.call("bind", *args, "/root/agent")
+        self.assertIn("host reference /root/agent (host only)", self.brief())
+        self.call("bind", *args, "other", code=2)
+        self.assertIn("host", self.call("resume", *args, "/root/agent", code=2)["message"])
+
+    def test_resume_requires_existing_session(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
+        self.claim(provider="openai")
+        self.call("resume", "--task", "one", "--worker", "dev-one", "--session", "unknown", code=2)
+        self.assertFalse((self.parent / "called").exists())
+
     def test_brief_hides_stale_review(self):
         self.prepare_audit()
         self.close_audit()
@@ -314,6 +330,49 @@ class FleetTests(unittest.TestCase):
                           "--check", f"unit={sys.executable} -c 'raise SystemExit(0)'", code=2)
         self.assertIn("native options", error["message"])
 
+    def test_agy_worker_resume_preserves_conversation(self):
+        self.local_tools("agy", "codex")
+        self.assertIn("agy", self.call("discover")["tools"])
+        self.init([self.task("one", ["src"])], providers=["agy", "openai"])
+        self.assertEqual(self.call("status")["vendors"]["agy"], "google")
+        self.claim(provider="agy")
+        sid = "12345678-1234-1234-1234-123456789abc"
+        binary = self.parent / "bin/agy"
+        init = json.dumps(dict(event="init", conversation_id=sid))
+        binary.write_text(f"#!{sys.executable}\nprint({init!r})\n")
+        launch = ["launch", "--task", "one", "--provider", "agy"]
+        self.call(*launch, "--model", "Claude", code=2)
+        first = self.call(*launch, "--model", "Gemini Neon High", "--effort", "high", code=1)
+        self.assertEqual(first["session"], sid)
+        self.assertIn(sid + " (observed)", self.brief())
+        event = json.dumps(dict(event="result", result=dict(status="SUCCESS", conversation_id=sid)))
+        binary.write_text(f"#!{sys.executable}\nopen('src','w').write('done')\nprint({event!r})\n")
+        second = self.call("resume", "--task", "one", "--worker", "dev-one", "--session", sid)
+        self.assertEqual(second["argv"][-3:], ["--conversation", sid, "-p"])
+        self.assertEqual(second["requested"], first["requested"])
+        self.assertEqual(second["resume_status"], "confirmed")
+
+    def test_agy_independent_review(self):
+        self.local_tools("agy", "codex")
+        self.init([self.task("one", ["src"])], providers=["openai", "agy"])
+        task = self.claim(provider="openai")
+        self.worker_output("src/a", commit=True)
+        self.call("launch", "--task", "one", "--provider", "openai")
+        self.call("finish", "--task", "one")
+        self.git(self.repo, "merge", "--ff-only", task["branch"])
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        review = dict(commit=head, verdict="pass", findings=[], coverage="src")
+        sid = "12345678-1234-1234-1234-123456789abc"
+        args = ["close", "--provider", "agy", "--model", "Gemini Neon High", "--reviewer", "peer",
+                "--check", f"unit={sys.executable} -c pass"]
+        for status, code in (("ERROR", 2), ("SUCCESS", 0)):
+            result = dict(status=status, response=json.dumps(review), conversation_id=sid)
+            output = json.dumps(dict(event="result", result=result))
+            (self.parent / "bin/agy").write_text(f"#!{sys.executable}\nprint({output!r})\n")
+            self.call(*args, code=code)
+        self.assertEqual(self.call("gate")["commit"], head)
+        self.assertIn(sid, self.brief())
+
     def test_discovery_only_resolves_installed_paths(self):
         self.local_tools("codex", "claude", "gemini", "pi", "opencode", "deepseek")
         info = self.call("discover")
@@ -385,11 +444,15 @@ Path('src').write_text('done')
         self.claim(provider="anthropic")
         binary = self.parent / "bin/claude"
         binary.write_text("#!/bin/sh\nexit 1\n")
-        cmd = ["launch", "--task", "one", "--provider", "anthropic"]
+        cmd = ["launch", "--task", "one", "--provider", "anthropic", "--model", "example", "--effort", "high"]
         first = self.call(*cmd, code=1)
         binary.write_text(f"#!{sys.executable}\nimport sys,json\n"
-                          "print(json.dumps(dict(type='result', session_id=sys.argv[2])))\nraise SystemExit(1)\n")
-        second = self.call(*cmd, code=1)
+                          "print(json.dumps(dict(type='result', session_id=sys.argv[sys.argv.index('--resume')+1])))\nraise SystemExit(1)\n")
+        retry = ["resume", "--task", "one", "--worker", "dev-one", "--session"]
+        self.assertIn(" ".join(retry + [first["session"]]), self.brief())
+        self.call(*retry, "wrong", code=2)
+        second = self.call(*retry, first["session"], code=1)
+        self.assertEqual(first["requested"], second["requested"])
         self.assertEqual(first["session"], second["session"])
         self.assertIn("--resume", second["argv"])
         self.assertEqual(second["resume_status"], "confirmed")
@@ -420,7 +483,7 @@ Path('src').write_text('done')
                 event = {"type": "session", "id": first["session"]}
             with binary.open("a") as output:
                 output.write(f"print({json.dumps(event)!r})\n")
-            second = self.call(*args)
+            second = self.call("resume", "--task", tid, "--worker", "dev-" + tid, "--session", first["session"])
             self.assertEqual(second["resume_status"], "confirmed")
             self.assertEqual(second["argv"][second["argv"].index(switch) + 1], first["session"])
 
@@ -842,6 +905,8 @@ else:
         cmd = ["launch", "--task", "one", "--provider", "openai"]
         self.call(*cmd, code=1)
         self.simulate_crash()
+        self.assertIn(sid + " (observed)", self.brief())
+        self.assertFalse(self.call("status")["tasks"]["one"]["execution"]["session"])
         run = self.call("recover", "--task", "one")
         self.assertEqual((run["session"], run["tree_source"]), (sid, "recovery"))
         self.call("finish", "--task", "one", code=2)
@@ -849,7 +914,10 @@ else:
         self.call(*cmd, "--verify-only", code=2)
         self.write(task["worktree"], "src", "done")
         binary.write_text(f"#!{sys.executable}\nimport sys\nassert 'resume' in sys.argv and {sid!r} in sys.argv\n")
-        self.assertEqual(self.call(*cmd, "--verify-only")["tree"], run["tree"])
+        retry = ["resume", "--task", "one", "--worker", "dev-one", "--session", sid]
+        self.assertEqual(self.call(*retry, "--verify-only")["tree"], run["tree"])
+        self.assertNotIn(" resume --task", self.brief())
+        self.call(*retry, code=2)
         self.commit_task(task, "src", "done")
         self.call("finish", "--task", "one")
 

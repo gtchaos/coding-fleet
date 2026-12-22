@@ -303,6 +303,23 @@ def brief(state):
             lines.append(f"  requested {requested['model'] or 'default'} / {requested['effort'] or 'default'}"
                          f" · observed {effective['model'] or '?'} / {effective['effort'] or '?'}"
                          f" · attempt {attempts(task)} · {run['resume_status']}")
+            if phase == "running":
+                import fleet_cli
+                run = run.copy()
+                fleet_cli.record_session(run)
+            sid = run.get("session")
+            source = "observed" if run.get("observed_session") == sid and sid else "requested"
+            lines.append(f"  session {sid} ({source})" if sid else "  session unknown")
+            if task["status"] == "claimed":
+                command = [sys.executable, str(Path(__file__).resolve()), "--repo", state["repo"],
+                           "--fleet", state["fleet"]]
+                target = ["--task", tid, "--worker", task["worker"]]
+                if phase == "running":
+                    lines.append("  only after confirmed stop: " + shlex.join(command + ["recover"] + target))
+                elif phase != "awaiting finish" and sid and run["resume_status"] != "mismatch" and attempts(task) < 4:
+                    lines.append("  " + shlex.join(command + ["resume"] + target + ["--session", sid]))
+        elif task.get("external") is False:
+            lines.append("  host reference " + task.get("native_session", "unknown") + " (host only)")
     audit = state.get("audit", {})
     review = audit.get("review") if isinstance(audit.get("review"), dict) else {}
     if audit.get("status") == "stale":
@@ -310,6 +327,8 @@ def brief(state):
         review = {}
     lines.append(f"Audit {audit.get('status', 'not_run')} · checks {audit.get('technical', 'not_run')}"
                  f" · review {audit.get('peer_review', 'not_run')} {label(review.get('provider'))}")
+    if audit.get("source", {}).get("session"):
+        lines.append("  review session " + audit["source"]["session"])
     return "\n".join("".join(c if c.isprintable() else " " for c in line) for line in lines)
 
 
@@ -372,10 +391,18 @@ def assignment(state, args):
     need(t["status"] == "claimed" and t["worker"] == args.worker, "Stale assignment")
     if getattr(args, "session", None) is not None:
         session = args.session.strip()
-        need(not t["external"] and session and session == t.get("native_session", session),
+        need(not t["external"] and session and session.isprintable() and session == t.get("native_session", session),
              "Expected a consistent native session")
         t["native_session"] = session
     return t
+
+
+def bind(directory, args):
+    with locked(directory):
+        state = load(directory)
+        t = assignment(state, args)
+        save(directory, state)
+        return {"task": args.task, "worker": args.worker, "native_session": t["native_session"]}
 
 
 def inspect_worktree(t):
@@ -694,6 +721,12 @@ def main():
     sub.add_parser("status").add_argument("--brief", action="store_true", help="Show tasks and worker progress")
     a = worker_parser("claim")
     a.add_argument("--provider")
+    a = worker_parser("bind")
+    a.add_argument("--session", required=True)
+    a = worker_parser("resume")
+    a.add_argument("--session", dest="resume_id", required=True)
+    a.add_argument("--timeout", type=int, default=900)
+    a.add_argument("--verify-only", action="store_true")
     a = worker_parser("launch")
     a.add_argument("--fresh", metavar="SUMMARY")
     a.add_argument("--verify-only", action="store_true")
@@ -737,12 +770,13 @@ def main():
                 return 0
         else:
             from fleet_audit import close, repair
-            actions = {"release": release, "launch": fleet_cli.launch, "recover": recover, "claim": claim,
+            actions = {"bind": bind, "resume": fleet_cli.launch,
+                       "release": release, "launch": fleet_cli.launch, "recover": recover, "claim": claim,
                        "finish": finish, "approve": approve, "cleanup": cleanup, "gate": gate,
                        "close": close, "repair": repair}
             result = actions[args.action](directory, args)
         print(json.dumps(result, indent=2))
-        if args.action == "launch":
+        if args.action in ("launch", "resume"):
             return 0 if result["status"] == "passed" else 1
         if args.action in ("gate", "close"):
             return {"pass": 0, "fail": 1, "review_required": 3}[result["status"]]
