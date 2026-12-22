@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Node.js terminal edition
+
+- New `fleet` CLI and interactive terminal dashboard with event evidence, task inspection, bounded stop and resume controls and read-only watch mode.
+- Node.js 20+ and Git. No npm packages or build step. The installer links the executable and detected hosts.
+- New plan format, private state directory and Node test suite. Finish old runs before upgrading. Legacy Python state and commands are not imported.
+- Pin checks as argv arrays at init. Run independent review with `fleet audit` before `fleet gate`.
+
+### Earlier Python preview
+
 ### Added
 
 - Separate Session ID and Tokens columns in private progress reports. Brief status sums known task usage across retries and handoffs and flags partial coverage.

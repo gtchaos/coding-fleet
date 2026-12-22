@@ -1,0 +1,100 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {spawn,spawnSync} from 'node:child_process'
+import {repo,root,cli,task,sid} from './helpers.mjs'
+import {route,invocation,observe} from '../skills/engineering-governance/scripts/agents.mjs'
+
+test('fresh install, upgrade, path conflict and dirty checkout',t=>{
+  const r=repo(t)
+  const remote=path.join(r.tmp,'origin.git')
+  r.git(r.cwd,'init','--bare','-b','main',remote)
+  fs.cpSync(path.join(root,'skills'),path.join(r.cwd,'skills'),{recursive:true,filter:p=>!p.includes('__pycache__')})
+  r.git(r.cwd,'branch','-m','main')
+  r.commit(r.cwd)
+  r.git(r.cwd,'push',remote,'main')
+  r.git(r.cwd,'config','--global','url.file://'+remote+'.insteadOf','https://github.com/gtchaos/engineering-governance-skill.git')
+  r.stub('agy','process.exit(99)')
+  const env={...r.env,FLEET_BIN_DIR:r.bin}
+  const install=()=>spawnSync('sh',[path.join(root,'install.sh')],{env,encoding:'utf8'})
+  const bin=path.join(r.bin,'fleet')
+  fs.writeFileSync(bin,'mine')
+  assert.notEqual(install().status,0)
+  assert.equal(fs.readFileSync(bin,'utf8'),'mine')
+  fs.unlinkSync(bin)
+  assert.equal(install().status,0)
+  assert.equal(spawnSync(bin,['--help'],{env}).status,0)
+  const skill=path.join(r.tmp,'.gemini/config/skills/fleet/SKILL.md')
+  assert.ok(fs.existsSync(skill))
+  fs.writeFileSync(path.join(r.cwd,'skills/fleet/SKILL.md'),'updated')
+  r.commit(r.cwd)
+  r.git(r.cwd,'push',remote,'main')
+  assert.equal(install().status,0)
+  assert.equal(fs.readFileSync(skill,'utf8'),'updated')
+  assert.equal(install().status,0)
+  fs.writeFileSync(skill,'local')
+  assert.notEqual(install().status,0)
+  assert.equal(fs.readFileSync(skill,'utf8'),'local')
+})
+test('real terminal renders, navigates and restores cursor without launching workers',
+  {skip:process.platform!=='linux',timeout:12000},async t=>{
+  const r=repo(t)
+  r.init({tasks:[task(),task('manager')]})
+  const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out='', step=0
+  await new Promise((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if (step===0 && out.includes('q quit')) {step++;child.stdin.write('\x1b[B\r')}
+      if (step===1 && out.includes('Implement manager') && out.includes('reportedTokens')) {
+        step++
+        child.stdin.write('q')
+      }
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.equal(step,2)
+  assert.match(out,/\x1b\[\?25h/)
+  assert.equal(r.call('history').tasks[1].runs.length,0)
+})
+
+for (const tool of ['codex','claude','agy','gemini','pi','opencode']) {
+  test(tool+' selects exact session and rejects drift',t=>{
+    const r=repo(t)
+    r.stub(tool,'process.exit(1)')
+    const previous=process.env.PATH
+    process.env.PATH=r.env.PATH
+    t.after(()=>{process.env.PATH=previous})
+    const agent=route({tool,model:'Gemini Test',...(['pi','opencode'].includes(tool)?{provider:'deepseek'}:{})})
+    const session=tool==='opencode'?'ses_123':sid
+    const event={
+      codex:{type:'thread.started',thread_id:session},claude:{type:'result',session_id:session},
+      gemini:{type:'init',session_id:session},agy:{event:'init',conversation_id:session},
+      pi:{type:'session',id:session},opencode:{sessionID:session}
+    }[tool]
+    const run={...invocation(agent,{session}),log:r.file(event)}
+    assert.ok(run.argv.includes(session))
+    assert.ok(!run.argv.includes('--continue'))
+    observe(tool,run)
+    assert.equal(run.evidence,'confirmed')
+    run.requested='different'
+    observe(tool,run)
+    assert.equal(run.evidence,'mismatch')
+    assert.throws(()=>invocation(agent,run))
+    assert.throws(()=>invocation(agent,{}))
+  })
+}
+test('read-only CLI lists fleets, requires explicit selection and escapes terminal controls',t=>{
+  const r=repo(t)
+  r.init()
+  r.init({name:'second',tasks:[task('docs')]})
+  assert.deepEqual(r.call('list'),['demo','second'])
+  r.fail('status')
+  assert.equal(r.call('status','-f','demo').fleet,'demo')
+  assert.equal(r.invoke('watch').status,2)
+  assert.equal(r.invoke('status','-f','demo').status,0)
+  assert.match(r.invoke('--help').stdout,/resume/)
+})

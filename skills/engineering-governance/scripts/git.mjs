@@ -1,0 +1,117 @@
+import {spawnSync} from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+
+export function need(ok, message) {
+  if (!ok) throw Error(message)
+}
+export const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+export const inside = (p, scope) => p === scope || p.startsWith(scope+'/')
+export const unique = items => [...new Set(items)]
+export const text = s => typeof s === 'string' && s.trim() && !/[\x00-\x1f\x7f]/.test(s)
+export function gitResult(repo, args, env = process.env) {
+  const p = spawnSync('git', ['--no-optional-locks','-C',repo,'-c','core.fsmonitor=false',
+    '-c','core.whitespace=blank-at-eol,blank-at-eof,space-before-tab',...args],
+    {env, maxBuffer:32*1024*1024})
+  if (p.error) throw p.error
+  return p
+}
+export function git(repo, ...args) {
+  const p = gitResult(repo,args)
+  need(p.status === 0, p.stderr.toString().trim() || 'Git failed: '+args[0])
+  return new TextDecoder('utf8',{fatal:true}).decode(p.stdout)
+}
+export const commit = (repo,ref) => git(repo,'rev-parse','--verify','--end-of-options',ref+'^{commit}').trim()
+export const ancestor = (repo,base,head) => gitResult(repo,['merge-base','--is-ancestor',base,head]).status === 0
+const records = raw => raw.split('\0').filter(Boolean)
+const policyName = '.engineering-governance.json'
+const protectedPaths = ['.github/workflows/**','.github/actions/**','CODEOWNERS','.github/dependabot.yml',
+  '.gitlab-ci.yml','Jenkinsfile','.pre-commit-config.yaml','.gitleaks.toml','.semgrep.yml','.gitignore',
+  '.gitattributes','.gitmodules',policyName,'AGENTS.md','CLAUDE.md','.claude/**','.codex/**',
+  '.agents/skills/**','.cursor/rules/**','.mcp.json','mcp.json','skills/**','.eslintrc*','eslint.config.*',
+  'ruff.toml','.ruff.toml','pyproject.toml','.golangci.*','tsconfig*.json','Makefile','package.json','go.mod','Cargo.toml']
+const reviewPaths = ['tests/**','test/**','**/tests/**','**/test/**','test_*.py','*_test.go','*.test.*',
+  '*.spec.*','package-lock.json','pnpm-lock.yaml','yarn.lock','go.sum','Cargo.lock','uv.lock','poetry.lock']
+
+export function policy(repo,base) {
+  const listing = git(repo,'ls-tree','-z',base,'--',policyName)
+  if (!listing) return {}
+  const oid = /^100(?:644|755) blob ([a-f0-9]+)\t/.exec(listing)?.[1]
+  need(oid && Number(git(repo,'cat-file','-s',oid)) <= 65536,'Invalid base policy file')
+  const data = JSON.parse(git(repo,'cat-file','blob',oid))
+  need(data?.version === 1 && Object.keys(data).every(k=> k==='version' ||
+    (['protected_paths','review_paths','required_checks'].includes(k) && Array.isArray(data[k])
+    && data[k].every(text) && unique(data[k]).length===data[k].length)), 'Invalid base policy')
+  return data
+}
+
+// Linear wildcard matching. Root-relative patterns can cross directory separators.
+function match(file, glob) {
+  const s = glob.includes('/') ? file : path.basename(file)
+  let i=0, j=0, star=-1, mark=0
+  while (i<s.length) {
+    if (glob[j]==='*') {star=j++; mark=i}
+    else if (glob[j]==='?' || glob[j]===s[i]) {i++; j++}
+    else if (star<0) return false
+    else {j=star+1; i=++mark}
+  }
+  return /^\**$/.test(glob.slice(j))
+}
+
+export function verify(repo, base, ref, extra=[]) {
+  base = commit(repo,base)
+  const head = commit(repo,ref ?? 'HEAD')
+  need(ancestor(repo,base,head),'Base must be a trusted ancestor')
+  const rules = policy(repo,base)
+  const opts = ['diff','--no-ext-diff','--no-textconv','--no-renames','--no-relative','--ignore-submodules=none']
+  const changes = {}, flags = Object.create(null), checks=[]
+  let whitespace = true, untracked=[], conflicts=[]
+  const scopes = {committed:[base,head]}
+  if (!ref) Object.assign(scopes,{staged:['--cached',head],unstaged:[]})
+  for (const [name,args] of Object.entries(scopes)) {
+    changes[name] = records(git(repo,...opts,'--name-only','-z',...args,'--')).sort()
+    const code = gitResult(repo,[...opts,'--check',...args,'--']).status
+    need([0,2].includes(code),'git diff --check failed to execute')
+    if (code) whitespace=false
+    checks.push({name:'git_diff_check:'+name,status:code?'failed':'passed'})
+  }
+  if (!ref) {
+    untracked = records(git(repo,'ls-files','--others','--exclude-standard','-z'))
+    conflicts = unique(records(git(repo,'ls-files','--unmerged','-z')).map(e=>e.slice(e.indexOf('\t')+1)))
+    for (const entry of records(git(repo,'ls-files','-v','-z')))
+      if (/^[a-zS]/.test(entry)) flags[entry.slice(2)] = entry[0]
+  }
+  const paths = unique([...Object.values(changes).flat(),...untracked,...conflicts]).sort()
+  const select = globs => paths.filter(p=>globs.some(g=>match(p,g)))
+  const protectedFiles = select([...protectedPaths,...rules.protected_paths??[],...extra])
+  const code = protectedFiles.length || Object.keys(flags).length ? 3 : !whitespace || conflicts.length ? 1 : 0
+  return {code,status:['pass','fail','error','review_required'][code],schema_version:1,
+    scope:ref?'committed':'worktree',base,head,policy_source:rules.version?base:'defaults',
+    changed_paths:paths,changes_by_scope:changes,protected_paths:protectedFiles,
+    review_paths:select([...reviewPaths,...rules.review_paths??[]]),index_visibility_flags:flags,
+    unmerged_paths:conflicts,untracked_paths:untracked,tracked_diff_check_passed:whitespace,checks,
+    required_checks:(rules.required_checks??[]).map(name=>({name,status:'not_run'}))}
+}
+
+export function snapshot(task) {
+  const dir = task.worktree
+  need(!fs.lstatSync(dir).isSymbolicLink() && git(dir,'symbolic-ref','--short','HEAD').trim()===task.branch,
+    'Unexpected task worktree or branch')
+  const report=verify(dir,task.base)
+  need(!Object.keys(report.index_visibility_flags).length && !report.unmerged_paths.length,'Hidden or conflicted paths')
+  const owned = p=>task.paths.some(root=>inside(p,root))
+  need(report.changed_paths.every(owned),'Changes outside task scope')
+  const temp=fs.mkdtempSync(path.join(git(dir,'rev-parse','--absolute-git-dir').trim(),'fleet-'))
+  try {
+    const index = (...args)=>{
+      const p=gitResult(dir,args,{...process.env,GIT_INDEX_FILE:path.join(temp,'index')})
+      need(!p.status && !p.signal,'Snapshot failed')
+      return p.stdout.toString().trim()
+    }
+    index('read-tree','HEAD')
+    index('add','-A','--','.')
+    const tree=index('write-tree')
+    need(records(git(dir,'diff','--no-renames','--name-only','-z',task.base,tree)).every(owned),'Snapshot outside scope')
+    return {tree,head:report.head,dirty:!!git(dir,'status','--porcelain','-z'),report}
+  } finally { fs.rmSync(temp,{recursive:true,force:true}) }
+}

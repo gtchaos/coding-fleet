@@ -13,5 +13,5 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Run unit tests
-        run: python3 -m unittest discover -s tests -v
+      - name: Node regression and end-to-end tests
+        run: node --test tests/*.test.mjs
