@@ -122,6 +122,20 @@ class FleetTests(unittest.TestCase):
         self.assertIn("host · model example · effort xhigh", self.brief())
         self.assertIn("host", self.call("resume", *args, "/root/agent", code=2)["message"])
 
+    def test_tokens_replace_native_snapshot_and_survive_handoff(self):
+        self.init([self.task("one", ["src"])])
+        self.claim()
+        args = ["--task", "one", "--worker", "dev-one", "--session", "host-1"]
+        self.call("bind", *args, "--tokens", "-1", code=2)
+        self.call("bind", *args, "--tokens", "100")
+        self.call("bind", *args, "--tokens", "1100")
+        self.assertIn("host-1 (host only) · tokens 1,100", self.brief())
+        self.call("release", *args, "--native-stopped", "--tokens", "1200")
+        self.call("claim", "--task", "one", "--worker", "next")
+        self.assertIn("tokens 1,200 (partial)", self.brief())
+        self.call("bind", "--task", "one", "--worker", "next", "--session", "host-2", "--tokens", "42")
+        self.assertIn("host-2 (host only) · tokens 1,242", self.brief())
+
     def test_resume_requires_existing_session(self):
         self.local_tools("codex", "claude")
         self.init([self.task("one", ["src"])], providers=["openai", "anthropic"])
@@ -131,7 +145,8 @@ class FleetTests(unittest.TestCase):
 
     def test_brief_hides_stale_review(self):
         self.prepare_audit()
-        self.close_audit({"model": "peer-model", "effort": "high"})
+        self.close_audit({"model": "peer-model", "effort": "high", "tokens": 0})
+        self.assertIn("review session native-peer · tokens 0", self.brief())
         self.assertIn("host · model peer-model · effort high", self.brief())
         self.assertIn("review pass", self.brief())
         self.git(self.repo, "commit", "--allow-empty", "-qm", "move")
@@ -372,12 +387,14 @@ class FleetTests(unittest.TestCase):
         args = ["close", "--provider", "agy", "--model", "Gemini Neon High", "--reviewer", "peer",
                 "--check", f"unit={sys.executable} -c pass"]
         for status, code in (("ERROR", 2), ("SUCCESS", 0)):
-            result = dict(status=status, response=json.dumps(review), conversation_id=sid)
+            result = dict(status=status, response=json.dumps(review), conversation_id=sid,
+                          usage=dict(input_tokens=10, output_tokens=2, total_tokens=17))
             output = json.dumps(dict(event="result", result=result))
             (self.parent / "bin/agy").write_text(f"#!{sys.executable}\nprint({output!r})\n")
             self.call(*args, code=code)
         self.assertEqual(self.call("gate")["commit"], head)
         self.assertIn(sid, self.brief())
+        self.assertIn("review session " + sid + " · tokens 17", self.brief())
         self.assertIn("✨ Google", self.brief())
         self.assertIn("requested model Gemini Neon High · effort default", self.brief())
 
@@ -539,6 +556,8 @@ Path('src').write_text('done')
             self.assertEqual(task["execution"]["usage"],
                              dict(input_tokens=20, cached_input_tokens=15, output_tokens=3))
         self.assertNotIn("reported_usage", state)
+        self.assertEqual(self.brief().count("tokens 23 (partial)"), 2)
+        self.assertEqual(self.call("status"), state)
 
     def test_acceptance_rejection_allows_correction_or_quarantine(self):
         self.local_tools("codex", "gemini")

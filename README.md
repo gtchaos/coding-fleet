@@ -37,12 +37,12 @@ With multiple eligible vendors, the host should use at least two across developm
 
 After dispatch the host pairs session names with concrete tasks. For example, a change spanning two repositories might look like this.
 
-| Session | Vendor and tool | Task | Model / effort | State |
-| --- | --- | --- | --- | --- |
-| Host | 🟢 OpenAI · Codex | CLI · handle the rebuild response | Unknown / unknown | Implementing |
-| `/root/agent` | 🟢 OpenAI · native | Agent · renew the lease | Unknown / unknown | Started |
-| `/root/manager` | 🟢 OpenAI · native | Manager · validate renewal requests | Unknown / unknown | Started |
-| `peer` | 🟠 Anthropic · Claude | Review the integrated change | Default / high requested | Reserved |
+| Task | Vendor | Model | Effort | Session ID / host reference | Tokens | State |
+| --- | --- | --- | --- | --- | ---: | --- |
+| CLI · handle rebuild | 🟢 OpenAI | ? | ? | ? | ? | Implementing |
+| Agent · renew lease | 🟢 OpenAI | ? | ? | `/root/agent` (host) | 1,240 | Done |
+| Manager · check renewals | ✨ Google | Gemini (requested) | ? | `12345678-1234-1234-1234-123456789abc` | 2,306 (partial) | Running |
+| Independent review | 🟠 Anthropic | Default | High requested | — | — | Reserved |
 
 Ask “Which tasks are running?” for an updated roster. Vendor icons are text markers. Native session labels and activity come from the host. Each progress update and the final summary include the full roster, including completed tasks. Updates follow events. The host controls terminal rendering. Fleet does not pin a live panel or poll workers.
 
@@ -160,7 +160,7 @@ A cross-vendor handoff starts a new worktree from the task base and applies the 
 
 After a coordinator crash, `recover` checks the stopped worker’s branch, index and scope. A snapshot marked `tree_source=recovery` describes files at recovery time. Inspect the diff before using `--verify-only`. Unsafe snapshots cannot establish completion.
 
-Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination status` for assignments, attempts and local audit history. The host summarizes reported worker usage by vendor. Missing usage is unknown. Token counts vary by CLI and cannot establish savings.
+Use `python3 "$SKILL/scripts/fleet.py" --fleet pagination status` for assignments, attempts and local audit history. The Tokens column sums reported usage per task across retries and handoffs. A reported total takes priority, otherwise Fleet adds input and output without adding cache counters again. A partial count covers only known usage. Host references are labeled separately from CLI session IDs. The host can also summarize usage by vendor. Missing usage is unknown. Token counts vary by CLI and cannot establish savings.
 
 ### Local acceptance and optional publication
 

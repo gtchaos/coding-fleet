@@ -4,6 +4,8 @@
 
 ### Added
 
+- Separate Session ID and Tokens columns in private progress reports. Brief status sums known task usage across retries and handoffs and flags partial coverage.
+
 - Full task rosters through completion, with vendor, model and reasoning effort for workers and reviewers. Native settings are labeled as host reports.
 
 - Antigravity CLI installation, discovery, Gemini workers, exact conversation recovery and independent commit review.
