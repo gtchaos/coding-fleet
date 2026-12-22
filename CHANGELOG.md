@@ -4,6 +4,9 @@
 
 ### Added
 
+- Antigravity CLI installation, discovery, Gemini workers, exact conversation recovery and independent commit review.
+- Private task session references, early native binding and a targeted resume command with assignment and session checks.
+
 - The host maps session labels to tasks, vendor icons, model and effort evidence, and last confirmed state. Use `status --brief` for a read-only local summary. Default JSON output is unchanged.
 
 ### Changed

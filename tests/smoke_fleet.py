@@ -15,8 +15,8 @@ def route(spec, effort):
         if "/" not in model:
             raise ValueError("Use pi:provider/model or opencode:provider/model")
         return model.split("/")[0], ["--" + tool + "-model", model, *flags]
-    if tool not in ("openai", "anthropic", "google"):
-        raise ValueError("Use openai, anthropic, google, pi or opencode")
+    if tool not in ("openai", "anthropic", "google", "agy"):
+        raise ValueError("Use openai, anthropic, google, agy:MODEL, pi or opencode")
     return tool, (["--model", model] if sep else []) + flags
 
 
@@ -45,12 +45,14 @@ def continuity(args):
             with (t.parent / "lease").open("a") as lease:
                 receipt.update(fleet_cli.run(receipt["argv"], t.repo, log, 180, lease.fileno(), prompt))
             fleet_cli.record_session(receipt)
+            if provider == "agy":
+                t.assertTrue(fleet_cli.agy_result(log))
             t.assertEqual(receipt["status"], "passed")
             t.assertTrue(receipt["session"])
             t.assertEqual(t.git(t.repo, "status", "--porcelain", "--ignored"), "")
             previous = receipt
         t.assertTrue(receipt["resume_requested"])
-        parts = []
+        parts = [fleet_cli.agy_result(log)["response"]] if provider == "agy" else []
         for e in fleet_cli.events(log):
             kind = e.get("type")
             if kind == "item.completed" and e.get("item", {}).get("type") == "agent_message":

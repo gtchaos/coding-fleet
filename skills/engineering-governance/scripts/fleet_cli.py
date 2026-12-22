@@ -11,10 +11,10 @@ import uuid
 
 import fleet
 
-CLIS = {"openai": "codex", "anthropic": "claude", "google": "gemini"}
+CLIS = {"openai": "codex", "anthropic": "claude", "google": "gemini", "agy": "agy"}
 
 
-ALIASES = {"openai-codex": "openai", "google-gemini-cli": "google", "google-vertex": "google",
+ALIASES = {"agy": "google", "openai-codex": "openai", "google-gemini-cli": "google", "google-vertex": "google",
            "kimi": "moonshotai", "kimi-coding": "moonshotai", "glm": "zhipuai", "zai": "zhipuai"}
 MODEL = r"[A-Za-z0-9][A-Za-z0-9._:@+-]*"
 
@@ -68,6 +68,14 @@ def command(args, review):
     tools = discover()
     provider = args.provider
     model, effort = args.model, args.effort
+    if provider == "agy":
+        fleet.need(not args.pi_model and not args.opencode_model and model
+                   and re.fullmatch(r"gemini[a-zA-Z0-9 ()._:/@+-]*", model, re.I),
+                   "Select a confirmed Gemini model from agy models")
+        binary = tools["tools"].get(provider)
+        fleet.need(binary, "Antigravity CLI unavailable")
+        return [binary, "--model", model, *(["--effort", effort] if effort else []),
+                "--output-format", "stream-json", "-p"]
     fleet.need(not model or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*", model), "Invalid model")
     if args.pi_model:
         key, sep, name = args.pi_model.partition("/")
@@ -178,6 +186,16 @@ def events(log):
                 yield event
 
 
+def agy_result(log):
+    result = None
+    for event in events(log):
+        if event.get("event") == "result":
+            result = event.get("result")
+    if isinstance(result, dict) and result.get("status") == "SUCCESS":
+        return result
+    return {}
+
+
 def record_session(receipt):
     """Separate native observations from requested IDs and retain mismatches."""
     tool = receipt["tool"]
@@ -186,7 +204,12 @@ def record_session(receipt):
     for event in events(Path(receipt["log"])):
         kind = event.get("type")
         sid = None
-        if tool == "opencode":
+        if tool == "agy":
+            if event.get("event") == "init":
+                sid = event.get("conversation_id")
+            elif event.get("event") == "result" and isinstance(event.get("result"), dict):
+                sid = event["result"].get("conversation_id")
+        elif tool == "opencode":
             sid = event.get("sessionID")
         elif tool == "codex" and kind == "thread.started":
             sid = event.get("thread_id")
@@ -200,7 +223,10 @@ def record_session(receipt):
         usage = None
         keys = ("input_tokens", "cached_input_tokens", "output_tokens")
         fields = keys
-        if tool == "pi" and kind == "message_end" and isinstance(event.get("message"), dict):
+        if tool == "agy" and event.get("event") == "result" and isinstance(event.get("result"), dict):
+            usage = event["result"].get("usage")
+            fields = ("input_tokens", "cache_read_tokens", "output_tokens")
+        elif tool == "pi" and kind == "message_end" and isinstance(event.get("message"), dict):
             if event["message"].get("role") == "assistant":
                 usage = event["message"].get("usage")
                 fields = ("input", "cacheRead", "output")
@@ -240,6 +266,9 @@ def worker_command(args, previous):
             argv[-1:-1] = flags + ["--output-format", "json"]
     elif tool == "codex":
         argv += ["--json"] + (["resume", session] if resumed else [])
+    elif tool == "agy":
+        if resumed:
+            argv[-1:-1] = ["--conversation", session]
     elif tool == "gemini":
         argv[-1:-1] = ["--output-format", "stream-json"] + (["--resume", session] if resumed else [])
     else:
@@ -254,8 +283,18 @@ def launch(directory, args):
         with fleet.locked(directory):
             state = fleet.load(directory)
             t = fleet.assignment(state, args)
-            fleet.need(t["external"] and args.provider == t["provider"], "Require assigned external provider")
             previous = t.get("execution", {})
+            if args.action == "resume":
+                fleet.need(t["external"], "Resume native sessions through the original host")
+                fleet.need(args.resume_id and args.resume_id == previous.get("session")
+                           and previous["resume_status"] != "mismatch", "No matching session for this assignment")
+                model, tool = previous["requested"]["model"], previous["tool"]
+                args.provider, args.fresh, args.effort = t["provider"], None, previous["requested"]["effort"]
+                args.pi_model = model if tool == "pi" else None
+                args.opencode_model = model if tool == "opencode" else None
+                args.model = model if tool not in ("pi", "opencode") else None
+                args.verify_only = args.verify_only or previous.get("verification_only", False)
+            fleet.need(t["external"] and args.provider == t["provider"], "Require assigned external provider")
             correcting = previous.get("status") == "passed" and t.get("acceptance") == "rejected"
             fleet.need(correcting or previous.get("status") not in ("running", "passed"),
                        "Recover or finish existing work")
@@ -303,6 +342,8 @@ def launch(directory, args):
         outcome = {"status": "interrupted", "exit_code": None}
         try:
             outcome = run(argv, path, log, args.timeout, lease, prompt)
+            if receipt["tool"] == "agy" and outcome["status"] == "passed" and not agy_result(log):
+                outcome["status"] = "failed"
             if args.pi_model and outcome["status"] == "passed":
                 outcome.update(preferences(args))
                 pi_result(log, outcome)
@@ -363,7 +404,14 @@ def review(state, audit, args, path, run_dir, lease):
             patch.unlink()
         audit["source"] = {**preferences(args), **source, "type": "cli", "argv": argv, "provider": args.provider, "reviewer": reviewer}
         fleet.need(source["exit_code"] == 0, "Reviewer process failed or timed out")
-        if args.pi_model:
+        if args.provider == "agy":
+            result = agy_result(log)
+            fleet.need(isinstance(result.get("response"), str), "Missing successful Antigravity review")
+            audit["source"].update(tool="agy", requested_session=None, resume_requested=False)
+            record_session(audit["source"])
+            fleet.need(audit["source"].get("session"), "Missing or inconsistent Antigravity review session")
+            record = json.loads(result["response"])
+        elif args.pi_model:
             answer = pi_result(log, audit["source"])
             fleet.need(answer, "Missing Pi review or unconfirmed model")
             record = json.loads(answer)

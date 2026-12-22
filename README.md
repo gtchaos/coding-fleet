@@ -117,7 +117,7 @@ Eight installed agents give the host options. For an orders API change it might 
 | --- | --- |
 | Team size | The host picks the smallest useful team from dependency-ready tasks. Fleet enforces three simultaneous task claims per fleet by default. The host can set a positive `init --max-workers N` and reads free slots from `status`. |
 | Provider and model | Honor user constraints, check access and tool support, then choose by task needs. Prefer a different vendor for independent review when available. No fixed vendor ranking or automatic subscription probing. |
-| Reasoning effort | Low for mechanical changes, medium for routine development and tests, high for risky design or review. Use native defaults when controls are unavailable. CLI effort overrides support Codex, Claude and Pi. |
+| Reasoning effort | Low for mechanical changes, medium for routine development and tests, high for risky design or review. Use native defaults when controls are unavailable. CLI effort overrides support Codex, Claude, Antigravity and Pi. |
 
 The host explains its choices before starting and revisits them as tasks finish. A claim reserves capacity until `finish` or safe `release`. The coordinator and later review are separate. The limit applies to governed claims only. The host controls native processes. See the [dispatch rules](skills/engineering-governance/references/fleet.md#choose-the-team-before-dispatch).
 
@@ -127,9 +127,23 @@ The host verifies repository permissions and account access, then supplies an ex
 
 Worker and reviewer receipts separate `requested` and `effective` settings. Pi checks the final assistant model in JSON events. Other model identities and unreported reasoning levels remain unknown. Finish existing runs before upgrading. New runs use state version 9.
 
+### Google Antigravity
+
+The installer recognizes `agy` even without `gemini`. Check `agy models` and authorize a Gemini model. The host can select Antigravity for development or independent review using `--provider agy --model "$MODEL"`. Fleet counts both routes as Google. Use a read-only isolated reviewer. A live review through `close` checks the integrated commit. Separate design notes cannot replace that review.
+
 ### Resume first
 
-If a worker times out halfway through a change, the host inspects progress and repeats the launch with the same settings. Fleet uses the recorded Codex thread, Claude or Pi session, Gemini session or OpenCode session when available. Native subagents use the host's own resume controls. CLI support varies by version. Fleet never selects a global latest session.
+Ask “Resume only manager in its original session and stop if unavailable.” The private roster shows the host reference or CLI session ID when available. A host label such as `/root/manager` is meaningful within that host. Native recovery depends on the host retaining the session.
+
+For a stopped CLI worker, inspect its changes and copy the command from `status --brief`. A stale running record needs `recover` after confirming the process has stopped. The command below attempts one continuation with the recorded model, effort and worktree. It checks the assignment and session and respects the four-attempt task budget. No automatic fallback runs.
+
+```sh
+python3 ~/.engineering-governance/skills/engineering-governance/scripts/fleet.py --fleet pagination resume --task api --worker dev-api --session "$SESSION_ID"
+```
+
+Requested IDs can be unconfirmed. An observed match confirms identity only. CLI retention determines whether history is available.
+
+If a worker times out halfway through a change, the host inspects progress and repeats the launch with the same settings. Fleet uses the recorded Codex thread, Claude or Pi session, Gemini session, Antigravity conversation or OpenCode session when available. Native subagents use the host's own resume controls. CLI support varies by version. Fleet never selects a global latest session.
 
 | Situation | Next action |
 | --- | --- |
@@ -178,6 +192,7 @@ Copy both `fleet-preview/skills/fleet` and `fleet-preview/skills/engineering-gov
 | --- | --- | --- |
 | [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/` | `~/.agents/skills/` |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` | `~/.claude/skills/` |
+| [Antigravity CLI](https://antigravity.google/docs/skills/) | — | `~/.gemini/config/skills/` |
 | [Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/) | `.gemini/skills/` | `~/.gemini/skills/` |
 | Pi | `.pi/skills/` | `~/.pi/agent/skills/` |
 | OpenCode | `.opencode/skills/` | `~/.config/opencode/skills/` |
@@ -262,7 +277,7 @@ From a trusted checkout with two authorized CLIs, run this only if you consent t
 python3 tests/smoke_fleet.py --live --worker openai --effort medium --reviewer anthropic
 ```
 
-Use `openai`, `anthropic` or `google` with an optional `:MODEL` suffix, or `pi:PROVIDER/MODEL` and `opencode:PROVIDER/MODEL`. Use `--review-effort` for supported reviewers. The test uses a temporary Git repository, asks for a file containing 42, checks it, runs a second vendor's independent review and verifies the gate. It never publishes. Run in an isolated environment with trusted CLI settings and read-only reviewer permissions. The temporary directory is removed on exit. Normal CI uses simulated CLIs only.
+Use `openai`, `anthropic` or `google` with an optional `:MODEL` suffix, `agy:MODEL` with a confirmed Gemini model, or `pi:PROVIDER/MODEL` and `opencode:PROVIDER/MODEL`. Use `--review-effort` for supported reviewers. The test uses a temporary Git repository, asks for a file containing 42, checks it, runs a second vendor's independent review and verifies the gate. It never publishes. Run in an isolated environment with trusted CLI settings and read-only reviewer permissions. The temporary directory is removed on exit. Normal CI uses simulated CLIs only.
 
 To test actual session recall, run the following from a trusted checkout with one authorized CLI. Repeat with each worker selector you use. This sends two paid or quota-consuming prompts. The second turn must return the random code from the first turn without receiving it again. The test checks assistant output and reports ID evidence separately. Use an isolated environment. The CLI may retain its transcript.
 

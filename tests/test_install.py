@@ -33,7 +33,7 @@ class InstallerTests(unittest.TestCase):
         config.write_text('[url "file://' + str(self.remote) + '"]\n insteadOf = ' + URL + '\n')
         self.env = dict(os.environ, HOME=str(self.home), PATH=str(self.bin) + ":" + os.environ["PATH"],
                         GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
-        for name in ("codex", "claude", "gemini", "pi", "opencode"):
+        for name in ("codex", "claude", "gemini", "agy", "pi", "opencode"):
             file = self.bin / name
             file.write_text("#!/bin/sh\nexit 0\n")
             file.chmod(0o755)
@@ -50,7 +50,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_install_upgrade_and_rerun_with_git_url_rewrite(self):
         self.assertEqual(self.install().returncode, 0)
-        for host in (".agents", ".claude", ".gemini", ".pi/agent", ".config/opencode"):
+        for host in (".agents", ".claude", ".gemini", ".gemini/config", ".pi/agent", ".config/opencode"):
             for name in ("fleet", "engineering-governance"):
                 self.assertEqual((self.home / host / "skills" / name / "SKILL.md").read_text(), "v1")
         (self.source / "skills/fleet/SKILL.md").write_text("v2")
@@ -59,6 +59,7 @@ class InstallerTests(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.home / ".claude/skills/fleet/SKILL.md").read_text(), "v2")
+        self.assertEqual((self.home / ".gemini/config/skills/fleet/SKILL.md").read_text(), "v2")
         self.assertEqual(self.install().returncode, 0)
 
     def test_wrong_branch_and_local_changes_are_preserved(self):
@@ -87,7 +88,7 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue((self.home / ".agents/skills/fleet").is_symlink())
 
     def test_pi_only_install_and_opencode_only_install(self):
-        for name in ("codex", "claude", "gemini", "opencode"):
+        for name in ("codex", "claude", "gemini", "agy", "opencode"):
             (self.bin / name).unlink()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
