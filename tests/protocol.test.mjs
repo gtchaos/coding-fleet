@@ -48,7 +48,7 @@ test('a human gate serializes competing decisions and blocks only its task',asyn
   const second=r.call('gate-create','api','--message','Scope?')
   r.fail('bind','api','--session','host')
   r.call('gate-resolve',second.id,'--message','original')
-  r.call('bind','api','--session','host')
+  r.call('bind','api','--brief',r.call('brief','api').id,'--session','host')
   r.call('gate-create','api','--message','Check?')
   assert.match(r.fail('finish','api','--session','host').message,/input required/)
   assert.match(r.fail('handoff','api','--tool','codex','--summary','skip').message,/input required/)

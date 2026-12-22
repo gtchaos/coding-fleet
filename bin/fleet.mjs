@@ -3,7 +3,8 @@
 import {parseArgs} from 'node:util'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.mjs'
-import {location,init,view,read} from '../src/store/store.mjs'
+import {nativeBrief} from '../src/governance/brief.mjs'
+import {location,init,view,read,task} from '../src/store/store.mjs'
 import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.mjs'
 import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from '../src/orchestration/workers.mjs'
 import {githubStatus} from '../src/integrations/github.mjs'
@@ -46,7 +47,8 @@ const commands = {
   init:['FILE','Pin a trusted plan'],
   claim:['TASK','Reserve a worktree'],
   run:['TASK','Start the assigned CLI [--timeout SECONDS]'],
-  bind:['TASK','Record native --session REF [--tokens N]'],
+  brief:['TASK|review','Get instructions for a native session'],
+  bind:['TASK','Record native --session REF --brief ID [--tokens N]'],
   finish:['TASK','Accept a scoped commit [--session REF]'],
   handoff:['TASK|review','--tool TOOL --summary TEXT [--reviewer TOOL]'],
   recover:['TASK','Inspect abandoned worker or review'],
@@ -91,7 +93,7 @@ function roster(view, width, tokens = false) {
 async function main() {
   const string={type:'string'}, bool={type:'boolean'}
   const {values:a,positionals}=parseArgs({allowPositionals:true,options:{
-    draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -217,6 +219,10 @@ async function main() {
     if (cmd==='resume' && name==='commander') return runCommander(dir,a)
     if (cmd==='wake') return runCommander(dir)
     if (cmd==='dispatch') return output(dispatch(dir,name,a.timeout))
+    if (cmd==='brief') {
+      const s=read(dir)
+      return output(nativeBrief(s,name==='review'?undefined:task(s,name)))
+    }
     if (cmd==='history') return output(read(dir))
     if (cmd==='logs'||cmd==='diff') return output(inspect(dir,name,cmd))
     if (cmd==='stop'||cmd==='recover') {

@@ -28,6 +28,7 @@ test('fresh install, upgrade, path conflict and dirty checkout',t=>{
   assert.match(spawnSync(bin,['--help'],{env,encoding:'utf8'}).stdout,/Coding Fleet/)
   const skill=path.join(r.tmp,'.gemini/config/skills/fleet/SKILL.md')
   assert.ok(fs.existsSync(skill))
+  assert.ok(fs.existsSync(path.join(path.dirname(skill),'references/roles.md')))
   fs.writeFileSync(path.join(r.cwd,'skills/fleet/SKILL.md'),'updated')
   r.commit(r.cwd)
   r.git(r.cwd,'push',remote,'main')

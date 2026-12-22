@@ -46,7 +46,7 @@ Use literal paths. Put dependencies before dependents and add `"after":["api"]` 
 
 ## 3. Execute and inspect
 
-Use `fleet status --json` to choose ready work. Claim each selected task with `fleet claim api`. Always use the returned worktree. Launch native subagents through the host. Bind their stable non-secret references immediately with `fleet bind api --session REF`. Append known host reports with `--model MODEL --effort LEVEL --tokens N`. N is cumulative for this assignment. Never use parent totals. Repeat bind for the same reference as needed.
+Use `fleet status --json` to choose ready work. Claim each selected task with `fleet claim api`. Always use the returned worktree. For native sessions, forward the entire returned `brief.prompt` through the host before work starts. On resume use `fleet brief api` and forward its `prompt` again. On handoff use the new checkout and its new brief. Wait for the worker to echo the ID. Bind its stable non-secret reference with `fleet bind api --session REF --brief ID`. Stop if the host cannot forward instructions or the ID differs. Append known host reports with `--model MODEL --effort LEVEL --tokens N`. N is cumulative for this assignment. Never use parent totals. Repeat bind for the same reference as needed.
 
 For a claimed external task run `fleet run tests` through an asynchronous host shell. It waits for that attempt only. Set `--timeout 900` as appropriate (1–3600 seconds). Evaluate newly ready work after each meaningful change. A claim is a reservation. Native session activity comes from the host.
 
@@ -64,7 +64,7 @@ After dispatch, every meaningful progress update, status request and final summa
 
 ## 4. Verify the integrated commit
 
-Run `fleet audit` for live external review. The reviewer needs an isolated, read-only environment, especially for agy, Pi, MCP and OpenCode. The host must enforce permissions. For native-only teams, obtain an independent review of the exact integrated SHA from a separate session. Supply `fleet audit --review FILE` with a JSON object containing session, commit, verdict (`pass` or `fail`), findings (open issue strings), coverage (one line) and optional numeric tokens. Never self-attest.
+Run `fleet audit` for live external review. The reviewer needs an isolated, read-only environment, especially for agy, Pi, MCP and OpenCode. The host must enforce permissions. For native-only teams, obtain an independent review of the exact integrated SHA from a separate session. Run `fleet brief review` and forward its complete prompt to that reviewer. Supply `fleet audit --review FILE` with a JSON object containing brief (the returned ID), session, commit, verdict (`pass` or `fail`), findings (open issue strings), coverage (one line) and optional numeric tokens. Never self-attest.
 
 Inspect `fleet history` privately. A failed audit replaces prior evidence. After actual human approval only, use `fleet approve --commit SHA --reason RECORD` when required. Run `fleet gate`. Stop if it does not pass. A passing gate covers this SHA only.
 

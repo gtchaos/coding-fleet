@@ -55,12 +55,12 @@ export function repo(t) {
     return result.commit
   }
   const develop=(name='api',content='change\n')=>{
-    const {worktree}=call('claim',name)
-    call('bind',name,'--session','host-'+name)
+    const {worktree,brief}=call('claim',name)
+    call('bind',name,'--brief',brief.id,'--session','host-'+name)
     fs.writeFileSync(path.join(worktree,name),content)
     commit(worktree)
     return integrate(name,'--session','host-'+name)
   }
-  const review=(head,fields={})=>file({session:'peer',commit:head,verdict:'pass',coverage:'tested',findings:[],...fields})
+  const review=(head,fields={})=>file({brief:call('brief','review').id,session:'peer',commit:head,verdict:'pass',coverage:'tested',findings:[],...fields})
   return {tmp,bin,cwd,env,git,commit,base,invoke,call,fail,file,init,stub,integrate,develop,review}
 }
