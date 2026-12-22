@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Local event protocol
+
+- Added structured worker outcomes, atomic inbox claims, explicit acknowledgements and keyed retries.
+- Added task-scoped human decisions via CLI and TUI with optional choices and timeout-safe blocking.
+
 ### Commander and messaging
 
 - Enter objectives from the TUI or CLI, select a local commander automatically or explicitly, and use the existing agent subscription.

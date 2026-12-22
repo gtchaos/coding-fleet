@@ -3,7 +3,7 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {git,gitResult,commit,inside,need,text,json,verify} from './git.mjs'
 import {edit,read,integrated,planTasks} from './store.mjs'
-import {safeWorkspace} from './workers.mjs'
+import {safeWorkspace} from './orchestration/workers.mjs'
 import {invocation,execute,observe} from './agents.mjs'
 
 function inspect(s,head) {

@@ -1,0 +1,122 @@
+/** Local, fleet-scoped events. Call mutations inside the existing state lock. */
+import {randomUUID} from 'node:crypto'
+import {need,text} from '../git.mjs'
+import {edit,read,task} from '../store.mjs'
+
+export function actor(s) {
+  const who=process.env.FLEET_ROLE
+  if (!who) return 'user'
+  const t=who==='commander'?s.commander:task(s,who)
+  need(t?.state==='running' && t.runs.at(-1)?.id===process.env.FLEET_TURN,'Stale sender or inbox')
+  return who
+}
+
+export function duplicate(s,from,key,to,kind,body,target) {
+  if (key===undefined) return
+  need(/^[\w.:-]{1,128}$/.test(key),'Invalid idempotency key')
+  const prior=s.mail?.find(m=>m.from===from && m.key===key)
+  if (!prior) return
+  need(prior.to===to && prior.kind===kind && prior.body===body && prior.task===target,'Key already used for a different event')
+  return {...prior,duplicate:true}
+}
+
+export function post(s,from,to,body,attempt,kind='message',fields={}) {
+  need(text(body) && body.length<=4000,'Message must be one line (1–4000 characters)')
+  const target=s.tasks.find(t=>[from,to].includes(t.id))?.id
+  const m={id:randomUUID(),source:s.name+'/'+from,from,to,body,attempt,task:target,kind,
+    type:kind,at:new Date().toISOString(),status:'queued',...fields}
+  ;(s.mail??=[]).push(m)
+  return m
+}
+
+export function reserve(messages,turn) {
+  for (const m of messages) {
+    m.turn=turn
+    m.status='claimed'
+  }
+}
+
+export function settle(s,run) {
+  for (const m of s.mail??[]) if (m.turn===run.id && !m.ack)
+    m.status=run.state==='passed'?'unconfirmed':'uncertain'
+}
+
+export function confirm(m,by) {
+  m.ack??={by,at:new Date().toISOString()}
+  m.status='processed'
+  return m
+}
+
+function visible(m,who) {
+  if (m.to!==who) return false
+  if (who==='user'||who==='commander') return true
+  return m.turn ? m.turn===process.env.FLEET_TURN : !m.attempt || m.attempt===process.env.FLEET_TURN
+}
+
+export function inbox(dir,{take,pending}={}) {
+  function select(s) {
+    const who=actor(s)
+    const rows=(s.mail??[]).filter(m=>(who==='user'&&!take || visible(m,who)) &&
+      (!pending || !m.ack) && (!take || (m.status==='queued' && !['decision_gate','reply','decision_resolved'].includes(m.kind))))
+    if (take) reserve(rows,process.env.FLEET_TURN||'user')
+    return rows
+  }
+  return take?edit(dir,select):select(read(dir))
+}
+
+export function ack(dir,id) {
+  return edit(dir,s=>{
+    const who=actor(s), m=s.mail?.find(m=>m.id===id)
+    need(m && visible(m,who),'Unknown or foreign message')
+    need(m.ack || !['decision_gate','question'].includes(m.kind),'Answer the request first')
+    return confirm(m,who)
+  })
+}
+
+export function openGate(dir,name,body,{key,option:options=[]}={}) {
+  need(options.length<=12 && options.every(v=>text(v) && v.length<=128) && new Set(options).size===options.length,
+    'Use up to 12 distinct single-line options')
+  return edit(dir,s=>{
+    const who=actor(s), t=task(s,name)
+    need(['user','commander',name].includes(who),'Wrong task')
+    const prior=duplicate(s,who,key,'user','decision_gate',body,name)
+    if (prior) {
+      need(who!==name || prior.attempt===process.env.FLEET_TURN,'Decision belongs to an earlier attempt')
+      need(JSON.stringify(prior.options)===JSON.stringify(options),'Decision options changed')
+      return prior
+    }
+    need(!t.gate && t.state!=='done','Task completed or already waiting for input')
+    const m=post(s,who,'user',body,t.state==='claimed'?undefined:t.runs.at(-1)?.id,
+      'decision_gate',{task:name,key,options})
+    t.gate=m.id
+    return m
+  })
+}
+
+export function gates(dir) {
+  const s=read(dir), who=actor(s)
+  return s.tasks.filter(t=>t.gate && ['user','commander',t.id].includes(who))
+    .map(t=>s.mail.find(m=>m.id===t.gate))
+}
+
+export function resolveGate(dir,id,body) {
+  return edit(dir,s=>{
+    need(actor(s)==='user','Human decision required')
+    const q=s.mail?.find(m=>m.id===id && m.kind==='decision_gate')
+    need(q,'Unknown decision')
+    const t=task(s,q.task)
+    if (q.ack) {
+      const prior=s.mail.find(m=>m.reply===id)
+      need(prior?.body===body,'Decision already recorded')
+      return {...prior,duplicate:true}
+    }
+    need(t.gate===id,'Stale decision')
+    need(!q.options.length || q.options.includes(body),'Choose a listed decision option')
+    delete t.gate
+    confirm(q,'user')
+    const fields={task:t.id,gateId:id,question:q.body}
+    const m=post(s,'user',t.id,body,q.attempt,'decision_resolved',{...fields,reply:id})
+    if (s.commander) post(s,'user','commander',body,q.attempt,'decision_resolved',fields)
+    return m
+  })
+}

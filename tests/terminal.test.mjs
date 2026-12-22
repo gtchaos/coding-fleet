@@ -41,6 +41,7 @@ test('real terminal renders, navigates and restores cursor without launching wor
   {skip:process.platform!=='linux',timeout:12000},async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
+  r.call('gate-create','api','--message','Select shape','--option','array','--option','object')
   const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
@@ -48,15 +49,17 @@ test('real terminal renders, navigates and restores cursor without launching wor
   await new Promise((resolve,reject)=>{
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if (step===0 && out.includes('q quit')) {step++;child.stdin.write('\x1b[B\r')}
-      if (step===1 && out.includes('Implement manager') && out.includes('reportedTokens')) {
+      if (step===0 && out.includes('Select shape')) {step++;child.stdin.write('garray\r')}
+      if (step===1 && out.includes('Decision recorded')) {step++;child.stdin.write('\x1b[B\r')}
+      if (step===2 && out.includes('Implement manager') && out.includes('reportedTokens')) {
         step++
         child.stdin.write('q')
       }
     })
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
-  assert.equal(step,2)
+  assert.equal(step,3)
+  assert.deepEqual(r.call('gates'),[])
   assert.match(out,/\x1b\[\?25h/)
   assert.equal(r.call('history').tasks[1].runs.length,0)
 })

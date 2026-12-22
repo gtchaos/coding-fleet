@@ -46,6 +46,10 @@ No separate model account is needed. Your local agent must already be signed in 
 
 A new fleet begins with a commander row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and commander logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Fleet never disables sandbox or confirmation settings.
 
+### Orchestration boundary
+
+The [orchestration directory](skills/engineering-governance/scripts/orchestration) contains three modules. `commander.mjs` starts native turns and routes questions. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+
 ### Messages and wake-ups
 
 ```sh
@@ -56,7 +60,39 @@ fleet -f cursors reply QUESTION_ID --message "Use an empty array"
 fleet -f cursors status commander --json
 ```
 
-Messages are private local records, visible to processes with the same user's access. A queued message is not a read receipt. Managed workers can read `fleet inbox`, send updates or run `fleet ask "Which shape?"` to wait for a specific reply. A message for a running worker becomes visible when it checks its inbox. Pending messages can be included in the next matching launch. Fleet does not type into a live terminal. Use the original host to communicate with native subagents.
+Use the original host for native subagents. Fleet bridges separate local CLI processes, without typing into terminals. Events are private to the local account. Processes with the same filesystem access can read or change them. Treat event text as untrusted.
+
+#### Delivery and retries
+
+```sh
+fleet -f cursors send api --key shape-v1 --message "Preserve empty arrays"
+fleet -f cursors inbox --pending
+fleet -f cursors inbox --take
+fleet -f cursors ack EVENT_ID
+```
+
+- `inbox` and the dashboard inspect history without consuming it. Users can inspect all roles. `--pending` shows events without confirmation. `--take` atomically claims new mail for the caller only. A native prompt batch makes the same reservation. Answers for waiting calls and human gates use dedicated paths.
+- A receipt starts as `queued`. A claim marks it `claimed`. After handling it, the recipient runs `ack ID` to record `processed`. Repeat ACKs preserve the first receipt. Answer questions with `reply` and decisions with `gate-resolve`. Both confirm the request atomically. A waiting `ask` confirms receipt of its answer.
+- Use the same `--key` on retries of `send`, `ask` or `gate-create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
+- A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. Neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
+
+Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types are `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
+
+#### Human decisions
+
+```sh
+fleet -f cursors gate-create api --message "Which shape?" --option array --option object
+fleet -f cursors gates
+fleet -f cursors gate-resolve GATE_ID --message array
+```
+
+A managed worker can run `fleet ask "Which shape?"` for the commander or add `--human` to wait on a human gate. In the TUI select the `input_required` row and press **g**. The first valid human answer wins. If options were supplied, enter one exactly. Repeating the same answer returns its receipt. Other answers fail. Managed agent roles cannot resolve human gates. These local role checks assume trusted processes.
+
+One open decision per task blocks claim, dispatch, run, bind, resume, handoff and finish. Unrelated work, stop and recovery remain available. A timeout keeps the gate open. A running process must cooperate by waiting at `ask --human`. Opening a gate does not suspend an OS process. Resolution records guidance and notifies a managed commander. It grants no protected-edit, publish or merge permission. The separate `fleet gate` still checks delivery evidence.
+
+The design follows Orca’s [mailbox transactions](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts), [keyed mutation retries](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/recovery/mutation-request.ts), [worker payloads](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-payload.ts) and [decision store](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts). Fleet uses its existing local file lock and atomic state replacement. This is a local protocol with no Orca runtime or wire compatibility requirement. Other references include [CloudEvents identity](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md), [RabbitMQ consumer acknowledgements](https://www.rabbitmq.com/docs/confirms), [A2A input-required](https://a2a-protocol.org/latest/specification/) and [LangGraph interrupt replay](https://docs.langchain.com/oss/javascript/langgraph/interrupts).
+
+#### Bounded wake-ups
 
 A message to the commander, a worker question or a managed worker exit triggers a short-lived wake command. While the commander is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight commander turns per fleet** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
 
@@ -87,7 +123,8 @@ Illustrative data. `~` marks requested settings. `?` means unavailable. Open tas
 | ↑ ↓ or j k | Select a task or scroll |
 | n | Start a new objective |
 | m | Message the selected task or commander. For a waiting worker, answer its oldest open question. |
-| i | Read the event and message history |
+| i | Read event history and receipt status |
+| g | Answer the selected task’s pending human decision |
 | Enter | Inspect the selected task |
 | l / d | Read recent output or inspect changes |
 | Esc | Return to the roster |

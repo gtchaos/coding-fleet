@@ -4,17 +4,22 @@ import {parseArgs} from 'node:util'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from './git.mjs'
 import {location,init,view,read} from './store.mjs'
-import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from './workers.mjs'
+import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from './orchestration/workers.mjs'
 import {discover} from './agents.mjs'
-import {bootstrap,choose,background,wake,send,inbox,ask,reply} from './commander.mjs'
+import {bootstrap,choose,background,wake,send,ask,reply} from './orchestration/commander.mjs'
+import {inbox,ack,openGate,gates,resolveGate} from './orchestration/protocol.mjs'
 import {audit,gate,amend} from './audit.mjs'
 
 // One command catalog for help and positional validation.
 const commands = {
   start:['GOAL','Start a commander [--agent TOOL]'],
-  send:['TO','Queue --message TEXT for commander, user or TASK'],
-  inbox:['','Read private messages and events'],
-  ask:['TEXT','Worker waits for a decision'],
+  send:['TO','Queue --message TEXT for commander, user or TASK [--key KEY]'],
+  inbox:['','Inspect events [--pending] or claim new mail [--take]'],
+  ack:['ID','Confirm processing an event'],
+  'gate-create':['TASK','Pause for human input --message TEXT [--option LABEL] [--key KEY]'],
+  gates:['','Show unresolved decisions'],
+  'gate-resolve':['ID','Record a human decision --message TEXT'],
+  ask:['TEXT','Worker waits for a decision [--human] [--key KEY]'],
   reply:['ID','Answer a question with --message TEXT'],
   wake:['','Drain pending events in the same commander session'],
   dispatch:['TASK','Run a claimed CLI task asynchronously'],
@@ -80,7 +85,7 @@ function roster(view, width, tokens = false) {
 async function main() {
   const string={type:'string'}, bool={type:'boolean'}
   const {values:a,positionals}=parseArgs({allowPositionals:true,options:{
-    checkout:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,checkout:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -96,13 +101,16 @@ async function main() {
   need(arg!==false && positionals.length<=2 && (name ? !!arg : !arg || arg.startsWith('['))
     && (!panel || (tty && !a.json)),'Check arguments or run fleet --help')
   need(!a['verify-only'] || cmd==='resume','Use --verify-only with resume')
+  need(!a.option || cmd==='gate-create' || (cmd==='ask' && a.human),'Options require a decision gate')
+  need(!a.human || cmd==='ask','Use --human with ask')
+  need(a.key===undefined || ['send','ask','gate-create'].includes(cmd),'Unsupported idempotency key')
   a.timeout=Number(a.timeout??900)
   need(Number.isInteger(a.timeout) && a.timeout>0 && a.timeout<=3600,'Timeout must be 1–3600 seconds')
   if (process.env.FLEET_ROLE) {
     need(!a.fleet || a.fleet===process.env.FLEET_NAME,'Wrong fleet')
     a.fleet=process.env.FLEET_NAME
-    need(process.env.FLEET_ROLE==='commander' || ['ask','inbox','send','status','usage','verify','diff'].includes(cmd),'Worker cannot coordinate')
-    need(!['start','tui','wake','approve'].includes(cmd),'Recursive commander disabled')
+    need(process.env.FLEET_ROLE==='commander' || ['ask','ack','gates','gate-create','inbox','send','status','usage','verify','diff'].includes(cmd),'Worker cannot coordinate')
+    need(!['start','tui','wake','approve','gate-resolve'].includes(cmd),'Recursive commander disabled')
   }
   const repo=a.repo??'.'
   const output=data=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
@@ -153,18 +161,26 @@ async function main() {
       if (cmd==='status' && name) return console.log(format(data.tasks[0]))
       return console.log(roster(data,Infinity,cmd==='usage').join('\n'))
     }
-    if (cmd==='inbox') return output(inbox(dir))
-    if (cmd==='ask') return output(await ask(dir,name,a.timeout))
+    if (cmd==='inbox') return output(inbox(dir,a))
+    if (cmd==='ack') return output(ack(dir,name))
+    if (cmd==='gates') return output(gates(dir))
+    if (cmd==='gate-create') return output(openGate(dir,name,a.message,a))
+    if (cmd==='gate-resolve') {
+      const result=resolveGate(dir,name,a.message)
+      if (!result.duplicate && read(dir).commander) background(dir,'wake')
+      return output(result)
+    }
+    if (cmd==='ask') return output(await ask(dir,name,a))
     if (cmd==='reply') return output(reply(dir,name,a.message))
     if (cmd==='send') {
-      const message=send(dir,name,a.message)
-      if (name==='commander') background(dir,'wake')
+      const message=send(dir,name,a.message,{key:a.key})
+      if (!message.duplicate && name==='commander') background(dir,'wake')
       return output(message)
     }
     if (cmd==='wake') return output(await wake(dir))
     if (cmd==='dispatch') {
       const t=read(dir).tasks.find(t=>t.id===name)
-      need(t?.state==='claimed' && t.agent.tool!=='native','Claim an external task first')
+      need(!t?.gate && t?.state==='claimed' && t.agent.tool!=='native','Claim an external task first')
       return output({task:name,pid:background(dir,'run',name,'--checkout',t.worktree,'--timeout',String(a.timeout))})
     }
     if (cmd==='history') return output(read(dir))
