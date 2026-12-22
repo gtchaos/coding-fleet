@@ -107,7 +107,7 @@ function collect(t,run,state,s) {
   }
   t.state=run.state=state
   if (state!=='failed') delete run.failure
-  if (run.failure==='login_required') run.error='Sign in with the original CLI, then resume or hand off to an authorized route.'
+  if (run.failure==='login_required') run.error=identified(run)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally. Session unconfirmed. Inspect the retained checkout.'
   if (run.failure==='quota_exhausted') run.error='Quota exhausted. Hand off the saved work to an authorized route.'
   const report=!run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
   settle(s,run)
@@ -175,6 +175,7 @@ export async function launch(dir,name,a,command) {
     const resume=command==='resume'
     const last=resume?selected(t,a):null
     if (resume) {
+      need(last.failure!=='login_required' || !process.env.FLEET_ROLE,'User must sign in locally and resume this task')
       need(['failed','timed_out','interrupted','no_output'].includes(t.state),'Task is not resumable')
       need(!a.session || last.session===a.session,'Session changed')
     } else need(a.dispatch?t.state==='dispatching':['claimed','dispatch_failed'].includes(t.state),'Claim a new assignment first')
@@ -217,6 +218,7 @@ export async function launch(dir,name,a,command) {
 }
 
 function changeReviewer(s,agent,summary) {
+  need(!process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure!=='login_required','Wait for reviewer sign-in')
   need(!isDeepStrictEqual(agent,s.reviewer),'Reviewer unchanged')
   if (s.cross) need(agent.tool!=='native' && s.tasks.some(t=>t.agent.vendor!==agent.vendor),
     'Keep an independent CLI reviewer across vendors')
@@ -244,6 +246,8 @@ export function handoff(dir,name,a) {
       && t.runs.length<4,'Require a stopped assignment within budget')
     if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
     const unavailable=t.state==='failed' && ['quota_exhausted','login_required'].includes(last?.failure)
+    if (unavailable && last.failure==='login_required')
+      need(!process.env.FLEET_ROLE && text(a.reason),'Sign in and resume. Only a human can override with --reason')
     if (resumable && identified(last) && !last.resuming && !unavailable)
       need(!process.env.FLEET_ROLE && text(a.reason),'Try fleet resume first or record a human override with --reason')
     const tree=t.state==='modified'?last.before:snapshot(t).tree

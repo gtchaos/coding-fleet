@@ -98,6 +98,7 @@ function validChecks(s,a) {
 
 export async function audit(dir,options) {
   const {state:s,record:a}=edit(dir,s=>{
+    need(!process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure!=='login_required','User must sign in locally and rerun fleet audit')
     need(s.audits.at(-1)?.state!=='running','Audit in progress')
     const record={id:randomUUID(),commit:commit(s.root,s.ref),state:'running',owner:process.pid,checks:[]}
     s.audits.push(record)
@@ -134,6 +135,7 @@ export async function audit(dir,options) {
         try {
           Object.assign(run,await launch([...run.argv,prompt],cwd,run.log))
           const answer=observe(s.reviewer.tool,run)
+          need(run.failure!=='login_required','Sign in locally, then rerun fleet audit')
           need(run.state==='passed' && run.success!==false && run.evidence!=='mismatch' &&
             (s.reviewer.tool!=='pi'||run.actual===s.reviewer.provider+'/'+s.reviewer.model),'Review CLI failed')
           validate(s,a,JSON.parse(answer))

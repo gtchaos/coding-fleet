@@ -98,8 +98,8 @@ export function invocation(agent, previous, review=false) {
 // Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
 function accessFailure(error) {
   const detail=typeof error==='string'?error:error?.code??error?.message??''
-  if (/\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(detail)) return 'quota_exhausted'
   if (/\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again)\b/i.test(detail)) return 'login_required'
+  if (/\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(detail)) return 'quota_exhausted'
 }
 
 export function observe(tool,run) {

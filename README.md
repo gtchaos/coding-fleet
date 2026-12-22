@@ -239,7 +239,7 @@ fleet handoff api --tool pi --provider deepseek --model "$DEEPSEEK_MODEL" --summ
 fleet dispatch api
 ```
 
-On an explicit login expiry (`login_required`), sign back into the original tool locally and use `fleet resume api` when session identity is confirmed. Alternatively hand off to another approved tool. Do not send tokens, cookies or login codes through messages.
+On an explicit login expiry (`login_required`), sign back into the original tool locally and use `fleet resume api` when session identity is confirmed. Fleet preserves the worktree and pauses automated retries and reassignment. Check `fleet status --json` for `progress.login`. Use `fleet resume leader` for the leader or rerun `fleet audit` for a fresh review. A human can explicitly override a worker handoff with `--reason`. Do not send tokens, cookies or login codes through messages.
 
 The replacement starts a fresh provider session on a new worktree containing the scoped snapshot, including non-ignored uncommitted work. The former checkout and session record remain available. Private model memory and ignored files stay behind. If the provider does not emit a recognized error, a human may record an explicit `--reason`. Fleet never grants a new provider access on its own.
 
