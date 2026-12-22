@@ -151,14 +151,14 @@ test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
 function managed(r,code='') {
   r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))\n"+code)
   const state=r.call('history')
-  state.commander={id:'commander',state:'idle',timeout:10,
+  state.leader={id:'leader',state:'idle',timeout:10,
     agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
     runs:[{state:'passed',id:'prior',session:sid,evidence:'observed'}]}
   state.mail=[]
   fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(state))
 }
 
-test('grant wakes the original commander to publish one draft on the exact head',async t=>{
+test('grant wakes the original leader to publish one draft on the exact head',async t=>{
   const r=fixture(t)
   r.audit()
   managed(r,"require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'pr','create','--draft'])")
@@ -166,10 +166,10 @@ test('grant wakes the original commander to publish one draft on the exact head'
   let s
   for(let i=0;i<80;i++) {
     s=r.call('history')
-    if(s.commander.runs.length===2 && s.commander.state!=='running') break
+    if(s.leader.runs.length===2 && s.leader.state!=='running') break
     await new Promise(resolve=>setTimeout(resolve,100))
   }
-  assert.equal(s.commander.state,'idle')
+  assert.equal(s.leader.state,'idle')
   assert.equal(s.publication,undefined)
   assert.equal(s.pr.url,url)
   assert.equal(s.pr.draft,true)
@@ -186,41 +186,41 @@ test('fix wakes the original managed session once per PR head and does not publi
   assert.equal(r.call('fix').action,'queued')
   assert.equal(r.call('fix').action,'already requested')
   for(let n=0;n<40;n++){
-    const c=r.call('history').commander
+    const c=r.call('history').leader
     if(c.runs.length===2 && c.state==='idle') break
     await new Promise(resolve=>setTimeout(resolve,100))
   }
-  const c=r.call('history').commander
+  const c=r.call('history').leader
   assert.equal(c.runs.length,2)
   assert.equal(c.runs[1].evidence,'confirmed')
   assert.equal(r.call('fix','--retry').action,'queued')
   for(let n=0;n<40;n++){
-    const c=r.call('history').commander
+    const c=r.call('history').leader
     if(c.runs.length===3 && c.state==='idle') break
     await new Promise(resolve=>setTimeout(resolve,100))
   }
   assert.equal(r.call('fix','--retry').action,'already requested')
-  assert.equal(r.call('history').commander.runs.length,3)
+  assert.equal(r.call('history').leader.runs.length,3)
   assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
 })
 
-test('commander needs a human one-shot grant bound to audit, head and draft',t=>{
+test('leader needs a human one-shot grant bound to audit, head and draft',t=>{
   const r=fixture(t)
   r.audit()
   const s=r.call('history')
-  s.commander={state:'running',id:'commander',runs:[{id:'turn'}]}
+  s.leader={state:'running',id:'leader',runs:[{id:'turn'}]}
   fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
-  Object.assign(r.env,{FLEET_ROLE:'commander',FLEET_TURN:'turn',FLEET_NAME:'demo'})
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_TURN:'turn',FLEET_NAME:'demo'})
   r.fail('pr','create')
   r.fail('pr','allow')
   delete r.env.FLEET_ROLE
   r.call('pr','allow','--draft')
   r.audit()
-  r.env.FLEET_ROLE='commander'
+  r.env.FLEET_ROLE='leader'
   r.fail('pr','create','--draft')
   delete r.env.FLEET_ROLE
   r.call('pr','allow','--draft')
-  r.env.FLEET_ROLE='commander'
+  r.env.FLEET_ROLE='leader'
   r.fail('pr','create')
   assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
   assert.equal(r.call('pr','create','--draft').url,url)

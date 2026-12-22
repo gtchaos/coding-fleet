@@ -6,7 +6,7 @@ import {edit,read,task} from '../store/store.mjs'
 export function actor(s) {
   const who=process.env.FLEET_ROLE
   if (!who) return 'user'
-  const t=who==='commander'?s.commander:task(s,who)
+  const t=who==='leader'?s.leader:task(s,who)
   need(t?.state==='running' && t.runs.at(-1)?.id===process.env.FLEET_TURN,'Stale sender or inbox')
   return who
 }
@@ -49,7 +49,7 @@ export function confirm(m,by) {
 
 function visible(m,who) {
   if (m.to!==who) return false
-  if (who==='user'||who==='commander') return true
+  if (who==='user'||who==='leader') return true
   return m.turn ? m.turn===process.env.FLEET_TURN : !m.attempt || m.attempt===process.env.FLEET_TURN
 }
 
@@ -68,6 +68,7 @@ export function ack(dir,id) {
   return edit(dir,s=>{
     const who=actor(s), m=s.mail?.find(m=>m.id===id)
     need(m && visible(m,who),'Unknown or foreign message')
+    if (m.required && !m.ack) need(m.turn===process.env.FLEET_TURN && m.turn,'Claim the instruction with inbox --take first')
     need(m.ack || !['decision_gate','question'].includes(m.kind),'Answer the request first')
     return confirm(m,who)
   })
@@ -82,7 +83,7 @@ export function openGate(dir,name,body,{key,option:options=[],approval=false}={}
     'Use up to 12 distinct single-line options')
   return edit(dir,s=>{
     const who=actor(s), t=task(s,name)
-    need(['user','commander',name].includes(who),'Wrong task')
+    need(['user','leader',name].includes(who),'Wrong task')
     const prior=duplicate(s,who,key,'user','decision_gate',body,name)
     if (prior) {
       need(who!==name || prior.attempt===process.env.FLEET_TURN,'Decision belongs to an earlier attempt')
@@ -100,7 +101,7 @@ export function openGate(dir,name,body,{key,option:options=[],approval=false}={}
 
 export function gates(dir) {
   const s=read(dir), who=actor(s)
-  return s.tasks.filter(t=>t.gate && ['user','commander',t.id].includes(who))
+  return s.tasks.filter(t=>t.gate && ['user','leader',t.id].includes(who))
     .map(t=>s.mail.find(m=>m.id===t.gate))
 }
 
@@ -125,7 +126,7 @@ export function resolveGate(dir,id,body) {
     confirm(q,'user')
     const fields={task:t.id,gateId:id,question:q.body}
     const m=post(s,'user',t.id,body,q.attempt,'decision_resolved',{...fields,reply:id})
-    if (s.commander) post(s,'user','commander',body,q.attempt,'decision_resolved',fields)
+    if (s.leader) post(s,'user','leader',body,q.attempt,'decision_resolved',fields)
     return m
   })
 }
@@ -133,8 +134,27 @@ export function resolveGate(dir,id,body) {
 export function failedDispatch(s,t,error) {
   t.state='dispatch_failed'
   t.dispatchError=error.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,500) || 'Launch failed'
-  post(s,t.id,s.commander?'commander':'user',t.dispatchError,t.dispatch.id,'dispatch_failed',
+  post(s,t.id,s.leader?'leader':'user',t.dispatchError,t.dispatch.id,'dispatch_failed',
     {outcome:'failed',phase:t.state})
   delete t.dispatch
   return {state:t.state,error:t.dispatchError}
+}
+
+// A handoff transfers unread mail and outstanding obligations, never uncertain effects.
+export function transferMail(s,t) {
+  for (const m of s.mail??[]) {
+    if (m.to!==t.id || m.ack || m.kind!=='message' || (m.turn && !m.required)) continue
+    if (m.turn) (m.previousTurns??=[]).push(m.turn)
+    delete m.turn
+    delete m.attempt
+    m.status='queued'
+  }
+}
+
+export function guidance(s,t) {
+  const decisions=(s.mail??[]).filter(m=>m.to===t.id && m.kind==='decision_resolved')
+    .map(m=>({question:m.question,answer:m.body}))
+  const prior=t.transfer && t.runs.find(r=>r.id===t.transfer.from)
+  const previous=prior && {vendor:prior.agent.vendor,failure:prior.failure,changed:prior.changed}
+  return {type:t.type,previous,findings:t.findings,decisions:decisions.length?decisions:undefined}
 }

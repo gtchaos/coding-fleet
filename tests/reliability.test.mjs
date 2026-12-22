@@ -63,7 +63,7 @@ test('resume before reassignment, restore the pre-verification tree and swap rev
   r.stub('gemini',[
     "const commit=require('child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()",
     "console.log(JSON.stringify({type:'init',session_id:'22345678-1234-1234-1234-123456789abc'}))",
-    "console.log(JSON.stringify({type:'message',role:'assistant',content:JSON.stringify({commit,coverage:'api',findings:[],verdict:'pass'})}))",
+    "console.log(JSON.stringify({type:'message',role:'assistant',content:JSON.stringify({commit,coverage:'api',findings:[],simplicity:{reuse:'API',dependencies:'none',complexity:'direct'},verdict:'pass'})}))",
     "console.log(JSON.stringify({type:'result',status:'success'}))"
   ].join('\n'))
   r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'claude'},alternates:[{tool:'gemini'}]})

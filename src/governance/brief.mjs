@@ -1,3 +1,4 @@
+import {guidance} from '../orchestration/protocol.mjs'
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {commit,need} from './git.mjs'
@@ -19,12 +20,15 @@ export function nativeBrief(s,t,rules) {
   const review=!t
   need((review?s.reviewer:t.agent)?.tool==='native','Require a native assignment')
   if (t) need(['claimed','native'].includes(t.state) && !t.gate && !t.rejected,'Native task unavailable')
+  const messages=review?[]:(s.mail??[]).filter(m=>m.to===t.id && m.kind==='message' &&
+    (!m.ack || (t.state==='native' && m.turn===t.runs.at(-1)?.id)) && (!m.turn || m.required || m.ack))
+    .map(({id,body,required})=>({id,body,required}))
   const context=review
     ? {commit:commit(s.root,s.ref),base:s.base,goals:s.tasks.map(x=>x.goal)}
-    : {task:t.id,goal:t.goal,paths:t.paths,contracts:t.contracts,worktree:t.worktree,summary:t.transfer?.summary}
+    : {task:t.id,goal:t.goal,paths:t.paths,contracts:t.contracts,worktree:t.worktree,summary:t.transfer?.summary,...guidance(s,t),messages:messages.length?messages:undefined}
   const body=(rules??instructions(review?'Reviewer':'Worker'))+'\nAssignment data: '+JSON.stringify(context)
   const id=createHash('sha256').update(JSON.stringify([s.root,s.name,body])).digest('hex').slice(0,20)
   const reply=review?'Return JSON with brief, session, commit, verdict (pass or fail), coverage and findings array. Set brief to ':
-    'Before starting, acknowledge this brief ID to the host: '
+    'Report processed message IDs to the host. Verify tasks must leave files unchanged. Acknowledge this brief ID: '
   return {id,prompt:body+'\n'+reply+id}
 }

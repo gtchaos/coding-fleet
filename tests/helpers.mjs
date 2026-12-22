@@ -61,6 +61,6 @@ export function repo(t) {
     commit(worktree)
     return integrate(name,'--session','host-'+name)
   }
-  const review=(head,fields={})=>file({brief:call('brief','review').id,session:'peer',commit:head,verdict:'pass',coverage:'tested',findings:[],...fields})
+  const review=(head,fields={})=>file({brief:call('brief','review').id,session:'peer',commit:head,verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},coverage:'tested',findings:[],...fields})
   return {tmp,bin,cwd,env,git,commit,base,invoke,call,fail,file,init,stub,integrate,develop,review}
 }

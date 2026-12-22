@@ -2,13 +2,17 @@
 
 ## Unreleased
 
+- Use `leader` for the coordinating role. Existing session IDs and mailbox history carry forward. Finish legacy tasks named `leader` before upgrading.
+- Check task history and independent reviewer identity, require simplicity assessments and expose actionable progress.
+- Add verification-only tasks, optional vendor scope, mandatory acknowledgements, bounded wake draining and quota-aware handoffs.
+
 - Require explicit, audit-bound managed publication, inspect full Git history and pin required check commands.
 - Record dispatch failures, honor approval vetoes, enforce Resume First and support reviewer handoffs.
 - Check optional gh login, refresh PRs with `u`, report actionable checks exit codes and allow one explicit repair retry per head.
 
 - Add optional GitHub CLI delivery, draft PRs, verified links, check summaries and explicit repair requests. Press `p` to open a linked PR for human review.
 
-- Add `fleet doctor`, check managed startup permissions, and allow one user-requested `fleet resume commander` within the original turn budget.
+- Add `fleet doctor`, check managed startup permissions, and allow one user-requested `fleet resume leader` within the original turn budget.
 - Require observed worker identity, exact resume confirmation and independent review evidence through the final gate. Validate restricted ephemeral Pi reviews separately.
 
 ### Coding Fleet
@@ -21,11 +25,11 @@
 - Added structured worker outcomes, atomic inbox claims, explicit acknowledgements and keyed retries.
 - Added task-scoped human decisions via CLI and TUI with optional choices and timeout-safe blocking.
 
-### Commander and messaging
+### Leader and messaging
 
-- Enter objectives from the TUI or CLI, select a local commander automatically or explicitly, and use the existing agent subscription.
+- Enter objectives from the TUI or CLI, select a local leader automatically or explicitly, and use the existing agent subscription.
 - Added private per-fleet messaging, worker questions, replies, asynchronous dispatch and bounded event-driven turns with exact-session checks.
-- The original host-driven workflow remains available without a managed commander.
+- The original host-driven workflow remains available without a managed leader.
 
 ### Node.js terminal edition
 

@@ -9,6 +9,13 @@ const tools = [...Object.keys(direct),'pi','opencode']
 const aliases = new Map(Object.entries({'openai-codex':'openai','google-vertex':'google',
   'google-gemini-cli':'google',glm:'zhipuai',zai:'zhipuai',kimi:'moonshotai','kimi-coding':'moonshotai'}))
 const token = /^[a-z0-9][a-z0-9_.-]{0,80}$/
+export function vendorList(value) {
+  if (value===undefined) return []
+  const ids=value.split(',').map(v=>v.trim().toLowerCase())
+  need(ids.every(v=>token.test(v)),'Use comma-separated vendor IDs')
+  return [...new Set(ids.map(v=>aliases.get(v)??(tools.includes(v)?direct[v]:null)??v))]
+}
+
 export function discover() {
   const found = {}
   for (const name of tools) {
@@ -88,6 +95,13 @@ export function invocation(agent, previous, review=false) {
   return {argv,session,requested:session,resuming:!!old,evidence:session?'requested':'unknown'}
 }
 
+// Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
+function accessFailure(error) {
+  const detail=typeof error==='string'?error:error?.code??error?.message??''
+  if (/\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(detail)) return 'quota_exhausted'
+  if (/\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again)\b/i.test(detail)) return 'login_required'
+}
+
 export function observe(tool,run) {
   const seen=new Set()
   let total, answer='', success=false
@@ -98,6 +112,7 @@ export function observe(tool,run) {
     if (!e || typeof e!=='object') continue
     let sid, usage
     if (tool==='codex') {
+      if (e.type==='turn.failed') run.failure=accessFailure(e.error)
       if (e.type==='thread.started') sid=e.thread_id
       if (e.type==='turn.completed') usage=e.usage
       if (e.type==='item.completed' && e.item?.type==='agent_message') answer=e.item.text
@@ -108,8 +123,10 @@ export function observe(tool,run) {
         usage=e.result?.usage
         answer=e.result?.response
         success=e.result?.status==='SUCCESS'
+        run.failure=e.result?.status==='ERROR'?accessFailure(e.result.error):undefined
       }
     } else if (tool==='claude' && e.type==='result') {
+      if (e.is_error) run.failure=accessFailure(e.error)
       sid=e.session_id
       answer=e.result
       usage=e.usage
@@ -122,6 +139,7 @@ export function observe(tool,run) {
         run.actual=m.provider+'/'+m.model
         answer=m.content?.filter(x=>x.type==='text').map(x=>x.text).join('')
         success=!['error','aborted'].includes(m.stopReason)
+        run.failure=m.stopReason==='error'?accessFailure(m.errorMessage):undefined
       }
     } else if (tool==='gemini') {
       if (e.type==='init') sid=e.session_id

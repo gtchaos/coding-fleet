@@ -2,9 +2,8 @@ import {instructions,nativeBrief} from './brief.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {git,gitResult,commit,inside,need,text,json,verify,pinnedChecks,historyProtected} from './git.mjs'
+import {safeWorkspace,git,gitResult,commit,inside,need,text,json,verify,pinnedChecks,historyProtected} from './git.mjs'
 import {edit,read,integrated,planTasks} from '../store/store.mjs'
-import {safeWorkspace} from '../orchestration/workers.mjs'
 import {piArgs,identified,invocation,execute,observe} from '../agents/agents.mjs'
 
 function inspect(s,head) {
@@ -12,12 +11,17 @@ function inspect(s,head) {
     'Worker session identity unconfirmed')
   need(s.tasks.every(t=>integrated(s,t,head)),'Integrate every task commit before review')
   need(Object.keys(pinnedChecks(s.root,s.base,s.checks)).length===Object.keys(s.checks).length,'Missing required checks')
+  for (const t of s.tasks) {
+    if (t.type==='verify') need(t.commit===t.base && t.verification?.commit===t.base && validChecks(s,t.verification),'Missing verification evidence')
+    else historyProtected(s.root,t.base,t.commit,t.paths)
+  }
+  need(!s.mail?.some(m=>m.required && !m.ack),'Unacknowledged task instruction')
   const report=verify(s.root,s.base,head)
   const scopes=s.tasks.flatMap(t=>t.paths)
-  need(report.tracked_diff_check_passed && report.changed_paths.length &&
+  need(report.tracked_diff_check_passed && (report.changed_paths.length || s.tasks.every(t=>t.type==='verify')) &&
     report.changed_paths.every(p=>scopes.some(root=>inside(p,root))),'Require a clean scoped integration diff')
-  const protectedChange=historyProtected(s.root,s.base,head,scopes) || report.protected_paths.length || s.tasks.some(t=>t.protected.length ||
-    !t.changed.some(p=>report.changed_paths.includes(p)))
+  const protectedChange=historyProtected(s.root,s.base,head,scopes) || report.protected_paths.length || s.tasks.some(t=>t.type!=='verify' && (t.protected.length ||
+    !t.changed.some(p=>report.changed_paths.includes(p))))
   if (s.cross) need(s.tasks.some(t=>t.agent.vendor!==s.reviewer.vendor),'Missing independent vendor')
   return !!protectedChange
 }
@@ -63,8 +67,33 @@ function validate(s,a,review) {
   }
   else if (tool!=='pi' || run.session) need(identified(run),'Reviewer session identity unconfirmed')
   if (run.session) need(!authors.includes(run.session),'Developer session cannot review')
+  for (const r of s.leader?.runs??[]) {
+    const observed={...r}
+    if (r.state==='running' && r.log) observe(s.leader.agent.tool,observed)
+    if (run.session) need(![r.session,r.requested,observed.session].includes(run.session),'Leader session cannot review')
+    if (tool==='native' && r.state==='running') need(observed.session,'Leader session unconfirmed')
+  }
+  need(['reuse','dependencies','complexity'].every(k=>text(review.simplicity?.[k])),
+    'Review must assess reuse, dependencies and complexity')
   a.review=review
   need(review.verdict==='pass' && !review.findings.length,'Unresolved findings')
+}
+
+export async function runChecks(dir,s,a,launch) {
+  await isolated(s,a,a.commit,async cwd=>{
+    for (const [name,argv] of Object.entries(s.checks)) {
+      const log=path.join(dir,randomUUID()+'.log')
+      const result=await launch(argv,cwd,log)
+      a.checks.push({name,argv,log,...result})
+      need(result.state==='passed','Failed check: '+name)
+    }
+  })
+}
+
+function validChecks(s,a) {
+  return a?.state==='pass' && a.checks.length===Object.keys(s.checks).length &&
+    Object.entries(s.checks).every(([name,argv],i)=>a.checks[i].name===name &&
+      a.checks[i].code===0 && JSON.stringify(a.checks[i].argv)===JSON.stringify(argv))
 }
 
 export async function audit(dir,options) {
@@ -86,14 +115,7 @@ export async function audit(dir,options) {
   }
   try {
     a.protected=inspect(s,a.commit)
-    await isolated(s,a,a.commit,async cwd=>{
-      for (const [name,argv] of Object.entries(s.checks)) {
-        const log=path.join(dir,randomUUID()+'.log')
-        const result=await launch(argv,cwd,log)
-        a.checks.push({name,argv,log,...result})
-        need(result.state==='passed','Failed check: '+name)
-      }
-    })
+    await runChecks(dir,s,a,launch)
     if (s.reviewer.tool==='native') {
       need(!s.cross && options.review,'Supply independent host review JSON')
       const review=json(options.review)
@@ -133,12 +155,16 @@ export async function audit(dir,options) {
 export function gate(dir) {
   const s=read(dir), head=commit(s.root,s.ref), a=s.audits.at(-1)
   const protectedChange=inspect(s,head)
-  need(a?.commit===head && a.state==='pass' && a.checks.length===Object.keys(s.checks).length &&
-    Object.entries(s.checks).every(([name,argv],i)=>a.checks[i].name===name &&
-      a.checks[i].code===0 && JSON.stringify(a.checks[i].argv)===JSON.stringify(argv)),'Missing, stale or failed audit')
+  need(a?.commit===head && validChecks(s,a),'Missing, stale or failed audit')
   validate(s,a,a.review)
   need(read(dir).audits.at(-1)?.id===a.id && commit(s.root,s.ref)===head,'Audit or branch changed')
-  return {commit:head,state:protectedChange && s.owner?.commit!==head?'review_required':'pass'}
+  if (protectedChange && s.owner?.commit!==head) return {commit:head,state:'review_required'}
+  if (s.gated!==a.id) edit(dir,current=>{
+    const latest=current.audits.at(-1)
+    need(latest?.id===a.id && latest.state==='pass' && commit(current.root,current.ref)===head,'Audit changed')
+    current.gated=a.id
+  })
+  return {commit:head,state:'pass'}
 }
 
 export function amend(dir,command,options) {
@@ -157,6 +183,7 @@ export function amend(dir,command,options) {
       need(!prior.includes(t.id) && t.paths.every(p=>scopes.some(x=>inside(p,x))) &&
         s.routes.some(r=>JSON.stringify(r)===JSON.stringify(t.agent)),'Repair outside original contract')
       t.after.push(...prior)
+      t.findings=a.review?.findings
     }
     need(added.length+s.tasks.length<=100,'Task limit reached')
     s.tasks.push(...added)

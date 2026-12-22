@@ -12,7 +12,7 @@ Give your coding agent one objective. It chooses the team, models and reasoning 
 
 | Principle | Inspiration | How Coding Fleet applies it |
 | --- | --- | --- |
-| **Parallelize work.** | [Orca](https://github.com/stablyai/orca) gives parallel agents separate Git worktrees. | The lead agent selects the smallest useful team across authorized providers. Fleet [checks dependencies and overlapping paths](src/store/store.mjs) before workers start. Each claimed task gets its own [worktree](src/orchestration/workers.mjs). Worker events tell the lead when to step in. |
+| **Parallelize work.** | [Orca](https://github.com/stablyai/orca) gives parallel agents separate Git worktrees. | The leader selects the smallest useful team across authorized providers. Fleet [checks dependencies and overlapping paths](src/store/store.mjs) before workers start. Each claimed task gets its own [worktree](src/orchestration/workers.mjs). Worker events tell the lead when to step in. |
 | **Minimize complexity.** | [Ponytail](https://github.com/DietrichGebert/ponytail) asks what existing code can do before adding more. | Fleet includes [reuse and simplicity rules](skills/fleet/references/roles.md) at launch, on resume and after handoff. Authors explain why a new library is worth its cost. An independent reviewer checks for duplication and unnecessary abstractions. |
 | **Verify delivery.** | [ECC](https://github.com/affaan-m/ECC) uses hooks and rules to enforce engineering standards. | Fleet applies this idea at [audit and delivery](src/governance/audit.mjs). `fleet audit` runs pinned checks and records independent review. `fleet gate` checks that evidence against the current commit. A managed agent also needs [human authorization](#github-delivery) to publish. |
 
@@ -57,11 +57,11 @@ Restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude
 
 Run `fleet doctor` in a trusted Git checkout. It lists installed agents and tests temporary directory creation for local state, refs and worktrees. When Codex is present it repeats the checks via `codex sandbox` in workspace-write mode. It also reports the result of `gh auth status --hostname github.com` without printing credentials. GitHub access is optional. The probes use no model calls and cannot confirm agent logins or quota. Use `fleet discover` for executable paths alone.
 
-Managed launches check local access automatically. A Codex commander also needs a successful sandbox probe. A read-only Git directory, an unwritable sibling workspace or an unavailable probe stops startup before creating a fleet. In this case use the fleet skill in an existing host with appropriate permissions, or explicitly select another authorized agent with `fleet start "Your task" --agent claude`. Fleet never relaxes sandbox policies or silently redirects the objective. A successful probe cannot guarantee permissions for every later Git operation.
+Managed launches check local access automatically. A Codex leader also needs a successful sandbox probe. A read-only Git directory, an unwritable sibling workspace or an unavailable probe stops startup before creating a fleet. In this case use the fleet skill in an existing host with appropriate permissions, or explicitly select another authorized agent with `fleet start "Your task" --agent claude`. Fleet never relaxes sandbox policies or silently redirects the objective. A successful probe cannot guarantee permissions for every later Git operation.
 
 ## Start directly in Coding Fleet
 
-In a trusted Git repository with a commit, run `fleet`. Enter a one-line objective at the prompt. If a dashboard is already open, press **n**. With multiple fleets, choose one by name or press Enter to start another. Review the selected tool before submitting. The CLI can also start a commander directly.
+In a trusted Git repository with a commit, run `fleet`. Enter a one-line objective at the prompt. If a dashboard is already open, press **n**. With multiple fleets, choose one by name or press Enter to start another. Review the selected tool before submitting. The CLI can also start a leader directly.
 
 ```sh
 fleet
@@ -70,17 +70,29 @@ fleet start "Add a regression test for empty cursors" --agent claude -f cursors
 fleet -f cursors
 ```
 
-No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto reuses the most recently updated fleet with a successful installed direct commander, then tries the first executable on PATH in Codex, Claude, Gemini order. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
+No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto reuses the most recently updated fleet with a successful installed direct leader, then tries the first executable on PATH in Codex, Claude, Gemini order. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
 
-A new fleet begins with a commander row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and commander logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Fleet never disables sandbox or confirmation settings.
+The **leader** is the main agent that coordinates the workers and reviewer. A new fleet begins with a `leader` row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and leader logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Fleet never disables sandbox or confirmation settings.
+
+### How the leader keeps work moving
+
+Use `fleet status --json` to see `progress.nextAction`, ready and running tasks, blockers, missing acknowledgements and work awaiting integration. The same summary appears in each leader prompt. An empty first turn reports `planning_required`. A plan with available capacity and unclaimed work reports `dispatch_required`. A successful gate records `ready` for the audited commit. These hints do not spend model quota or start retries. A managed leader acts on the next event. You can also send it a follow-up.
+
+If you already know which providers may see the code, scope a run explicitly.
+
+```sh
+fleet start "Implement cursor pagination" --vendors openai,google,deepseek
+```
+
+The list applies to the leader, workers, alternates and reviewer. With multiple authorized vendors a single-vendor plan must record a `singleVendorReason` such as an unavailable subscription. The leader chooses specific models and effort. Without a list, the host handles authorization. Discovery checks local executables only. It does not establish consent or quota.
 
 ### Automatic role instructions
 
-One installation supplies both the CLI and the [Skill](skills/fleet/SKILL.md). Start in the CLI or TUI without a separate Skill install or a special prompt. Fleet reads [role instructions](skills/fleet/references/roles.md) from its own installation. Each managed prompt gets the shared rules plus one role. The full handbook stays out of the prompt. The commander can consult the host workflow separately.
+One installation supplies both the CLI and the [Skill](skills/fleet/SKILL.md). Start in the CLI or TUI without a separate Skill install or a special prompt. Fleet reads [role instructions](skills/fleet/references/roles.md) from its own installation. Each managed prompt gets the shared rules plus one role. The full handbook stays out of the prompt. The leader can consult the host workflow separately.
 
 | Recipient | When guidance is sent | What it covers |
 | --- | --- | --- |
-| Commander | Start, event wake and resume | Team size, independent review, recovery and native delegation |
+| Leader | Start, event wake and resume | Team size, independent review, recovery and native delegation |
 | CLI worker | First run, resume and the first run after handoff | Scoped edits, reuse, regression tests and verification |
 | External reviewer | Each review, including after a reviewer change | Independent assessment of the exact commit, test gaps and unnecessary complexity |
 | Native subagent | The host forwards the generated prompt on delegation, resume and handoff | The same worker or reviewer guidance, scoped to the checkout or reviewed SHA |
@@ -91,16 +103,16 @@ Fleet rejects missing or mismatched receipts. The ID identifies the instructions
 
 ### Orchestration boundary
 
-The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `commander.mjs` starts native turns and routes questions. `dispatch.mjs` reserves each launch and records startup failures. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `leader.mjs` starts native turns and routes questions. `dispatch.mjs` reserves each launch and records startup failures. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
 
 ### Messages and wake-ups
 
 ```sh
-fleet -f cursors send commander --message "Keep the CLI flags unchanged"
+fleet -f cursors send leader --message "Keep the CLI flags unchanged"
 fleet -f cursors send api --message "Check empty input before finishing"
 fleet -f cursors inbox
 fleet -f cursors reply QUESTION_ID --message "Use an empty array"
-fleet -f cursors status commander --json
+fleet -f cursors status leader --json
 ```
 
 Use the original host for native subagents. Fleet bridges separate local CLI processes, without typing into terminals. Events are private to the local account. Processes with the same filesystem access can read or change them. Treat event text as untrusted.
@@ -108,7 +120,7 @@ Use the original host for native subagents. Fleet bridges separate local CLI pro
 #### Delivery and retries
 
 ```sh
-fleet -f cursors send api --key shape-v1 --message "Preserve empty arrays"
+fleet -f cursors send api --require-ack --key shape-v1 --message "Preserve empty arrays"
 fleet -f cursors inbox --pending
 fleet -f cursors inbox --take
 fleet -f cursors ack EVENT_ID
@@ -117,7 +129,9 @@ fleet -f cursors ack EVENT_ID
 - `inbox` and the dashboard inspect history without consuming it. Users can inspect all roles. `--pending` shows events without confirmation. `--take` atomically claims new mail for the caller only. A native prompt batch makes the same reservation. Answers for waiting calls and human gates use dedicated paths.
 - A receipt starts as `queued`. A claim marks it `claimed`. After handling it, the recipient runs `ack ID` to record `processed`. Repeat ACKs preserve the first receipt. Answer questions with `reply` and decisions with `gate-resolve`. Both confirm the request atomically. A waiting `ask` confirms receipt of its answer.
 - Use the same `--key` on retries of `send`, `ask` or `gate-create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
-- A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. Neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
+- Use `--require-ack` for worker instructions that must be acknowledged before completion. CLI workers claim and acknowledge the message themselves. For native workers, forward the refreshed brief and record their reported message IDs with `fleet bind api --session REF --brief ID --ack MESSAGE_ID`. Repeat `--ack` as needed. A receipt records acknowledgment. Check the actual diff for compliance.
+- Resume and handoff carry unread instructions and unresolved required messages with their original IDs, plus decision context and relevant repair findings. Reconcile prior effects before acting. Previously claimed ordinary messages stay in history.
+- A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. For ordinary messages neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
 
 Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types are `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved`, `resume` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
 
@@ -129,27 +143,27 @@ fleet -f cursors gates
 fleet -f cursors gate-resolve GATE_ID --message array
 ```
 
-A managed worker can run `fleet ask "Which shape?"` for the commander or add `--human` to wait on a human gate. In the TUI select the `input_required` row and press **g**. The first valid human answer wins. If options were supplied, enter one exactly. Repeating the same answer returns its receipt. Other answers fail. Managed agent roles cannot resolve human gates. These local role checks assume trusted processes.
+A managed worker can run `fleet ask "Which shape?"` for the leader or add `--human` to wait on a human gate. In the TUI select the `input_required` row and press **g**. The first valid human answer wins. If options were supplied, enter one exactly. Repeating the same answer returns its receipt. Other answers fail. Managed agent roles cannot resolve human gates. These local role checks assume trusted processes.
 
 Use `fleet gate-create api --approval --message "Proceed with the change?"` for an explicit veto. A worker can use `fleet ask "Proceed?" --approval`. Answer with `approve` or `reject` via **g** or `fleet gate-resolve ID --message reject`. Rejection makes the waiting command fail and keeps the task blocked. Only a human can open a fresh approval and approve it. Ordinary decisions accept guidance without interpreting its wording.
 
-One open decision per task blocks claim, dispatch, run, bind, resume, handoff and finish. Unrelated work, stop and recovery remain available. A timeout keeps the gate open. A running process must cooperate by waiting at `ask --human`. Opening a gate does not suspend an OS process. Resolution records guidance and notifies a managed commander. It grants no protected-edit, publish or merge permission. The separate `fleet gate` still checks delivery evidence.
+One open decision per task blocks claim, dispatch, run, bind, resume, handoff and finish. Unrelated work, stop and recovery remain available. A timeout keeps the gate open. A running process must cooperate by waiting at `ask --human`. Opening a gate does not suspend an OS process. Resolution records guidance and notifies a managed leader. It grants no protected-edit, publish or merge permission. The separate `fleet gate` still checks delivery evidence.
 
 The design follows Orca’s [mailbox transactions](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts), [keyed mutation retries](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/recovery/mutation-request.ts), [worker payloads](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-payload.ts) and [decision store](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts). Fleet uses its existing local file lock and atomic state replacement. This is a local protocol with no Orca runtime or wire compatibility requirement. Other references include [CloudEvents identity](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md), [RabbitMQ consumer acknowledgements](https://www.rabbitmq.com/docs/confirms), [A2A input-required](https://a2a-protocol.org/latest/specification/) and [LangGraph interrupt replay](https://docs.langchain.com/oss/javascript/langgraph/interrupts).
 
 #### Bounded wake-ups
 
-A message to the commander, a worker question or a managed worker exit triggers a short-lived wake command. While the commander is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight commander turns per fleet** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
+A message to the leader, a worker question or a managed worker exit triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight leader turns per fleet** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
 
-Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop commander` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover commander`. To continue a failed or interrupted turn with verified identity, run `fleet resume commander` or press **r** on its row. This consumes one of the eight turns, asks the agent to reconcile history and the diff, and leaves uncertain events alone. Use `fleet wake` for additional queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second commander.
+Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop leader` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover leader`. To continue a failed or interrupted turn with verified identity, run `fleet resume leader` or press **r** on its row. This consumes one of the eight turns, asks the agent to reconcile history and the diff, and leaves uncertain events alone. New events that arrive during resume drain within the same turn budget. Use `fleet wake` for any remaining queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second leader.
 
 ## Start from your agent
 
-Your existing coding agent can lead the fleet. The [installer](#install) links the [Fleet Skill](skills/fleet/SKILL.md) for detected hosts. If you installed your host later, rerun the installer and restart the agent session. In a trusted repository, ask the lead agent to use Fleet.
+Your existing coding agent can lead the fleet. The [installer](#install) links the [Fleet Skill](skills/fleet/SKILL.md) for detected hosts. If you installed your host later, rerun the installer and restart the agent session. In a trusted repository, ask the leader to use Fleet.
 
 > Use Fleet to add cursor pagination. Implement and test it in isolated worktrees, get an independent review and open one PR. Show me each session and its token usage.
 
-The lead agent breaks down the request, chooses models and reasoning effort, and writes a plan with pinned checks. It forwards [role instructions](#automatic-role-instructions) to native subagents, answers worker questions, unblocks dependent tasks and sends review findings back for fixes. Fleet records progress and enforces the delivery gate. Only authorize providers allowed to see this repository. Detection only checks executable paths. It cannot confirm accounts, licenses or remaining quota.
+The leader breaks down the request, chooses models and reasoning effort, and writes a plan with pinned checks. It forwards [role instructions](#automatic-role-instructions) to native subagents, answers worker questions, unblocks dependent tasks and sends review findings back for fixes. Fleet records progress and enforces the delivery gate. Only authorize providers allowed to see this repository. Detection only checks executable paths. It cannot confirm accounts, licenses or remaining quota.
 
 From another pane in the same repository, run `fleet`. A single fleet is selected automatically. With several, run `fleet list` then `fleet -f pagination`. Use `--repo PATH` from elsewhere. Each repository keeps its own fleets.
 
@@ -173,7 +187,7 @@ fleet checks               # list the latest reported checks
 fleet fix                  # request one local repair for actionable feedback
 ```
 
-**Publish yourself or delegate once.** Running `fleet pr create --draft` yourself authorizes that invocation. To let a managed commander publish instead, review the target and run `fleet pr allow --draft` after the gate passes. Add `--base BRANCH` for a different target. Fleet records one grant for this repository, base branch, integration branch, SHA, audit and draft mode. It notifies the commander and can wake an idle session within the turn budget. The matching create consumes the grant before writing to GitHub. After an uncertain result, inspect the remote and PR before granting again. A fresh audit needs fresh authorization.
+**Publish yourself or delegate once.** Running `fleet pr create --draft` yourself authorizes that invocation. To let a managed leader publish instead, review the target and run `fleet pr allow --draft` after the gate passes. Add `--base BRANCH` for a different target. Fleet records one grant for this repository, base branch, integration branch, SHA, audit and draft mode. It notifies the leader and can wake an idle session within the turn budget. The matching create consumes the grant before writing to GitHub. After an uncertain result, inspect the remote and PR before granting again. A fresh audit needs fresh authorization.
 
 The local role checks assume trusted processes. An unmanaged host with the same account can run Git and gh directly. Use restricted credentials and GitHub branch protection for enforcement outside Fleet.
 
@@ -192,7 +206,7 @@ The [GitHub adapter](src/integrations/github.mjs) delegates authentication, PR q
 | --- | --- |
 | ↑ ↓ or j k | Select a task or scroll |
 | n | Start a new objective |
-| m | Message the selected task or commander. For a waiting worker, answer its oldest open question. |
+| m | Message the selected task or leader. For a waiting worker, answer its oldest open question. |
 | i | Read event history and receipt status |
 | u | Refresh GitHub status once |
 | p | Open the linked GitHub PR |
@@ -217,6 +231,18 @@ fleet resume tests
 ```
 
 ### Recovery and reassignment
+
+**Example — continue an agy draft with DeepSeek.** If Antigravity reports an explicit quota error in its terminal result, the leader can skip a futile retry and select a different pinned route. A generic 429 or a claim in model prose does not grant this exception. For manual coordination, after inspecting the diff, use the provider and model ID authorized in the plan.
+
+```sh
+fleet handoff api --tool pi --provider deepseek --model "$DEEPSEEK_MODEL" --summary "Parser done. Finish cursor tests."
+fleet dispatch api
+```
+
+On an explicit login expiry (`login_required`), sign back into the original tool locally and use `fleet resume api` when session identity is confirmed. Alternatively hand off to another approved tool. Do not send tokens, cookies or login codes through messages.
+
+The replacement starts a fresh provider session on a new worktree containing the scoped snapshot, including non-ignored uncommitted work. The former checkout and session record remain available. Private model memory and ignored files stay behind. If the provider does not emit a recognized error, a human may record an explicit `--reason`. Fleet never grants a new provider access on its own.
+
 
 - `fleet dispatch api` records a launch ID and PID before returning. A failed preflight emits `dispatch_failed` with the reason. Inspect the checkout and CLI, then dispatch again. Use `fleet recover api` if the dispatcher died before startup. Each task allows four dispatches and up to four worker attempts. No timer retries a model call.
 - For a confirmed stopped CLI session, try `fleet resume api` before switching. A human can supply a handoff `--reason` for an unavailable session. If verification modified the checkout, handoff restores the pre-verification tree and retains the original checkout for inspection.
@@ -262,6 +288,18 @@ flowchart TD
 | 4. Quality | Trusted check commands, exit codes, reviewer identity and findings for the integrated SHA | A plan cannot replace a pinned test command with `true`. A recorded author session cannot approve its own work. |
 | 5. Delivery | Paths across commit history, protected changes, audit freshness and the publication target | Reverting an out-of-scope file leaves it in history. Fleet blocks delivery even when the final diff looks clean. |
 
+### Verification and review evidence
+
+Use a task with `"type":"verify"` and `"after":["api"]` to check integrated work without a new commit. The worker must leave its checkout unchanged. At `finish`, Fleet runs the pinned commands in a detached checkout and records their results against the task base. The final audit checks the integrated SHA independently. Implementation tasks still require a scoped commit. Fleet checks each task’s own history before acceptance, even when another worker owns a reverted path.
+
+A reviewer must be independent of every recorded developer and leader session. The review JSON includes `simplicity` with three one-line assessments, as shown here.
+
+```json
+{"reuse":"Uses the existing cursor parser","dependencies":"No new packages","complexity":"One validation branch"}
+```
+
+Fleet checks the presence of these assessments. The reviewer owns their substance.
+
 ### Who decides
 
 | Decision | Native agent | Fleet | Human |
@@ -270,7 +308,7 @@ flowchart TD
 | Implementation | Reuses code, writes changes, tests and integrates commits | Isolates worktrees, records events and checks scope | Resolves decisions and can veto work |
 | Recovery | Inspects progress and requests resume or reassignment | Verifies session evidence, preserves snapshots and limits attempts | Can record a reason to skip an unavailable session |
 | Review | A separate reviewer evaluates correctness and coverage | Runs pinned checks and validates review evidence against the SHA | Signs off on protected changes |
-| Publication | Prepares the PR and reports its link | Checks the gate and verifies the remote SHA through Git and `gh` | Publishes directly or grants a managed commander one attempt. Retains merge authority. |
+| Publication | Prepares the PR and reports its link | Checks the gate and verifies the remote SHA through Git and `gh` | Publishes directly or grants a managed leader one attempt. Retains merge authority. |
 
 #### Keeping changes small
 

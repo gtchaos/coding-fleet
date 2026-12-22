@@ -23,7 +23,7 @@ test('a zero exit without a matching resume event cannot deliver work',t=>{
   r.call('handoff','api','--tool','native','--provider','openai','--summary','inspect draft')
 })
 
-const review="const result=JSON.stringify({commit:require('child_process').execSync('git rev-parse HEAD').toString().trim(),verdict:'pass',coverage:'api',findings:[]})"
+const review="const result=JSON.stringify({commit:require('child_process').execSync('git rev-parse HEAD').toString().trim(),verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},coverage:'api',findings:[]})"
 test('missing reviewer identity blocks both live audit and delivery',t=>{
   const r=repo(t)
   r.stub('claude',review+";console.log(JSON.stringify({type:'result',result,is_error:false}))")
