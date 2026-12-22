@@ -104,7 +104,7 @@ class FleetTests(unittest.TestCase):
         self.call("launch", "--task", "one", "--provider", "anthropic", "--model", "example", "--effort", "high")
         output = self.brief()
         self.assertIn("awaiting finish", output)
-        self.assertIn("requested example / high · observed ? / ?", output)
+        self.assertIn("requested model example · effort high · observed model ? · effort ?", output)
         self.assertNotIn("output.log", output)
         self.call("finish", "--task", "one")
         self.assertIn("accepted", self.brief())
@@ -115,7 +115,11 @@ class FleetTests(unittest.TestCase):
         args = ["--task", "one", "--worker", "dev-one", "--session"]
         self.call("bind", *args, "/root/agent")
         self.assertIn("host reference /root/agent (host only)", self.brief())
+        self.assertIn("host · model ? · effort ?", self.brief())
+        self.call("bind", *args, "/root/agent", "--model", "example", "--effort", "xhigh")
+        self.call("bind", *args, "/root/agent", "--model", "bad\nvalue", code=2)
         self.call("bind", *args, "other", code=2)
+        self.assertIn("host · model example · effort xhigh", self.brief())
         self.assertIn("host", self.call("resume", *args, "/root/agent", code=2)["message"])
 
     def test_resume_requires_existing_session(self):
@@ -127,12 +131,14 @@ class FleetTests(unittest.TestCase):
 
     def test_brief_hides_stale_review(self):
         self.prepare_audit()
-        self.close_audit()
+        self.close_audit({"model": "peer-model", "effort": "high"})
+        self.assertIn("host · model peer-model · effort high", self.brief())
         self.assertIn("review pass", self.brief())
         self.git(self.repo, "commit", "--allow-empty", "-qm", "move")
         summary = self.brief()
         self.assertIn("Audit stale", summary)
         self.assertNotIn("review pass", summary)
+        self.assertNotIn("peer-model", summary)
 
     def test_native_fleet_auto_and_peer_review(self):
         self.local_tools("codex", "opencode")
@@ -372,6 +378,8 @@ class FleetTests(unittest.TestCase):
             self.call(*args, code=code)
         self.assertEqual(self.call("gate")["commit"], head)
         self.assertIn(sid, self.brief())
+        self.assertIn("✨ Google", self.brief())
+        self.assertIn("requested model Gemini Neon High · effort default", self.brief())
 
     def test_discovery_only_resolves_installed_paths(self):
         self.local_tools("codex", "claude", "gemini", "pi", "opencode", "deepseek")

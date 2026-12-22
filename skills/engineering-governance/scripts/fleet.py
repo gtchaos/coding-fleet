@@ -281,6 +281,14 @@ def brief(state):
         vendor = state["vendors"].get(route, route)
         return labels.get(vendor, "🤖 " + vendor)
 
+    def settings(record):
+        if "host_settings" in record:
+            host = record["host_settings"]
+            return f"host · model {host.get('model', '?')} · effort {host.get('effort', '?')}"
+        requested, effective = record.get("requested", {}), record.get("effective", {})
+        return (f"requested model {requested.get('model') or 'default'} · effort {requested.get('effort') or 'default'}"
+                f" · observed model {effective.get('model') or '?'} · effort {effective.get('effort') or '?'}")
+
     lines = [f"Fleet {state['fleet']} · {state['integration_head'][:12]}"]
     for tid, task in state["tasks"].items():
         run = task.get("execution", {})
@@ -299,10 +307,7 @@ def brief(state):
         lines.append(f"{tid} · {task['goal']} · {phase}")
         lines.append(f"  {vendor} · {task.get('worker', '—')} · {', '.join(task['paths'])}")
         if run:
-            requested, effective = run["requested"], run["effective"]
-            lines.append(f"  requested {requested['model'] or 'default'} / {requested['effort'] or 'default'}"
-                         f" · observed {effective['model'] or '?'} / {effective['effort'] or '?'}"
-                         f" · attempt {attempts(task)} · {run['resume_status']}")
+            lines.append(f"  {settings(run)} · attempt {attempts(task)} · {run['resume_status']}")
             if phase == "running":
                 import fleet_cli
                 run = run.copy()
@@ -319,16 +324,20 @@ def brief(state):
                 elif phase != "awaiting finish" and sid and run["resume_status"] != "mismatch" and attempts(task) < 4:
                     lines.append("  " + shlex.join(command + ["resume"] + target + ["--session", sid]))
         elif task.get("external") is False:
+            lines.append("  " + settings({"host_settings": task.get("host_settings", {})}))
             lines.append("  host reference " + task.get("native_session", "unknown") + " (host only)")
     audit = state.get("audit", {})
     review = audit.get("review") if isinstance(audit.get("review"), dict) else {}
     if audit.get("status") == "stale":
         audit = {"status": "stale", "technical": "stale", "peer_review": "stale"}
         review = {}
+    source = audit.get("source", {})
     lines.append(f"Audit {audit.get('status', 'not_run')} · checks {audit.get('technical', 'not_run')}"
-                 f" · review {audit.get('peer_review', 'not_run')} {label(review.get('provider'))}")
-    if audit.get("source", {}).get("session"):
-        lines.append("  review session " + audit["source"]["session"])
+                 f" · review {audit.get('peer_review', 'not_run')} {label(source.get('provider') or review.get('provider'))}")
+    if source:
+        lines.append("  " + settings(source))
+        if source.get("session"):
+            lines.append("  review session " + source["session"])
     return "\n".join("".join(c if c.isprintable() else " " for c in line) for line in lines)
 
 
@@ -397,12 +406,24 @@ def assignment(state, args):
     return t
 
 
+def host_settings(model, effort):
+    values = {}
+    for key, value in (("model", model), ("effort", effort)):
+        if value is not None:
+            need(isinstance(value, str) and value.strip() and value.isprintable() and len(value) <= 128,
+                 "Invalid host " + key)
+            values[key] = value.strip()
+    return values
+
+
 def bind(directory, args):
     with locked(directory):
         state = load(directory)
         t = assignment(state, args)
+        t.setdefault("host_settings", {}).update(host_settings(args.model, args.effort))
         save(directory, state)
-        return {"task": args.task, "worker": args.worker, "native_session": t["native_session"]}
+        return {"task": args.task, "worker": args.worker, "native_session": t["native_session"],
+                "host_settings": t["host_settings"]}
 
 
 def inspect_worktree(t):
@@ -448,7 +469,7 @@ def release(directory, args):
                  "Restore the verification baseline or quarantine before handoff")
         elif not args.quarantine:
             check_clean(t, t["base"])
-        keys = ("worker", "native_session", "provider", "external", "branch", "worktree", "base", "execution", "attempts", "handoff", "handoff_tree", "acceptance")
+        keys = ("worker", "native_session", "host_settings", "provider", "external", "branch", "worktree", "base", "execution", "attempts", "handoff", "handoff_tree", "acceptance")
         record = {k: t.pop(k) for k in keys if k in t}
         record["disposition"] = "handoff" if args.handoff else "quarantine" if args.quarantine else "clean"
         t.setdefault("releases", []).append(record)
@@ -723,6 +744,8 @@ def main():
     a.add_argument("--provider")
     a = worker_parser("bind")
     a.add_argument("--session", required=True)
+    a.add_argument("--model", help="Model reported by the native host")
+    a.add_argument("--effort", help="Reasoning effort reported by the native host")
     a = worker_parser("resume")
     a.add_argument("--session", dest="resume_id", required=True)
     a.add_argument("--timeout", type=int, default=900)
