@@ -14,7 +14,7 @@ function mock(r,tool,code) {
     "const emit=e=>console.log(JSON.stringify(e))",
     "const answer=text=>emit({type:'item.completed',item:{type:'agent_message',text}})",
     "const prompt=process.argv.at(-1)",
-    "const role=process.env.FLEET_ROLE==='commander'?'Commander':'Worker'",
+    "const role=process.env.FLEET_ROLE==='leader'?'Leader':'Worker'",
     "if(!prompt.startsWith('Fleet role: '+role)||!prompt.includes('Prefer deletion, reuse')) process.exit(23)",
     "const events=()=>JSON.parse(prompt.split('Incoming events: ').at(-1))",
     code
@@ -30,7 +30,7 @@ async function until(fn) {
 }
 const state=(r,name='demo')=>JSON.parse(fs.readFileSync(path.join(r.cwd,'.git/fleet-node',name,'state.json')))
 
-test('cold commander → init → dispatch → ask → exact reply → completion wake', async t=>{
+test('cold leader → init → dispatch → ask → exact reply → completion wake', async t=>{
   const r=repo(t)
   mock(r,'claude',[
     "const question=call('ask','Which shape?','--timeout','8')",
@@ -56,23 +56,23 @@ test('cold commander → init → dispatch → ask → exact reply → completio
   assert.equal(result.state,'idle')
   await until(()=>state(r).mail.some(m=>m.body.includes('worker received: passed')))
   const s=state(r)
-  assert.equal(s.commander.runs.length,3)
-  assert.equal(s.commander.runs.at(-1).evidence,'confirmed')
+  assert.equal(s.leader.runs.length,3)
+  assert.equal(s.leader.runs.at(-1).evidence,'confirmed')
   assert.equal(s.tasks[0].state,'passed')
   assert.equal(s.mail.filter(m=>m.reply).length,1)
   assert.ok(r.call('inbox').some(m=>m.to==='user'&&m.body==='shape selected'))
   r.fail('reply',s.mail.find(m=>m.kind==='question').id,'--message','wrong')
   r.call('wake')
-  assert.equal(state(r).commander.runs.length,3)
-  const follow=()=>r.call('send','commander','--message','check progress','--key','progress')
+  assert.equal(state(r).leader.runs.length,3)
+  const follow=()=>r.call('send','leader','--message','check progress','--key','progress')
   const first=follow()
-  await until(()=>state(r).commander.runs.length===4 && state(r).commander.state==='idle')
+  await until(()=>state(r).leader.runs.length===4 && state(r).leader.state==='idle')
   assert.equal(follow().id,first.id)
   assert.equal(r.call('wake').turns,4)
   assert.ok(state(r).mail.at(-1).body.includes('check progress'))
 })
 
-test('busy commander batches messages and stale sessions fail closed',async t=>{
+test('busy leader batches messages and stale sessions fail closed',async t=>{
   const r=repo(t)
   mock(r,'codex',[
     "if(process.argv.includes('resume')) {",
@@ -82,14 +82,14 @@ test('busy commander batches messages and stale sessions fail closed',async t=>{
   ].join('\n'))
   const p=spawn(process.execPath,[cli,'-f','demo','start','do work'],{cwd:r.cwd,env:r.env})
   const done=new Promise(resolve=>p.once('exit',resolve))
-  await until(()=>fs.existsSync(path.join(r.cwd,'.git/fleet-node/demo/state.json')) && state(r).commander.state==='running')
-  r.call('send','commander','--message','one')
-  r.call('send','commander','--message','two')
+  await until(()=>fs.existsSync(path.join(r.cwd,'.git/fleet-node/demo/state.json')) && state(r).leader.state==='running')
+  r.call('send','leader','--message','one')
+  r.call('send','leader','--message','two')
   assert.equal(await done,1)
-  assert.equal(state(r).commander.runs.length,2)
-  assert.equal(state(r).commander.runs[1].evidence,'mismatch')
+  assert.equal(state(r).leader.runs.length,2)
+  assert.equal(state(r).leader.runs[1].evidence,'mismatch')
   r.call('wake')
-  assert.equal(state(r).commander.runs.length,2)
+  assert.equal(state(r).leader.runs.length,2)
 })
 
 test('agent override and missing ID never trigger fallback or replay',t=>{
@@ -98,8 +98,8 @@ test('agent override and missing ID never trigger fallback or replay',t=>{
   mock(r,'codex',"fs.writeFileSync('unexpected','bad')")
   r.fail('开发登录功能','--agent','gemini','-f','demo')
   r.call('wake')
-  assert.equal(state(r).commander.agent.tool,'gemini')
-  assert.equal(state(r).commander.runs.length,1)
+  assert.equal(state(r).leader.agent.tool,'gemini')
+  assert.equal(state(r).leader.runs.length,1)
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
 
@@ -121,7 +121,7 @@ test('TUI starts on an empty repo and sends text in the same conversation',
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
   assert.equal(step,3)
-  assert.equal(r.call('history').commander.runs.length,2)
+  assert.equal(r.call('history').leader.runs.length,2)
 })
 
 
@@ -131,15 +131,15 @@ test('last successful direct tool wins and only eight turns may run',async t=>{
   mock(r,'codex',"fs.writeFileSync('unexpected','bad')")
   r.call('start','initial','--agent','claude','-f','prior')
   r.call('start','next','-f','demo')
-  assert.equal(state(r).commander.agent.tool,'claude')
+  assert.equal(state(r).leader.agent.tool,'claude')
   for (let i=2;i<=8;i++) {
-    r.call('-f','demo','send','commander','--message','turn '+i)
-    await until(()=>state(r).commander.runs.length===i && state(r).commander.state!=='running')
+    r.call('-f','demo','send','leader','--message','turn '+i)
+    await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
   }
-  assert.equal(state(r).commander.state,'blocked')
-  r.fail('-f','demo','send','commander','--message','ninth turn')
+  assert.equal(state(r).leader.state,'blocked')
+  r.fail('-f','demo','send','leader','--message','ninth turn')
   r.call('-f','demo','wake')
-  assert.equal(state(r).commander.runs.length,8)
+  assert.equal(state(r).leader.runs.length,8)
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
 
@@ -160,7 +160,7 @@ test('worker mail is task-scoped and worker replies stay in private history',t=>
   assert.ok(r.call('inbox').some(m=>m.from==='api'&&m.body==='api reply'))
   r.fail('send','review','--message','approve')
   r.fail('send','api','--message','after completion')
-  r.fail('send','commander','--message','no commander')
+  r.fail('send','leader','--message','no leader')
   assert.equal(r.call('history').tasks[1].runs.length,0)
 })
 
@@ -168,12 +168,12 @@ test('reserved participant IDs, bad routes and missing binaries fail before laun
   const r=repo(t)
   r.fail('start','goal','--agent','unknown')
   assert.deepEqual(r.call('list'),[])
-  for(const id of ['commander','user','review']) {
+  for(const id of ['leader','user','review']) {
     r.fail('init',r.file({name:'demo',branch:'integration',base:r.base,tasks:[{id,goal:'x',paths:['api'],agent:{tool:'native',provider:'openai'}}]}))
   }
 })
 
-test('doctor runs the local probe without a model and denies a blocked commander before bootstrap',t=>{
+test('doctor runs the local probe without a model and denies a blocked leader before bootstrap',t=>{
   const r=repo(t)
   const unexpected="require('fs').writeFileSync('unexpected','model')"
   r.stub('codex',unexpected,"const a=process.argv.slice(process.argv.indexOf('--')+1);require('child_process').execFileSync(a.shift(),a,{stdio:'inherit'});process.exit(0)")
@@ -192,7 +192,7 @@ test('doctor runs the local probe without a model and denies a blocked commander
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
 
-test('user resumes a failed commander once without replaying the original event',t=>{
+test('user resumes a failed leader once without replaying the original event',t=>{
   const r=repo(t)
   mock(r,'codex',[
     "emit({type:'thread.started',thread_id:sid})",
@@ -201,14 +201,14 @@ test('user resumes a failed commander once without replaying the original event'
     "answer('reconciled')"
   ].join('\n'))
   r.fail('start','do work','-f','demo')
-  r.fail('resume','commander','--session','wrong')
+  r.fail('resume','leader','--session','wrong')
   assert.equal(r.call('wake').turns,1)
-  const resumed=r.call('resume','commander')
+  const resumed=r.call('resume','leader')
   assert.equal(resumed.answer,'reconciled')
   assert.equal(resumed.turns,2)
   assert.equal(state(r).mail[0].status,'uncertain')
-  assert.equal(state(r).commander.runs[1].evidence,'confirmed')
-  r.fail('resume','commander')
+  assert.equal(state(r).leader.runs[1].evidence,'confirmed')
+  r.fail('resume','leader')
 })
 
 test('managed host relays native briefs for work and independent SHA review',t=>{
@@ -236,9 +236,86 @@ test('managed host relays native briefs for work and independent SHA review',t=>
     "git(process.cwd(),'merge','--ff-only',done.branch)",
     "const review=call('brief','review')",
     "const file=process.env.HOME+'/review.json'",
-    "fs.writeFileSync(file,JSON.stringify({session:'peer',brief:delegate(review.prompt,'Reviewer'),commit:done.commit,verdict:'pass',coverage:'api',findings:[]}))",
+    "fs.writeFileSync(file,JSON.stringify({session:'peer',brief:delegate(review.prompt,'Reviewer'),commit:done.commit,verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},coverage:'api',findings:[]}))",
     "call('audit','--review',file)",
     "answer(call('gate').state)"
   ].join('\n'))
   assert.equal(r.call('start','native workflow','--agent','codex','-f','demo').answer,'pass')
+})
+
+test('upgrade resumes the original leader and routes old mail without rewriting user text',t=>{
+  const r=repo(t)
+  mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
+    "if(!process.argv.includes('resume'))process.exit(1)",
+    "if(!process.argv.includes(sid)||process.env.FLEET_ROLE!=='leader')process.exit(2)",
+    "answer('continued')"
+  ].join('\n'))
+  r.fail('start','commander notes','-f','demo')
+  const old=state(r)
+  old.commander={...old.leader,id:'commander'}
+  delete old.leader
+  old.mail[0].to='commander'
+  old.mail.push({from:'commander',source:'demo/commander',to:'user',body:'commander'})
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(old))
+  assert.equal(r.call('resume','leader').answer,'continued')
+  const updated=state(r)
+  assert.equal(updated.leader.id,'leader')
+  assert.equal(updated.mail[0].to,'leader')
+  assert.equal(updated.mail[1].source,'demo/leader')
+  assert.equal(updated.mail[1].body,'commander')
+  assert.equal(r.call('status','leader').tasks[0].session,sid)
+})
+
+test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, then audits',async t=>{
+  const r=repo(t)
+  const plan=r.file({name:'demo',base:r.base,branch:'integration',checks:{unit:['node','-e',
+    "if(require('fs').readFileSync('api','utf8')!=='partial complete')process.exit(1)"]},
+    tasks:[{id:'api',paths:['api'],goal:'implement API',agent:{tool:'agy',model:'Gemini High'}}],
+    reviewer:{tool:'codex'},alternates:[{tool:'pi',provider:'deepseek',model:'chat'}]})
+  r.stub('agy',[
+    "require('fs').writeFileSync('api','partial')",
+    "console.log(JSON.stringify({event:'result',result:{status:'ERROR',error:'Model quota exhausted',conversation_id:'22345678-1234-1234-1234-123456789abc'}}))",
+    "process.exit(1)"
+  ].join('\n'))
+  r.stub('pi',[
+    "const fs=require('fs'),a=process.argv",
+    "if(a.includes('--session')||fs.readFileSync('api','utf8')!=='partial'||!a.at(-1).includes('continue API'))process.exit(2)",
+    "fs.appendFileSync('api',' complete')",
+    "console.log(JSON.stringify({type:'session',id:a[a.indexOf('--session-id')+1]}))",
+    "console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:'deepseek',model:'chat',stopReason:'stop'}}))"
+  ].join('\n'))
+  r.stub('codex',[
+    "const fs=require('fs'),cp=require('child_process'),emit=x=>console.log(JSON.stringify(x))",
+    "const call=(...a)=>JSON.parse(cp.execFileSync(process.execPath,["+JSON.stringify(cli)+",...a,'--json']))",
+    "if(process.env.FLEET_ROLE==='review'){",
+    "emit({type:'thread.started',thread_id:'32345678-1234-1234-1234-123456789abc'})",
+    "const commit=cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()",
+    "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({commit,coverage:'api',findings:[],verdict:'pass',simplicity:{reuse:'draft',dependencies:'none',complexity:'direct'}})}})",
+    "}else{",
+    "emit({type:'thread.started',thread_id:'"+sid+"'})",
+    "const [m]=JSON.parse(process.argv.at(-1).split('Incoming events: ')[1])",
+    "if(m.kind==='objective'){call('init',"+JSON.stringify(plan)+");call('claim','api');call('dispatch','api')}",
+    "else if(m.failure==='quota_exhausted'){call('handoff','api','--tool','pi','--provider','deepseek','--model','chat','--summary','continue API');call('dispatch','api')}",
+    "else if(m.phase==='passed'){",
+    "const work=call('status','api').tasks[0].worktree",
+    "cp.execFileSync('git',['commit','-am','done'],{cwd:work})",
+    "const task=call('finish','api');cp.execFileSync('git',['merge','--ff-only',task.branch]);call('audit');call('gate')",
+    "}else process.exit(8)",
+    "call('ack',m.id)}"
+  ].join('\n'))
+  r.call('start','complete API','-f','demo','--vendors','openai,google,deepseek')
+  for(let i=0;i<240;i++){
+    const s=state(r)
+    if(s.gated && s.leader.state==='idle' || s.leader.state==='blocked')break
+    await wait(80)
+  }
+  const s=state(r), task=s.tasks[0]
+  assert.equal(s.leader.state,'idle',s.leader.error)
+  assert.equal(s.leader.runs.length,3)
+  assert.equal(task.transfer.reason,'quota_exhausted')
+  assert.equal(fs.readFileSync(path.join(task.retained[0],'api'),'utf8'),'partial')
+  assert.equal(fs.readFileSync(path.join(r.cwd,'api'),'utf8'),'partial complete')
+  assert.deepEqual(task.runs.map(x=>x.agent.vendor),['google','deepseek'])
+  assert.equal(r.call('status').progress.nextAction,'ready')
 })

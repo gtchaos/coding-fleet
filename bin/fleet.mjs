@@ -9,8 +9,8 @@ import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.mjs'
 import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from '../src/orchestration/workers.mjs'
 import {githubStatus} from '../src/integrations/github.mjs'
 import {doctor} from '../src/agents/doctor.mjs'
-import {discover} from '../src/agents/agents.mjs'
-import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/commander.mjs'
+import {discover,vendorList} from '../src/agents/agents.mjs'
+import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.mjs'
 import {inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.mjs'
 import {delivery} from '../src/orchestration/delivery.mjs'
 import {prLink,prSummary,clean} from '../src/tui/format.mjs'
@@ -22,8 +22,8 @@ const commands = {
   checks:['','Show GitHub checks for the PR'],
   fix:['','Request local PR repair [--retry]'],
   doctor:['','Check Git, gh login and Codex sandbox access'],
-  start:['GOAL','Start a commander [--agent TOOL]'],
-  send:['TO','Queue --message TEXT for commander, user or TASK [--key KEY]'],
+  start:['GOAL','Start a leader [--agent TOOL] [--vendors LIST]'],
+  send:['TO','Queue --message TEXT [--require-ack] [--key KEY]'],
   inbox:['','Inspect events [--pending] or claim new mail [--take]'],
   ack:['ID','Confirm processing an event'],
   'gate-create':['TASK','Pause [--approval] --message TEXT [--option LABEL] [--key KEY]'],
@@ -31,7 +31,7 @@ const commands = {
   'gate-resolve':['ID','Record a human decision --message TEXT'],
   ask:['TEXT','Worker waits for a decision [--human|--approval] [--key KEY]'],
   reply:['ID','Answer a question with --message TEXT'],
-  wake:['','Drain pending events in the same commander session'],
+  wake:['','Drain pending events in the same leader session'],
   dispatch:['TASK','Run a claimed CLI task asynchronously'],
   tui:['','Interactive terminal (default when attached)'],
   watch:['','Read-only live roster'],
@@ -41,7 +41,7 @@ const commands = {
   logs:['TASK','Last 100 output lines (64 KiB)'],
   diff:['TASK','Patch and untracked names'],
   stop:['TASK','Request stop of one managed attempt'],
-  resume:['TASK','Resume worker or commander [--session ID] [--verify-only]'],
+  resume:['TASK','Resume worker or leader [--session ID] [--verify-only]'],
   history:['','Private evidence and audit history'],
   discover:['','Find local CLI paths'],
   init:['FILE','Pin a trusted plan'],
@@ -60,7 +60,7 @@ const commands = {
   repair:['','Add scoped work --plan FILE --commit SHA --reason TEXT']
 }
 const usage=['Coding Fleet','', 'fleet [--repo PATH] [-f NAME] [command] [TASK] [--json]', '',
-  ...Object.entries(commands).map(([name,[arg,help]])=>'  '+(name+' '+arg).padEnd(19)+help),
+  ...Object.entries(commands).map(([name,[arg,help]])=>'  '+(name+' '+arg).padEnd(24)+help),
   '', 'Native controls stay in the host. ~ denotes requested settings.'].join('\n')
 
 function fit(value, width) {
@@ -86,14 +86,14 @@ function roster(view, width, tokens = false) {
   const visible = fields.filter((_, i) => fields.slice(0,i).reduce((n,[,w]) => n+w+1,0)+4 < width)
   const line = (row) => visible.map(([key, size]) =>
     fit(row ? row[key] : key.toUpperCase(), size)).join(' ').trimEnd()
-  return [`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   audit ${view.audit}`,
+  return [`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`,
           line(), ...view.tasks.map(r => line(r))]
 }
 
 async function main() {
   const string={type:'string'}, bool={type:'boolean'}
   const {values:a,positionals}=parseArgs({allowPositionals:true,options:{
-    brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    'require-ack':bool,ack:{...string,multiple:true},vendors:string,brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -110,6 +110,8 @@ async function main() {
     && (!panel || (tty && !a.json)),'Check arguments or run fleet --help')
   need(cmd!=='pr'||!name||['allow','create','open'].includes(name),'Use fleet pr [allow|create|open]')
   need(!a.draft || cmd==='pr' && ['allow','create'].includes(name),'Use --draft with pr allow or create')
+  need(!a['require-ack'] || cmd==='send','Use --require-ack with send')
+  need(!a.ack || cmd==='bind','Use --ack with native bind')
   need(!a.dispatch || cmd==='run','Invalid dispatch')
   need(!a.retry || cmd==='fix','Use --retry with fix')
   need(!a.approval || ['ask','gate-create'].includes(cmd),'Use --approval with ask or gate-create')
@@ -121,11 +123,12 @@ async function main() {
   need(a.key===undefined || ['send','ask','gate-create'].includes(cmd),'Unsupported idempotency key')
   a.timeout=Number(a.timeout??900)
   need(Number.isInteger(a.timeout) && a.timeout>0 && a.timeout<=3600,'Timeout must be 1–3600 seconds')
+  if (a.vendors!==undefined) need(!process.env.FLEET_ROLE && ['start','init','tui'].includes(cmd),'Set --vendors at user startup')
   if (process.env.FLEET_ROLE) {
     need(!a.fleet || a.fleet===process.env.FLEET_NAME,'Wrong fleet')
     a.fleet=process.env.FLEET_NAME
-    need(process.env.FLEET_ROLE==='commander' || ['ask','ack','gates','gate-create','inbox','send','status','usage','verify','diff'].includes(cmd),'Worker cannot coordinate')
-    need(!['start','tui','wake','approve','gate-resolve'].includes(cmd),'Recursive commander disabled')
+    need(process.env.FLEET_ROLE==='leader' || ['ask','ack','gates','gate-create','inbox','send','status','usage','verify','diff'].includes(cmd),'Worker cannot coordinate')
+    need(!['start','tui','wake','approve','gate-resolve'].includes(cmd),'Recursive leader disabled')
   }
   const repo=a.repo??'.'
   const output=data=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
@@ -147,18 +150,18 @@ async function main() {
     need(name,'Supply a plan file')
     const plan=json(name)
     need(!a.fleet || a.fleet===plan.name,'Fleet name mismatch')
-    return output(init(repo,plan))
+    return output(init(repo,plan,vendorList(a.vendors)))
   }
-  async function runCommander(dir,resume) {
+  async function runLeader(dir,resume) {
     const result=await wake(dir,resume)
     const pr=read(dir).pr
     if (pr) result.url=pr.url
     if (cmd!=='wake' && result.state==='blocked') process.exitCode=1
-    output(result)
+    output(a.json?result:{...result,progress:result.progress.nextAction})
     if (pr && !a.json) console.log(prLink(pr))
     return
   }
-  if (cmd==='start') return runCommander(bootstrap(repo,a,name))
+  if (cmd==='start') return runLeader(bootstrap(repo,a,name))
   const {list}=location(repo)
   if (cmd==='tui' && (!list.length || (!a.fleet && (list.length>1 || a.agent)))) {
     const {createInterface}=await import('node:readline/promises')
@@ -206,18 +209,18 @@ async function main() {
     if (cmd==='gate-create') return output(openGate(dir,name,a.message,a))
     if (cmd==='gate-resolve') {
       const result=resolveGate(dir,name,a.message)
-      if (!result.duplicate && read(dir).commander) background(dir,'wake')
+      if (!result.duplicate && read(dir).leader) background(dir,'wake')
       return output(result)
     }
     if (cmd==='ask') return output(await ask(dir,name,a))
     if (cmd==='reply') return output(reply(dir,name,a.message))
     if (cmd==='send') {
-      const message=send(dir,name,a.message,{key:a.key})
-      if (!message.duplicate && name==='commander') background(dir,'wake')
+      const message=send(dir,name,a.message,{key:a.key,required:a['require-ack']})
+      if (!message.duplicate && name==='leader') background(dir,'wake')
       return output(message)
     }
-    if (cmd==='resume' && name==='commander') return runCommander(dir,a)
-    if (cmd==='wake') return runCommander(dir)
+    if (cmd==='resume' && name==='leader') return runLeader(dir,a)
+    if (cmd==='wake') return runLeader(dir)
     if (cmd==='dispatch') return output(dispatch(dir,name,a.timeout))
     if (cmd==='brief') {
       const s=read(dir)
@@ -227,14 +230,14 @@ async function main() {
     if (cmd==='logs'||cmd==='diff') return output(inspect(dir,name,cmd))
     if (cmd==='stop'||cmd==='recover') {
       const result=control(dir,name,a,cmd)
-      if (cmd==='recover' && !['review','commander'].includes(name) && read(dir).commander) background(dir,'wake')
+      if (cmd==='recover' && !['review','leader'].includes(name) && read(dir).leader) background(dir,'wake')
       return output(result)
     }
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
-      return output(({claim,finish,cleanup,bind,handoff})[cmd](dir,name,a))
+      return output(await ({claim,finish,cleanup,bind,handoff})[cmd](dir,name,a))
     const result=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):a.dispatch?await dispatchedRun(dir,name,a):await launch(dir,name,a,cmd)
-    if (['run','resume'].includes(cmd) && read(dir).commander) background(dir,'wake')
+    if (['run','resume'].includes(cmd) && read(dir).leader) background(dir,'wake')
     if (!['pass','passed'].includes(result.state)) process.exitCode=result.state==='review_required'?3:1
     return output(result)
   }

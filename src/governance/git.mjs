@@ -142,3 +142,8 @@ export function snapshot(task) {
     return {tree,head:report.head,dirty:!!git(dir,'status','--porcelain','-z'),report}
   } finally { fs.rmSync(temp,{recursive:true,force:true}) }
 }
+
+export function safeWorkspace(s) {
+  fs.mkdirSync(s.workspace,{recursive:true,mode:0o700})
+  need(fs.realpathSync(s.workspace)===s.workspace,'Unsafe worktree parent')
+}

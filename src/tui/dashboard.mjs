@@ -4,7 +4,7 @@ import {emitKeypressEvents} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
 import {control,inspect} from '../orchestration/workers.mjs'
-import {choose,bootstrap,background,send,reply} from '../orchestration/commander.mjs'
+import {choose,bootstrap,background,send,reply} from '../orchestration/leader.mjs'
 import {inbox,resolveGate} from '../orchestration/protocol.mjs'
 import {view} from '../store/store.mjs'
 
@@ -102,13 +102,13 @@ export function dashboard(dir,repo,cmd,roster,format,fit,options) {
           } else if (body.trim()) {
             if (gate) {
               const result=resolveGate(dir,gate,body)
-              if (!result.duplicate && data.tasks.some(t=>t.task==='commander')) background(dir,'wake')
+              if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
               notice='Decision recorded for '+to
               return refresh()
             }
             if (question) reply(dir,question.id,body)
             else send(dir,to,body,{expected:attempt??null})
-            if (to==='commander') background(dir,'wake')
+            if (to==='leader') background(dir,'wake')
             notice='Queued for '+to
           }
         } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && input.body.length<4000) input.body+=ch

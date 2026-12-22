@@ -108,7 +108,7 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   r.stub('agy',[
     "const commit=require('child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()",
     "if(!process.argv.at(-1).startsWith('Fleet role: Reviewer')||!process.argv.at(-1).includes('dependency tradeoffs'))process.exit(8)",
-    "const response=JSON.stringify({commit,verdict:'pass',findings:[],coverage:'checked'})",
+    "const response=JSON.stringify({commit,verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},findings:[],coverage:'checked'})",
     "console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response,conversation_id:'22345678-1234-1234-1234-123456789abc',usage:{total_tokens:90}}}))"
   ].join('\n'))
   r.init({tasks:[task('api',{tool:'codex',effort:'high'})],reviewer:{tool:'agy',model:'Gemini Neon High'}})

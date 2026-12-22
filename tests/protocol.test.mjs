@@ -103,7 +103,7 @@ test('failed turn keeps uncertainty and another wake cannot launch another model
   r.fail('start','build','-f','demo')
   assert.equal(r.call('inbox')[0].status,'uncertain')
   r.call('wake')
-  assert.equal(r.call('history').commander.runs.length,1)
+  assert.equal(r.call('history').leader.runs.length,1)
 })
 
 test('worker timeout leaves human gate in place across CLI exits',t=>{

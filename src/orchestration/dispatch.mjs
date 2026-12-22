@@ -2,7 +2,7 @@
 import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.mjs'
 import {edit,task} from '../store/store.mjs'
-import {background} from './commander.mjs'
+import {background} from './leader.mjs'
 import {failedDispatch} from './protocol.mjs'
 import {available,ready,launch} from './workers.mjs'
 
