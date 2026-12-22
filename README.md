@@ -33,6 +33,27 @@ With multiple eligible vendors, the host should use at least two across developm
 
 [Verify a change](#verify-a-change) · [Fleet workflow](skills/engineering-governance/references/fleet.md) · [Design influences](#design-influences)
 
+## See who is doing what
+
+After dispatch the host pairs session names with concrete tasks. For example, a change spanning two repositories might look like this.
+
+| Session | Vendor and tool | Task | Model / effort | State |
+| --- | --- | --- | --- | --- |
+| Host | 🟢 OpenAI · Codex | CLI · handle the rebuild response | Unknown / unknown | Implementing |
+| `/root/agent` | 🟢 OpenAI · native | Agent · renew the lease | Unknown / unknown | Started |
+| `/root/manager` | 🟢 OpenAI · native | Manager · validate renewal requests | Unknown / unknown | Started |
+| `peer` | 🟠 Anthropic · Claude | Review the integrated change | Default / high requested | Reserved |
+
+Ask “Which tasks are running?” for an updated roster. Vendor icons are text markers. Native session labels and activity come from the host. The host reports changes when it receives events.
+
+For a local view, run the following inside the repository, replacing `pagination` with your fleet ID.
+
+```sh
+python3 ~/.engineering-governance/skills/engineering-governance/scripts/fleet.py --fleet pagination status --brief
+```
+
+This reads recorded state without contacting models. An assignment alone does not establish that a native session started. Omit `--brief` for the full JSON record. See [progress reporting](skills/engineering-governance/references/fleet.md#show-task-progress).
+
 ## Engineering Governance
 
 **Native agents orchestrate. The repository defines acceptance.** The host already knows the conversation, available tools, model choices and permission boundaries. The repository knows its protected files, tests and approval rules. This skill connects the two.
