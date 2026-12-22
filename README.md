@@ -1,12 +1,18 @@
 # Coding Fleet
 
-**Your coding agents. One fleet.**
+**Multi-agent orchestration with engineering governance built in.**
 
-Coding Fleet is a lightweight, local-first orchestration runtime for AI coding agents. Coordinate vendors, recover interrupted sessions and verify delivery using your existing tools.
+Give your coding agent one objective. It chooses the team, models and reasoning effort. Coding Fleet coordinates work across local agent CLIs and checks that the **exact Git commit** you intend to publish passed local checks and independent review.
 
-Type an objective in Coding Fleet or start from your existing agent. Open `fleet` in a second terminal or tmux pane to follow tasks, inspect changes and resume one interrupted worker.
+[Install](#install) · [Five layers](#five-layers-of-engineering-governance) · [Architecture](#how-it-works) · [Who decides](#who-decides) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
 
-[Install](#install) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [How it works](#how-it-works) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
+### Why Coding Fleet?
+
+[Orca](https://github.com/stablyai/orca) brings parallel agents, remote workspaces and PR review into one workspace. Coding Fleet puts one delivery question front and center in your terminal. **Which commit did we actually test and review, and may we publish it?**
+
+For example, a reviewer approves commit `A`. A worker then adds a one-line fix in commit `B`. Even if the agent reports success, `fleet gate` blocks delivery until the checks and review cover `B`. The local gate works without a remote or CI. Publishing through Fleet is a separate decision.
+
+Start from your existing agent or type an objective directly in `fleet`. Open a second terminal or tmux pane to inspect tasks, send guidance or resume one interrupted worker.
 
 ## Install
 
@@ -193,35 +199,57 @@ Logs show the latest 100 stdout lines up to 64 KiB. Diff shows the patch from th
 
 ## How it works
 
-Coding Fleet is the interface. Engineering Governance is the underlying design. Keep changes small, isolate concurrent writers, and attach evidence to the exact delivery commit.
+Engineering governance follows the work from the first task assignment to the PR. The native agent coordinates the team. Both the CLI and TUI use the same local task records, session receipts and audit results.
 
 ```mermaid
 flowchart TD
-  T["Terminal objective"] --> A["Native commander"]
-  A --> B["Plan and checks"]
-  F --> M["Worker events"]
-  M --> A
-  B --> C["Fleet CLI"]
-  C --> D["Task worktrees"]
-  A --> E["Native sessions"]
-  E --> D
-  C --> F["Local CLI workers"]
-  F --> D
-  D --> G["Host integration"]
-  G --> H["Checks and independent review"]
-  H --> I["Local gate"]
-  I --> J["Publish only when authorized"]
-  J --> P["Verified PR link for human review"]
-  C --> K["Private Git state"]
-  K --> L["Terminal dashboard"]
+  U["Human objective"] --> A["Native agent plans the work"]
+  A --> P{"Plan and scopes valid?"}
+  P -->|Revise| A
+  P -->|Yes| W["Fleet reserves task worktrees"]
+  W --> N["Host delegates native sessions"]
+  W --> C["Fleet dispatches local CLIs"]
+  C -->|Interrupted| R{"Confirmed session available?"}
+  R -->|Yes| S["Resume in the same worktree"]
+  R -->|No| H["Inspect and hand off on an approved route"]
+  S -->|Still blocked| H
+  S -->|Completed| I["Host integrates task commits"]
+  H -->|Completed| I
+  N --> I
+  C -->|Completed| I
+  I --> Q["Check history, run tests and review the commit"]
+  Q --> G{"Local gate passes?"}
+  G -->|Repair within existing scope and budget| W
+  G -->|Yes| L["Verified local commit"]
+  L -->|Human authorizes publication| D["Git pushes the SHA and gh creates or reuses a PR"]
+  D --> V["Human inspects the verified PR link"]
 ```
 
-| Layer | Responsibility |
-| --- | --- |
-| Host | Scope, route selection, native delegation, merging and authorized PR delivery |
-| CLI and TUI | Commands, JSON output, selection, inspection and explicit control |
-| Local engine | Dependencies, exclusive claims, bounded retries, snapshots and evidence |
-| Git | Shared repository metadata, separate working trees and commit identity |
+### Five layers of engineering governance
+
+| Layer | What Fleet checks | When it matters |
+| --- | --- | --- |
+| 1. Planning | Dependencies, conflicting paths or contracts, concurrency and reviewer diversity | Two tasks that write the same path need an explicit order. |
+| 2. Execution | Exclusive claims, worktree snapshots, task scope and human decisions | An out-of-scope change blocks task completion. A rejected approval keeps the task blocked. |
+| 3. Recovery | Session identity, attempt limits and pinned handoff routes | Resume First preserves partial work. If verification changed files, handoff restores the pre-verification snapshot and retains the old checkout. |
+| 4. Quality | Trusted check commands, exit codes, reviewer identity and findings for the integrated SHA | A plan cannot replace a pinned test command with `true`. A recorded author session cannot approve its own work. |
+| 5. Delivery | Paths across commit history, protected changes, audit freshness and the publication target | Reverting an out-of-scope file leaves it in history. Fleet blocks delivery even when the final diff looks clean. |
+
+### Who decides
+
+| Decision | Native agent | Fleet | Human |
+| --- | --- | --- | --- |
+| Team and plan | Breaks down the objective and chooses workers, models and effort | Validates the plan and enforces the concurrency limit | Authorizes providers and defines scope |
+| Implementation | Reuses code, writes changes, tests and integrates commits | Isolates worktrees, records events and checks scope | Resolves decisions and can veto work |
+| Recovery | Inspects progress and requests resume or reassignment | Verifies session evidence, preserves snapshots and limits attempts | Can record a reason to skip an unavailable session |
+| Review | A separate reviewer evaluates correctness and coverage | Runs pinned checks and validates review evidence against the SHA | Signs off on protected changes |
+| Publication | Prepares the PR and reports its link | Checks the gate and verifies the remote SHA through Git and `gh` | Publishes directly or grants a managed commander one attempt. Retains merge authority. |
+
+#### Keeping changes small
+
+The [Skill](skills/fleet/SKILL.md) asks agents to look for existing components and avoid unnecessary abstractions. Whether a new abstraction earns its place is a judgment for the author and reviewer. Fleet has no built-in line-count or complexity threshold.
+
+For a measurable rule such as “no new runtime dependencies,” pin an existing repository check in the trusted base policy. The repository check compares dependency manifests. Fleet runs the pinned command during `fleet audit` and blocks `fleet gate` on failure. This works independently of whether the worker loaded the Skill. See [verification](skills/fleet/references/verification.md) for policy details.
 
 The interface borrows command discovery and machine-readable output from [Orca](https://github.com/stablyai/orca/tree/main/src/cli) and [kubectl](https://kubernetes.io/docs/reference/kubectl/), and keyboard navigation from [K9s](https://github.com/derailed/k9s). [Ponytail](https://github.com/DietrichGebert/ponytail) informs minimal changes. [ECC](https://github.com/affaan-m/ECC) informs deterministic checks. These tools are not dependencies.
 
