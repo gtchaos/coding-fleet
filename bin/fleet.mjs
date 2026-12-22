@@ -8,7 +8,7 @@ import {location,init,view,read,task} from '../src/store/store.mjs'
 import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.mjs'
 import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from '../src/orchestration/workers.mjs'
 import {githubStatus} from '../src/integrations/github.mjs'
-import {doctor} from '../src/agents/doctor.mjs'
+import {doctor,probeAcp} from '../src/agents/doctor.mjs'
 import {discover,vendorList} from '../src/agents/agents.mjs'
 import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.mjs'
 import {inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.mjs'
@@ -21,8 +21,8 @@ const commands = {
   pr:['[allow|create|open]','View, authorize once, publish [--draft] or open the PR'],
   checks:['','Show GitHub checks for the PR'],
   fix:['','Request local PR repair [--retry]'],
-  doctor:['','Check Git, gh login and Codex sandbox access'],
-  start:['GOAL','Start a leader [--agent TOOL] [--vendors LIST]'],
+  doctor:['','Check Git and agent support [--tool agy for ACP handshake]'],
+  start:['GOAL','Start a leader [--agent TOOL] [--transport acp] [--vendors LIST]'],
   send:['TO','Queue --message TEXT [--require-ack] [--key KEY]'],
   inbox:['','Inspect events [--pending] or claim new mail [--take]'],
   ack:['ID','Confirm processing an event'],
@@ -32,7 +32,7 @@ const commands = {
   ask:['TEXT','Worker waits for a decision [--human|--approval] [--key KEY]'],
   reply:['ID','Answer a question with --message TEXT'],
   wake:['','Drain pending events in the same leader session'],
-  dispatch:['TASK','Run a claimed CLI task asynchronously'],
+  dispatch:['TASK','Run asynchronously [--verify-only after handoff]'],
   tui:['','Interactive terminal (default when attached)'],
   watch:['','Read-only live roster'],
   list:['','List local fleets'],
@@ -46,7 +46,7 @@ const commands = {
   discover:['','Find local CLI paths'],
   init:['FILE','Pin a trusted plan'],
   claim:['TASK','Reserve a worktree'],
-  run:['TASK','Start the assigned CLI [--timeout SECONDS]'],
+  run:['TASK','Start assigned CLI [--verify-only after handoff]'],
   brief:['TASK|review','Get instructions for a native session'],
   bind:['TASK','Record native --session REF --brief ID [--tokens N]'],
   finish:['TASK','Accept a scoped commit [--session REF]'],
@@ -96,7 +96,7 @@ async function main() {
     'require-ack':bool,ack:{...string,multiple:true},vendors:string,brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
-    provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
+    provider:string,transport:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
     review:string,plan:string,commit:string,reason:string
   }})
   if (a.help) return console.log(usage)
@@ -112,12 +112,13 @@ async function main() {
   need(!a.draft || cmd==='pr' && ['allow','create'].includes(name),'Use --draft with pr allow or create')
   need(!a['require-ack'] || cmd==='send','Use --require-ack with send')
   need(!a.ack || cmd==='bind','Use --ack with native bind')
+  need(!a.transport || ['start','tui','handoff'].includes(cmd),'Pin transport at startup or handoff')
   need(!a.dispatch || cmd==='run','Invalid dispatch')
   need(!a.retry || cmd==='fix','Use --retry with fix')
   need(!a.approval || ['ask','gate-create'].includes(cmd),'Use --approval with ask or gate-create')
   if (cmd==='ask' && a.approval) a.human=true
   need(!(a.title!==undefined || a.body!==undefined) || cmd==='pr' && name==='create','Use PR options with pr create')
-  need(!a['verify-only'] || cmd==='resume','Use --verify-only with resume')
+  need(!a['verify-only'] || ['dispatch','run','resume'].includes(cmd),'Use --verify-only with dispatch, run or resume')
   need(!a.option || cmd==='gate-create' || (cmd==='ask' && a.human),'Options require a decision gate')
   need(!a.human || cmd==='ask','Use --human with ask')
   need(a.key===undefined || ['send','ask','gate-create'].includes(cmd),'Unsupported idempotency key')
@@ -133,11 +134,14 @@ async function main() {
   const repo=a.repo??'.'
   const output=data=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
   if (cmd==='doctor') {
-    const d=doctor(repo)
+    const d=doctor(repo,a.tool)
+    if (a.tool) d.acp=await probeAcp(d,a.tool)
     d.github=githubStatus(d.root)
     if (d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
     return output(a.json?d:['Agents   '+(Object.keys(d.tools).join(', ')||'none'),
-      'Git      '+d.local,'GitHub   '+d.github,'Codex    '+(d.codex??'not installed')].join('\n'))
+      'Git      '+d.local,'GitHub   '+d.github,'Codex    '+(d.codex??(d.tools.codex?'not probed':'not installed')),
+      ...d.agents.filter(x=>x.installed).map(x=>x.tool+'   '+x.transports.join('/')+' · effort '+(x.effort?'supported':'n/a')+' · login unknown'),
+      ...(d.acp?['ACP v1   '+a.tool+' · '+(d.acp.resume??'no resume')]:[])].join('\n'))
   }
   if (cmd==='discover') return output(discover())
   if (cmd==='verify') {
@@ -221,7 +225,7 @@ async function main() {
     }
     if (cmd==='resume' && name==='leader') return runLeader(dir,a)
     if (cmd==='wake') return runLeader(dir)
-    if (cmd==='dispatch') return output(dispatch(dir,name,a.timeout))
+    if (cmd==='dispatch') return output(dispatch(dir,name,a.timeout,a['verify-only']))
     if (cmd==='brief') {
       const s=read(dir)
       return output(nativeBrief(s,name==='review'?undefined:task(s,name)))

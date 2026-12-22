@@ -6,14 +6,15 @@ import {background} from './leader.mjs'
 import {failedDispatch} from './protocol.mjs'
 import {available,ready,launch} from './workers.mjs'
 
-export function dispatch(dir,name,timeout) {
+export function dispatch(dir,name,timeout,verifyOnly) {
   return edit(dir,s=>{
     available(s)
     const t=ready(s,name)
     need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Claim an external task first')
     need((t.dispatchCount??0)<4 && t.runs.length<4,'Dispatch budget exhausted')
+    need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
     const id=randomUUID()
-    const pid=background(dir,'run',name,'--dispatch',id,'--timeout',String(timeout))
+    const pid=background(dir,'run',name,'--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
     need(pid,'Cannot start dispatcher')
     t.dispatchCount=(t.dispatchCount??0)+1
     t.dispatch={id,pid}

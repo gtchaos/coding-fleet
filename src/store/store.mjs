@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.mjs'
-import {route,observe,identified,discover} from '../agents/agents.mjs'
+import {route,observe,resumable,discover} from '../agents/agents.mjs'
 
 export const id = value => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')
@@ -147,21 +147,21 @@ function row(t) {
   const counts=[...t.runs.slice(0,-1),run].map(r=>r.tokens).filter(Number.isSafeInteger)
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
-  const current=['claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
-  return {task:t.id,type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
+  const current=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
+  return {task:t.id,transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
-    failure:current.failure,resumable:current.failure!=='quota_exhausted' && identified(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state),
+    failure:current.failure,resumable:current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
-    commit:t.commit,error:t.dispatchError??current.error}
+    commit:t.commit,error:t.dispatchError??t.verification?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s,head=s.ref?commit(s.root,s.ref):s.base) {
   const login=[], ready=[], running=[], blocked=[], inspect=[], integrate=[], input=[]
   for (const t of s.tasks) {
     if (t.gate || t.rejected) input.push(t.id)
-    else if (t.state==='failed' && t.runs.at(-1)?.failure==='login_required') login.push(t.id)
+    else if (!['pending','claimed','dispatch_failed','dispatching'].includes(t.state) && t.runs.at(-1)?.failure==='login_required') login.push(t.id)
     else if (t.state==='done') {if (!integrated(s,t,head)) integrate.push(t.id)}
     else if (t.checking || ['running','dispatching','native'].includes(t.state)) running.push(t.id)
     else if (t.state==='pending' && (slots(s)<=0 || blockers(s,t,head).length)) blocked.push(t.id)
@@ -172,7 +172,7 @@ export function progress(s,head=s.ref?commit(s.root,s.ref):s.base) {
   const unacked=(s.mail??[]).filter(m=>m.required && !m.ack).length
   if (s.leader?.runs.at(-1)?.failure==='login_required') login.push('leader')
   if (audit?.state==='fail' && audit.run?.failure==='login_required') login.push('review')
-  const nextAction=login.length?'login_required':!s.ref?'planning_required':ready.length?'dispatch_required':inspect.length?'inspect_required':
+  const nextAction=login.length?'login_required':!s.ref?'planning_required':ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
     integrate.length?'integration_required':input.length?'input_required':running.length?'running':
     unacked?'ack_required':blocked.length?'blocked':audit?.state==='running'?'reviewing':
     audit?.commit!==head?'review_required':audit.state==='fail'?'repair_required':
