@@ -1,10 +1,22 @@
 # Coding Fleet
 
-**Multi-agent orchestration with engineering governance built in.**
+**Parallelize work. Minimize complexity. Verify delivery.**
+
+Multi-agent orchestration with engineering governance built in.
 
 Give your coding agent one objective. It chooses the team, models and reasoning effort. Coding Fleet coordinates work across local agent CLIs and checks that the **exact Git commit** you intend to publish passed local checks and independent review.
 
-[Install](#install) · [Five layers](#five-layers-of-engineering-governance) · [Architecture](#how-it-works) · [Who decides](#who-decides) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Design principles](#design-principles) · [Five layers](#five-layers-of-engineering-governance) · [Architecture](#how-it-works) · [Who decides](#who-decides) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
+
+## Design principles
+
+| Principle | Inspiration | How Coding Fleet applies it |
+| --- | --- | --- |
+| **Parallelize work.** | [Orca](https://github.com/stablyai/orca) gives parallel agents separate Git worktrees. | The lead agent selects the smallest useful team across authorized providers. Fleet [checks dependencies and overlapping paths](src/store/store.mjs) before workers start. Each claimed task gets its own [worktree](src/orchestration/workers.mjs). Worker events tell the lead when to step in. |
+| **Minimize complexity.** | [Ponytail](https://github.com/DietrichGebert/ponytail) asks what existing code can do before adding more. | Fleet includes [reuse and simplicity rules](skills/fleet/references/roles.md) at launch, on resume and after handoff. Authors explain why a new library is worth its cost. An independent reviewer checks for duplication and unnecessary abstractions. |
+| **Verify delivery.** | [ECC](https://github.com/affaan-m/ECC) uses hooks and rules to enforce engineering standards. | Fleet applies this idea at [audit and delivery](src/governance/audit.mjs). `fleet audit` runs pinned checks and records independent review. `fleet gate` checks that evidence against the current commit. A managed agent also needs [human authorization](#github-delivery) to publish. |
+
+These projects inform the design. None is a runtime dependency.
 
 ### Why Coding Fleet?
 
@@ -133,11 +145,11 @@ Missing or contradictory session evidence blocks further automatic calls. Inspec
 
 ## Start from your agent
 
-In a trusted repository, ask your host in natural language.
+Your existing coding agent can lead the fleet. The [installer](#install) links the [Fleet Skill](skills/fleet/SKILL.md) for detected hosts. If you installed your host later, rerun the installer and restart the agent session. In a trusted repository, ask the lead agent to use Fleet.
 
 > Use Fleet to add cursor pagination. Implement and test it in isolated worktrees, get an independent review and open one PR. Show me each session and its token usage.
 
-The host selects approved routes, models and reasoning effort. It writes a plan with pinned checks and coordinates native sessions and external CLI attempts. Only authorize providers allowed to see this repository. Detection only checks executable paths. It cannot confirm accounts, licenses or remaining quota.
+The lead agent breaks down the request, chooses models and reasoning effort, and writes a plan with pinned checks. It forwards [role instructions](#automatic-role-instructions) to native subagents, answers worker questions, unblocks dependent tasks and sends review findings back for fixes. Fleet records progress and enforces the delivery gate. Only authorize providers allowed to see this repository. Detection only checks executable paths. It cannot confirm accounts, licenses or remaining quota.
 
 From another pane in the same repository, run `fleet`. A single fleet is selected automatically. With several, run `fleet list` then `fleet -f pagination`. Use `--repo PATH` from elsewhere. Each repository keeps its own fleets.
 
@@ -268,7 +280,7 @@ flowchart TD
 - **Reviewer** — Assess whether the library earns its place and whether tests cover the behavior the project relies on. Fleet leaves that judgment to people and agents.
 - **Fleet** — Changes to protected manifests such as `package.json`, `go.mod`, `pyproject.toml` and `Cargo.toml` require human sign-off on the audited SHA. This is a path check. It applies even to unrelated edits in those files. Teams can protect additional paths or pin existing license and dependency checks in the [base policy](skills/fleet/references/verification.md). These checks run independently of whether the worker loaded the Skill.
 
-The interface borrows command discovery and machine-readable output from [Orca](https://github.com/stablyai/orca/tree/main/src/cli) and [kubectl](https://kubernetes.io/docs/reference/kubectl/), and keyboard navigation from [K9s](https://github.com/derailed/k9s). [Ponytail](https://github.com/DietrichGebert/ponytail) informs minimal changes. [ECC](https://github.com/affaan-m/ECC) informs deterministic checks. These tools are not dependencies.
+The interface borrows command discovery and machine-readable output from [Orca](https://github.com/stablyai/orca/tree/main/src/cli) and [kubectl](https://kubernetes.io/docs/reference/kubectl/), and keyboard navigation from [K9s](https://github.com/derailed/k9s).
 
 ### Execution boundaries
 
