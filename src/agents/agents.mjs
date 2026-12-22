@@ -38,26 +38,36 @@ export function route(input) {
   return {tool,provider:id,vendor,model,effort,binary}
 }
 
+export function identified(run) {
+  return !!run?.session && (run.resuming
+    ? run.evidence==='confirmed' && run.requested===run.session
+    : run.evidence==='observed' && (!run.requested || run.requested===run.session))
+}
+
+export function piArgs({binary,provider,model,effort},review) {
+  const args=[binary,'--print','--provider',provider,'--model',model,'--mode','json']
+  if (effort) args.push('--thinking',effort)
+  if (review) args.push('--no-session','--tools','read,grep,find,ls','--no-mcp')
+  return args
+}
+
 export function invocation(agent, previous, review=false) {
   const {tool,provider,model,effort,binary}=agent
   need(binary && discover()[tool]===binary,'CLI unavailable or changed')
   const old=previous?.session
-  if (previous) need(old && previous.evidence!=='mismatch','Missing or mismatched session')
+  if (previous) need(identified(previous),'Missing or mismatched session evidence')
   const session=old ?? (!review && ['claude','pi'].includes(tool)?randomUUID():null)
-  const argv=[binary]
+  const argv=tool==='pi'?piArgs(agent,review):[binary]
   if (tool==='codex') {
     argv.push('exec')
-    if (!old) argv.push('--sandbox',review?'read-only':'workspace-write')
+    argv.push('--sandbox',review?'read-only':'workspace-write')
     if (old) argv.push('resume')
     if (effort) argv.push('-c','model_reasoning_effort='+JSON.stringify(effort))
     if (model) argv.push('--model',model)
     argv.push('--json')
     if (old) argv.push(old)
   } else if (tool==='pi') {
-    argv.push('--print','--provider',provider,'--model',model,'--mode','json')
-    if (effort) argv.push('--thinking',effort)
-    if (review) argv.push('--no-session','--tools','read,grep,find,ls','--no-mcp')
-    else argv.push(old?'--session':'--session-id',session)
+    if (!review) argv.push(old?'--session':'--session-id',session)
   } else if (tool==='opencode') {
     argv.push('run','--model',provider+'/'+model,'--format','json')
     if (old) argv.push('--session',old)

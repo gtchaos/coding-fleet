@@ -159,7 +159,7 @@ test('controlled vendor handoff keeps the previous checkout and rejects unexpect
 
 test('four attempts include the original run and every exact retry',t=>{
   const r=repo(t)
-  r.stub('claude','process.exit(1)')
+  r.stub('claude',"console.log(JSON.stringify({type:'result',is_error:true,session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1]}));process.exit(1)")
   r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'claude'}})
   r.call('claim','api')
   const first=r.fail('run','api')
@@ -197,7 +197,7 @@ test('no fresh session on timeout without ID, no unapproved route',t=>{
 })
 test('external output cannot be replaced before finish',t=>{
   const r=repo(t)
-  r.stub('codex',"require('fs').writeFileSync('api','worker')")
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync('api','worker')")
   r.init({tasks:[task('api',{tool:'codex'})]})
   const dir=r.call('claim','api').worktree
   r.call('run','api')

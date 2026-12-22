@@ -7,7 +7,8 @@ import {spawn} from 'node:child_process'
 import {commit,need} from '../governance/git.mjs'
 import {actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.mjs'
 import {id,location,read,edit,save,task} from '../store/store.mjs'
-import {discover,route,invocation,execute,observe} from '../agents/agents.mjs'
+import {checkStart} from '../agents/doctor.mjs'
+import {identified,discover,route,invocation,execute,observe} from '../agents/agents.mjs'
 
 const cli=fileURLToPath(new URL('../../bin/fleet.mjs',import.meta.url))
 const workflow=fileURLToPath(new URL('../../skills/fleet/references/fleet.md',import.meta.url))
@@ -34,6 +35,7 @@ export function bootstrap(repo,a,goal,agent=choose(repo,a)) {
   need(!process.env.FLEET_ROLE,'Agents cannot recursively start commanders')
   const name=id(a.fleet??'run-'+randomUUID().slice(0,8))
   const {root,dir,home}=location(repo,name)
+  checkStart(root,agent)
   const commander={id:'commander',agent,goal,runs:[],state:'queued',timeout:a.timeout}
   const state={name,root,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],commander}
   post(state,'user','commander',goal,undefined,'objective')
@@ -136,29 +138,44 @@ function prompt(s,batch) {
   ].join('\n')
 }
 
-export async function wake(dir) {
+export async function wake(dir,resume) {
+  if (resume) {
+    const s=read(dir)
+    need(!process.env.FLEET_ROLE && s.commander && !resume['verify-only'],'Only a user can resume a managed commander')
+    checkStart(s.root,s.commander.agent)
+  }
+  const result=()=>{
+    const s=read(dir), c=s.commander
+    return {fleet:s.name,state:c.state,error:c.error,turns:c.runs.length,answer:c.runs.at(-1)?.answer}
+  }
   for (;;) {
     const turn=edit(dir,s=>{
       const c=s.commander
       need(c,'No managed commander')
-      if (c.state==='running'||c.state==='blocked') return
+      const last=c.runs.at(-1)
+      if (resume) {
+        need((c.state==='blocked'||c.state==='idle') && ['failed','interrupted'].includes(last?.state) &&
+          identified(last) && (!resume.session || last.session===resume.session) &&
+          (!resume.attempt || last.id===resume.attempt),'No matching interrupted commander session')
+        need(c.runs.length<maxTurns,'Turn budget exhausted')
+      } else if (c.state==='running'||c.state==='blocked') return
       const pending=s.mail.filter(m=>m.to==='commander'&&!m.turn&&!m.ack)
-      if (!pending.length) return
+      if (!resume && !pending.length) return
       if (c.runs.length>=maxTurns) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
         const run={...invocation(c.agent,c.runs.at(-1)),id:randomUUID(),owner:process.pid,
           state:'running',log:path.join(dir,randomUUID()+'.log')}
-        const batch=pending.slice(0,8)
+        const batch=pending.slice(0,resume?7:8)
+        if (resume) batch.unshift(post(s,'user','commander',
+          'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
         reserve(batch,run.id)
         c.state='running'
+        delete c.error
         c.runs.push(run)
         return {run,c,s,input:prompt(s,batch)}
       } catch(e) {c.state='blocked';c.error=e.message}
     })
-    if (!turn) {
-      const s=read(dir), c=s.commander
-      return {fleet:s.name,state:c.state,error:c.error,turns:c.runs.length,answer:c.runs.at(-1)?.answer}
-    }
+    if (!turn) return result()
     const {s,c,run,input}=turn
     try {
       Object.assign(run,await execute([...run.argv,input],s.root,run.log,c.timeout,
@@ -166,8 +183,7 @@ export async function wake(dir) {
         {...cleanEnv(),FLEET_ROLE:'commander',FLEET_TURN:run.id,FLEET_NAME:s.name}))
       const answer=observe(c.agent.tool,run)
       if (typeof answer==='string') run.answer=answer.slice(-8000)
-      need(run.state==='passed' && run.success!==false && run.session &&
-        ['confirmed','observed'].includes(run.evidence),'Commander failed or session identity unconfirmed')
+      need(run.state==='passed' && run.success!==false && identified(run),'Commander failed or session identity unconfirmed')
     } catch(e) {run.state='failed';run.error=e.message}
     edit(dir,state=>{
       const current=state.commander
@@ -182,5 +198,6 @@ export async function wake(dir) {
       }
       if (run.answer && run.evidence!=='mismatch') post(state,'commander','user',run.answer.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,4000)||'(empty)')
     })
+    if (resume) return result()
   }
 }

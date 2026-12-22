@@ -4,9 +4,11 @@ import {randomUUID} from 'node:crypto'
 import {git,gitResult,commit,inside,need,text,json,verify} from './git.mjs'
 import {edit,read,integrated,planTasks} from '../store/store.mjs'
 import {safeWorkspace} from '../orchestration/workers.mjs'
-import {invocation,execute,observe} from '../agents/agents.mjs'
+import {piArgs,identified,invocation,execute,observe} from '../agents/agents.mjs'
 
 function inspect(s,head) {
+  need(s.tasks.every(t=>t.state!=='done' || t.agent.tool==='native' || identified(t.runs.at(-1))),
+    'Worker session identity unconfirmed')
   need(s.tasks.every(t=>integrated(s,t,head)),'Integrate every task commit before review')
   const report=verify(s.root,s.base,head)
   const scopes=s.tasks.flatMap(t=>t.paths)
@@ -43,7 +45,19 @@ function validate(s,a,review) {
   const authors=s.tasks.flatMap(t=>t.runs.map(r=>r.session)).filter(Boolean)
   need(review?.commit===a.commit && ['pass','fail'].includes(review.verdict) &&
     text(review.coverage) && Array.isArray(review.findings) && review.findings.every(text),'Malformed or stale review')
-  need(!authors.includes(a.run.session),'Developer session cannot review')
+  const {run}=a, {tool,provider,model}=s.reviewer
+  if (tool==='pi') {
+    need(run.actual===provider+'/'+model && run.success===true,'Review backend unconfirmed')
+    if (!run.session) {
+      need(run.id && run.code===0 && run.worktree && run.worktree!==a.worktree &&
+        JSON.stringify(run.argv)===JSON.stringify(piArgs(s.reviewer,true)) &&
+        ['unknown','ephemeral'].includes(run.evidence),'Missing isolated Pi review evidence')
+      run.evidence='ephemeral'
+    }
+  }
+  if (tool==='native') need(run.evidence==='host' && text(run.session),'Missing peer session')
+  else if (tool!=='pi' || run.session) need(identified(run),'Reviewer session identity unconfirmed')
+  if (run.session) need(!authors.includes(run.session),'Developer session cannot review')
   a.review=review
   need(review.verdict==='pass' && !review.findings.length,'Unresolved findings')
 }

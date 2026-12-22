@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {git,commit,ancestor,need,text,snapshot} from '../governance/git.mjs'
 import {task,edit,slots,blockers,read} from '../store/store.mjs'
 import {post,reserve,settle} from './protocol.mjs'
-import {invocation,execute,observe,route} from '../agents/agents.mjs'
+import {identified,invocation,execute,observe,route} from '../agents/agents.mjs'
 
 function ready(s,name) {
   const t=task(s,name)
@@ -79,6 +79,10 @@ function collect(t,run,state,s) {
   if (run.evidence==='mismatch') state='mismatch'
   else if (state==='passed' && (run.success===false ||
     (t.agent.tool==='pi' && run.actual!==t.agent.provider+'/'+t.agent.model))) state='failed'
+  if (state==='passed' && !identified(run)) {
+    state='inspection_required'
+    run.error='Worker session identity unconfirmed. Inspect the diff before handoff.'
+  }
   try {
     const {tree,head,dirty,report}=snapshot(t)
     Object.assign(run,{tree,head,dirty})
@@ -108,7 +112,7 @@ export function control(dir,name,a,command) {
       observe(c.agent.tool,run)
       run.state='interrupted'
       settle(s,run)
-      c.state=run.session && ['observed','confirmed'].includes(run.evidence)?'idle':'blocked'
+      c.state=identified(run)?'idle':'blocked'
       if (c.state==='blocked') c.error='Interrupted without confirmed session'
       return {state:c.state,session:run.session}
     }
@@ -185,7 +189,7 @@ export function handoff(dir,name,a) {
   return edit(dir,s=>{
     available(s)
     const t=ready(s,name)
-    need(['failed','interrupted','no_output','timed_out','mismatch','native','claimed'].includes(t.state)
+    need(['failed','interrupted','no_output','timed_out','mismatch','inspection_required','native','claimed'].includes(t.state)
       && t.runs.length<4 && text(a.summary) && a.summary.length<=2000,'Require a stopped assignment and summary')
     if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
     const agent=route({tool:a.tool,provider:a.provider,model:a.model,effort:a.effort})
@@ -211,7 +215,7 @@ export function finish(dir,name,a) {
     if (t.agent.tool==='native') {
       need(t.state==='native' && a.session===run.session,'Require the bound host reference')
       nativeSettings(run,a)
-    } else need(t.state==='passed' && run.code===0,'Require a successful CLI attempt')
+    } else need(t.state==='passed' && run.code===0 && identified(run),'Require a successful CLI attempt')
     const {tree,head,dirty,report}=snapshot(t)
     need(!dirty && report.changed_paths.length && report.tracked_diff_check_passed,'Commit a clean, non-empty scoped change first')
     if (t.agent.tool!=='native') {

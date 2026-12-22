@@ -58,6 +58,7 @@ test('worker waits on human, resumes once and produces a typed, claimable result
   const r=repo(t)
   r.stub('codex',[
     "const call=(...args)=>JSON.parse(require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",...args,'--json']))",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
     "const note=call('inbox')[0]",
     "if(note.status!=='claimed'||call('inbox','--take').length)process.exit(4)",
     "call('ack',note.id)",
