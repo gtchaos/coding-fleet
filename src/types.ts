@@ -1,0 +1,91 @@
+// External JSON and optional provider-specific fields are validated at their use sites.
+export type Fields = Record<string, any>
+export type Checks = Record<string,string[]>
+export type Tool = 'codex'|'claude'|'gemini'|'agy'|'opencode'|'pi'
+export interface Route {
+  tool: Tool|'native'
+  provider: string
+  vendor: string
+  binary?: string
+  model?: string
+  effort?: string
+  transport?: 'acp'
+}
+export type Installed = Route & {binary:string}
+export interface AcpOptions { old?:string; model?:string; effort?:string; probe?:boolean }
+export interface AgentEvent {
+  sid?:string
+  ok?:boolean
+  usage?:Fields
+  actual?:string
+  answer?:string
+  delta?:string
+  error?:unknown
+}
+export interface Adapter {
+  vendor?:string
+  resume:string
+  effort?:boolean
+  assign?:boolean
+  terminal?:boolean
+  acp?:string[]
+  launch(agent:Installed,old:string|undefined,session:string|null,review:boolean):string[]
+  event(e:Fields):AgentEvent|undefined
+}
+export type Phase = 'pending'|'claimed'|'dispatching'|'dispatch_failed'|'native'|'running'|'interrupted'|
+  'failed'|'timed_out'|'no_output'|'inspection_required'|'modified'|'mismatch'|'passed'|'verification_failed'|'done'
+export interface Run extends Fields {
+  id:string
+  state?:Phase
+  agent?:Route
+  session?:string|null
+  requested?:string|null
+  evidence?:'unknown'|'requested'|'observed'|'confirmed'|'unverified'|'mismatch'|'host'|'ephemeral'
+  failure?:'login_required'|'quota_exhausted'
+  success?:boolean
+  tokens?:number
+}
+export interface Task extends Fields {
+  id:string
+  agent:Route
+  type:'implement'|'verify'
+  goal:string
+  state:Phase
+  paths:string[]
+  after:string[]
+  contracts:string[]
+  runs:Run[]
+}
+export interface Message extends Fields {
+  id:string
+  attempt?:string
+  required?:boolean
+  approval?:boolean
+  duplicate?:boolean
+  from:string
+  to:string
+  kind:string
+  status:'queued'|'claimed'|'unconfirmed'|'uncertain'|'processed'
+  body:string
+  turn?:string
+  ack?:{by:string,at:string}
+}
+export interface Audit extends Fields {
+  id:string
+  commit:string
+  state:'running'|'pass'|'fail'|'superseded'|'review_required'
+  checks:Fields[]
+  run?:Run
+}
+export interface Fleet extends Fields {
+  name:string
+  root:string
+  base:string
+  limit:number
+  tasks:Task[]
+  routes:Route[]
+  reviewer:Route
+  checks:Checks
+  audits:Audit[]
+  mail:Message[]
+}

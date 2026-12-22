@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use strict TypeScript throughout the CLI, TUI, adapters and tests. Require Node 24+ and keep runtime dependencies at zero.
+- Provide a fresh shell install with macOS command registration and a packable global npm CLI.
+
 - Register native CLI adapters together and add opt-in ACP v1 for agy, including a handshake probe and targeted resume.
 - Separate verification from write authority, support scoped repair after failed checks and verify transferred changes without rewriting them.
 - Preserve login pauses and known resume targets across failed retries. Honor explicit Codex turn failures even on exit zero.

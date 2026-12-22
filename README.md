@@ -12,9 +12,9 @@ Give your coding agent one objective. It chooses the team, models and reasoning 
 
 | Principle | Inspiration | How Coding Fleet applies it |
 | --- | --- | --- |
-| **Parallelize work.** | [Orca](https://github.com/stablyai/orca) gives parallel agents separate Git worktrees. | The leader selects the smallest useful team across authorized providers. Fleet [checks dependencies and overlapping paths](src/store/store.mjs) before workers start. Each claimed task gets its own [worktree](src/orchestration/workers.mjs). Worker events tell the lead when to step in. |
+| **Parallelize work.** | [Orca](https://github.com/stablyai/orca) gives parallel agents separate Git worktrees. | The leader selects the smallest useful team across authorized providers. Fleet [checks dependencies and overlapping paths](src/store/store.ts) before workers start. Each claimed task gets its own [worktree](src/orchestration/workers.ts). Worker events tell the lead when to step in. |
 | **Minimize complexity.** | [Ponytail](https://github.com/DietrichGebert/ponytail) asks what existing code can do before adding more. | Fleet includes [reuse and simplicity rules](skills/fleet/references/roles.md) at launch, on resume and after handoff. Authors explain why a new library is worth its cost. An independent reviewer checks for duplication and unnecessary abstractions. |
-| **Verify delivery.** | [ECC](https://github.com/affaan-m/ECC) uses hooks and rules to enforce engineering standards. | Fleet applies this idea at [audit and delivery](src/governance/audit.mjs). `fleet audit` runs pinned checks and records independent review. `fleet gate` checks that evidence against the current commit. A managed agent also needs [human authorization](#github-delivery) to publish. |
+| **Verify delivery.** | [ECC](https://github.com/affaan-m/ECC) uses hooks and rules to enforce engineering standards. | Fleet applies this idea at [audit and delivery](src/governance/audit.ts). `fleet audit` runs pinned checks and records independent review. `fleet gate` checks that evidence against the current commit. A managed agent also needs [human authorization](#github-delivery) to publish. |
 
 These projects inform the design. None is a runtime dependency.
 
@@ -28,21 +28,36 @@ Start from your existing agent or type an objective directly in `fleet`. Open a 
 
 ## Install
 
-macOS or Linux, Git 2.31+, Node.js 20+ and a local coding agent. No npm install, build, database or background server. Review [install.sh](install.sh) first. Use the same command to install or upgrade.
+Requires macOS or Linux, Git 2.31+, Node.js 24+ and a signed-in coding agent. One installation works across repositories. Choose one method.
+
+### One command with agent integration
+
+Review [install.sh](install.sh), then run it for a fresh install.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gtchaos/coding-fleet/main/install.sh | sh
 ```
 
-The installer fast-forwards a clean main checkout in `~/.coding-fleet`, links the CLI into `~/.local/bin` and installs the `fleet` skill for detected hosts. A conflicting file or dirty checkout is preserved. Use `FLEET_BIN_DIR` for another absolute installation directory. The installer leaves your shell profile untouched. If needed, add the first line below to your shell profile.
+The installer clones into `~/.coding-fleet` and registers `fleet` on your PATH. On macOS it prefers a writable `/usr/local/bin`, following [Orca's command placement](https://github.com/stablyai/orca/blob/main/src/main/cli/installation/cli-install-location.ts). Otherwise it uses `~/.local/bin`. Set `FLEET_BIN_DIR` to choose an absolute directory. It never requests sudo, edits shell profiles or replaces existing commands or checkouts. Add `~/.local/bin` to PATH if the installer prompts you. Node runs the TypeScript entry point directly. No npm install or build is required for this method.
+
+### npm global CLI
+
+From a checkout of this repository, install the packed CLI into your npm global bin directory.
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
+npm install -g --ignore-scripts "./$(npm pack --silent)"
+```
+
+This builds a local archive with executable JavaScript and the same bundled governance rules. No npm registry publication is required. The npm route leaves native host skill directories untouched. Use the shell installer instead if you want host shortcuts linked automatically.
+
+### Verify your CLI
+
+```sh
 fleet doctor
 fleet --help
 ```
 
-Restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
+After a shell installation, restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
 
 | Detected command | User skill directory |
 | --- | --- |
@@ -61,7 +76,7 @@ Managed launches check local access automatically. A Codex leader also needs a s
 
 ### Agent adapters and ACP
 
-The [adapter registry](src/agents/adapters.mjs) keeps each CLI's launch flags and event parser together. Fleet uses those definitions for discovery, route validation and execution. This follows Orca's [registration approach](https://github.com/stablyai/orca/blob/main/src/main/runtime/agent-session/installation/structured-agent-runtime-registrations.ts) and [Antigravity launch strategy](https://github.com/stablyai/orca/blob/main/src/main/antigravity/antigravity-acp-launch-spec.ts). Native agents still own authentication and conversation history. Fleet owns worktrees, attempt limits, evidence and delivery checks.
+The [adapter registry](src/agents/adapters.ts) keeps each CLI's launch flags and event parser together. Fleet uses those definitions for discovery, route validation and execution. This follows Orca's [registration approach](https://github.com/stablyai/orca/blob/main/src/main/runtime/agent-session/installation/structured-agent-runtime-registrations.ts) and [Antigravity launch strategy](https://github.com/stablyai/orca/blob/main/src/main/antigravity/antigravity-acp-launch-spec.ts). Native agents still own authentication and conversation history. Fleet owns worktrees, attempt limits, evidence and delivery checks.
 
 | Command | What it verifies |
 | --- | --- |
@@ -78,7 +93,7 @@ fleet start "Plan the API change" --agent agy --transport acp --model "$GEMINI_M
 
 For a worker or reviewer use `{"tool":"agy","transport":"acp","model":"Gemini High"}` in the plan, replacing the example label with a confirmed local choice. Include `--transport acp` when handing off to that pinned route. Each turn negotiates capabilities over stdio, checks the requested model and optional effort against the session options, streams text to the private log and requires an end-of-turn result. Resume prefers `session/resume`, then `session/load` when only loading is advertised. Replayed history is excluded. A missing capability, rejected setting or permission request stops the attempt. Fleet declines interactive ACP permission prompts and exposes no client file or terminal tools. Native agent permissions still apply. No automatic replay through a different transport.
 
-The default suite uses local protocol fixtures. To include a real handshake in a trusted checkout with agy installed, run `FLEET_SMOKE_AGY=1 node --test tests/acp.test.mjs`. This checks negotiation only. Real tasks use your account and can consume quota.
+The default suite uses local protocol fixtures. To include a real handshake in a trusted checkout with agy installed, run `FLEET_SMOKE_AGY=1 node --test tests/acp.test.ts`. This checks negotiation only. Real tasks use your account and can consume quota.
 
 ## Start directly in Coding Fleet
 
@@ -120,11 +135,11 @@ One installation supplies both the CLI and the [Skill](skills/fleet/SKILL.md). S
 
 **Native hosts own their sessions.** Fleet cannot write directly into an arbitrary host's subagent. The host workflow handles these steps on your behalf. For manual integrations, forward the entire `brief.prompt` from a native claim or handoff. On resume fetch `fleet brief TASK` and resend its `prompt`. Wait for the worker to echo the ID, then use `fleet bind TASK --session REF --brief ID`. For a native review, forward the prompt from `fleet brief review` and include the returned ID as `brief` in the review JSON. Never fill in a receipt on behalf of the recipient.
 
-Fleet rejects missing or mismatched receipts. The ID identifies the instructions and assignment. It cannot prove what the model read or followed. After an upgrade, refresh the brief and rebind an active native session if needed. Re-run stale native reviews. Local checks and publication gates remain independent of prompt compliance.
+Fleet rejects missing or mismatched receipts. The ID identifies the instructions and assignment. It cannot prove what the model read or followed. Re-run stale native reviews. Local checks and publication gates remain independent of prompt compliance.
 
 ### Orchestration boundary
 
-The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `leader.mjs` starts native turns and routes questions. `dispatch.mjs` reserves each launch and records startup failures. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `leader.ts` starts native turns and routes questions. `dispatch.ts` reserves each launch and records startup failures. `workers.ts` manages worktrees, attempts and recovery. `protocol.ts` owns event identity, claims, receipts and human decisions. `delivery.ts` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
 
 ### Messages and wake-ups
 
@@ -219,7 +234,7 @@ The local role checks assume trusted processes. An unmanaged host with the same 
 - `fleet checks` reports GitHub's check snapshot. `none` means no checks reported yet, `unknown` means incomplete data. Exit codes are 0 for passed or no reported checks, 1 for failures, 2 for stale, unknown or lookup errors, and 8 for pending. For mandatory CI inspect the JSON `ci` field for `passed`. Review decisions and required branch protections remain with GitHub.
 - `fleet fix` requires an open PR at the local SHA with failed checks or a changes-requested decision. It can use model quota. One request per PR head wakes the managed agent, subject to existing budgets. After the original turn completes, a human can request one additional attempt per head with `fleet fix --retry`. A native-only host receives instructions via the command output. Inspect, re-audit and explicitly publish any repair. There is no automatic retry or push loop.
 
-The [GitHub adapter](src/integrations/github.mjs) delegates authentication, PR queries, creation and browser navigation to `gh`. The [delivery workflow](src/orchestration/delivery.mjs) uses the existing local gate and inbox. [Terminal formatting](src/tui/format.mjs) handles clickable links. The workflow borrows explicit repository and branch selection and recovery after uncertain creation from [Orca's PR client](https://github.com/stablyai/orca/blob/main/src/main/github/client/create/create-github-pull-request.ts).
+The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR queries, creation and browser navigation to `gh`. The [delivery workflow](src/orchestration/delivery.ts) uses the existing local gate and inbox. [Terminal formatting](src/tui/format.ts) handles clickable links. The workflow borrows explicit repository and branch selection and recovery after uncertain creation from [Orca's PR client](https://github.com/stablyai/orca/blob/main/src/main/github/client/create/create-github-pull-request.ts).
 
 ## Terminal controls
 
@@ -356,8 +371,12 @@ The interface borrows command discovery and machine-readable output from [Orca](
 
 ## Development
 
+The CLI, terminal dashboard, adapters and tests use TypeScript, like the [Orca CLI](https://github.com/stablyai/orca/tree/main/src/cli). Node 24 executes erasable TypeScript directly. The compiler and Node declarations are development-only dependencies. CI checks strict types before running the suite.
+
 ```sh
-node --test tests/*.test.mjs
+npm ci --ignore-scripts
+npm run typecheck
+npm test
 ```
 
 Tests create disposable Git repositories, fake CLI processes and an offline installer origin. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/fleet/references/fleet.md) includes a live smoke procedure.

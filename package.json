@@ -1,0 +1,26 @@
+{
+  "name": "coding-fleet",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "prepack": "node scripts/prepare.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  },
+  "version": "0.1.0-dev",
+  "bin": {
+    "fleet": "dist/bin/fleet.js"
+  },
+  "files": [
+    "dist/bin",
+    "dist/src",
+    "skills/fleet"
+  ]
+}
