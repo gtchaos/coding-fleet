@@ -158,9 +158,10 @@ function row(t) {
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s,head=s.ref?commit(s.root,s.ref):s.base) {
-  const ready=[], running=[], blocked=[], inspect=[], integrate=[], input=[]
+  const login=[], ready=[], running=[], blocked=[], inspect=[], integrate=[], input=[]
   for (const t of s.tasks) {
     if (t.gate || t.rejected) input.push(t.id)
+    else if (t.state==='failed' && t.runs.at(-1)?.failure==='login_required') login.push(t.id)
     else if (t.state==='done') {if (!integrated(s,t,head)) integrate.push(t.id)}
     else if (t.checking || ['running','dispatching','native'].includes(t.state)) running.push(t.id)
     else if (t.state==='pending' && (slots(s)<=0 || blockers(s,t,head).length)) blocked.push(t.id)
@@ -169,13 +170,15 @@ export function progress(s,head=s.ref?commit(s.root,s.ref):s.base) {
   }
   const audit=s.audits.at(-1)
   const unacked=(s.mail??[]).filter(m=>m.required && !m.ack).length
-  const nextAction=!s.ref?'planning_required':ready.length?'dispatch_required':inspect.length?'inspect_required':
+  if (s.leader?.runs.at(-1)?.failure==='login_required') login.push('leader')
+  if (audit?.state==='fail' && audit.run?.failure==='login_required') login.push('review')
+  const nextAction=login.length?'login_required':!s.ref?'planning_required':ready.length?'dispatch_required':inspect.length?'inspect_required':
     integrate.length?'integration_required':input.length?'input_required':running.length?'running':
     unacked?'ack_required':blocked.length?'blocked':audit?.state==='running'?'reviewing':
     audit?.commit!==head?'review_required':audit.state==='fail'?'repair_required':
     audit.state!=='pass'?'review_required':audit.protected && s.owner?.commit!==head?'approval_required':
     s.pr?.head===head?'published':s.gated===audit.id?'ready':'gate_required'
-  return {nextAction,ready,running,blocked,input,inspect,integrate,unacked,detected:s.detected,vendors:s.vendors,cross:s.cross,singleVendorReason:s.singleVendorReason}
+  return {nextAction,login,ready,running,blocked,input,inspect,integrate,unacked,detected:s.detected,vendors:s.vendors,cross:s.cross,singleVendorReason:s.singleVendorReason}
 }
 
 export function view(dir,selected) {

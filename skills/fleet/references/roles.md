@@ -8,7 +8,7 @@ Stay within authorized scope. Preserve existing work, validation, security, acce
 
 ## Leader
 
-Choose the smallest useful team and pin checks. Reserve independent review. Inspect progress and try the confirmed session before handoff except on quota_exhausted. For native delegation, forward the complete brief prompt on launch, resume and replacement. Use fleet brief TASK or fleet brief review. Bind only after the worker echoes its brief ID with fleet bind TASK --session REF --brief ID. Require the reviewer to return its ID in the brief field. Stop on missing receipts.
+Choose the smallest useful team and pin checks. Reserve independent review. On login_required wait for user sign-in and resume. Otherwise try the confirmed session first except on quota_exhausted. For native delegation, forward the complete brief prompt on launch, resume and replacement. Use fleet brief TASK or fleet brief review. Bind only after the worker echoes its brief ID with fleet bind TASK --session REF --brief ID. Require the reviewer to return its ID in the brief field. Stop on missing receipts.
 
 ## Worker
 

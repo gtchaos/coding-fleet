@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pause on login expiry for local sign-in and explicit resume. Quota exhaustion still allows a pinned alternative.
+
 - Use `leader` for the coordinating role. Existing session IDs and mailbox history carry forward. Finish legacy tasks named `leader` before upgrading.
 - Check task history and independent reviewer identity, require simplicity assessments and expose actionable progress.
 - Add verification-only tasks, optional vendor scope, mandatory acknowledgements, bounded wake draining and quota-aware handoffs.

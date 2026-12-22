@@ -161,15 +161,48 @@ for (const mode of ['resume','handoff']) test('expired login preserves draft for
   const {worktree}=r.call('claim','api')
   assert.equal(r.fail('run','api').failure,'login_required')
   assert.ok(!JSON.stringify(r.call('inbox')).includes('PRIVATE_DETAIL'))
+  assert.deepEqual(r.call('status').progress.login,['api'])
+  const args=['handoff','api','--tool','native','--provider','openai','--summary','finish tests']
+  r.fail(...args,'--reviewer','claude')
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  assert.match(r.fail('resume','api').message,/sign in/)
+  assert.match(r.fail(...args,'--reviewer','claude','--reason','switch').message,/human/)
+  delete r.env.FLEET_ROLE
+  assert.equal(r.call('history').tasks[0].runs.length,1)
   if(mode==='resume'){
     assert.equal(r.call('resume','api').evidence,'confirmed')
     assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'draft done')
   }else{
-    const args=['handoff','api','--tool','native','--provider','openai','--summary','finish tests']
+    args.push('--reason','manual transfer')
     assert.match(r.fail(...args).message,/vendor diversity/)
     const next=r.call(...args,'--reviewer','claude')
     assert.equal(fs.readFileSync(path.join(next.worktree,'api'),'utf8'),'draft')
     assert.ok(next.brief.prompt.includes('login_required'))
     assert.ok(!next.brief.prompt.includes('PRIVATE_DETAIL')&&!next.brief.prompt.includes(sid))
   }
+})
+
+test('leader pauses after expired login until the user resumes the same session',t=>{
+  const r=repo(t)
+  r.stub('codex',emit+"if(!process.argv.includes('resume'))console.log(JSON.stringify({type:'turn.failed',error:{message:'session expired'}}));else if(!process.argv.includes('"+sid+"'))process.exit(2)")
+  assert.match(r.fail('start','build','-f','demo').error,/sign in/i)
+  assert.deepEqual(r.call('status').progress.login,['leader'])
+  assert.equal(r.call('wake').turns,1)
+  r.call('resume','leader')
+  assert.deepEqual(r.call('status').progress.login,[])
+  assert.equal(r.call('history').leader.runs[1].evidence,'confirmed')
+})
+
+test('expired reviewer waits for a human audit rather than rotating or retrying',t=>{
+  const r=repo(t)
+  r.stub('codex',emit+"console.log(JSON.stringify({type:'turn.failed',error:{message:'token expired'}}))")
+  r.stub('claude','')
+  r.init({reviewer:{tool:'claude'},alternates:[codex]})
+  r.develop()
+  r.stub('claude',"console.log(JSON.stringify({type:'result',is_error:true,error:'authentication_error'}))")
+  assert.match(r.fail('audit').error,/sign in/i)
+  assert.deepEqual(r.call('status').progress.login,['review'])
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  assert.match(r.fail('audit').message,/sign in/)
+  assert.match(r.fail('handoff','review','--tool','codex','--summary','change').message,/sign-in/)
 })
