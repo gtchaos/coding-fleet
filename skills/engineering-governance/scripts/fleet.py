@@ -269,6 +269,50 @@ def status(directory):
     return state
 
 
+def brief(state):
+    """Read-only terminal summary. Native session activity is visible to the host."""
+    labels = {"openai": "🟢 OpenAI", "anthropic": "🟠 Anthropic", "google": "✨ Google",
+              "deepseek": "🐋 DeepSeek", "moonshotai": "🌙 Moonshot / Kimi",
+              "zhipuai": "🔷 Zhipu / GLM", "minimax": "🟣 MiniMax", "bedrock": "☁️ Bedrock"}
+
+    def label(route):
+        if not isinstance(route, str) or route not in state["vendors"]:
+            return "—"
+        vendor = state["vendors"].get(route, route)
+        return labels.get(vendor, "🤖 " + vendor)
+
+    lines = [f"Fleet {state['fleet']} · {state['integration_head'][:12]}"]
+    for tid, task in state["tasks"].items():
+        run = task.get("execution", {})
+        phase = task["status"]
+        if phase == "pending":
+            blockers = ", ".join(b["task"] + "/" + b["reason"] for b in task["blocked_by"])
+            phase = "blocked by " + blockers if blockers else "ready"
+        elif phase == "claimed":
+            phase = run.get("status", "assigned")
+            if phase == "passed":
+                phase = "rejected" if task.get("acceptance") == "rejected" else "awaiting finish"
+        elif not needs_owner(task):
+            phase = "accepted " + task["commit"][:12]
+        tool = run.get("tool") or ("native" if task.get("external") is False else None)
+        vendor = label(task.get("provider")) + (f" / {tool}" if tool else "")
+        lines.append(f"{tid} · {task['goal']} · {phase}")
+        lines.append(f"  {vendor} · {task.get('worker', '—')} · {', '.join(task['paths'])}")
+        if run:
+            requested, effective = run["requested"], run["effective"]
+            lines.append(f"  requested {requested['model'] or 'default'} / {requested['effort'] or 'default'}"
+                         f" · observed {effective['model'] or '?'} / {effective['effort'] or '?'}"
+                         f" · attempt {attempts(task)} · {run['resume_status']}")
+    audit = state.get("audit", {})
+    review = audit.get("review") if isinstance(audit.get("review"), dict) else {}
+    if audit.get("status") == "stale":
+        audit = {"status": "stale", "technical": "stale", "peer_review": "stale"}
+        review = {}
+    lines.append(f"Audit {audit.get('status', 'not_run')} · checks {audit.get('technical', 'not_run')}"
+                 f" · review {audit.get('peer_review', 'not_run')} {label(review.get('provider'))}")
+    return "\n".join("".join(c if c.isprintable() else " " for c in line) for line in lines)
+
+
 def attempts(t):
     return sum(len(r.get("attempts", [])) + int("execution" in r) for r in [*t.get("releases", []), t])
 
@@ -647,7 +691,7 @@ def main():
     a.add_argument("--native-provider")
     a.add_argument("--review-route", action="append", help="Eligible reviewer ID or pi:ID/MODEL or opencode:ID/MODEL")
     a.add_argument("--max-workers", type=int, default=3, help="Concurrent task reservations (default 3)")
-    sub.add_parser("status")
+    sub.add_parser("status").add_argument("--brief", action="store_true", help="Show tasks and worker progress")
     a = worker_parser("claim")
     a.add_argument("--provider")
     a = worker_parser("launch")
@@ -688,6 +732,9 @@ def main():
             result = init(root, directory, args)
         elif args.action == "status":
             result = status(directory)
+            if args.brief:
+                print(brief(result))
+                return 0
         else:
             from fleet_audit import close, repair
             actions = {"release": release, "launch": fleet_cli.launch, "recover": recover, "claim": claim,

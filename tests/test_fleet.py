@@ -82,6 +82,42 @@ class FleetTests(unittest.TestCase):
         self.addCleanup(os.environ.__setitem__, "PATH", old)
         os.environ["PATH"] = str(folder)
 
+    def brief(self):
+        return subprocess.check_output([sys.executable, str(SCRIPT), "--repo", str(self.repo),
+                                        "--fleet", "demo", "status", "--brief"], text=True)
+
+    def test_brief_separates_assignment_from_execution(self):
+        self.local_tools("codex", "claude")
+        self.init([self.task("one", ["src"]), self.task("two", ["docs"], depends_on=["one"])],
+                  providers=["openai", "anthropic"])
+        self.claim(provider="anthropic")
+        before = self.call("status")
+        output = self.brief()
+        self.assertIn("one · Implement one · assigned", output)
+        self.assertIn("🟠 Anthropic", output)
+        self.assertIn("dev-one · src", output)
+        self.assertIn("one/not_finished", output)
+        self.assertIn("review not_run", output)
+        self.assertNotIn("running", output)
+        self.assertEqual(self.call("status"), before)
+        self.worker_output("src/a", commit=True, cli="claude")
+        self.call("launch", "--task", "one", "--provider", "anthropic", "--model", "example", "--effort", "high")
+        output = self.brief()
+        self.assertIn("awaiting finish", output)
+        self.assertIn("requested example / high · observed ? / ?", output)
+        self.assertNotIn("output.log", output)
+        self.call("finish", "--task", "one")
+        self.assertIn("accepted", self.brief())
+
+    def test_brief_hides_stale_review(self):
+        self.prepare_audit()
+        self.close_audit()
+        self.assertIn("review pass", self.brief())
+        self.git(self.repo, "commit", "--allow-empty", "-qm", "move")
+        summary = self.brief()
+        self.assertIn("Audit stale", summary)
+        self.assertNotIn("review pass", summary)
+
     def test_native_fleet_auto_and_peer_review(self):
         self.local_tools("codex", "opencode")
         detected = self.call("discover")

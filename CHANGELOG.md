@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- The host maps session labels to tasks, vendor icons, model and effort evidence, and last confirmed state. Use `status --brief` for a read-only local summary. Default JSON output is unchanged.
+
 ### Changed
 
 - The host selects workers, checks accounts and model catalogs, publishes the authorized PR and monitors configured CI. Fleet still launches external workers for hosts with same-vendor subagents.
