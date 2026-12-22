@@ -49,7 +49,7 @@ export function planTasks(list) {
   need(Array.isArray(list) && list.length && list.length<=100,'Expected 1–100 tasks')
   const tasks=[], prior=new Map()
   for (const {id:name,goal,paths,after=[],contracts=[],agent} of list) {
-    need(id(name)!=='review' && !prior.has(name) && text(goal),'Duplicate, reserved or invalid task')
+    need(!['review','commander','user'].includes(id(name)) && !prior.has(name) && text(goal),'Duplicate, reserved or invalid task')
     need(strings(paths) && paths.length && paths.every(p=>!/[\\:*?[\]]/.test(p) &&
       p.split('/').every(x=>x && !['.','..','.git'].includes(x.toLowerCase()))),'Use literal repository paths')
     need(strings(contracts)&&strings(after)&&after.every(k=>prior.has(k)),'Dependencies must precede their tasks')
@@ -87,8 +87,17 @@ export function init(repo,plan) {
   const state={name,root,ref,base:sha,limit,checks,tasks,reviewer,cross,routes,audits:[],
     workspace:path.join(path.dirname(root),path.basename(root)+'-fleet',name)}
   fs.mkdirSync(path.dirname(dir),{recursive:true,mode:0o700})
-  fs.mkdirSync(dir,{mode:0o700})
-  save(dir,state)
+  if (fs.existsSync(dir)) {
+    edit(dir,waiting=>{
+      need(waiting.commander && !waiting.ref && waiting.root===root && waiting.base===sha &&
+        routes.every(r=>r.tool!=='native'||r.vendor===waiting.commander.agent.vendor),
+        'Fleet already initialized or bootstrap base changed')
+      Object.assign(waiting,state)
+    })
+  } else {
+    fs.mkdirSync(dir,{mode:0o700})
+    save(dir,state)
+  }
   return {fleet:name,base:sha,tasks:tasks.map(t=>t.id)}
 }
 
@@ -120,7 +129,7 @@ function row(t) {
     commit:t.commit,error:run.error}
 }
 export function view(dir,selected) {
-  const s=read(dir),head=commit(s.root,s.ref)
+  const s=read(dir),head=s.ref?commit(s.root,s.ref):s.base
   const rows=s.tasks.map(t=>{
     const item=row(t)
     if (t.state==='pending') {
@@ -131,7 +140,8 @@ export function view(dir,selected) {
   })
   const audit=s.audits.at(-1)
   const status=audit?(audit.commit===head?audit.state:'stale'):'reserved'
-  rows.push(row({id:'review',goal:'Independent review',state:status,agent:s.reviewer,
+  if (s.commander) rows.unshift({...row(s.commander),error:s.commander.error})
+  if (s.reviewer) rows.push(row({id:'review',goal:'Independent review',state:status,agent:s.reviewer,
     runs:s.audits.flatMap(a=>a.run?[a.run]:[]),commit:audit?.commit}))
   const tasks=rows.filter(r=>!selected||selected===r.task)
   need(tasks.length,'Unknown task')

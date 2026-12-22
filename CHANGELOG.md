@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Commander and messaging
+
+- Enter objectives from the TUI or CLI, select a local commander automatically or explicitly, and use the existing agent subscription.
+- Added private per-fleet messaging, worker questions, replies, asynchronous dispatch and bounded event-driven turns with exact-session checks.
+- The original host-driven workflow remains available without a managed commander.
+
 ### Node.js terminal edition
 
 - New `fleet` CLI and interactive terminal dashboard with event evidence, task inspection, bounded stop and resume controls and read-only watch mode.
