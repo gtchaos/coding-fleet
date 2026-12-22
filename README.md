@@ -20,8 +20,8 @@ The installer fast-forwards a clean main checkout in `~/.coding-fleet`, links th
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
+fleet doctor
 fleet --help
-fleet discover
 ```
 
 Restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
@@ -34,6 +34,12 @@ Restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude
 | agy | ~/.gemini/config/skills |
 | pi | ~/.pi/agent/skills |
 | opencode | ~/.config/opencode/skills |
+
+### Check before you start
+
+Run `fleet doctor` in a trusted Git checkout. It lists installed agents and tests temporary directory creation for local state, refs and worktrees. When Codex is present it repeats the checks via `codex sandbox` in workspace-write mode. This uses no model call and checks neither authentication nor quota. Use `fleet discover` for executable paths alone.
+
+Managed launches check local access automatically. A Codex commander also needs a successful sandbox probe. A read-only Git directory, an unwritable sibling workspace or an unavailable probe stops startup before creating a fleet. In this case use the fleet skill in an existing host with appropriate permissions, or explicitly select another authorized agent with `fleet start "Your task" --agent claude`. Fleet never relaxes sandbox policies or silently redirects the objective. A successful probe cannot guarantee permissions for every later Git operation.
 
 ## Start directly in Coding Fleet
 
@@ -80,7 +86,7 @@ fleet -f cursors ack EVENT_ID
 - Use the same `--key` on retries of `send`, `ask` or `gate-create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
 - A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. Neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
 
-Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types are `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
+Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types are `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved`, `resume` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
 
 #### Human decisions
 
@@ -100,7 +106,7 @@ The design follows Orca’s [mailbox transactions](https://github.com/stablyai/o
 
 A message to the commander, a worker question or a managed worker exit triggers a short-lived wake command. While the commander is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight commander turns per fleet** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
 
-Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop commander` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover commander`. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second commander.
+Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop commander` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover commander`. To continue a failed or interrupted turn with verified identity, run `fleet resume commander` or press **r** on its row. This consumes one of the eight turns, asks the agent to reconcile history and the diff, and leaves uncertain events alone. Use `fleet wake` for additional queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second commander.
 
 ## Start from your agent
 
@@ -148,7 +154,7 @@ fleet stop tests
 fleet resume tests
 ```
 
-Logs show the latest 100 stdout lines up to 64 KiB. Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. Missing or mismatched IDs block resume. Matching IDs cannot prove memory recall. Native subagents remain under the original host, including messaging, stopping and recovery.
+Logs show the latest 100 stdout lines up to 64 KiB. Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. Missing or mismatched IDs block resume. Matching IDs cannot prove memory recall. Requested IDs alone cannot start a retry. A successful worker process without the expected identity enters `inspection_required`. Inspect its diff before handing it off. Finish and delivery also recheck identity. External reviews require a distinct observed session. Pi may instead use a fresh, restricted `--no-session` review in a separate checkout with a matching reported backend. Native reviews still rely on host attestation. Native subagents remain under the original host, including messaging, stopping and recovery.
 
 ## How it works
 

@@ -144,6 +144,7 @@ test('last successful direct tool wins and only eight turns may run',async t=>{
 test('worker mail is task-scoped and worker replies stay in private history',t=>{
   const r=repo(t)
   mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
     "const mail=call('inbox')",
     "if(mail.length!==1 || mail[0].body!=='only api' || prompt.includes('only ui')) process.exit(5)",
     "call('send','user','--message','api reply')",
@@ -168,4 +169,37 @@ test('reserved participant IDs, bad routes and missing binaries fail before laun
   for(const id of ['commander','user','review']) {
     r.fail('init',r.file({name:'demo',branch:'integration',base:r.base,tasks:[{id,goal:'x',paths:['api'],agent:{tool:'native',provider:'openai'}}]}))
   }
+})
+
+test('doctor runs the local probe without a model and denies a blocked commander before bootstrap',t=>{
+  const r=repo(t)
+  const unexpected="require('fs').writeFileSync('unexpected','model')"
+  r.stub('codex',unexpected,"const a=process.argv.slice(process.argv.indexOf('--')+1);require('child_process').execFileSync(a.shift(),a,{stdio:'inherit'});process.exit(0)")
+  assert.equal(r.call('doctor').codex,'ok')
+  r.stub('codex',unexpected,"process.stdout.write('Git refs: write denied');process.exit(0)")
+  assert.match(r.fail('doctor').codex,/Git refs/)
+  assert.match(r.fail('start','add feature','--agent','codex').message,/fleet doctor/)
+  r.stub('codex',unexpected,"process.exit(1)")
+  assert.match(r.fail('start','add feature','--agent','codex').message,/unavailable/)
+  assert.deepEqual(r.call('list'),[])
+  assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
+})
+
+test('user resumes a failed commander once without replaying the original event',t=>{
+  const r=repo(t)
+  mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
+    "if(!process.argv.includes('resume')) process.exit(1)",
+    "if(!process.argv.includes(sid)||events().length!==1||events()[0].type!=='resume')process.exit(3)",
+    "answer('reconciled')"
+  ].join('\n'))
+  r.fail('start','do work','-f','demo')
+  r.fail('resume','commander','--session','wrong')
+  assert.equal(r.call('wake').turns,1)
+  const resumed=r.call('resume','commander')
+  assert.equal(resumed.answer,'reconciled')
+  assert.equal(resumed.turns,2)
+  assert.equal(state(r).mail[0].status,'uncertain')
+  assert.equal(state(r).commander.runs[1].evidence,'confirmed')
+  r.fail('resume','commander')
 })

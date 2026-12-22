@@ -79,7 +79,7 @@ for (const tool of ['codex','claude','agy','gemini','pi','opencode']) {
       gemini:{type:'init',session_id:session},agy:{event:'init',conversation_id:session},
       pi:{type:'session',id:session},opencode:{sessionID:session}
     }[tool]
-    const run={...invocation(agent,{session}),log:r.file(event)}
+    const run={...invocation(agent,{session,evidence:'observed'}),log:r.file(event)}
     assert.ok(run.argv.includes(session))
     assert.ok(!run.argv.includes('--continue'))
     observe(tool,run)

@@ -144,7 +144,7 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
       else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
         if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
         else if (k==='s' && (row.phase??row.state)!=='running') notice='No running attempt'
-        else if (k==='r' && (!row.session || !['failed','timed_out','interrupted','no_output'].includes(row.state))) notice='No stopped session to resume'
+        else if (k==='r' && (!row.resumable || row.gate)) notice='No stopped session to resume'
         else confirm = k==='r'?'resume':'stop'
       }
     } catch(e) { notice = clean(e) }

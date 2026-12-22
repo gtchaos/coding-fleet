@@ -45,7 +45,10 @@ export function repo(t) {
   }
   const init=(fields={})=>call('init',file({name:'demo',base,branch:'integration',tasks:[task()],
     checks:{unit:[process.execPath,'-e','process.exit(0)']},reviewer:native,...fields}))
-  const stub=(tool,code)=>fs.writeFileSync(path.join(bin,tool),'#!/usr/bin/env node\n'+code,{mode:0o755})
+  const stub=(tool,code,sandbox="process.stdout.write('ok');process.exit(0)")=>{
+    const prelude=tool==='codex'?"if(process.argv[2]==='sandbox'){"+sandbox+"}\n":''
+    fs.writeFileSync(path.join(bin,tool),'#!/usr/bin/env node\n'+prelude+code,{mode:0o755})
+  }
   const integrate=(name='api',...args)=>{
     const result=call('finish',name,...args)
     git(cwd,'merge','--ff-only',result.branch)

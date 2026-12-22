@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `fleet doctor`, check managed startup permissions, and allow one user-requested `fleet resume commander` within the original turn budget.
+- Require observed worker identity, exact resume confirmation and independent review evidence through the final gate. Validate restricted ephemeral Pi reviews separately.
+
 ### Coding Fleet
 
 - Standalone CLI and runtime in `bin/` and `src/`, with one `fleet` skill for host integration.

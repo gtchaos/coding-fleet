@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,policy} from '../governance/git.mjs'
-import {route,observe} from '../agents/agents.mjs'
+import {route,observe,identified} from '../agents/agents.mjs'
 
 export const id = value => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')
@@ -125,6 +125,7 @@ function row(t) {
     model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
+    resumable:identified(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:run.error}
 }

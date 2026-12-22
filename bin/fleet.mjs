@@ -5,6 +5,7 @@ import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.mjs'
 import {location,init,view,read} from '../src/store/store.mjs'
 import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from '../src/orchestration/workers.mjs'
+import {doctor} from '../src/agents/doctor.mjs'
 import {discover} from '../src/agents/agents.mjs'
 import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/commander.mjs'
 import {inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.mjs'
@@ -12,6 +13,7 @@ import {audit,gate,amend} from '../src/governance/audit.mjs'
 
 // One command catalog for help and positional validation.
 const commands = {
+  doctor:['','Check local Git and Codex sandbox access'],
   start:['GOAL','Start a commander [--agent TOOL]'],
   send:['TO','Queue --message TEXT for commander, user or TASK [--key KEY]'],
   inbox:['','Inspect events [--pending] or claim new mail [--take]'],
@@ -31,7 +33,7 @@ const commands = {
   logs:['TASK','Last 100 output lines (64 KiB)'],
   diff:['TASK','Patch and untracked names'],
   stop:['TASK','Request stop of one managed attempt'],
-  resume:['TASK','Continue once [--session ID] [--verify-only]'],
+  resume:['TASK','Resume worker or commander [--session ID] [--verify-only]'],
   history:['','Private evidence and audit history'],
   discover:['','Find local CLI paths'],
   init:['FILE','Pin a trusted plan'],
@@ -114,6 +116,12 @@ async function main() {
   }
   const repo=a.repo??'.'
   const output=data=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
+  if (cmd==='doctor') {
+    const d=doctor(repo)
+    if (d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
+    return output(a.json?d:['Agents   '+(Object.keys(d.tools).join(', ')||'none'),
+      'Git      '+d.local,'Codex    '+(d.codex??'not installed')].join('\n'))
+  }
   if (cmd==='discover') return output(discover())
   if (cmd==='verify') {
     need(a.base && !!a.head!==!!a.worktree,'Supply --base and exactly one of --head or --worktree')
@@ -176,6 +184,11 @@ async function main() {
       const message=send(dir,name,a.message,{key:a.key})
       if (!message.duplicate && name==='commander') background(dir,'wake')
       return output(message)
+    }
+    if (cmd==='resume' && name==='commander') {
+      const result=await wake(dir,a)
+      if (result.state==='blocked') process.exitCode=1
+      return output(result)
     }
     if (cmd==='wake') return output(await wake(dir))
     if (cmd==='dispatch') {
