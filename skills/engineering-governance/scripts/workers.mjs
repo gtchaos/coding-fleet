@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {git,commit,ancestor,need,text,snapshot} from './git.mjs'
 import {task,edit,slots,blockers,read} from './store.mjs'
+import {post} from './commander.mjs'
 import {invocation,execute,observe,route} from './agents.mjs'
 
 export function safeWorkspace(s) {
@@ -67,8 +68,8 @@ function selected(t,a) {
   need(run && (!a.attempt || a.attempt===run.id),'Attempt changed. Refresh first')
   return run
 }
-function collect(t,run,state) {
-  observe(t.agent.tool,run)
+function collect(t,run,state,s) {
+  const answer=observe(t.agent.tool,run)
   if (run.evidence==='mismatch') state='mismatch'
   else if (state==='passed' && (run.success===false ||
     (t.agent.tool==='pi' && run.actual!==t.agent.provider+'/'+t.agent.model))) state='failed'
@@ -79,11 +80,29 @@ function collect(t,run,state) {
     else if (state==='passed' && (!report.changed_paths.length || (!run.verifyOnly && tree===run.before))) state='no_output'
   } catch(e) {state='inspection_required';run.error=e.message}
   t.state=run.state=state
+  const report=typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
+  post(s,t.id,s.commander?'commander':'user',state+' '+report,run.id,'worker')
   return run
 }
 
 export function control(dir,name,a,command) {
   return edit(dir,s=>{
+    if (name==='commander') {
+      const c=s.commander
+      need(c?.state==='running','No active commander')
+      const run=selected(c,a)
+      if (command==='stop') {
+        need(alive(run.owner),'Controller gone. Inspect before recovery')
+        fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
+        return 'Commander stop requested. Workers are independent.'
+      }
+      need(!alive(run.owner) && run.pid && !alive(-run.pid),'Commander or process group still active')
+      observe(c.agent.tool,run)
+      run.state='interrupted'
+      c.state=run.session && ['observed','confirmed'].includes(run.evidence)?'idle':'blocked'
+      if (c.state==='blocked') c.error='Interrupted without confirmed session'
+      return {state:c.state,session:run.session}
+    }
     if (name==='review' && command==='recover') {
       const audit=s.audits.at(-1)
       need(audit?.state==='running' && !alive(audit.owner) && (!audit.pid || !alive(-audit.pid)),
@@ -100,14 +119,15 @@ export function control(dir,name,a,command) {
       return 'Stop requested for '+name
     }
     need(!alive(run.owner) && run.pid && !alive(-run.pid),'Confirm the controller and worker group have exited')
-    return collect(t,run,'interrupted')
+    return collect(t,run,'interrupted',s)
   })
 }
 
 export async function launch(dir,name,a,command) {
-  const {run,t,prompt}=edit(dir,s=>{
+  const {run,t,prompt,fleet}=edit(dir,s=>{
     available(s)
     const t=task(s,name)
+    if (a.checkout) need(a.checkout===t.worktree,'Assignment changed')
     need(t.agent.tool!=='native','Use the original native host')
     need(t.runs.length<4,'Task budget exhausted')
     const resume=command==='resume'
@@ -124,25 +144,30 @@ export async function launch(dir,name,a,command) {
     need(!verifyOnly || resume,'Verification requires a recorded attempt')
     const run={...invocation(t.agent,last),agent:t.agent,id:randomUUID(),owner:process.pid,
       log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
+    const messages=(s.mail??[]).filter(m=>m.to===t.id && (!m.attempt || m.attempt===last?.id) && !m.turn)
+    for (const m of messages) m.turn=run.id
     const prompt=['Work only in this worktree on the assigned task. Do not delegate, push or merge.',
       JSON.stringify({goal:t.goal,paths:t.paths,contracts:t.contracts}),
+      'Use fleet inbox before finishing. Send updates via fleet send user --message TEXT.',
+      s.commander?'For a decision run fleet ask "question" and wait for the reply.':'',
+      'Messages: '+JSON.stringify(messages.map(m=>m.body)),
       resume || t.transfer?'Inspect the existing diff and preserve progress.':'',
       t.transfer?.summary??'',verifyOnly?'Only verify. Make no changes.':'Run relevant checks. Report evidence.'].join('\n')
     t.runs.push(run)
     t.state='running'
-    return {run,t,prompt}
+    return {run,t,prompt,fleet:s.name}
   })
   let result
   try {
     result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
       edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
-    })
+    },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet})
   } catch(e) { result={state:'failed',error:e.message} }
   return edit(dir,s=>{
     const current=task(s,name)
     const receipt=selected(current,{attempt:run.id})
     Object.assign(receipt,result)
-    return collect(current,receipt,result.state)
+    return collect(current,receipt,result.state,s)
   })
 }
 
@@ -201,7 +226,7 @@ export function cleanup(dir,name) {
 export function inspect(dir,name,command) {
   const s=read(dir)
   if (command==='logs') {
-    const run=name==='review'?s.audits.at(-1)?.run:task(s,name).runs.at(-1)
+    const run=name==='commander'?s.commander?.runs.at(-1):name==='review'?s.audits.at(-1)?.run:task(s,name).runs.at(-1)
     need(run?.log && path.dirname(fs.realpathSync(run.log))===dir,'No managed log')
     const fd=fs.openSync(run.log,'r')
     try {

@@ -3,10 +3,12 @@ import {emitKeypressEvents} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
 import {control,inspect} from './workers.mjs'
+import {choose,bootstrap,background,inbox,send,reply} from './commander.mjs'
 import {view} from './store.mjs'
 
-export function dashboard(dir,repo,cmd,roster,format,clean,fit) {
-  let data=view(dir)
+export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
+  let data=view(dir), input=null
+  const messages=()=>inbox(dir).map(m=>m.from+' → '+m.to+'  '+m.body)
   let index=0, offset=0, page='', notice='', confirm=''
   const paint = (text, code) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   function draw() {
@@ -15,7 +17,15 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit) {
     const [title, header, ...lines] = roster(data, w-2)
     const screen = [paint(fit(title,w),'1;36')]
     if (page) {
-      const content = page.split('\n')
+      const content = page.split('\n').flatMap(line=>{
+        const parts=[]
+        while (line) {
+          const part=fit(line,w).trimEnd()||Array.from(line)[0]
+          parts.push(part)
+          line=line.slice(part.length)
+        }
+        return parts.length?parts:['']
+      })
       offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h-2))
       screen.push(...content.slice(offset,offset+h+2).map(s=>fit(s,w)))
     } else {
@@ -28,14 +38,16 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit) {
         const color=({running:36,native:36,done:32,pass:32,failed:31,fail:31,interrupted:33,blocked:33})[phase]
         screen.push(selected ? paint(text,'7') : color ? paint(text,color) : text)
       })
-      screen.push(fit(row.goal,w), fit(`${row.model} / ${row.effort}   Session ${row.session ?? '?'}   ~ requested`,w))
+      const latest=row.error||messages().at(-1)
+      screen.push(fit(latest||row.goal,w), fit(`${row.model} / ${row.effort}   Session ${row.session ?? '?'}   ~ requested`,w))
     }
-    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ select  Enter details  l logs  d diff  r resume  s stop  q quit'
-    screen.push(paint(fit(confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys,w),'33'))
+    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m send  i inbox  l log  d diff  r resume  s stop  q quit'
+    const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
+    screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),'33'))
     stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
   }
   function refresh() {
-    if (page || confirm) return
+    if (page || confirm || input) return
     try {
       const next = view(dir)
       index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index].task))
@@ -60,13 +72,43 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit) {
   stdout.write('\x1b[?1049h\x1b[?25l')
   for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
   stdout.on('resize',draw)
-  stdin.on('keypress', (_,key)=>{
+  stdin.on('keypress', (ch,key)=>{
     const k = key.name
-    if (k==='q' || (key.ctrl && k==='c')) return quit()
+    if ((!input && k==='q') || (key.ctrl && k==='c')) return quit()
     notice = ''
     const row = data.tasks[index]
     try {
-      if (confirm) {
+      if (input) {
+        if (k==='escape') input=null
+        else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
+        else if (k==='return') {
+          const {body,agent,to,attempt,question}=input
+          input=null
+          if (body.trim() && agent) {
+            const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
+            dir=nextDir
+            index=0
+            background(dir,'wake')
+            return refresh()
+          } else if (body.trim()) {
+            if (question) reply(dir,question.id,body)
+            else send(dir,to,body,false,attempt??null)
+            if (to==='commander') background(dir,'wake')
+            notice='Queued for '+to
+          }
+        } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && input.body.length<4000) input.body+=ch
+      } else if (!confirm && !page && cmd==='tui' && k==='n') {
+        const agent=choose(repo,options)
+        input={label:'New · '+agent.tool,agent,body:''}
+      } else if (!confirm && !page && cmd==='tui' && k==='m') {
+        if (row.task==='review') throw Error('Independent review is read-only')
+        const mail=inbox(dir)
+        const question=mail.find(m=>m.from===row.task && m.attempt===row.attempt && m.kind==='question' &&
+          !mail.some(r=>r.reply===m.id))
+        input={label:(question?'Reply to ':'To ')+row.task,to:row.task,attempt:row.attempt,body:'',question}
+      } else if (!confirm && !page && k==='i') {
+        page=messages().reverse().join('\n')||'(no messages)'
+      } else if (confirm) {
         const action = confirm
         confirm = ''
         if (k==='y' && row.attempt) {

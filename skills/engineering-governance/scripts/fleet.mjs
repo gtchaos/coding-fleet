@@ -6,10 +6,18 @@ import {json,need,verify} from './git.mjs'
 import {location,init,view,read} from './store.mjs'
 import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from './workers.mjs'
 import {discover} from './agents.mjs'
+import {bootstrap,choose,background,wake,send,inbox,ask,reply} from './commander.mjs'
 import {audit,gate,amend} from './audit.mjs'
 
 // One command catalog for help and positional validation.
 const commands = {
+  start:['GOAL','Start a commander [--agent TOOL]'],
+  send:['TO','Queue --message TEXT for commander, user or TASK'],
+  inbox:['','Read private messages and events'],
+  ask:['TEXT','Worker waits for a decision'],
+  reply:['ID','Answer a question with --message TEXT'],
+  wake:['','Drain pending events in the same commander session'],
+  dispatch:['TASK','Run a claimed CLI task asynchronously'],
   tui:['','Interactive terminal (default when attached)'],
   watch:['','Read-only live roster'],
   list:['','List local fleets'],
@@ -72,7 +80,7 @@ function roster(view, width, tokens = false) {
 async function main() {
   const string={type:'string'}, bool={type:'boolean'}
   const {values:a,positionals}=parseArgs({allowPositionals:true,options:{
-    repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    checkout:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -80,6 +88,8 @@ async function main() {
   }})
   if (a.help) return console.log(usage)
   const tty=stdin.isTTY && stdout.isTTY && process.env.TERM!=='dumb'
+  if (positionals.length===1 && !Object.hasOwn(commands,positionals[0]) && /[\s\p{Script=Han}]/u.test(positionals[0]))
+    positionals.unshift('start')
   const [cmd=tty && !a.json?'tui':'status',name]=positionals
   const panel=cmd==='tui'||cmd==='watch'
   const arg=Object.hasOwn(commands,cmd) && commands[cmd][0]
@@ -88,6 +98,12 @@ async function main() {
   need(!a['verify-only'] || cmd==='resume','Use --verify-only with resume')
   a.timeout=Number(a.timeout??900)
   need(Number.isInteger(a.timeout) && a.timeout>0 && a.timeout<=3600,'Timeout must be 1–3600 seconds')
+  if (process.env.FLEET_ROLE) {
+    need(!a.fleet || a.fleet===process.env.FLEET_NAME,'Wrong fleet')
+    a.fleet=process.env.FLEET_NAME
+    need(process.env.FLEET_ROLE==='commander' || ['ask','inbox','send','status','usage','verify','diff'].includes(cmd),'Worker cannot coordinate')
+    need(!['start','tui','wake','approve'].includes(cmd),'Recursive commander disabled')
+  }
   const repo=a.repo??'.'
   const output=data=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
   if (cmd==='discover') return output(discover())
@@ -103,7 +119,29 @@ async function main() {
     need(!a.fleet || a.fleet===plan.name,'Fleet name mismatch')
     return output(init(repo,plan))
   }
+  if (cmd==='start') {
+    const result=await wake(bootstrap(repo,a,name))
+    if (result.state==='blocked') process.exitCode=1
+    return output(result)
+  }
   const {list}=location(repo)
+  if (cmd==='tui' && (!list.length || (!a.fleet && (list.length>1 || a.agent)))) {
+    const {createInterface}=await import('node:readline/promises')
+    const rl=createInterface({input:stdin,output:stdout})
+    try {
+      if (list.length>1) a.fleet=(await rl.question('Fleet ['+list.join(', ')+'] or Enter to start: ')).trim()
+      if (!list.includes(a.fleet)) {
+        if (!a.fleet) delete a.fleet
+        const agent=choose(repo,a)
+        const goal=(await rl.question('Fleet · '+agent.tool+' ('+clean(agent.binary)+') · enter objective to start: ')).trim()
+        if (!goal) return
+        const dir=bootstrap(repo,a,goal,agent)
+        a.fleet=read(dir).name
+        list.push(a.fleet)
+        background(dir,'wake')
+      }
+    } finally {rl.close()}
+  }
   if (cmd==='list') return output(a.json?list:list.join('\n'))
   need(a.fleet || list.length===1,list.length?'Select -f NAME from '+list.join(', '):'No fleets here. Start a task in your agent.')
   const {dir}=location(repo,a.fleet??list[0])
@@ -115,19 +153,38 @@ async function main() {
       if (cmd==='status' && name) return console.log(format(data.tasks[0]))
       return console.log(roster(data,Infinity,cmd==='usage').join('\n'))
     }
+    if (cmd==='inbox') return output(inbox(dir))
+    if (cmd==='ask') return output(await ask(dir,name,a.timeout))
+    if (cmd==='reply') return output(reply(dir,name,a.message))
+    if (cmd==='send') {
+      const message=send(dir,name,a.message)
+      if (name==='commander') background(dir,'wake')
+      return output(message)
+    }
+    if (cmd==='wake') return output(await wake(dir))
+    if (cmd==='dispatch') {
+      const t=read(dir).tasks.find(t=>t.id===name)
+      need(t?.state==='claimed' && t.agent.tool!=='native','Claim an external task first')
+      return output({task:name,pid:background(dir,'run',name,'--checkout',t.worktree,'--timeout',String(a.timeout))})
+    }
     if (cmd==='history') return output(read(dir))
     if (cmd==='logs'||cmd==='diff') return output(inspect(dir,name,cmd))
-    if (cmd==='stop'||cmd==='recover') return output(control(dir,name,a,cmd))
+    if (cmd==='stop'||cmd==='recover') {
+      const result=control(dir,name,a,cmd)
+      if (cmd==='recover' && !['review','commander'].includes(name) && read(dir).commander) background(dir,'wake')
+      return output(result)
+    }
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
       return output(({claim,finish,cleanup,bind,handoff})[cmd](dir,name,a))
     const result=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):await launch(dir,name,a,cmd)
+    if (['run','resume'].includes(cmd) && read(dir).commander) background(dir,'wake')
     if (!['pass','passed'].includes(result.state)) process.exitCode=result.state==='review_required'?3:1
     return output(result)
   }
 
   const {dashboard}=await import('./dashboard.mjs')
-  dashboard(dir,repo,cmd,roster,format,clean,fit)
+  dashboard(dir,repo,cmd,roster,format,clean,fit,a)
 }
 
 main().catch(e=>{

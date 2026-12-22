@@ -140,7 +140,7 @@ export function observe(tool,run) {
 }
 
 // Only the process that spawned a group can stop it. Never kill a PID read from disk.
-export async function execute(argv,cwd,log,seconds,onStart=()=>{}) {
+export async function execute(argv,cwd,log,seconds,onStart=()=>{},env=process.env) {
   const out=fs.openSync(log,'wx',0o600)
   let err,child,timer,watch,reason
   function stop(why) {
@@ -151,7 +151,7 @@ export async function execute(argv,cwd,log,seconds,onStart=()=>{}) {
   const interrupt=()=>stop('interrupted')
   try {
     err=fs.openSync(log+'.err','wx',0o600)
-    child=spawn(argv[0],argv.slice(1),{cwd,detached:true,stdio:['ignore',out,err]})
+    child=spawn(argv[0],argv.slice(1),{cwd,env,detached:true,stdio:['ignore',out,err]})
     const done=new Promise((resolve,reject)=>{
       child.once('error',reject)
       child.once('exit',code=>resolve({code,state:reason??(code===0?'passed':'failed')}))
