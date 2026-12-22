@@ -1,0 +1,49 @@
+name: Publish Fleet
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version tag (vX.Y.Z)
+        required: true
+        type: string
+  push:
+    branches: ['publish/v*']
+
+permissions:
+  contents: read
+concurrency:
+  group: fleet-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Require an explicit version and the current main commit
+        run: |
+          set -eu
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then VERSION=${GITHUB_REF_NAME#publish/}; fi
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$GITHUB_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          echo "TAG=$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check version and build portable release
+        run: |
+          test "$TAG" = "v$(node -p 'require("./package.json").version')"
+          sh scripts/release.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Publish once with all assets
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Coding Fleet $TAG" \
+            --notes-file docs/release.md dist/install.sh dist/SHA256SUMS "dist/coding-fleet-$TAG.tar.gz"

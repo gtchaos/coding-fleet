@@ -1,89 +1,120 @@
 #!/bin/sh
+# The same installer handles fresh installs and explicit updates.
 set -eu
-
-repo_url=https://github.com/gtchaos/coding-fleet.git
-install_dir="${HOME}/.coding-fleet"
-skill_dir="$install_dir/skills/fleet"
-
-command -v git >/dev/null 2>&1 || { echo "Git is required." >&2; exit 1; }
-command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || {
+for tool in node git curl tar; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required" >&2; exit 1; }
+done
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || {
     echo "Node.js 24 or newer is required." >&2
     exit 1
 }
-entry="$install_dir/bin/fleet.ts"
-bin_dir="${FLEET_BIN_DIR:-}"
-if [ -z "$bin_dir" ]; then
-    bin_dir="$HOME/.local/bin"
-    if [ "$(uname -s)" = Darwin ] && [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
-        bin_dir=/usr/local/bin
-    fi
-fi
-if command -v fleet >/dev/null 2>&1; then
-    echo "Existing fleet command left unchanged: $(command -v fleet)" >&2
-    exit 1
-fi
-case "$bin_dir" in /*) ;; *) echo "FLEET_BIN_DIR must be absolute." >&2; exit 1 ;; esac
-for target in "$bin_dir/fleet" "$install_dir"; do
-    if [ -e "$target" ] || [ -L "$target" ]; then
-        echo "Existing path left unchanged: $target" >&2
-        exit 1
-    fi
-done
-git clone --branch main "$repo_url" "$install_dir"
 
-[ -f "$skill_dir/SKILL.md" ] || { echo "Skill file missing: $skill_dir" >&2; exit 1; }
-[ -s "$skill_dir/references/roles.md" ] || { echo "Fleet role instructions missing" >&2; exit 1; }
+# Keep the complete operation in a single here-document for curl | sh.
+node --input-type=module - "$@" <<'INSTALL'
+import fs from 'node:fs'
+import path from 'node:path'
+import {execFileSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {tmpdir} from 'node:os'
 
-[ -x "$entry" ] || { echo "Fleet CLI missing." >&2; exit 1; }
-mkdir -p "$bin_dir"
-ln -s "$entry" "$bin_dir/fleet"
-echo "Installed $bin_dir/fleet"
-if [ "$(command -v fleet || true)" != "$bin_dir/fleet" ]; then
-    echo "To use fleet by name, put $bin_dir first on PATH."
-fi
-installed=0
-link_skill() {
-    target="$1/$2"
-    source="$install_dir/skills/$2"
-    mkdir -p "$1"
-    if [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]; then
-        echo "Already installed: $target"
-    elif [ -e "$target" ] || [ -L "$target" ]; then
-        echo "Existing skill left unchanged: $target" >&2
-        return 1
-    else
-        ln -s "$source" "$target"
-        echo "Installed: $target"
-    fi
+const base='https://github.com/gtchaos/coding-fleet/releases'
+const home=process.env.HOME
+const root=path.join(home,'.coding-fleet')
+const current=path.join(root,'current')
+const releases=path.join(root,'releases')
+const exists=p=>!!fs.lstatSync(p,{throwIfNoEntry:false})
+const requireThat=(ok,message)=>{if(!ok)throw Error(message)}
+const linkIs=(p,target)=>fs.lstatSync(p,{throwIfNoEntry:false})?.isSymbolicLink() && fs.readlinkSync(p)===target
+const command=name=>execFileSync('sh',['-c','command -v "$1" || :','sh',name],{encoding:'utf8'}).trim()
+function download(url,file) {
+  execFileSync('curl',['-q','-fsSL','--proto','=https','--retry','2','--max-time','120','-o',file,url],{stdio:['ignore','ignore','inherit']})
 }
-
-failed=0
-if command -v codex >/dev/null 2>&1; then
-    installed=1
-    link_skill "${HOME}/.agents/skills" fleet || failed=1
-fi
-if command -v claude >/dev/null 2>&1; then
-    installed=1
-    link_skill "${HOME}/.claude/skills" fleet || failed=1
-fi
-if command -v gemini >/dev/null 2>&1; then
-    installed=1
-    link_skill "${HOME}/.gemini/skills" fleet || failed=1
-fi
-if command -v agy >/dev/null 2>&1; then
-    installed=1
-    link_skill "${HOME}/.gemini/config/skills" fleet || failed=1
-fi
-if command -v pi >/dev/null 2>&1; then
-    installed=1
-    link_skill "${HOME}/.pi/agent/skills" fleet || failed=1
-fi
-if command -v opencode >/dev/null 2>&1; then
-    installed=1
-    link_skill "${HOME}/.config/opencode/skills" fleet || failed=1
-fi
-if [ "$installed" -eq 0 ]; then
-    echo "CLI installed. No agent CLI detected."
-fi
-[ "$failed" -eq 0 ] || { echo "Installation incomplete. Review the installed paths and conflicts above; existing paths were preserved." >&2; exit 1; }
-echo "Restart your Agent session, then use the fleet skill or run fleet."
+function install() {
+  const update=process.argv[2]==='--update'
+  let bin=process.env.FLEET_BIN_DIR
+  if (!bin) {
+    bin=path.join(home,'.local/bin')
+    if (process.platform==='darwin') {
+      try {fs.accessSync('/usr/local/bin',fs.constants.W_OK);bin='/usr/local/bin'} catch {}
+    }
+  }
+  const entry=path.join(current,'bin/fleet.ts')
+  const target=path.join(bin,'fleet')
+  if (update) {
+    requireThat(exists(current) && fs.realpathSync(current)===process.cwd() && path.dirname(process.cwd())===fs.realpathSync(releases),
+      'Run fleet update from the active release installation.')
+  } else {
+    requireThat(path.isAbsolute(bin),'FLEET_BIN_DIR must be absolute')
+    requireThat(!command('fleet') && !exists(target),'Existing fleet command left unchanged.')
+    requireThat(!exists(root),'Existing installation left unchanged. Use fleet update.')
+  }
+  const tmp=fs.mkdtempSync(path.join(tmpdir(),'fleet-install-'))
+  let stage,lock
+  try {
+    const sums=path.join(tmp,'SHA256SUMS')
+    download(base+'/latest/download/SHA256SUMS',sums)
+    const match=/^([a-f0-9]{64})  (coding-fleet-(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.tar\.gz)$/.exec(fs.readFileSync(sums,'utf8').trim())
+    requireThat(match,'Invalid release manifest')
+    const [,checksum,asset,tag]=match
+    if (update) {
+      const old='v'+JSON.parse(fs.readFileSync('package.json','utf8')).version
+      requireThat(old===path.basename(process.cwd()),'Unexpected installation version')
+      if (old===tag) return console.log('Already current: '+tag)
+      const parts=v=>v.slice(1).split('.').map(BigInt)
+      const before=parts(old)
+      const delta=parts(tag).map((x,i)=>x-before[i]).find(x=>x!==0n)
+      requireThat(delta>0n,'Refusing to downgrade '+old+' to '+tag)
+    }
+    const archive=path.join(tmp,asset)
+    download(base+'/download/'+tag+'/'+asset,archive)
+    requireThat(createHash('sha256').update(fs.readFileSync(archive)).digest('hex')===checksum,'Release checksum mismatch')
+    stage=fs.mkdtempSync(path.join(update?releases:home,'.fleet-stage-'))
+    const payload=path.join(stage,'payload')
+    fs.mkdirSync(payload)
+    execFileSync('tar',['-xzf',archive,'-C',payload])
+    const file=name=>path.join(payload,name)
+    for (const name of ['bin/fleet.ts','skills/fleet/SKILL.md','skills/fleet/references/roles.md','install.sh','package.json'])
+      requireThat(fs.lstatSync(file(name)).isFile(),'Incomplete release')
+    fs.accessSync(file('bin/fleet.ts'),fs.constants.X_OK)
+    requireThat(execFileSync(process.execPath,[file('bin/fleet.ts'),'--version'],{encoding:'utf8'}).trim()===tag,'Unexpected release version')
+    if (!update) fs.mkdirSync(root,{mode:0o700})
+    fs.mkdirSync(path.join(root,'.install-lock'))
+    lock=path.join(root,'.install-lock')
+    if (update) requireThat(exists(current) && fs.realpathSync(current)===process.cwd(),'Installation changed during update')
+    fs.mkdirSync(releases,{recursive:true})
+    const dest=path.join(releases,tag)
+    requireThat(!exists(dest),'Existing release left unchanged: '+dest)
+    const next=path.join(stage,'current')
+    fs.symlinkSync(dest,next)
+    if (!update) {
+      fs.mkdirSync(bin,{recursive:true})
+      fs.symlinkSync(entry,target)
+    }
+    try {
+      fs.renameSync(payload,dest)
+      fs.renameSync(next,current)
+    } catch(error) {
+      if(!update && linkIs(target,entry)) fs.unlinkSync(target)
+      throw error
+    }
+    console.log((update?'Updated':'Installed')+' Coding Fleet '+tag)
+    if (!update && command('fleet')!==target) console.log('Add '+bin+' to PATH to use fleet.')
+    const source=path.join(current,'skills/fleet')
+    const hosts={codex:'.agents',claude:'.claude',gemini:'.gemini',agy:'.gemini/config',pi:'.pi/agent',opencode:'.config/opencode'}
+    for (const [tool,folder] of Object.entries(hosts)) {
+      if (!command(tool)) continue
+      const skill=path.join(home,folder,'skills/fleet')
+      if (linkIs(skill,source)) continue
+      try {
+        fs.mkdirSync(path.dirname(skill),{recursive:true})
+        fs.symlinkSync(source,skill)
+      } catch {console.warn('Skill link unavailable, existing files preserved: '+skill)}
+    }
+  } finally {
+    if(stage) fs.rmSync(stage,{recursive:true,force:true})
+    if(lock) fs.rmdirSync(lock)
+    fs.rmSync(tmp,{recursive:true,force:true})
+  }
+}
+try {install()} catch(error) {console.error(error.message);process.exitCode=1}
+INSTALL

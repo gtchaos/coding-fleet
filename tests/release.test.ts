@@ -1,0 +1,83 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {execFileSync,spawnSync} from 'node:child_process'
+import {root,repo} from './helpers.ts'
+
+function fixture(t:import('node:test').TestContext) {
+  const r=repo(t)
+  const home=r.tmp, dist=path.join(r.cwd,'dist'), bin=path.join(r.bin,'fleet')
+  const env={...r.env,FLEET_BIN_DIR:r.bin,DIST:dist}
+  const current=path.join(home,'.coding-fleet/current')
+  const skill=path.join(home,'.gemini/config/skills/fleet')
+  for(const file of ['bin','src','skills','scripts','install.sh','README.md','LICENSE','CHANGELOG.md','package.json'])
+    fs.cpSync(path.join(root,file),path.join(r.cwd,file),{recursive:true})
+  function build(version:string){
+    r.file({...JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')),version})
+    fs.copyFileSync(path.join(home,'data.json'),path.join(r.cwd,'package.json'))
+    execFileSync('sh',['scripts/release.sh'],{cwd:r.cwd,env})
+    return path.join(dist,'coding-fleet-v'+version+'.tar.gz')
+  }
+  r.stub('agy','process.exit(99)')
+  r.stub('curl',`
+    const fs=require('fs'),a=process.argv,url=a.at(-1)
+    const base='https://github.com/gtchaos/coding-fleet/releases/'
+    const file=url.split('/').at(-1)
+    const tag=file.slice('coding-fleet-'.length,-'.tar.gz'.length)
+    if(url!==base+(file==='SHA256SUMS'?'latest/download/':'download/'+tag+'/')+file)process.exit(2)
+    fs.copyFileSync(process.env.DIST+'/'+file,a[a.indexOf('-o')+1])
+  `)
+  const install=()=>spawnSync('sh',[],{input:fs.readFileSync(path.join(dist,'install.sh')),cwd:home,env,encoding:'utf8'})
+  const run=(arg:string)=>spawnSync(bin,[arg],{cwd:home,env,encoding:'utf8'})
+  return {build,install,run,bin,current,skill,dist,home,env}
+}
+
+test('released CLI and skills switch together, same version is a no-op',t=>{
+  const f=fixture(t)
+  f.build('0.2.0')
+  const fresh=f.install()
+  assert.equal(fresh.status,0,fresh.stderr)
+  assert.equal(f.run('--version').stdout.trim(),'v0.2.0')
+  assert.match(f.run('--help').stdout,/update/)
+  assert.ok(fs.existsSync(path.join(f.skill,'references/roles.md')))
+  assert.match(f.run('update').stdout,/Already current/)
+  f.build('0.2.1')
+  const update=f.run('update')
+  assert.equal(update.status,0,update.stderr)
+  assert.equal(f.run('version').stdout.trim(),'v0.2.1')
+  assert.ok(fs.realpathSync(f.skill).includes('/releases/v0.2.1/'))
+  assert.ok(fs.existsSync(path.join(f.home,'.coding-fleet/releases/v0.2.0/bin/fleet.ts')))
+})
+
+test('failed download, checksum mismatch, malformed release and downgrade keep active CLI',t=>{
+  const f=fixture(t)
+  f.build('0.2.0')
+  assert.equal(f.install().status,0)
+  const old=fs.readlinkSync(f.current)
+  const asset=f.build('0.2.1')
+  fs.appendFileSync(asset,'broken')
+  assert.match(f.run('update').stderr,/checksum mismatch/)
+  fs.unlinkSync(asset)
+  assert.notEqual(f.run('update').status,0)
+  fs.writeFileSync(path.join(f.dist,'SHA256SUMS'),'bad')
+  assert.match(f.run('update').stderr,/Invalid release/)
+  f.build('0.1.9')
+  assert.match(f.run('update').stderr,/downgrade/)
+  assert.equal(fs.readlinkSync(f.current),old)
+  assert.equal(f.run('--version').stdout.trim(),'v0.2.0')
+})
+
+test('fresh installer protects command, checkout and host skill conflicts',t=>{
+  const f=fixture(t)
+  f.build('0.2.0')
+  fs.writeFileSync(f.bin,'mine')
+  assert.notEqual(f.install().status,0)
+  assert.equal(fs.readFileSync(f.bin,'utf8'),'mine')
+  fs.unlinkSync(f.bin)
+  fs.mkdirSync(f.skill,{recursive:true})
+  assert.match(f.install().stderr,/existing files preserved/)
+  assert.ok(!fs.lstatSync(f.skill).isSymbolicLink())
+  fs.unlinkSync(f.bin)
+  assert.match(f.install().stderr,/Existing installation/)
+})
