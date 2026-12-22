@@ -13,7 +13,7 @@ Protect review and testing configuration from unrelated changes. Legitimate gove
 The Node.js CLI requires Git and emits versioned JSON. Run from the target repo or use `--repo /path/to/repo`.
 
 - Local: `fleet verify --base <trusted-ancestor> --worktree`
-- CI: `node /path/to/trusted/coding-fleet/bin/fleet.mjs verify --base <trusted-merge-base> --head HEAD`
+- CI: `node /path/to/trusted/coding-fleet/bin/fleet.ts verify --base <trusted-merge-base> --head HEAD`
 
 Select the base independently of the candidate (usually the merge base with the intended target). Do not silently use HEAD or let an agent choose an arbitrary baseline to suppress changes. Non-ancestor comparisons fail.
 

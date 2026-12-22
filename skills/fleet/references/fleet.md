@@ -1,6 +1,6 @@
 # Fleet host workflow
 
-Use the installed `fleet` command, or `node ~/.coding-fleet/bin/fleet.mjs`. Pass `--repo PATH -f NAME` on every operation after init. Use `--json` for machine output. Never send secrets, session credentials or raw logs to public outputs.
+Use the installed `fleet` command, or `node ~/.coding-fleet/bin/fleet.ts`. Pass `--repo PATH -f NAME` on every operation after init. Use `--json` for machine output. Never send secrets, session credentials or raw logs to public outputs.
 
 ## Managed leader
 

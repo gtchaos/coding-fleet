@@ -1,0 +1,105 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {repo,task,sid} from './helpers.ts'
+
+test('approval rejection blocks progress until human reopens and approves',t=>{
+  const r=repo(t)
+  r.init()
+  const open=()=>r.call('gate-create','api','--approval','--message','Proceed?')
+  const q=open()
+  r.fail('gate-resolve',q.id,'--message','maybe')
+  r.call('gate-resolve',q.id,'--message','reject')
+  assert.equal(r.call('status').tasks[0].state,'rejected')
+  r.fail('claim','api')
+  r.fail('gate-create','api','--message','replace')
+  r.call('gate-resolve',open().id,'--message','approve')
+  r.call('claim','api')
+})
+
+test('trusted check argv cannot be replaced, audit evidence must match',t=>{
+  const r=repo(t)
+  fs.writeFileSync(path.join(r.cwd,'.coding-fleet.json'),JSON.stringify({
+    version:1,required_checks:['unit'],checks:{unit:['node','--version']}}))
+  const base=r.commit(r.cwd)
+  assert.throws(()=>r.init({base,checks:{unit:['true']}}),/required/)
+  r.init({base,checks:{}})
+  const head=r.develop()
+  const a=r.call('audit','--review',r.review(head))
+  assert.deepEqual(a.checks[0].argv,['node','--version'])
+  r.call('gate')
+  const s=r.call('history')
+  s.audits[0].checks[0].argv=['true']
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
+  r.fail('gate')
+})
+
+test('dispatch startup errors have a receipt and permit retry',async t=>{
+  const r=repo(t)
+  r.stub('codex','')
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  const {worktree}=r.call('claim','api')
+  fs.writeFileSync(path.join(worktree,'api'),'unexpected')
+  r.call('dispatch','api')
+  for(let i=0;i<30 && !r.call('history').mail?.length;i++) await new Promise(f=>setTimeout(f,80))
+  const s=r.call('history')
+  assert.equal(s.mail[0].kind,'dispatch_failed')
+  assert.equal(s.tasks[0].state,'dispatch_failed')
+  fs.unlinkSync(path.join(worktree,'api'))
+  r.fail('run','api')
+  assert.equal(r.call('history').tasks[0].runs.length,1)
+})
+
+test('resume before reassignment, restore the pre-verification tree and swap reviewer atomically',t=>{
+  const r=repo(t)
+  r.stub('codex',"require('fs').writeFileSync('api',process.argv.includes('resume')?'tainted':'draft');console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));process.exit(1)")
+  r.stub('claude',[
+    "if(!process.argv.at(-1).startsWith('Fleet role: Worker')||!process.argv.at(-1).includes('Prefer deletion, reuse'))process.exit(9)",
+    "require('fs').appendFileSync('api',' done')",
+    "const session_id=process.argv[process.argv.indexOf('--session-id')+1]",
+    "console.log(JSON.stringify({type:'result',session_id,is_error:false,result:'done'}))"
+  ].join('\n'))
+  r.stub('gemini',[
+    "const commit=require('child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()",
+    "console.log(JSON.stringify({type:'init',session_id:'22345678-1234-1234-1234-123456789abc'}))",
+    "console.log(JSON.stringify({type:'message',role:'assistant',content:JSON.stringify({commit,coverage:'api',findings:[],simplicity:{reuse:'API',dependencies:'none',complexity:'direct'},verdict:'pass'})}))",
+    "console.log(JSON.stringify({type:'result',status:'success'}))"
+  ].join('\n'))
+  r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'claude'},alternates:[{tool:'gemini'}]})
+  const old=r.call('claim','api').worktree
+  r.fail('run','api')
+  const args=['handoff','api','--tool','claude','--summary','continue']
+  assert.match(r.fail(...args,'--reviewer','codex').message,/resume/)
+  assert.equal(r.fail('resume','api','--verify-only').state,'modified')
+  r.fail(...args)
+  const next=r.call(...args,'--reviewer','codex')
+  assert.equal(fs.readFileSync(path.join(next.worktree,'api'),'utf8'),'draft')
+  assert.equal(fs.readFileSync(path.join(old,'api'),'utf8'),'tainted')
+  assert.equal(r.call('history').reviewer.tool,'codex')
+  r.call('run','api')
+  r.commit(next.worktree)
+  const head=r.integrate()
+  r.fail('audit')
+  r.call('handoff','review','--tool','gemini','--summary','quota')
+  assert.equal(r.call('history').reviewer.tool,'gemini')
+  r.call('audit')
+  assert.equal(r.call('gate').commit,head)
+  r.call('handoff','review','--tool','codex','--summary','rotate')
+  r.fail('gate')
+})
+
+test('a reverted protected path still needs sign-off',t=>{
+  const r=repo(t)
+  r.init({tasks:[{...task(),paths:['api','package.json']}]})
+  r.develop()
+  const file=path.join(r.cwd,'package.json')
+  fs.writeFileSync(file,'{}')
+  r.commit(r.cwd)
+  fs.unlinkSync(file)
+  const head=r.commit(r.cwd)
+  r.call('audit','--review',r.review(head))
+  assert.equal(r.fail('gate').state,'review_required')
+  r.call('approve','--commit',head,'--reason','checked history')
+  r.call('gate')
+})

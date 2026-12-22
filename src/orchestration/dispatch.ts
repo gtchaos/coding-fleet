@@ -1,0 +1,37 @@
+/** Reserve the assignment before returning a PID. Only the owning child can settle startup. */
+import type {Fields} from '../types.ts'
+import {randomUUID} from 'node:crypto'
+import {need} from '../governance/git.ts'
+import {edit,task} from '../store/store.ts'
+import {background} from './leader.ts'
+import {failedDispatch} from './protocol.ts'
+import {available,ready,launch} from './workers.ts'
+
+export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean) {
+  return edit(dir,s=>{
+    available(s)
+    const t=ready(s,name)
+    need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Claim an external task first')
+    need((t.dispatchCount??0)<4 && t.runs.length<4,'Dispatch budget exhausted')
+    need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
+    const id=randomUUID()
+    const pid=background(dir,'run',name,'--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
+    need(pid,'Cannot start dispatcher')
+    t.dispatchCount=(t.dispatchCount??0)+1
+    t.dispatch={id,pid}
+    delete t.dispatchError
+    t.state='dispatching'
+    return {task:name,pid,id}
+  })
+}
+
+export async function dispatchedRun(dir:string,name:string,a:Fields) {
+  try {return await launch(dir,name,a,'run')}
+  catch(error) {if (!(error instanceof Error)) throw error;
+    return edit(dir,s=>{
+      const t=task(s,name)
+      if (t.dispatch?.id!==a.dispatch || t.dispatch.pid!==process.pid) throw error
+      return failedDispatch(s,t,error.message)
+    })
+  }
+}

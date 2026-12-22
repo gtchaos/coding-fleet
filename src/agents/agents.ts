@@ -1,0 +1,179 @@
+import type {Phase,Fields,Route,Tool,AcpOptions,Run} from '../types.ts'
+import fs from 'node:fs'
+import path from 'node:path'
+import {randomUUID} from 'node:crypto'
+import {spawn} from 'node:child_process'
+import {need,text} from '../governance/git.ts'
+
+import {adapters} from './adapters.ts'
+import {converse} from './acp.ts'
+export {piArgs} from './adapters.ts'
+
+const tools:string[]=Object.keys(adapters)
+const aliases = new Map(Object.entries({'openai-codex':'openai','google-vertex':'google',
+  'google-gemini-cli':'google',glm:'zhipuai',zai:'zhipuai',kimi:'moonshotai','kimi-coding':'moonshotai'}))
+const token = /^[a-z0-9][a-z0-9_.-]{0,80}$/
+export function vendorList(value?:string) {
+  if (value===undefined) return []
+  const ids=value.split(',').map(v=>v.trim().toLowerCase())
+  need(ids.every(v=>token.test(v)),'Use comma-separated vendor IDs')
+  return [...new Set(ids.map(v=>aliases.get(v)??(tools.includes(v)?adapters[v as Tool].vendor:null)??v))]
+}
+
+export function discover() {
+  const found:Record<string,string> = {}
+  for (const name of tools) {
+    for (const dir of (process.env.PATH??'').split(':').filter(path.isAbsolute)) {
+      const bin=path.join(dir,name)
+      try {
+        fs.accessSync(bin,fs.constants.X_OK)
+        if (fs.statSync(bin).isFile()) {found[name]=bin; break}
+      } catch {}
+    }
+  }
+  return found
+}
+
+export function route(input:Fields):Route {
+  const {tool,provider,model,effort}=input??{}
+  need(tools.includes(tool)||tool==='native','Unknown agent tool')
+  const adapter=adapters[tool as Tool]
+  const transport=input.transport
+  need(transport===undefined || (transport==='acp' && adapter?.acp),'Unsupported transport')
+  const id=adapter?.vendor ?? provider
+  need(typeof id==='string' && token.test(id) && (!provider || id===provider),'Invalid agent provider')
+  const vendor=aliases.get(id)??id
+  if (model!==undefined) need(text(model) && /^[\w][\w.:/@+() -]{0,127}$/.test(model),'Invalid model')
+  if (tool==='agy') need(/^gemini/i.test(model??''),'Select a Gemini model from agy models')
+  if (adapter && !adapter.vendor) need(model,'A confirmed backend model is required')
+  if (effort!==undefined) need((adapter?.effort || tool==='native') && ['minimal','low','medium','high','xhigh'].includes(effort),'Unsupported effort')
+  const binary=discover()[tool]
+  need(binary || tool==='native','Missing CLI: '+tool)
+  return {tool,provider:id,vendor,model,effort,binary,transport}
+}
+
+export function identified(run:Partial<Run>|undefined) {
+  return !!run?.session && (run.resuming
+    ? run.evidence==='confirmed' && run.requested===run.session
+    : run.evidence==='observed' && (!run.requested || run.requested===run.session))
+}
+
+// A failed login retry may retain the prior target, never proof of completion.
+export function resumable(run:Partial<Run>|undefined) {
+  return identified(run) || !!(run?.resuming && run.failure==='login_required' &&
+    run.evidence==='unverified' && run.requested && run.session===run.requested)
+}
+
+export function capabilities(found=discover()) {
+  return Object.entries(adapters).map(([tool,a])=>({
+    tool,installed:!!found[tool],vendor:a.vendor??'backend',authorization:'unknown',
+    transports:a.acp?['cli','acp']:['cli'],effort:!!a.effort,resume:a.resume
+  }))
+}
+
+export function invocation(agent:Route,previous?:Partial<Run>,review=false) {
+  const {tool,binary,transport}=agent, adapter=adapters[tool as Tool]
+  need(binary && discover()[tool]===binary,'CLI unavailable or changed')
+  const old=previous?.session??undefined
+  if (previous) need(resumable(previous),'Missing or mismatched session evidence')
+  const session=old ?? (!review && adapter.assign?randomUUID():null)
+  const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch({...agent,binary},old,session,review)
+  const acp=transport ? {old,model:agent.model,effort:agent.effort}:undefined
+  const evidence:Run["evidence"]=session?"requested":"unknown"
+  return {argv,transport,acp,session,requested:session,resuming:!!old,evidence}
+}
+
+// Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
+function accessFailure(error:unknown) {
+  const detail=typeof error==='string'?error:(error as Fields)?.code??(error as Fields)?.message??''
+  if (/\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again)\b/i.test(detail)) return 'login_required'
+  if (/\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(detail)) return 'quota_exhausted'
+}
+
+export function observe(tool:string,run:Partial<Run>) {
+  const seen=new Set<string>()
+  const acp=run.transport==='acp', adapter=adapters[tool as Tool]
+  let total, answer='', success=acp || adapter.terminal?false:undefined, failed=false
+  if (!fs.existsSync(run.log)) return ''
+  for (const line of fs.readFileSync(run.log,'utf8').split('\n')) {
+    let e
+    try { e=JSON.parse(line) } catch { continue }
+    if (!e || typeof e!=='object') continue
+    const event=acp?e:adapter.event(e)
+    if (!event) continue
+    const {sid,usage,ok,actual}=event
+    if (event.answer!==undefined) answer=event.answer
+    if (event.delta) answer+=event.delta
+    if (actual) run.actual=actual
+    if (ok===false) {
+      failed=true
+      const failure=accessFailure(event.error)
+      if (failure && run.failure!=='login_required') run.failure=failure
+    }
+    if (ok!==undefined) success=ok
+    if (typeof sid==='string' && (acp?/^[^\s\x00-\x1f]{1,256}$/:tool==='opencode'? /^ses_[\w-]+$/ : /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i).test(sid)) seen.add(sid)
+    if (usage) {
+      const input=usage.input_tokens??usage.input, output=usage.output_tokens??usage.output
+      const count=usage.totalTokens??usage.total_tokens??usage.total??(input+output)
+      if (Number.isSafeInteger(count) && count>=0) total=(total??0)+count
+    }
+  }
+  run.tokens=total
+  if (seen.size>1 || (seen.size && run.requested && !seen.has(run.requested))) run.evidence='mismatch'
+  else if (seen.size) {
+    run.session=[...seen][0]
+    run.evidence=run.resuming?'confirmed':'observed'
+  } else if (run.resuming) run.evidence='unverified'
+  if (failed || success!==undefined) run.success=failed?false:success
+  return answer
+}
+
+// Only the process that spawned a group can stop it. Never kill a PID read from disk.
+export async function execute(argv:string[],cwd:string,log:string,seconds:number,onStart:(pid:number)=>void=()=>{},env:NodeJS.ProcessEnv=process.env,acp?:AcpOptions) {
+  const out=fs.openSync(log,'wx',0o600)
+  let err,child:ReturnType<typeof spawn>,timer,watch,reason:Phase|undefined,shutdown
+  function stop(why:Phase) {
+    if (reason || !child?.pid) return
+    reason=why
+    try { process.kill(-child.pid,'SIGKILL') } catch(e) {if (!(e instanceof Error)) throw e; if((e as NodeJS.ErrnoException).code!=='ESRCH') throw e }
+  }
+  const interrupt=()=>stop('interrupted')
+  try {
+    err=fs.openSync(log+'.err','wx',0o600)
+    child=spawn(argv[0],argv.slice(1,acp?-1:undefined),{cwd,env,detached:true,
+      stdio:acp?['pipe','pipe',err]:['ignore',out,err]})
+    const done=new Promise<{code:number|null,state:Phase}>((resolve,reject)=>{
+      child.once('error',reject)
+      child.once('exit',code=>resolve({code,state:reason??(code===0?'passed':'failed')}))
+    })
+    if (child.pid) onStart(child.pid)
+    for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,interrupt)
+    timer=setTimeout(()=>stop('timed_out'),seconds*1000)
+    watch=setInterval(()=>{ if(fs.existsSync(log+'.stop')) interrupt() },300)
+    if (acp) {
+      let error:string|undefined
+      try {
+        await Promise.race([done.then(()=>{throw Error('ACP process exited')}),
+          converse(child,cwd,acp,argv.at(-1)!,e=>fs.writeSync(out,JSON.stringify(e)+'\n'))])
+      } catch(e) {if (!(e instanceof Error)) throw e;error=e.message}
+      if (child.pid && !reason) {
+        child.stdin!.end()
+        shutdown=setTimeout(()=>stop(error?'failed':'passed'),500)
+      }
+      const result=await done
+      const state:Phase=reason??(error?'failed':result.state)
+      return {code:state==='passed'?0:1,state,error}
+    }
+    return await done
+  } catch(e) {
+    interrupt()
+    throw e
+  } finally {
+    clearTimeout(shutdown)
+    clearTimeout(timer)
+    clearInterval(watch)
+    for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.off(sig,interrupt)
+    fs.closeSync(out)
+    if (err!==undefined) fs.closeSync(err)
+  }
+}

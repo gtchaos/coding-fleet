@@ -1,0 +1,71 @@
+/** Optional GitHub.com delivery. Git and gh own authentication. */
+import {spawnSync} from 'node:child_process'
+import {git,need} from '../governance/git.ts'
+
+const fields='number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,reviewDecision,statusCheckRollup'
+const slug=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
+
+export function githubStatus(root:string) {
+  const auth=spawnSync('gh',['auth','status','--hostname','github.com'],{
+    cwd:root,stdio:'ignore',timeout:5000,env:{...process.env,GH_PROMPT_DISABLED:'1'}})
+  return auth.status===0?'ok':(auth.error as NodeJS.ErrnoException)?.code==='ENOENT'?'gh not installed':'check gh auth status or connectivity'
+}
+
+function run(cwd:string,tool:string,args:string[]) {
+  const p=spawnSync(tool,args,{cwd,encoding:'utf8',timeout:45000,maxBuffer:4*1024*1024,
+    env:{...process.env,GH_HOST:'github.com',GH_PROMPT_DISABLED:'1',GIT_TERMINAL_PROMPT:'0',GH_PAGER:'cat'}})
+  need((p.error as NodeJS.ErrnoException)?.code!=='ENOENT','Install GitHub CLI (gh) and run gh auth login for PR commands')
+  need(p.status===0,tool+' '+args[0]+' failed. Check access and remote state before retrying: '+
+    (p.stderr||p.error?.message||'no response').slice(0,360))
+  return p.stdout.trim()
+}
+
+function origin(root:string,push=false) {
+  const remote=git(root,'remote','get-url',...(push?['--push']:[]),'--all','origin').trim()
+  const name=remote.match(slug)?.[1]
+  need(name && !name.split('/').some(s=>s==='.'||s==='..'),'Require one GitHub.com origin')
+  return name.toLowerCase()
+}
+
+export function checks(rollup:unknown) {
+  if (!Array.isArray(rollup)) return {ci:'unknown',checks:[]}
+  const checks=rollup.map(c=>{
+    const state=(c.conclusion||c.state||c.status||'UNKNOWN').toUpperCase()
+    return {name:c.name||c.context||'check',state}
+  })
+  const any=(states:string[])=>checks.some(c=>states.includes(c.state))
+  const ci=!checks.length?'none':any(['FAILURE','ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED','STARTUP_FAILURE','STALE'])?'failed':
+    any(['IN_PROGRESS','PENDING','QUEUED','REQUESTED','WAITING','EXPECTED'])?'pending':
+    checks.length<100 && checks.every(c=>['SUCCESS','NEUTRAL','SKIPPED'].includes(c.state))?'passed':'unknown'
+  return {ci,checks}
+}
+
+export function github(root:string,ref:string) {
+  const repo=origin(root), branch=ref.slice('refs/heads/'.length)
+  const gh=(...args:string[])=>run(root,'gh',args)
+  const pr=(...args:string[])=>gh('pr',...args,'--repo','github.com/'+repo)
+  const lookup=(number?:number)=>{
+    if (number) return JSON.parse(pr('view',String(number),'--json',fields))
+    const list=JSON.parse(pr('list','--head',branch,'--state','all','--json',fields))
+      .filter((p:{isCrossRepository:boolean,headRefName:string})=>p.isCrossRepository===false && p.headRefName===branch)
+    need(list.length<=1,'Ambiguous PR history. Use a dedicated integration branch.')
+    return list[0]
+  }
+  function checkBase(base:string,sha:string) {
+    git(root,'check-ref-format','refs/heads/'+base)
+    need(origin(root,true)===repo,'Push destination differs from origin')
+    const api='repos/'+repo+'/'
+    const current=gh('api',api+'commits/'+encodeURIComponent(base),'--jq','.sha')
+    need(/^[0-9a-f]{40}$/.test(current) && (current===sha ||
+      gh('api',api+'compare/'+sha+'...'+current,'--jq','.merge_base_commit.sha')===sha),
+      'Plan base is not on the target branch')
+  }
+  return {
+    repo,branch,lookup,checkBase,
+    defaultBranch:()=>JSON.parse(gh('repo','view','github.com/'+repo,'--json','defaultBranchRef')).defaultBranchRef?.name,
+    remote:()=>run(root,'git',['ls-remote','--refs','origin',ref]).split('\t')[0],
+    push:(head:string)=>run(root,'git',['push','--no-follow-tags','--recurse-submodules=no','origin',head+':'+ref]),
+    open:(number:number)=>pr('view',String(number),'--web'),
+    create:(base:string,title:string,body:string,draft:boolean)=>pr('create','--head',branch,'--base',base,'--title',title,'--body',body,...(draft?['--draft']:[]))
+  }
+}

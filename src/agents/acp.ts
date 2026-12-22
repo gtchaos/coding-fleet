@@ -1,0 +1,80 @@
+import type {Fields,AcpOptions} from '../types.ts'
+import {createInterface} from 'node:readline'
+import {need} from '../governance/git.ts'
+
+// One ACP v1 turn per supervised process. No client filesystem, terminal or auto-approval.
+export async function converse(child:import('node:child_process').ChildProcess,cwd:string,options:AcpOptions,prompt:string,emit:(event:Fields)=>void) {
+  need(child.stdout && child.stdin,"Missing ACP pipes")
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
+  const input=lines[Symbol.asyncIterator]()
+  let seq=0,sessionId:string|undefined,denied=false
+  const send=(body:Fields)=>child.stdin!.write(JSON.stringify({jsonrpc:'2.0',...body})+'\n')
+  child.stdin.on('error',()=>lines.close())
+  async function call(method:string,params:Fields) {
+    const id=++seq
+    send({id,method,params})
+    for (;;) {
+      const {value,done}=await input.next()
+      need(!done,'ACP closed before reply')
+      const msg=JSON.parse(value)
+      need(msg.jsonrpc==='2.0','Invalid ACP envelope')
+      if (msg.method) {
+        if (msg.id!==undefined) {
+          if (msg.method==='session/request_permission') {
+            denied=true
+            send({id:msg.id,result:{outcome:{outcome:'cancelled'}}})
+          } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
+        } else if (msg.method==='session/update') {
+          const {sessionId:sid,update}=msg.params
+          need(sid===(sessionId??options.old),'ACP session mismatch')
+          // session/load replays history. Never count it as output from this turn.
+          if (method==='session/prompt' && update.sessionUpdate==='agent_message_chunk' &&
+            update.content?.type==='text') emit({delta:update.content.text})
+        }
+        continue
+      }
+      need(msg.id===id,'Unexpected ACP response')
+      if (msg.error) {
+        const error=msg.error.code===-32000?'unauthenticated':msg.error.message
+        emit({ok:false,error})
+        throw Error('ACP request failed: '+method)
+      }
+      need(!denied,'ACP permission requires manual intervention')
+      return msg.result
+    }
+  }
+  try {
+    const init=await call('initialize',{protocolVersion:1,clientCapabilities:{}})
+    need(init.protocolVersion===1,'Unsupported ACP version')
+    const caps=init.agentCapabilities
+    const resume=caps?.sessionCapabilities?.resume?'session/resume':caps?.loadSession?'session/load':null
+    if (options.probe) return emit({protocolVersion:1,resume})
+    const {old,model,effort}=options
+    need(!old || resume,'ACP resume unavailable')
+    const session=await call(old?resume!:'session/new',{cwd,mcpServers:[],sessionId:old})
+    sessionId=old??session?.sessionId
+    need(typeof sessionId==='string' && /^[^\s\x00-\x1f]{1,256}$/.test(sessionId) &&
+      (!session?.sessionId || session.sessionId===sessionId),'Invalid ACP session')
+    emit({sid:sessionId})
+    let config=session.configOptions
+    for (const [category,wanted] of [['model',model],['thought_level',effort]]) {
+      if (!wanted) continue
+      const opt=config?.find((x:Fields)=>x.category===category || x.id===category)
+      const legacy=!opt && category==='model' && session.models
+      const values=legacy?legacy.availableModels.map((m:Fields)=>({value:m.modelId,name:m.name})):
+        opt?.options?.flatMap((x:Fields)=>x.options??[x])
+      const matches=values?.filter((x:Fields)=>x.value===wanted || x.name===wanted)
+      need(matches?.length===1 && typeof matches[0].value==='string','Unconfirmed ACP '+category)
+      const value=matches[0].value
+      if (legacy) {
+        if (legacy.currentModelId!==value) await call('session/set_model',{sessionId,modelId:value})
+      } else if (opt.currentValue!==value) {
+        config=(await call('session/set_config_option',{sessionId,configId:opt.id,value})).configOptions
+        need(config.some((x:Fields)=>x.id===opt.id && x.currentValue===value),'ACP setting rejected')
+      }
+    }
+    const result=await call('session/prompt',{sessionId,prompt:[{type:'text',text:prompt}]})
+    need(result.stopReason==='end_turn','Incomplete ACP turn')
+    emit({ok:true,usage:result.usage})
+  } finally {lines.close()}
+}

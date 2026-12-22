@@ -7,7 +7,7 @@ description: Start a governed coding fleet for implementation, testing, independ
 
 Deliver the smallest **complete, correct, maintainable** change. Treat code volume as a cost, not a success metric. Respect user authorization and repository instructions; this skill never grants new permissions.
 
-Use `node ~/.coding-fleet/bin/fleet.mjs` if the installed `fleet` is missing from PATH or points to another tool.
+Use `node ~/.coding-fleet/bin/fleet.ts` if the installed `fleet` is missing from PATH or points to another tool.
 
 Use [the host workflow](references/fleet.md) when coordinating a fleet. With multiple eligible vendors, use at least two across implementation and independent review. Report blockers honestly and show the exact `fleet -f NAME` command for each repository.
 
