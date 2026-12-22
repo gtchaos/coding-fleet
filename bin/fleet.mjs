@@ -4,7 +4,9 @@ import {parseArgs} from 'node:util'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.mjs'
 import {location,init,view,read} from '../src/store/store.mjs'
+import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.mjs'
 import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from '../src/orchestration/workers.mjs'
+import {githubStatus} from '../src/integrations/github.mjs'
 import {doctor} from '../src/agents/doctor.mjs'
 import {discover} from '../src/agents/agents.mjs'
 import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/commander.mjs'
@@ -15,18 +17,18 @@ import {audit,gate,amend} from '../src/governance/audit.mjs'
 
 // One command catalog for help and positional validation.
 const commands = {
-  pr:['[create|open]','View, publish [--draft] or open the PR'],
+  pr:['[allow|create|open]','View, authorize once, publish [--draft] or open the PR'],
   checks:['','Show GitHub checks for the PR'],
-  fix:['','Request a local repair for failed checks or requested changes'],
-  doctor:['','Check local Git and Codex sandbox access'],
+  fix:['','Request local PR repair [--retry]'],
+  doctor:['','Check Git, gh login and Codex sandbox access'],
   start:['GOAL','Start a commander [--agent TOOL]'],
   send:['TO','Queue --message TEXT for commander, user or TASK [--key KEY]'],
   inbox:['','Inspect events [--pending] or claim new mail [--take]'],
   ack:['ID','Confirm processing an event'],
-  'gate-create':['TASK','Pause for human input --message TEXT [--option LABEL] [--key KEY]'],
+  'gate-create':['TASK','Pause [--approval] --message TEXT [--option LABEL] [--key KEY]'],
   gates:['','Show unresolved decisions'],
   'gate-resolve':['ID','Record a human decision --message TEXT'],
-  ask:['TEXT','Worker waits for a decision [--human] [--key KEY]'],
+  ask:['TEXT','Worker waits for a decision [--human|--approval] [--key KEY]'],
   reply:['ID','Answer a question with --message TEXT'],
   wake:['','Drain pending events in the same commander session'],
   dispatch:['TASK','Run a claimed CLI task asynchronously'],
@@ -46,7 +48,7 @@ const commands = {
   run:['TASK','Start the assigned CLI [--timeout SECONDS]'],
   bind:['TASK','Record native --session REF [--tokens N]'],
   finish:['TASK','Accept a scoped commit [--session REF]'],
-  handoff:['TASK','Change route --tool TOOL --summary TEXT'],
+  handoff:['TASK|review','--tool TOOL --summary TEXT [--reviewer TOOL]'],
   recover:['TASK','Inspect abandoned worker or review'],
   cleanup:['TASK','Remove a clean integrated worktree'],
   verify:['','--base SHA (--head SHA | --worktree)'],
@@ -89,7 +91,7 @@ function roster(view, width, tokens = false) {
 async function main() {
   const string={type:'string'}, bool={type:'boolean'}
   const {values:a,positionals}=parseArgs({allowPositionals:true,options:{
-    draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,checkout:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -104,8 +106,13 @@ async function main() {
   const arg=Object.hasOwn(commands,cmd) && commands[cmd][0]
   need(arg!==false && positionals.length<=2 && (name ? !!arg : !arg || arg.startsWith('['))
     && (!panel || (tty && !a.json)),'Check arguments or run fleet --help')
-  need(cmd!=='pr'||!name||['create','open'].includes(name),'Use fleet pr, fleet pr create or fleet pr open')
-  need(!(a.draft || a.title!==undefined || a.body!==undefined) || cmd==='pr' && name==='create','Use PR options with pr create')
+  need(cmd!=='pr'||!name||['allow','create','open'].includes(name),'Use fleet pr [allow|create|open]')
+  need(!a.draft || cmd==='pr' && ['allow','create'].includes(name),'Use --draft with pr allow or create')
+  need(!a.dispatch || cmd==='run','Invalid dispatch')
+  need(!a.retry || cmd==='fix','Use --retry with fix')
+  need(!a.approval || ['ask','gate-create'].includes(cmd),'Use --approval with ask or gate-create')
+  if (cmd==='ask' && a.approval) a.human=true
+  need(!(a.title!==undefined || a.body!==undefined) || cmd==='pr' && name==='create','Use PR options with pr create')
   need(!a['verify-only'] || cmd==='resume','Use --verify-only with resume')
   need(!a.option || cmd==='gate-create' || (cmd==='ask' && a.human),'Options require a decision gate')
   need(!a.human || cmd==='ask','Use --human with ask')
@@ -122,9 +129,10 @@ async function main() {
   const output=data=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
   if (cmd==='doctor') {
     const d=doctor(repo)
+    d.github=githubStatus(d.root)
     if (d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
     return output(a.json?d:['Agents   '+(Object.keys(d.tools).join(', ')||'none'),
-      'Git      '+d.local,'Codex    '+(d.codex??'not installed')].join('\n'))
+      'Git      '+d.local,'GitHub   '+d.github,'Codex    '+(d.codex??'not installed')].join('\n'))
   }
   if (cmd==='discover') return output(discover())
   if (cmd==='verify') {
@@ -174,6 +182,8 @@ async function main() {
   if (!panel) {
     if (['pr','checks','fix'].includes(cmd)) {
       const pr=delivery(dir,cmd==='pr'?name??'view':cmd,a)
+      if (name==='allow') return output(pr)
+      if (cmd==='checks') process.exitCode=pr.stale?2:({none:0,passed:0,failed:1,pending:8}[pr.ci]??2)
       if (a.json) return output(pr)
       console.log(clean(prSummary(pr)))
       if (cmd==='checks') for (const c of pr.checks) console.log(clean(c.state+'  '+c.name))
@@ -206,11 +216,7 @@ async function main() {
     }
     if (cmd==='resume' && name==='commander') return runCommander(dir,a)
     if (cmd==='wake') return runCommander(dir)
-    if (cmd==='dispatch') {
-      const t=read(dir).tasks.find(t=>t.id===name)
-      need(!t?.gate && t?.state==='claimed' && t.agent.tool!=='native','Claim an external task first')
-      return output({task:name,pid:background(dir,'run',name,'--checkout',t.worktree,'--timeout',String(a.timeout))})
-    }
+    if (cmd==='dispatch') return output(dispatch(dir,name,a.timeout))
     if (cmd==='history') return output(read(dir))
     if (cmd==='logs'||cmd==='diff') return output(inspect(dir,name,cmd))
     if (cmd==='stop'||cmd==='recover') {
@@ -221,7 +227,7 @@ async function main() {
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
       return output(({claim,finish,cleanup,bind,handoff})[cmd](dir,name,a))
-    const result=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):await launch(dir,name,a,cmd)
+    const result=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):a.dispatch?await dispatchedRun(dir,name,a):await launch(dir,name,a,cmd)
     if (['run','resume'].includes(cmd) && read(dir).commander) background(dir,'wake')
     if (!['pass','passed'].includes(result.state)) process.exitCode=result.state==='review_required'?3:1
     return output(result)

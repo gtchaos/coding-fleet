@@ -1,5 +1,6 @@
 {
   "version": 1,
   "protected_paths": ["tests/**"],
+  "checks": {"checker-tests": ["node", "--test"]},
   "required_checks": ["checker-tests"]
 }

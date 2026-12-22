@@ -10,7 +10,7 @@ export const inside = (p, scope) => p === scope || p.startsWith(scope+'/')
 export const unique = items => [...new Set(items)]
 export const text = s => typeof s === 'string' && s.trim() && !/[\x00-\x1f\x7f]/.test(s)
 export function gitResult(repo, args, env = process.env) {
-  const p = spawnSync('git', ['--no-optional-locks','-C',repo,'-c','core.fsmonitor=false',
+  const p = spawnSync('git', ['--no-replace-objects','--no-optional-locks','-C',repo,'-c','core.fsmonitor=false',
     '-c','core.whitespace=blank-at-eol,blank-at-eof,space-before-tab',...args],
     {env, maxBuffer:32*1024*1024})
   if (p.error) throw p.error
@@ -39,10 +39,37 @@ export function policy(repo,base) {
   const oid = /^100(?:644|755) blob ([a-f0-9]+)\t/.exec(listing)?.[1]
   need(oid && Number(git(repo,'cat-file','-s',oid)) <= 65536,'Invalid base policy file')
   const data = JSON.parse(git(repo,'cat-file','blob',oid))
-  need(data?.version === 1 && Object.keys(data).every(k=> k==='version' ||
+  need(data?.version === 1 && Object.keys(data).every(k=> k==='version' || (k==='checks' && validChecks(data[k])) ||
     (['protected_paths','review_paths','required_checks'].includes(k) && Array.isArray(data[k])
     && data[k].every(text) && unique(data[k]).length===data[k].length)), 'Invalid base policy')
   return data
+}
+
+function validChecks(checks) {
+  return checks && typeof checks==='object' && !Array.isArray(checks) &&
+    Object.entries(checks).every(([k,v])=>text(k) && Array.isArray(v) && v.length &&
+      v.every(x=>typeof x==='string' && !x.includes('\0')) && text(v[0]))
+}
+
+export function pinnedChecks(repo,base,checks={}) {
+  const rules=policy(repo,base), pinned=rules.checks??{}
+  need(validChecks(checks),'Pin trusted checks as named argv arrays')
+  need((rules.required_checks??[]).every(k=>Object.hasOwn(pinned,k)) &&
+    Object.entries(pinned).every(([k,v])=>!Object.hasOwn(checks,k) || JSON.stringify(checks[k])===JSON.stringify(v)),
+    'Missing or changed required check command in base policy or plan')
+  need(Object.keys(checks).length || Object.keys(pinned).length,'Pin at least one check')
+  return {...checks,...pinned}
+}
+
+// Inspect each parent of merges, including commits whose changes were later undone.
+export function historyProtected(repo,base,head,scopes) {
+  need(ancestor(repo,base,head) && git(repo,'rev-parse','--is-shallow-repository').trim()==='false',
+    'Require full history from the trusted base')
+  const paths=unique(records(git(repo,'log','--format=','--name-only','-z','--no-renames',
+    '--no-ext-diff','--no-textconv','-m','--full-history','--root',base+'..'+head,'--')))
+  need(paths.every(p=>scopes.some(root=>inside(p,root))),'Out-of-scope path in integration history')
+  const globs=[...protectedPaths,...policy(repo,base).protected_paths??[]]
+  return paths.some(p=>globs.some(g=>match(p,g)))
 }
 
 // Linear wildcard matching. Root-relative patterns can cross directory separators.
