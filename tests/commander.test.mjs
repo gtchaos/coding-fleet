@@ -62,8 +62,11 @@ test('cold commander → init → dispatch → ask → exact reply → completio
   r.fail('reply',s.mail.find(m=>m.kind==='question').id,'--message','wrong')
   r.call('wake')
   assert.equal(state(r).commander.runs.length,3)
-  r.call('send','commander','--message','check progress')
+  const follow=()=>r.call('send','commander','--message','check progress','--key','progress')
+  const first=follow()
   await until(()=>state(r).commander.runs.length===4 && state(r).commander.state==='idle')
+  assert.equal(follow().id,first.id)
+  assert.equal(r.call('wake').turns,4)
   assert.ok(state(r).mail.at(-1).body.includes('check progress'))
 })
 

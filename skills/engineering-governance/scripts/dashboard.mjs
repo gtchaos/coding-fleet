@@ -2,13 +2,15 @@ import {spawn} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
-import {control,inspect} from './workers.mjs'
-import {choose,bootstrap,background,inbox,send,reply} from './commander.mjs'
+import {control,inspect} from './orchestration/workers.mjs'
+import {choose,bootstrap,background,send,reply} from './orchestration/commander.mjs'
+import {inbox,resolveGate} from './orchestration/protocol.mjs'
 import {view} from './store.mjs'
 
 export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
   let data=view(dir), input=null
-  const messages=()=>inbox(dir).map(m=>m.from+' → '+m.to+'  '+m.body)
+  const describe=m=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
+  const messages=()=>inbox(dir).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', notice='', confirm=''
   const paint = (text, code) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   function draw() {
@@ -38,10 +40,10 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
         const color=({running:36,native:36,done:32,pass:32,failed:31,fail:31,interrupted:33,blocked:33})[phase]
         screen.push(selected ? paint(text,'7') : color ? paint(text,color) : text)
       })
-      const latest=row.error||messages().at(-1)
+      const latest=row.gate?row.question:row.error||messages().at(-1)
       screen.push(fit(latest||row.goal,w), fit(`${row.model} / ${row.effort}   Session ${row.session ?? '?'}   ~ requested`,w))
     }
-    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m send  i inbox  l log  d diff  r resume  s stop  q quit'
+    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m send  i inbox  g decide  l log  d diff  r resume  s stop  q quit'
     const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
     screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),'33'))
     stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
@@ -82,7 +84,7 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
         if (k==='escape') input=null
         else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
         else if (k==='return') {
-          const {body,agent,to,attempt,question}=input
+          const {body,agent,to,attempt,question,gate}=input
           input=null
           if (body.trim() && agent) {
             const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
@@ -91,8 +93,14 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
             background(dir,'wake')
             return refresh()
           } else if (body.trim()) {
+            if (gate) {
+              const result=resolveGate(dir,gate,body)
+              if (!result.duplicate && data.tasks.some(t=>t.task==='commander')) background(dir,'wake')
+              notice='Decision recorded for '+to
+              return refresh()
+            }
             if (question) reply(dir,question.id,body)
-            else send(dir,to,body,false,attempt??null)
+            else send(dir,to,body,{expected:attempt??null})
             if (to==='commander') background(dir,'wake')
             notice='Queued for '+to
           }
@@ -100,6 +108,9 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
       } else if (!confirm && !page && cmd==='tui' && k==='n') {
         const agent=choose(repo,options)
         input={label:'New · '+agent.tool,agent,body:''}
+      } else if (!confirm && !page && cmd==='tui' && k==='g') {
+        if (!row.gate) throw Error('No decision pending')
+        input={label:'Decide '+row.task,to:row.task,gate:row.gate,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         if (row.task==='review') throw Error('Independent review is read-only')
         const mail=inbox(dir)
@@ -132,7 +143,7 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
       else if (!page && (k==='l'||k==='d')) page = format(inspect(dir,row.task,k==='l'?'logs':'diff')) || '(empty)'
       else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
         if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
-        else if (k==='s' && row.state!=='running') notice='No running attempt'
+        else if (k==='s' && (row.phase??row.state)!=='running') notice='No running attempt'
         else if (k==='r' && (!row.session || !['failed','timed_out','interrupted','no_output'].includes(row.state))) notice='No stopped session to resume'
         else confirm = k==='r'?'resume':'stop'
       }

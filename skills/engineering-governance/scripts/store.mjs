@@ -136,6 +136,11 @@ export function view(dir,selected) {
       item.blocked=blockers(s,t,head)
       item.state=item.blocked.length?'blocked':'ready'
     }
+    if (t.gate) {
+      const q=s.mail.find(m=>m.id===t.gate)
+      const question=q.body+(q.options.length?' ['+q.options.join(' / ')+']':'')
+      Object.assign(item,{gate:t.gate,question,phase:t.state,state:'input_required'})
+    }
     return item
   })
   const audit=s.audits.at(-1)
