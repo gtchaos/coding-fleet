@@ -35,11 +35,7 @@ Use [the host workflow](references/fleet.md) when coordinating a fleet. With mul
 
 ## 3. Implement with restraint
 
-- Prefer deletion, reuse, built-in features, existing dependencies, and small local changes, in that order where appropriate.
-- Avoid speculative extensibility, wrappers with no distinct responsibility, duplicate pipelines, and opportunistic unrelated refactors.
-- Preserve security, validation, error handling, accessibility, compatibility, and observability. Avoid undocumented fallback or swallowed errors.
-- Add regression coverage for changed behavior and high-risk branches. Never weaken tests, linters, type checks, policies, or CI to make a change pass.
-- If a justified compromise remains, identify the impact and follow-up rather than pretending it is resolved.
+Apply the [shared and role instructions](references/roles.md) for your assignment. When coordinating native sessions, forward Fleet’s complete brief and collect its ID before binding a worker or accepting an independent review. Refresh the brief on resume or handoff.
 
 ## 4. Verify with evidence
 

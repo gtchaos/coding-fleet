@@ -40,6 +40,7 @@ else
 fi
 
 [ -f "$skill_dir/SKILL.md" ] || { echo "Skill file missing: $skill_dir" >&2; exit 1; }
+[ -s "$skill_dir/references/roles.md" ] || { echo "Fleet role instructions missing" >&2; exit 1; }
 
 [ -x "$entry" ] || { echo "Fleet CLI missing." >&2; exit 1; }
 mkdir -p "$bin_dir"

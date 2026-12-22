@@ -62,6 +62,21 @@ No separate model account is needed. Your local agent must already be signed in 
 
 A new fleet begins with a commander row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and commander logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Fleet never disables sandbox or confirmation settings.
 
+### Automatic role instructions
+
+One installation supplies both the CLI and the [Skill](skills/fleet/SKILL.md). Start in the CLI or TUI without a separate Skill install or a special prompt. Fleet reads [role instructions](skills/fleet/references/roles.md) from its own installation. Each managed prompt gets the shared rules plus one role. The full handbook stays out of the prompt. The commander can consult the host workflow separately.
+
+| Recipient | When guidance is sent | What it covers |
+| --- | --- | --- |
+| Commander | Start, event wake and resume | Team size, independent review, recovery and native delegation |
+| CLI worker | First run, resume and the first run after handoff | Scoped edits, reuse, regression tests and verification |
+| External reviewer | Each review, including after a reviewer change | Independent assessment of the exact commit, test gaps and unnecessary complexity |
+| Native subagent | The host forwards the generated prompt on delegation, resume and handoff | The same worker or reviewer guidance, scoped to the checkout or reviewed SHA |
+
+**Native hosts own their sessions.** Fleet cannot write directly into an arbitrary host's subagent. The host workflow handles these steps on your behalf. For manual integrations, forward the entire `brief.prompt` from a native claim or handoff. On resume fetch `fleet brief TASK` and resend its `prompt`. Wait for the worker to echo the ID, then use `fleet bind TASK --session REF --brief ID`. For a native review, forward the prompt from `fleet brief review` and include the returned ID as `brief` in the review JSON. Never fill in a receipt on behalf of the recipient.
+
+Fleet rejects missing or mismatched receipts. The ID identifies the instructions and assignment. It cannot prove what the model read or followed. After an upgrade, refresh the brief and rebind an active native session if needed. Re-run stale native reviews. Local checks and publication gates remain independent of prompt compliance.
+
 ### Orchestration boundary
 
 The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `commander.mjs` starts native turns and routes questions. `dispatch.mjs` reserves each launch and records startup failures. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.

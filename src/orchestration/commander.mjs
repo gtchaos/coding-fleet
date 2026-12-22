@@ -1,4 +1,5 @@
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
+import {instructions} from '../governance/brief.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -124,8 +125,8 @@ export function reply(dir,question,body) {
   return send(dir,q.from,body,{expected:q.attempt,replyId:question})
 }
 
-function prompt(s,batch) {
-  return [
+function prompt(s,batch,rules) {
+  return [rules,
     'You coordinate Fleet '+s.name+'. Read the trusted host workflow at '+workflow+'.',
     'Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name]),
     s.ref?'Continue the existing plan. Check status before acting.':
@@ -153,6 +154,7 @@ export async function wake(dir,resume) {
     const s=read(dir), c=s.commander
     return {fleet:s.name,state:c.state,error:c.error,turns:c.runs.length,answer:c.runs.at(-1)?.answer}
   }
+  const rules=instructions('Commander')
   for (;;) {
     const turn=edit(dir,s=>{
       const c=s.commander
@@ -177,7 +179,7 @@ export async function wake(dir,resume) {
         c.state='running'
         delete c.error
         c.runs.push(run)
-        return {run,c,s,input:prompt(s,batch)}
+        return {run,c,s,input:prompt(s,batch,rules)}
       } catch(e) {c.state='blocked';c.error=e.message}
     })
     if (!turn) return result()

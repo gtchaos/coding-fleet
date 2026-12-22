@@ -55,6 +55,7 @@ test('resume before reassignment, restore the pre-verification tree and swap rev
   const r=repo(t)
   r.stub('codex',"require('fs').writeFileSync('api',process.argv.includes('resume')?'tainted':'draft');console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));process.exit(1)")
   r.stub('claude',[
+    "if(!process.argv.at(-1).startsWith('Fleet role: Worker')||!process.argv.at(-1).includes('Prefer deletion, reuse'))process.exit(9)",
     "require('fs').appendFileSync('api',' done')",
     "const session_id=process.argv[process.argv.indexOf('--session-id')+1]",
     "console.log(JSON.stringify({type:'result',session_id,is_error:false,result:'done'}))"

@@ -35,8 +35,8 @@ test('native references, dependencies, stale review, clean worktree retention',t
   r.init({tasks:[task(),{...task('db'),after:['api']}]})
   r.fail('claim','db')
   const {worktree}=r.call('claim','api')
-  r.call('bind','api','--session','host','--tokens','102','--effort','high','--model','x')
-  r.fail('bind','api','--session','other')
+  r.call('bind','api','--brief',r.call('brief','api').id,'--session','host','--tokens','102','--effort','high','--model','x')
+  r.fail('bind','api','--brief',r.call('brief','api').id,'--session','other')
   r.fail('resume','api')
   assert.equal(r.call('usage','api').tasks[0].reportedTokens,102)
   fs.writeFileSync(path.join(worktree,'api'),'ok\n')
@@ -66,7 +66,7 @@ test('protected change requires approval on the exact integration SHA',t=>{
   const r=repo(t)
   r.init({tasks:[{...task(),paths:['package.json']}]})
   const {worktree}=r.call('claim','api')
-  r.call('bind','api','--session','dev')
+  r.call('bind','api','--brief',r.call('brief','api').id,'--session','dev')
   fs.writeFileSync(path.join(worktree,'package.json'),'{}\n')
   r.commit(worktree)
   const head=r.integrate('api','--session','dev')
@@ -101,11 +101,13 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
     "const fs=require('fs')",
     "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
     "console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:11,output_tokens:4,cached_input_tokens:8}}))",
+    "if(!process.argv.at(-1).startsWith('Fleet role: Worker')||!process.argv.at(-1).includes('Justify new dependencies'))process.exit(7)",
     "if(!process.argv.includes('resume')){fs.writeFileSync('api','draft');setTimeout(()=>{},20000)}",
     "else {if(!process.argv.includes('"+sid+"')||fs.readFileSync('api','utf8')!=='draft')process.exit(8);fs.writeFileSync('api','done')}"
   ].join('\n'))
   r.stub('agy',[
     "const commit=require('child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()",
+    "if(!process.argv.at(-1).startsWith('Fleet role: Reviewer')||!process.argv.at(-1).includes('dependency tradeoffs'))process.exit(8)",
     "const response=JSON.stringify({commit,verdict:'pass',findings:[],coverage:'checked'})",
     "console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response,conversation_id:'22345678-1234-1234-1234-123456789abc',usage:{total_tokens:90}}}))"
   ].join('\n'))
@@ -129,7 +131,7 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   r.fail('resume','api')
   r.commit(worktree)
   const head=r.integrate()
-  r.fail('audit','--review',r.review(head))
+  r.fail('audit','--review',r.file({commit:head}))
   r.call('audit')
   assert.equal(r.call('gate').commit,head)
   assert.equal(r.call('usage','review').tasks[0].reportedTokens,90)
@@ -222,7 +224,7 @@ test('repair keeps scope, audit history and original trust root',t=>{
   const file=r.file({tasks:[{...task('fix'),paths:['api']}]})
   r.call('repair','--plan',file,'--reason','boundary','--commit',head)
   const {worktree}=r.call('claim','fix')
-  r.call('bind','fix','--session','fix-session')
+  r.call('bind','fix','--brief',r.call('brief','fix').id,'--session','fix-session')
   fs.writeFileSync(path.join(worktree,'api'),'fixed\n')
   r.commit(worktree)
   const next=r.integrate('fix','--session','fix-session')

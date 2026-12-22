@@ -14,6 +14,8 @@ function mock(r,tool,code) {
     "const emit=e=>console.log(JSON.stringify(e))",
     "const answer=text=>emit({type:'item.completed',item:{type:'agent_message',text}})",
     "const prompt=process.argv.at(-1)",
+    "const role=process.env.FLEET_ROLE==='commander'?'Commander':'Worker'",
+    "if(!prompt.startsWith('Fleet role: '+role)||!prompt.includes('Prefer deletion, reuse')) process.exit(23)",
     "const events=()=>JSON.parse(prompt.split('Incoming events: ').at(-1))",
     code
   ].join('\n'))
@@ -207,4 +209,36 @@ test('user resumes a failed commander once without replaying the original event'
   assert.equal(state(r).mail[0].status,'uncertain')
   assert.equal(state(r).commander.runs[1].evidence,'confirmed')
   r.fail('resume','commander')
+})
+
+test('managed host relays native briefs for work and independent SHA review',t=>{
+  const r=repo(t)
+  const plan=r.file({name:'demo',branch:'integration',base:r.base,
+    checks:{unit:['node','--version']},tasks:[{id:'api',agent:{tool:'native',provider:'openai'},goal:'build',paths:['api']}],
+    reviewer:{tool:'native',provider:'openai'}})
+  mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
+    "if(!prompt.includes('fleet brief review'))process.exit(5)",
+    "call('init',"+JSON.stringify(plan)+")",
+    "const t=call('claim','api')",
+    "function delegate(text,role){",
+    " if(!text.startsWith('Fleet role: '+role)||!text.includes('Justify new dependencies'))process.exit(6)",
+    " return text.split(' ').at(-1)",
+    "}",
+    "const brief=delegate(t.brief.prompt,'Worker')",
+    "call('bind','api','--session','worker','--brief',brief)",
+    "const resumed=call('brief','api')",
+    "call('bind','api','--session','worker','--brief',delegate(resumed.prompt,'Worker'))",
+    "fs.writeFileSync(t.worktree+'/api','done')",
+    "const git=(cwd,...args)=>cp.execFileSync('git',args,{cwd})",
+    "git(t.worktree,'add','api');git(t.worktree,'commit','-qm','done')",
+    "const done=call('finish','api','--session','worker')",
+    "git(process.cwd(),'merge','--ff-only',done.branch)",
+    "const review=call('brief','review')",
+    "const file=process.env.HOME+'/review.json'",
+    "fs.writeFileSync(file,JSON.stringify({session:'peer',brief:delegate(review.prompt,'Reviewer'),commit:done.commit,verdict:'pass',coverage:'api',findings:[]}))",
+    "call('audit','--review',file)",
+    "answer(call('gate').state)"
+  ].join('\n'))
+  assert.equal(r.call('start','native workflow','--agent','codex','-f','demo').answer,'pass')
 })
