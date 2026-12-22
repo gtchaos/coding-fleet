@@ -1,3 +1,4 @@
+import {clean,prLink,prSummary} from './format.mjs'
 import {spawn} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
 import {fileURLToPath} from 'node:url'
@@ -7,17 +8,21 @@ import {choose,bootstrap,background,send,reply} from '../orchestration/commander
 import {inbox,resolveGate} from '../orchestration/protocol.mjs'
 import {view} from '../store/store.mjs'
 
-export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
+export function dashboard(dir,repo,cmd,roster,format,fit,options) {
   let data=view(dir), input=null
   const describe=m=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>inbox(dir).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', notice='', confirm=''
   const paint = (text, code) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   function draw() {
-    const w = Math.max(1, stdout.columns-1), h = Math.max(1, stdout.rows-5)
+    const w = Math.max(1, stdout.columns-1), h = Math.max(1, stdout.rows-5-(data.pr?1:0))
     const row = data.tasks[index]
     const [title, header, ...lines] = roster(data, w-2)
     const screen = [paint(fit(title,w),'1;36')]
+    if (data.pr) {
+      const label=prSummary(data.pr)+(cmd==='tui'?' · p open':'')+'  '+data.pr.url
+      screen.push(prLink(data.pr,fit(label,w).trimEnd()))
+    }
     if (page) {
       const content = page.split('\n').flatMap(line=>{
         const parts=[]
@@ -64,6 +69,7 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
     stdin.setRawMode(false)
     stdin.pause()
     stdout.write('\x1b[?25h\x1b[?1049l')
+    if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
   function quit() { process.exit() }
   process.once("exit",restore)
@@ -105,6 +111,9 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
             notice='Queued for '+to
           }
         } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && input.body.length<4000) input.body+=ch
+      } else if (!confirm && !page && cmd==='tui' && k==='p' && data.pr) {
+        background(dir,'pr','open')
+        notice='Opening '+data.pr.url
       } else if (!confirm && !page && cmd==='tui' && k==='n') {
         const agent=choose(repo,options)
         input={label:'New · '+agent.tool,agent,body:''}
