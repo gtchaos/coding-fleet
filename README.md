@@ -247,9 +247,11 @@ flowchart TD
 
 #### Keeping changes small
 
-The [Skill](skills/fleet/SKILL.md) asks agents to look for existing components and avoid unnecessary abstractions. Whether a new abstraction earns its place is a judgment for the author and reviewer. Fleet has no built-in line-count or complexity threshold.
+**Choose the smallest maintainable solution.** A well-maintained library can be the simpler choice. For example, if a feature must read spreadsheets with formulas and multiple sheets, a proven parser may cost less to maintain than a custom implementation.
 
-For a measurable rule such as “no new runtime dependencies,” pin an existing repository check in the trusted base policy. The repository check compares dependency manifests. Fleet runs the pinned command during `fleet audit` and blocks `fleet gate` on failure. This works independently of whether the worker loaded the Skill. See [verification](skills/fleet/references/verification.md) for policy details.
+- **Author** — Follow the [Skill’s minimalism guidance](skills/fleet/references/minimalism.md). Check existing code and standard libraries first. When a dependency fills a real gap, explain the gap, alternatives, license, transitive dependencies and maintenance or security costs in the PR. Follow the repository’s lockfile conventions.
+- **Reviewer** — Assess whether the library earns its place and whether tests cover the behavior the project relies on. Fleet leaves that judgment to people and agents.
+- **Fleet** — Changes to protected manifests such as `package.json`, `go.mod`, `pyproject.toml` and `Cargo.toml` require human sign-off on the audited SHA. This is a path check. It applies even to unrelated edits in those files. Teams can protect additional paths or pin existing license and dependency checks in the [base policy](skills/fleet/references/verification.md). These checks run independently of whether the worker loaded the Skill.
 
 The interface borrows command discovery and machine-readable output from [Orca](https://github.com/stablyai/orca/tree/main/src/cli) and [kubectl](https://kubernetes.io/docs/reference/kubectl/), and keyboard navigation from [K9s](https://github.com/derailed/k9s). [Ponytail](https://github.com/DietrichGebert/ponytail) informs minimal changes. [ECC](https://github.com/affaan-m/ECC) informs deterministic checks. These tools are not dependencies.
 
