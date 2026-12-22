@@ -6,7 +6,7 @@ import {spawnSync,execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
-export const cli=path.join(root,'skills/engineering-governance/scripts/fleet.mjs')
+export const cli=path.join(root,'bin/fleet.mjs')
 export const native={tool:'native',provider:'openai'}
 export const sid='12345678-1234-1234-1234-123456789abc'
 export const task=(id='api',agent=native)=>({id,agent,goal:'Implement '+id,paths:[id]})

@@ -4,13 +4,13 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
-import {commit,need} from '../git.mjs'
+import {commit,need} from '../governance/git.mjs'
 import {actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.mjs'
-import {id,location,read,edit,save,task} from '../store.mjs'
-import {discover,route,invocation,execute,observe} from '../agents.mjs'
+import {id,location,read,edit,save,task} from '../store/store.mjs'
+import {discover,route,invocation,execute,observe} from '../agents/agents.mjs'
 
-const cli=fileURLToPath(new URL('../fleet.mjs',import.meta.url))
-const workflow=fileURLToPath(new URL('../../references/fleet.md',import.meta.url))
+const cli=fileURLToPath(new URL('../../bin/fleet.mjs',import.meta.url))
+const workflow=fileURLToPath(new URL('../../skills/fleet/references/fleet.md',import.meta.url))
 const maxTurns=8
 const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('FLEET_')))
 

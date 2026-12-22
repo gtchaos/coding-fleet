@@ -1,7 +1,7 @@
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
 import {randomUUID} from 'node:crypto'
-import {need,text} from '../git.mjs'
-import {edit,read,task} from '../store.mjs'
+import {need,text} from '../governance/git.mjs'
+import {edit,read,task} from '../store/store.mjs'
 
 export function actor(s) {
   const who=process.env.FLEET_ROLE

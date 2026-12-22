@@ -1,0 +1,4 @@
+interface:
+  display_name: "Coding Fleet"
+  short_description: "Minimal changes, isolated work, verified delivery"
+  default_prompt: "Use $fleet to implement and verify this change with minimal scope."

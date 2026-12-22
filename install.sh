@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-repo_url=https://github.com/gtchaos/engineering-governance-skill.git
-install_dir="${HOME}/.engineering-governance"
-skill_dir="$install_dir/skills/engineering-governance"
+repo_url=https://github.com/gtchaos/coding-fleet.git
+install_dir="${HOME}/.coding-fleet"
+skill_dir="$install_dir/skills/fleet"
 
 command -v git >/dev/null 2>&1 || { echo "Git is required." >&2; exit 1; }
 command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || {
@@ -11,7 +11,7 @@ command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions
     exit 1
 }
 bin_dir="${FLEET_BIN_DIR:-$HOME/.local/bin}"
-entry="$skill_dir/scripts/fleet.mjs"
+entry="$install_dir/bin/fleet.mjs"
 case "$bin_dir" in /*) ;; *) echo "FLEET_BIN_DIR must be absolute." >&2; exit 1 ;; esac
 if [ -e "$bin_dir/fleet" ] || [ -L "$bin_dir/fleet" ]; then
     [ -L "$bin_dir/fleet" ] && [ "$(readlink "$bin_dir/fleet")" = "$entry" ] || {
@@ -39,7 +39,7 @@ else
     git clone --branch main "$repo_url" "$install_dir"
 fi
 
-[ -f "$skill_dir/SKILL.md" ] && [ -f "$install_dir/skills/fleet/SKILL.md" ] || { echo "Skill file missing: $skill_dir" >&2; exit 1; }
+[ -f "$skill_dir/SKILL.md" ] || { echo "Skill file missing: $skill_dir" >&2; exit 1; }
 
 [ -x "$entry" ] || { echo "Fleet CLI missing." >&2; exit 1; }
 mkdir -p "$bin_dir"
@@ -67,36 +67,30 @@ link_skill() {
 failed=0
 if command -v codex >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.agents/skills" engineering-governance || failed=1
     link_skill "${HOME}/.agents/skills" fleet || failed=1
 fi
 if command -v claude >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.claude/skills" engineering-governance || failed=1
     link_skill "${HOME}/.claude/skills" fleet || failed=1
 fi
 if command -v gemini >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.gemini/skills" engineering-governance || failed=1
     link_skill "${HOME}/.gemini/skills" fleet || failed=1
 fi
 if command -v agy >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.gemini/config/skills" engineering-governance || failed=1
     link_skill "${HOME}/.gemini/config/skills" fleet || failed=1
 fi
 if command -v pi >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.pi/agent/skills" engineering-governance || failed=1
     link_skill "${HOME}/.pi/agent/skills" fleet || failed=1
 fi
 if command -v opencode >/dev/null 2>&1; then
     installed=1
-    link_skill "${HOME}/.config/opencode/skills" engineering-governance || failed=1
     link_skill "${HOME}/.config/opencode/skills" fleet || failed=1
 fi
 if [ "$installed" -eq 0 ]; then
     echo "CLI installed. Rerun after installing your agent to enable host integration."
 fi
 [ "$failed" -eq 0 ] || { echo "Installation incomplete. Review the installed paths and conflicts above; existing paths were preserved." >&2; exit 1; }
-echo "Restart your Agent session, then ask it to use engineering-governance."
+echo "Restart your Agent session, then use the fleet skill or run fleet."

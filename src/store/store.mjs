@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {git,commit,ancestor,inside,text,need,json,unique,policy} from './git.mjs'
-import {route,observe} from './agents.mjs'
+import {git,commit,ancestor,inside,text,need,json,unique,policy} from '../governance/git.mjs'
+import {route,observe} from '../agents/agents.mjs'
 
 export const id = value => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')

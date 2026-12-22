@@ -2,13 +2,13 @@
 /** Terminal client. Host commands and human-readable inspection share the same local state. */
 import {parseArgs} from 'node:util'
 import {stdin,stdout} from 'node:process'
-import {json,need,verify} from './git.mjs'
-import {location,init,view,read} from './store.mjs'
-import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from './orchestration/workers.mjs'
-import {discover} from './agents.mjs'
-import {bootstrap,choose,background,wake,send,ask,reply} from './orchestration/commander.mjs'
-import {inbox,ack,openGate,gates,resolveGate} from './orchestration/protocol.mjs'
-import {audit,gate,amend} from './audit.mjs'
+import {json,need,verify} from '../src/governance/git.mjs'
+import {location,init,view,read} from '../src/store/store.mjs'
+import {claim,bind,launch,control,inspect,handoff,finish,cleanup} from '../src/orchestration/workers.mjs'
+import {discover} from '../src/agents/agents.mjs'
+import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/commander.mjs'
+import {inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.mjs'
+import {audit,gate,amend} from '../src/governance/audit.mjs'
 
 // One command catalog for help and positional validation.
 const commands = {
@@ -48,7 +48,7 @@ const commands = {
   approve:['','Record human approval --commit SHA --reason TEXT'],
   repair:['','Add scoped work --plan FILE --commit SHA --reason TEXT']
 }
-const usage=['fleet [--repo PATH] [-f NAME] [command] [TASK] [--json]', '',
+const usage=['Coding Fleet','', 'fleet [--repo PATH] [-f NAME] [command] [TASK] [--json]', '',
   ...Object.entries(commands).map(([name,[arg,help]])=>'  '+(name+' '+arg).padEnd(19)+help),
   '', 'Native controls stay in the host. ~ denotes requested settings.'].join('\n')
 
@@ -78,7 +78,7 @@ function roster(view, width, tokens = false) {
   const visible = fields.filter((_, i) => fields.slice(0,i).reduce((n,[,w]) => n+w+1,0)+4 < width)
   const line = (row) => visible.map(([key, size]) =>
     fit(row ? row[key] : key.toUpperCase(), size)).join(' ').trimEnd()
-  return [`FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   audit ${view.audit}`,
+  return [`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   audit ${view.audit}`,
           line(), ...view.tasks.map(r => line(r))]
 }
 
@@ -141,7 +141,7 @@ async function main() {
       if (!list.includes(a.fleet)) {
         if (!a.fleet) delete a.fleet
         const agent=choose(repo,a)
-        const goal=(await rl.question('Fleet · '+agent.tool+' ('+clean(agent.binary)+') · enter objective to start: ')).trim()
+        const goal=(await rl.question('Coding Fleet · '+agent.tool+' ('+clean(agent.binary)+') · enter objective to start: ')).trim()
         if (!goal) return
         const dir=bootstrap(repo,a,goal,agent)
         a.fleet=read(dir).name
@@ -199,7 +199,7 @@ async function main() {
     return output(result)
   }
 
-  const {dashboard}=await import('./dashboard.mjs')
+  const {dashboard}=await import('../src/tui/dashboard.mjs')
   dashboard(dir,repo,cmd,roster,format,clean,fit,a)
 }
 

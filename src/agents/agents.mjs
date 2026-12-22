@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {spawn} from 'node:child_process'
-import {need,text} from './git.mjs'
+import {need,text} from '../governance/git.mjs'
 
 const direct = {codex:'openai',claude:'anthropic',gemini:'google',agy:'google'}
 const tools = [...Object.keys(direct),'pi','opencode']

@@ -2,10 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
-import {git,commit,ancestor,need,text,snapshot} from '../git.mjs'
-import {task,edit,slots,blockers,read} from '../store.mjs'
+import {git,commit,ancestor,need,text,snapshot} from '../governance/git.mjs'
+import {task,edit,slots,blockers,read} from '../store/store.mjs'
 import {post,reserve,settle} from './protocol.mjs'
-import {invocation,execute,observe,route} from '../agents.mjs'
+import {invocation,execute,observe,route} from '../agents/agents.mjs'
 
 function ready(s,name) {
   const t=task(s,name)

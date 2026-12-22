@@ -2,9 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {git,gitResult,commit,inside,need,text,json,verify} from './git.mjs'
-import {edit,read,integrated,planTasks} from './store.mjs'
-import {safeWorkspace} from './orchestration/workers.mjs'
-import {invocation,execute,observe} from './agents.mjs'
+import {edit,read,integrated,planTasks} from '../store/store.mjs'
+import {safeWorkspace} from '../orchestration/workers.mjs'
+import {invocation,execute,observe} from '../agents/agents.mjs'
 
 function inspect(s,head) {
   need(s.tasks.every(t=>integrated(s,t,head)),'Integrate every task commit before review')
