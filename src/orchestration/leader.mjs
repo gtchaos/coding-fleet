@@ -9,7 +9,7 @@ import {commit,need} from '../governance/git.mjs'
 import {actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.mjs'
 import {id,location,read,edit,save,task,progress} from '../store/store.mjs'
 import {checkStart} from '../agents/doctor.mjs'
-import {identified,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.mjs'
+import {identified,resumable,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.mjs'
 
 const cli=fileURLToPath(new URL('../../bin/fleet.mjs',import.meta.url))
 const workflow=fileURLToPath(new URL('../../skills/fleet/references/fleet.md',import.meta.url))
@@ -30,7 +30,7 @@ export function choose(repo,a) {
     tool=last?.leader.agent.tool ?? candidates.find(k=>found[k])
   }
   need(tool && Object.hasOwn(found,tool),'No direct leader. Check fleet discover or specify --agent and its model.')
-  return route({tool,provider:a.provider,model:a.model,effort:a.effort})
+  return route({tool,provider:a.provider,model:a.model,effort:a.effort,transport:a.transport})
 }
 
 export function bootstrap(repo,a,goal,agent=choose(repo,a)) {
@@ -147,7 +147,7 @@ function prompt(s,batch,rules) {
     'After processing each event use fleet ack ID. Reply answers questions atomically. Use gate-create TASK --message TEXT for human decisions. Never resolve them.',
     'Progress: '+JSON.stringify(progress(s)),
     'On login_required pause that assignment. Ask the user to sign in locally and resume it. Do not retry or switch providers. Never request credentials. Summarize progress, checks and next steps without private logs.',
-    'On quota_exhausted inspect the diff and hand off existing work to a pinned alternative, then dispatch it. Never restart from scratch. If none is available, ask the user.',
+    'On quota_exhausted inspect the diff and hand off existing work to a pinned alternative, then dispatch it. Use dispatch TASK --verify-only for completed changes awaiting verification. Never restart from scratch. If none is available, ask the user.',
     'Act on ready work or explain the blocker. For one vendor among multiple authorized vendors record singleVendorReason in the plan.',
     'Incoming events: '+JSON.stringify(batch)
   ].join('\n')
@@ -172,7 +172,7 @@ export async function wake(dir,resume) {
       const last=c.runs.at(-1)
       if (resume) {
         need((c.state==='blocked'||c.state==='idle') && ['failed','interrupted'].includes(last?.state) &&
-          identified(last) && (!resume.session || last.session===resume.session) &&
+          resumable(last) && (!resume.session || last.session===resume.session) &&
           (!resume.attempt || last.id===resume.attempt),'No matching interrupted leader session')
         need(c.runs.length<maxTurns,'Turn budget exhausted')
       } else if (c.state==='running'||c.state==='blocked') return
@@ -197,7 +197,7 @@ export async function wake(dir,resume) {
     try {
       Object.assign(run,await execute([...run.argv,input],s.root,run.log,c.timeout,
         pid=>{edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
-        {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name}))
+        {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp))
       const answer=observe(c.agent.tool,run)
       need(run.failure!=='login_required','Sign in locally, then run fleet resume leader if the session is confirmed')
       if (typeof answer==='string') run.answer=answer.slice(-8000)

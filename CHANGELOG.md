@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Register native CLI adapters together and add opt-in ACP v1 for agy, including a handshake probe and targeted resume.
+- Separate verification from write authority, support scoped repair after failed checks and verify transferred changes without rewriting them.
+- Preserve login pauses and known resume targets across failed retries. Honor explicit Codex turn failures even on exit zero.
+
 - Pause on login expiry for local sign-in and explicit resume. Quota exhaustion still allows a pinned alternative.
 
 - Use `leader` for the coordinating role. Existing session IDs and mailbox history carry forward. Finish legacy tasks named `leader` before upgrading.

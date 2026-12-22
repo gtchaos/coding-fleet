@@ -7,7 +7,7 @@ import {runChecks} from '../governance/audit.mjs'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.mjs'
 import {task,edit,slots,blockers,read} from '../store/store.mjs'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.mjs'
-import {identified,invocation,execute,observe,route} from '../agents/agents.mjs'
+import {identified,resumable,invocation,execute,observe,route} from '../agents/agents.mjs'
 
 export function ready(s,name) {
   const t=task(s,name)
@@ -35,7 +35,7 @@ export function claim(dir,name) {
     need(t.state==='pending' && slots(s)>0,'Already claimed or concurrency limit reached')
     need(ancestor(s.root,s.base,head) && !blockers(s,t,head).length,'Dependencies not integrated')
     const rules=t.agent.tool==='native' && instructions('Worker')
-    checkout(s,t,head)
+    checkout(s,t,head,t.failedChecks?'-'+randomUUID().slice(0,8):'')
     t.state='claimed'
     return rules?{...t,brief:nativeBrief(s,t,rules)}:t
   })
@@ -54,7 +54,7 @@ function nativeSettings(run,a) {
 export function bind(dir,name,a) {
   return edit(dir,s=>{
     const t=ready(s,name)
-    need(t.agent.tool==='native' && ['claimed','native'].includes(t.state) && text(a.session),'Bind an assigned native reference')
+    need(t.agent.tool==='native' && ['claimed','native','verification_failed'].includes(t.state) && text(a.session),'Bind an assigned native reference')
     need(a.brief===nativeBrief(s,t).id,'Require the native worker receipt from fleet brief TASK')
     if (t.state==='claimed') {
       need(t.runs.length<4,'Task budget exhausted')
@@ -70,7 +70,7 @@ export function bind(dir,name,a) {
     }
     run.brief=a.brief
     nativeSettings(run,a)
-    t.state='native'
+    if (t.state!=='verification_failed') t.state='native'
     return run
   })
 }
@@ -106,8 +106,8 @@ function collect(t,run,state,s) {
     run.error='Unacknowledged instruction. Resume and reconcile before finishing.'
   }
   t.state=run.state=state
-  if (state!=='failed') delete run.failure
-  if (run.failure==='login_required') run.error=identified(run)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally. Session unconfirmed. Inspect the retained checkout.'
+  if (state!=='failed' && run.failure!=='login_required') delete run.failure
+  if (run.failure==='login_required') run.error=resumable(run) && ['failed','interrupted','timed_out'].includes(state)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally and inspect the retained checkout and session evidence.'
   if (run.failure==='quota_exhausted') run.error='Quota exhausted. Hand off the saved work to an authorized route.'
   const report=!run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
   settle(s,run)
@@ -184,7 +184,7 @@ export async function launch(dir,name,a,command) {
     else if (t.transfer) need(tree===t.transfer.tree && head===t.base,'Handoff snapshot changed')
     else need(!dirty && head===t.base,'Unexpected changes before launch')
     const verifyOnly=!!(t.type==='verify' || a['verify-only'] || last?.verifyOnly)
-    need(t.type==='verify' || !verifyOnly || resume,'Verification requires a recorded attempt')
+    need(t.type==='verify' || !verifyOnly || resume || (t.transfer && tree!==git(s.root,'rev-parse',t.base+'^{tree}').trim()),'Verification requires a recorded attempt')
     const run={...invocation(t.agent,last),agent:t.agent,id:randomUUID(),owner:process.pid,
       log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
     if (resume) transferMail(s,t)
@@ -207,7 +207,7 @@ export async function launch(dir,name,a,command) {
   try {
     result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
       edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
-    },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet})
+    },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet},run.acp)
   } catch(e) { result={state:'failed',error:e.message} }
   return edit(dir,s=>{
     const current=task(s,name)
@@ -241,17 +241,17 @@ export function handoff(dir,name,a) {
     need(s.routes.some(r=>isDeepStrictEqual(r,agent)),'Route not authorized in plan')
     if (name==='review') return changeReviewer(s,agent,a.summary)
     const last=t.runs.at(-1)
-    const resumable=['failed','interrupted','no_output','timed_out'].includes(t.state)
-    need((resumable || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state))
+    const stopped=['failed','interrupted','no_output','timed_out'].includes(t.state)
+    need((stopped || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state))
       && t.runs.length<4,'Require a stopped assignment within budget')
     if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
-    const unavailable=t.state==='failed' && ['quota_exhausted','login_required'].includes(last?.failure)
+    const unavailable=!['claimed','dispatch_failed'].includes(t.state) && (last?.failure==='login_required' || (t.state==='failed' && last?.failure==='quota_exhausted'))
     if (unavailable && last.failure==='login_required')
       need(!process.env.FLEET_ROLE && text(a.reason),'Sign in and resume. Only a human can override with --reason')
-    if (resumable && identified(last) && !last.resuming && !unavailable)
+    if (stopped && identified(last) && !last.resuming && !unavailable)
       need(!process.env.FLEET_ROLE && text(a.reason),'Try fleet resume first or record a human override with --reason')
     const tree=t.state==='modified'?last.before:snapshot(t).tree
-    if (unavailable) need(tree===last.tree && (agent.vendor!==t.agent.vendor ||
+    if (unavailable) need(tree===(t.state==='modified'?last.before:last.tree) && (agent.vendor!==t.agent.vendor ||
       (last.failure==='quota_exhausted' && agent.model!==t.agent.model) || agent.tool!==t.agent.tool),
       'Access handoff requires unchanged progress and a different route')
     if (t.state==='modified') git(s.root,'cat-file','-e',tree+'^{tree}')
@@ -281,11 +281,12 @@ export async function finish(dir,name,a) {
   const result=edit(dir,s=>{
     available(s)
     const t=ready(s,name), run=selected(t,a)
+    const retry=t.state==='verification_failed' && t.type==='verify'
     if (t.agent.tool==='native') {
-      need(t.state==='native' && a.session===run.session,'Require the bound host reference')
+      need((retry || t.state==='native') && a.session===run.session,'Require the bound host reference')
       need(run.brief===nativeBrief(s,t).id,'Refresh the native brief and bind the same session before finishing')
       nativeSettings(run,a)
-    } else need(t.state==='passed' && run.code===0 && identified(run),'Require a successful CLI attempt')
+    } else need((retry || t.state==='passed') && run.code===0 && identified(run),'Require a successful CLI attempt')
     const {tree,head,dirty,report}=snapshot(t)
     need(!s.mail?.some(m=>m.to===name && m.required && !m.ack),'Unacknowledged task instruction')
     if (t.type==='verify') {
@@ -324,6 +325,7 @@ export async function finish(dir,name,a) {
       need(!current.mail?.some(m=>m.to===name && m.required && !m.ack),'Unacknowledged instruction')
     } catch(e) {record.state='fail';record.error=e.message}
     if (record.state==='pass') Object.assign(t,{commit:t.base,state:'done',changed:[],protected:[]})
+    else t.state='verification_failed'
     return record
   })
   need(receipt.state==='pass',receipt.error)

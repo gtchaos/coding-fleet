@@ -1,0 +1,99 @@
+// Adapter declarations own both launch flags and provider event dialects.
+export function piArgs({binary,provider,model,effort},review) {
+  const args=[binary,'--print','--provider',provider,'--model',model,'--mode','json']
+  if (effort) args.push('--thinking',effort)
+  if (review) args.push('--no-session','--tools','read,grep,find,ls','--no-mcp')
+  return args
+}
+
+function printArgs({binary,tool,model,effort},old,session,review) {
+  const args=[binary]
+  if (model) args.push('--model',model)
+  if (effort) args.push('--effort',effort)
+  if (tool==='claude') {
+    if (review) args.push('--tools','Read,Grep,Glob')
+    else args.push(old?'--resume':'--session-id',session)
+    args.push('--output-format','json')
+  } else {
+    if (review && tool==='gemini') args.push('--approval-mode','plan')
+    if (old) args.push(tool==='agy'?'--conversation':'--resume',old)
+    args.push('--output-format','stream-json')
+  }
+  return [...args,'-p']
+}
+
+export const adapters={
+  codex:{
+    vendor:'openai',resume:'exec resume',effort:true,
+    launch({binary,model,effort},old,session,review) {
+      const args=[binary,'exec','--sandbox',review?'read-only':'workspace-write']
+      if (old) args.push('resume')
+      if (effort) args.push('-c','model_reasoning_effort='+JSON.stringify(effort))
+      if (model) args.push('--model',model)
+      args.push('--json')
+      if (old) args.push(old)
+      return args
+    },
+    event(e) {
+      if (e.type==='turn.failed') return {ok:false,error:e.error}
+      if (e.type==='thread.started') return {sid:e.thread_id}
+      if (e.type==='turn.completed') return {usage:e.usage}
+      if (e.type==='item.completed' && e.item?.type==='agent_message') return {answer:e.item.text}
+    }
+  },
+  claude:{
+    vendor:'anthropic',resume:'--resume',effort:true,assign:true,terminal:true,launch:printArgs,
+    event(e) {
+      if (e.type==='result') return {sid:e.session_id,usage:e.usage,answer:e.result,
+        ok:e.is_error===false || (!e.is_error && e.subtype==='success'),error:e.is_error?e.error:undefined}
+    }
+  },
+  gemini:{
+    vendor:'google',resume:'--resume',terminal:true,launch:printArgs,
+    event(e) {
+      if (e.type==='init') return {sid:e.session_id}
+      if (e.type==='message' && e.role==='assistant') return {delta:e.content}
+      if (e.type==='result') return {usage:e.stats,ok:e.status==='success',error:e.error}
+    }
+  },
+  agy:{
+    vendor:'google',resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
+    event(e) {
+      if (e.event==='init') return {sid:e.conversation_id}
+      if (e.event==='result') {
+        const r=e.result
+        return {sid:r?.conversation_id,usage:r?.usage,answer:r?.response,ok:r?.status==='SUCCESS',
+          error:r?.status==='ERROR'?r.error:undefined}
+      }
+    }
+  },
+  pi:{
+    resume:'--session',effort:true,assign:true,terminal:true,
+    launch(agent,old,session,review) {
+      const args=piArgs(agent,review)
+      if (!review) args.push(old?'--session':'--session-id',session)
+      return args
+    },
+    event(e) {
+      if (e.type==='session') return {sid:e.id}
+      if (e.type==='message_end' && e.message?.role==='assistant') {
+        const m=e.message
+        return {usage:m.usage,actual:m.provider+'/'+m.model,ok:!['error','aborted'].includes(m.stopReason),
+          error:m.stopReason==='error'?m.errorMessage:undefined,
+          answer:m.content?.filter(x=>x.type==='text').map(x=>x.text).join('')}
+      }
+    }
+  },
+  opencode:{
+    resume:'--session',
+    launch({binary,provider,model},old) {
+      const args=[binary,'run','--model',provider+'/'+model,'--format','json']
+      if (old) args.push('--session',old)
+      return args
+    },
+    event(e) {
+      if (e.type==='error') return {sid:e.sessionID,ok:false,error:e.error}
+      return {sid:e.sessionID,delta:e.type==='text'?e.part?.text:undefined,usage:e.type==='step_finish'?e.part?.tokens:undefined}
+    }
+  }
+}

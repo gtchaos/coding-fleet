@@ -1,0 +1,121 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {repo,task} from './helpers.mjs'
+
+const agent={tool:'agy',model:'Gemini High',transport:'acp'}
+function server(t,mode) {
+  const r=repo(t)
+  r.env.TRACE=r.tmp+'/trace'
+  r.env.MODE=mode
+  r.stub('agy',String.raw`
+    const fs=require('fs'),mode=process.env.MODE
+    if(process.argv.slice(2).join(' ')!=='acp')process.exit(2)
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
+    const sessionId='agy-123', option={id:'model',category:'model',options:[{name:'Gemini High',value:'high'}],currentValue:'low'}
+    const chunk=text=>emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}})
+    let pending
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,params,method,result}=JSON.parse(line)
+      fs.appendFileSync(process.env.TRACE,(method||result.outcome.outcome)+'\n')
+      const reply=result=>emit({id,result})
+      if(method==='initialize') return reply({protocolVersion:1,agentCapabilities:{loadSession:mode!=='unsupported',sessionCapabilities:mode==='resume'?{resume:{}}:{}}})
+      if(method==='session/new'||method==='session/load'||method==='session/resume'){
+        if(params.cwd!==process.cwd() || params.mcpServers.length)process.exit(3)
+        if(method!=='session/new'){
+          if(params.sessionId!==sessionId)process.exit(4)
+          chunk('old content')
+        }
+        return reply({sessionId,configOptions:[option]})
+      }
+      if(method==='session/set_config_option'){
+        if(params.value!=='high'||params.configId!=='model')process.exit(5)
+        option.currentValue=params.value
+        return reply({configOptions:[option]})
+      }
+      if(id===99) return emit({id:pending,result:{stopReason:'end_turn'}})
+      if(method!=='session/prompt'||params.sessionId!==sessionId||option.currentValue!=='high')process.exit(6)
+      if(mode==='permission'){
+        pending=id
+        return emit({id:99,method:'session/request_permission',params:{sessionId}})
+      }
+      if(mode==='leader'){
+        if(!params.prompt[0].text.includes('Fleet role: Leader'))process.exit(9)
+        chunk('ready')
+      }else if(mode==='review'){
+        if(!params.prompt[0].text.includes('Fleet role: Reviewer'))process.exit(7)
+        chunk(JSON.stringify({commit:require('child_process').execSync('git rev-parse HEAD').toString().trim(),
+          verdict:'pass',findings:[],coverage:'unit',simplicity:{reuse:'API',dependencies:'none',complexity:'direct'}}))
+      }else{
+        if(!params.prompt[0].text.includes('Fleet role: Worker'))process.exit(8)
+        if(!fs.existsSync('api')){
+          fs.writeFileSync('api','draft')
+          return emit({id,error:{code:-32000,message:'login'}})
+        }
+        fs.appendFileSync('api',' done')
+        chunk('done')
+      }
+      reply({stopReason:'end_turn',usage:{totalTokens:17}})
+    })
+  `)
+  r.stub('codex','')
+  return r
+}
+function plan(r,route=agent){
+  r.init({tasks:[task('api',route)],reviewer:{tool:'codex'}})
+  r.call('claim','api')
+}
+test('ACP discovery is opt-in, probe never creates a session, login resumes the pinned ID',t=>{
+  const r=server(t,'load')
+  const d=r.call('doctor')
+  assert.deepEqual(d.agents.find(a=>a.tool==='agy').transports,['cli','acp'])
+  assert.ok(!fs.existsSync(r.env.TRACE))
+  assert.equal(r.call('doctor','--tool','agy').acp.resume,'session/load')
+  assert.equal(fs.readFileSync(r.env.TRACE,'utf8'),'initialize\n')
+  plan(r)
+  assert.equal(r.fail('run','api').failure,'login_required')
+  const run=r.call('resume','api','--session','agy-123')
+  assert.equal(run.evidence,'confirmed')
+  assert.equal(run.tokens,17)
+  assert.doesNotMatch(fs.readFileSync(run.log,'utf8'),/old content/)
+  const {worktree}=r.call('status').tasks[0]
+  assert.equal(fs.readFileSync(worktree+'/api','utf8'),'draft done')
+  r.commit(worktree)
+  r.integrate()
+})
+test('ACP independent reviewer through audit and gate',t=>{
+  const r=server(t,'review')
+  r.init({reviewer:agent})
+  r.develop()
+  assert.equal(r.call('audit').state,'pass')
+  r.call('gate')
+})
+for(const mode of ['permission','unsupported','wrong-model']) test('ACP fails closed on '+mode,t=>{
+  const r=server(t,mode)
+  plan(r,mode==='wrong-model'?{...agent,model:'Gemini Other'}:agent)
+  r.fail('run','api')
+  if(mode==='unsupported')r.fail('resume','api')
+  const trace=fs.readFileSync(r.env.TRACE,'utf8')
+  if(mode==='permission')assert.match(trace,/cancelled/)
+  if(mode==='wrong-model')assert.doesNotMatch(trace,/session\/prompt/)
+  assert.equal(trace.split('session/new').length,2)
+  r.fail('finish','api')
+})
+test('managed leader can use the registered ACP transport',t=>{
+  const r=server(t,'leader')
+  const start=r.call('start','test','--agent','agy','--transport','acp','--model',agent.model)
+  assert.equal(start.answer,'ready')
+  assert.equal(r.call('status','leader').tasks[0].transport,'acp')
+})
+test('prefer session/resume when advertised and reject unregistered transports',t=>{
+  const r=server(t,'resume')
+  assert.match(r.fail('start','test','--agent','codex','--transport','acp').message,/Unsupported transport/)
+  plan(r)
+  r.fail('run','api')
+  r.call('resume','api')
+  assert.match(fs.readFileSync(r.env.TRACE,'utf8'),/session\/resume/)
+})
+if(process.env.FLEET_SMOKE_AGY==='1') test('installed agy negotiates ACP v1 without a prompt',t=>{
+  const r=repo(t)
+  assert.equal(r.call('doctor','--tool','agy').acp.protocolVersion,1)
+})

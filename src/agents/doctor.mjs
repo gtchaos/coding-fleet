@@ -3,7 +3,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {commit,need} from '../governance/git.mjs'
 import {location} from '../store/store.mjs'
-import {discover} from './agents.mjs'
+import os from 'node:os'
+import {adapters} from './adapters.mjs'
+import {discover,capabilities,execute} from './agents.mjs'
 
 // Run the same small write test locally and inside Codex. Never touch a ref,
 // create a branch, change sandbox permissions or start a model.
@@ -34,7 +36,7 @@ export function doctor(repo,tool) {
     codex=r.status===0 && r.stdout==='ok'?'ok':
       r.status===0 && Object.keys(paths).some(k=>r.stdout===k+': write denied')?r.stdout:'sandbox probe unavailable'
   }
-  return {root,tools,local,codex}
+  return {root,tools,local,codex,agents:capabilities(tools)}
 }
 
 export function checkStart(repo,agent) {
@@ -42,4 +44,15 @@ export function checkStart(repo,agent) {
   need(local==='ok',local+'. Run fleet doctor.')
   if (agent.tool==='codex') need(codex==='ok','Codex: '+(codex??'unavailable')+
     '. Run fleet doctor. Use the fleet skill in an authorized host or choose another approved agent.')
+}
+
+export async function probeAcp({tools,root},tool) {
+  need(Object.hasOwn(tools,tool) && adapters[tool]?.acp,'No installed ACP adapter for '+tool)
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fleet-acp-'))
+  try {
+    const log=path.join(tmp,'probe')
+    const result=await execute([tools[tool],...adapters[tool].acp,''],root,log,8,undefined,process.env,{probe:true})
+    need(result.state==='passed','ACP handshake unavailable')
+    return JSON.parse(fs.readFileSync(log,'utf8'))
+  } finally {fs.rmSync(tmp,{recursive:true,force:true})}
 }
