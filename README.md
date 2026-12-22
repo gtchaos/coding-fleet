@@ -28,36 +28,28 @@ Start from your existing agent or type an objective directly in `fleet`. Open a 
 
 ## Install
 
-Requires macOS or Linux, Git 2.31+, Node.js 24+ and a signed-in coding agent. One installation works across repositories. Choose one method.
-
-### One command with agent integration
-
-Review [install.sh](install.sh), then run it for a fresh install.
+Install once on macOS or Linux with Node.js 24+, Git 2.31+, curl and tar. No npm account, npm package, build step or background service is needed.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gtchaos/coding-fleet/main/install.sh | sh
-```
-
-The installer clones into `~/.coding-fleet` and registers `fleet` on your PATH. On macOS it prefers a writable `/usr/local/bin`, following [Orca's command placement](https://github.com/stablyai/orca/blob/main/src/main/cli/installation/cli-install-location.ts). Otherwise it uses `~/.local/bin`. Set `FLEET_BIN_DIR` to choose an absolute directory. It never requests sudo, edits shell profiles or replaces existing commands or checkouts. Add `~/.local/bin` to PATH if the installer prompts you. Node runs the TypeScript entry point directly. No npm install or build is required for this method.
-
-### npm global CLI
-
-From a checkout of this repository, install the packed CLI into your npm global bin directory.
-
-```sh
-npm install -g --ignore-scripts "./$(npm pack --silent)"
-```
-
-This builds a local archive with executable JavaScript and the same bundled governance rules. No npm registry publication is required. The npm route leaves native host skill directories untouched. Use the shell installer instead if you want host shortcuts linked automatically.
-
-### Verify your CLI
-
-```sh
+curl -fsSL https://github.com/gtchaos/coding-fleet/releases/latest/download/install.sh | sh
+fleet --version
 fleet doctor
-fleet --help
 ```
 
-After a shell installation, restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
+Run `fleet doctor` inside a trusted Git repository. The [installer](install.sh) downloads the latest stable [GitHub Release](https://github.com/gtchaos/coding-fleet/releases/latest), verifies the archive against its SHA-256 checksum and runs a version check before activation. The checksum detects corruption. The installer and manifest share GitHub as their trust source.
+
+On macOS the installer prefers a writable `/usr/local/bin`. Otherwise it uses `~/.local/bin`. Set `FLEET_BIN_DIR` to choose an absolute directory. Add the selected directory to PATH if prompted. Existing commands, installations and unrelated skill directories are preserved. The installer never requests sudo or edits your shell profile.
+
+### Update
+
+```sh
+fleet update
+fleet --version
+```
+
+Run from any directory. The command checks the latest stable release, skips an installed version and refuses downgrades. The CLI and linked skills follow `~/.coding-fleet/current`. An atomic symlink switch activates the new version after verification. Earlier releases stay in `~/.coding-fleet/releases/` so running workers can finish on the original version. A failed download or checksum leaves the active installation unchanged. Restart agent sessions to load new skill instructions. Source checkouts and earlier Git-based installations are outside this updater.
+
+After installation, restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
 
 | Detected command | User skill directory |
 | --- | --- |
@@ -379,6 +371,10 @@ npm run typecheck
 npm test
 ```
 
-Tests create disposable Git repositories, fake CLI processes and an offline installer origin. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/fleet/references/fleet.md) includes a live smoke procedure.
+Tests create disposable Git repositories, fake CLI processes and offline release fixtures. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/fleet/references/fleet.md) includes a live smoke procedure.
 
 MIT licensed. Early preview.
+
+## Manual releases
+
+Pull requests run checks once. Merging to main does not publish anything. To ship a tested main commit, set the package version and lockfile, update [release notes](docs/release.md), then choose **Actions → Publish Fleet → Run workflow** on main and enter a tag such as `v0.2.0`. Alternatively, explicitly push the same commit to `publish/v0.2.0`. Use only one trigger. The job checks the version and main SHA, builds the archive and publishes it alongside `install.sh` and `SHA256SUMS`. It never publishes to npm.

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /** Terminal client. Host commands and human-readable inspection share the same local state. */
 import type {Fields} from '../src/types.ts'
+import {execFileSync} from 'node:child_process'
+import {readFileSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
 import {parseArgs} from 'node:util'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.ts'
@@ -19,6 +22,8 @@ import {audit,gate,amend} from '../src/governance/audit.ts'
 
 // One command catalog for help and positional validation.
 const commands:Record<string,string[]> = {
+  update:['','Install the latest stable GitHub Release'],
+  version:['','Print the installed version'],
   pr:['[allow|create|open]','View, authorize once, publish [--draft] or open the PR'],
   checks:['','Show GitHub checks for the PR'],
   fix:['','Request local PR repair [--retry]'],
@@ -94,7 +99,7 @@ function roster(view:Fields, width:number, tokens = false) {
 async function main() {
   const string={type:'string'} as const, bool={type:'boolean'} as const
   const {values,positionals}=parseArgs({allowPositionals:true,options:{
-    'require-ack':bool,ack:{...string,multiple:true},vendors:string,brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    'require-ack':bool,ack:{...string,multiple:true},vendors:string,brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, version:{...bool,short:'V'},help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,transport:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -132,6 +137,15 @@ async function main() {
     a.fleet=process.env.FLEET_NAME
     need(process.env.FLEET_ROLE==='leader' || ['ask','ack','gates','gate-create','inbox','send','status','usage','verify','diff'].includes(cmd),'Worker cannot coordinate')
     need(!['start','tui','wake','approve','gate-resolve'].includes(cmd),'Recursive leader disabled')
+  }
+  if (a.version || cmd==='version') {
+    const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
+    return console.log('v'+version)
+  }
+  if (cmd==='update') {
+    need(!process.env.FLEET_ROLE,'Updates must be initiated by the user')
+    execFileSync('sh',['install.sh','--update'],{cwd:fileURLToPath(new URL('../',import.meta.url)),stdio:'inherit'})
+    return
   }
   const repo=a.repo??'.'
   const output=(data:unknown)=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
