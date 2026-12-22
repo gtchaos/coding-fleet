@@ -1,0 +1,63 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import {fileURLToPath} from 'node:url'
+import {spawnSync,execFileSync} from 'node:child_process'
+import assert from 'node:assert/strict'
+
+export const root=fileURLToPath(new URL('../',import.meta.url))
+export const cli=path.join(root,'skills/engineering-governance/scripts/fleet.mjs')
+export const native={tool:'native',provider:'openai'}
+export const sid='12345678-1234-1234-1234-123456789abc'
+export const task=(id='api',agent=native)=>({id,agent,goal:'Implement '+id,paths:[id]})
+export function repo(t) {
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fleet test '))
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  const cwd=path.join(tmp,'repo'), bin=path.join(tmp,'bin')
+  for (const dir of [cwd,bin]) fs.mkdirSync(dir)
+  const env={...process.env,HOME:tmp,GIT_CONFIG_NOSYSTEM:'1',PATH:bin+':'+process.env.PATH}
+  const git=(dir,...args)=>execFileSync('git',args,{cwd:dir,env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+  const commit=dir=>{
+    git(dir,'add','.')
+    git(dir,'commit','-qm','test')
+    return git(dir,'rev-parse','HEAD')
+  }
+  git(cwd,'init','-q','-b','integration')
+  git(cwd,'config','user.name','Test')
+  git(cwd,'config','user.email','test@example.invalid')
+  fs.writeFileSync(path.join(cwd,'README'),'base\n')
+  const base=commit(cwd)
+  const invoke=(...args)=>spawnSync(process.execPath,[cli,...args],{env,cwd,encoding:'utf8',timeout:15000})
+  const call=(...args)=>{
+    const r=invoke(...args,'--json')
+    assert.equal(r.status,0,JSON.stringify(args)+r.stdout+r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const fail=(...args)=>{
+    const r=invoke(...args,'--json')
+    assert.ok([1,2,3].includes(r.status),JSON.stringify(args)+r.stdout+r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const file=(data,name='data.json')=>{
+    const f=path.join(tmp,name)
+    fs.writeFileSync(f,JSON.stringify(data))
+    return f
+  }
+  const init=(fields={})=>call('init',file({name:'demo',base,branch:'integration',tasks:[task()],
+    checks:{unit:[process.execPath,'-e','process.exit(0)']},reviewer:native,...fields}))
+  const stub=(tool,code)=>fs.writeFileSync(path.join(bin,tool),'#!/usr/bin/env node\n'+code,{mode:0o755})
+  const integrate=(name='api',...args)=>{
+    const result=call('finish',name,...args)
+    git(cwd,'merge','--ff-only',result.branch)
+    return result.commit
+  }
+  const develop=(name='api',content='change\n')=>{
+    const {worktree}=call('claim',name)
+    call('bind',name,'--session','host-'+name)
+    fs.writeFileSync(path.join(worktree,name),content)
+    commit(worktree)
+    return integrate(name,'--session','host-'+name)
+  }
+  const review=(head,fields={})=>file({session:'peer',commit:head,verdict:'pass',coverage:'tested',findings:[],...fields})
+  return {tmp,bin,cwd,env,git,commit,base,invoke,call,fail,file,init,stub,integrate,develop,review}
+}

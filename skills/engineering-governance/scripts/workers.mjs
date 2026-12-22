@@ -1,0 +1,218 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {randomUUID} from 'node:crypto'
+import {isDeepStrictEqual} from 'node:util'
+import {git,commit,ancestor,need,text,snapshot} from './git.mjs'
+import {task,edit,slots,blockers,read} from './store.mjs'
+import {invocation,execute,observe,route} from './agents.mjs'
+
+export function safeWorkspace(s) {
+  fs.mkdirSync(s.workspace,{recursive:true,mode:0o700})
+  need(fs.realpathSync(s.workspace)===s.workspace,'Unsafe worktree parent')
+}
+function checkout(s,t,base,suffix='') {
+  safeWorkspace(s)
+  const name=t.id+suffix
+  const branch='fleet/'+s.name+'/'+name, worktree=path.join(s.workspace,name)
+  need(!fs.lstatSync(worktree,{throwIfNoEntry:false}),'Worktree collision')
+  git(s.root,'worktree','add','-b',branch,worktree,base)
+  Object.assign(t,{base,branch,worktree})
+}
+function available(s) {
+  need(s.audits.at(-1)?.state!=='running','Audit in progress')
+}
+export function claim(dir,name) {
+  return edit(dir,s=>{
+    available(s)
+    const t=task(s,name), head=commit(s.root,s.ref)
+    need(t.state==='pending' && slots(s)>0,'Already claimed or concurrency limit reached')
+    need(ancestor(s.root,s.base,head) && !blockers(s,t,head).length,'Dependencies not integrated')
+    checkout(s,t,head)
+    t.state='claimed'
+    return t
+  })
+}
+
+function nativeSettings(run,a) {
+  if (a.tokens!==undefined) {
+    const n=Number(a.tokens)
+    need(/^\d+$/.test(a.tokens) && Number.isSafeInteger(n),'Invalid token count')
+    run.tokens=n
+  }
+  for (const [k,v] of [['actual',a.model],['actualEffort',a.effort]]) {
+    if (v!==undefined) {need(text(v),'Invalid host settings');run[k]=v}
+  }
+}
+export function bind(dir,name,a) {
+  return edit(dir,s=>{
+    const t=task(s,name)
+    need(t.agent.tool==='native' && ['claimed','native'].includes(t.state) && text(a.session),'Bind an assigned native reference')
+    if (t.state==='claimed') {
+      need(t.runs.length<4,'Task budget exhausted')
+      t.runs.push({id:randomUUID(),session:a.session,evidence:'host',agent:t.agent})
+    }
+    const run=t.runs.at(-1)
+    need(run.session===a.session,'Native reference changed')
+    nativeSettings(run,a)
+    t.state='native'
+    return run
+  })
+}
+
+function alive(pid) {
+  try {process.kill(pid,0);return true} catch(e) {return e.code!=='ESRCH'}
+}
+function selected(t,a) {
+  const run=t.runs.at(-1)
+  need(run && (!a.attempt || a.attempt===run.id),'Attempt changed. Refresh first')
+  return run
+}
+function collect(t,run,state) {
+  observe(t.agent.tool,run)
+  if (run.evidence==='mismatch') state='mismatch'
+  else if (state==='passed' && (run.success===false ||
+    (t.agent.tool==='pi' && run.actual!==t.agent.provider+'/'+t.agent.model))) state='failed'
+  try {
+    const {tree,head,dirty,report}=snapshot(t)
+    Object.assign(run,{tree,head,dirty})
+    if (run.verifyOnly && tree!==run.before) state='modified'
+    else if (state==='passed' && (!report.changed_paths.length || (!run.verifyOnly && tree===run.before))) state='no_output'
+  } catch(e) {state='inspection_required';run.error=e.message}
+  t.state=run.state=state
+  return run
+}
+
+export function control(dir,name,a,command) {
+  return edit(dir,s=>{
+    if (name==='review' && command==='recover') {
+      const audit=s.audits.at(-1)
+      need(audit?.state==='running' && !alive(audit.owner) && (!audit.pid || !alive(-audit.pid)),
+        'Review still active or already finished')
+      audit.state='fail'
+      audit.error='Audit interrupted. Inspect retained worktrees before retrying.'
+      return audit
+    }
+    const t=task(s,name), run=selected(t,a)
+    need(t.state==='running' && run.log,'Use the original host for native sessions. No running CLI')
+    if (command==='stop') {
+      need(alive(run.owner),'Controller gone. Inspect the worker before recovery')
+      fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
+      return 'Stop requested for '+name
+    }
+    need(!alive(run.owner) && run.pid && !alive(-run.pid),'Confirm the controller and worker group have exited')
+    return collect(t,run,'interrupted')
+  })
+}
+
+export async function launch(dir,name,a,command) {
+  const {run,t,prompt}=edit(dir,s=>{
+    available(s)
+    const t=task(s,name)
+    need(t.agent.tool!=='native','Use the original native host')
+    need(t.runs.length<4,'Task budget exhausted')
+    const resume=command==='resume'
+    const last=resume?selected(t,a):null
+    if (resume) {
+      need(['failed','timed_out','interrupted','no_output'].includes(t.state),'Task is not resumable')
+      need(!a.session || last.session===a.session,'Session changed')
+    } else need(t.state==='claimed','Claim a new assignment first')
+    const {tree,head,dirty}=snapshot(t)
+    if (resume) need(tree===last.tree && head===last.head,'Interrupted work changed. Inspect before handoff')
+    else if (t.transfer) need(tree===t.transfer.tree && head===t.base,'Handoff snapshot changed')
+    else need(!dirty && head===t.base,'Unexpected changes before launch')
+    const verifyOnly=!!(a['verify-only'] || last?.verifyOnly)
+    need(!verifyOnly || resume,'Verification requires a recorded attempt')
+    const run={...invocation(t.agent,last),agent:t.agent,id:randomUUID(),owner:process.pid,
+      log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
+    const prompt=['Work only in this worktree on the assigned task. Do not delegate, push or merge.',
+      JSON.stringify({goal:t.goal,paths:t.paths,contracts:t.contracts}),
+      resume || t.transfer?'Inspect the existing diff and preserve progress.':'',
+      t.transfer?.summary??'',verifyOnly?'Only verify. Make no changes.':'Run relevant checks. Report evidence.'].join('\n')
+    t.runs.push(run)
+    t.state='running'
+    return {run,t,prompt}
+  })
+  let result
+  try {
+    result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
+      edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
+    })
+  } catch(e) { result={state:'failed',error:e.message} }
+  return edit(dir,s=>{
+    const current=task(s,name)
+    const receipt=selected(current,{attempt:run.id})
+    Object.assign(receipt,result)
+    return collect(current,receipt,result.state)
+  })
+}
+
+// Carry tracked and non-ignored changes into a new checkout. Never reuse private files.
+export function handoff(dir,name,a) {
+  return edit(dir,s=>{
+    available(s)
+    const t=task(s,name)
+    need(['failed','interrupted','no_output','timed_out','mismatch','native','claimed'].includes(t.state)
+      && t.runs.length<4 && text(a.summary) && a.summary.length<=2000,'Require a stopped assignment and summary')
+    if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
+    const agent=route({tool:a.tool,provider:a.provider,model:a.model,effort:a.effort})
+    need(s.routes.some(r=>isDeepStrictEqual(r,JSON.parse(JSON.stringify(agent)))),'Route not authorized in plan')
+    const {tree}=snapshot(t)
+    const last=t.runs.at(-1)
+    need(!last?.verifyOnly || tree===last.before,'Verification modified work')
+    need(agent.vendor!==t.agent.vendor || agent.tool!==t.agent.tool || agent.model!==t.agent.model || agent.effort!==t.agent.effort || t.state!=='claimed','No change to assignment')
+    need((t.retained?.length??0)<3,'Handoff limit reached')
+    const previous=t.worktree
+    checkout(s,t,t.base,'-'+randomUUID().slice(0,8))
+    git(t.worktree,'read-tree','-m','-u',t.base,tree)
+    ;(t.retained??=[]).push(previous)
+    Object.assign(t,{state:'claimed',agent,transfer:{tree,summary:a.summary}})
+    return {previous,worktree:t.worktree}
+  })
+}
+
+export function finish(dir,name,a) {
+  return edit(dir,s=>{
+    available(s)
+    const t=task(s,name), run=selected(t,a)
+    if (t.agent.tool==='native') {
+      need(t.state==='native' && a.session===run.session,'Require the bound host reference')
+      nativeSettings(run,a)
+    } else need(t.state==='passed' && run.code===0,'Require a successful CLI attempt')
+    const {tree,head,dirty,report}=snapshot(t)
+    need(!dirty && report.changed_paths.length && report.tracked_diff_check_passed,'Commit a clean, non-empty scoped change first')
+    if (t.agent.tool!=='native') {
+      const origin=run.dirty?git(t.worktree,'show','-s','--format=%P',head).trim():head
+      need(tree===run.tree && origin===run.head,'Commit differs from worker output')
+    }
+    Object.assign(t,{commit:head,state:'done',changed:report.changed_paths,protected:report.protected_paths})
+    return {branch:t.branch,commit:head,protected:t.protected}
+  })
+}
+export function cleanup(dir,name) {
+  return edit(dir,s=>{
+    const t=task(s,name)
+    need(t.state==='done' && !t.cleaned && ancestor(s.root,t.commit,commit(s.root,s.ref)),'Integrate first')
+    need(snapshot(t).head===t.commit && !git(t.worktree,'status','--porcelain','--ignored','-z'),'Preserve dirty or ignored files')
+    git(s.root,'worktree','remove',t.worktree)
+    t.cleaned=true
+    return t.worktree
+  })
+}
+export function inspect(dir,name,command) {
+  const s=read(dir)
+  if (command==='logs') {
+    const run=name==='review'?s.audits.at(-1)?.run:task(s,name).runs.at(-1)
+    need(run?.log && path.dirname(fs.realpathSync(run.log))===dir,'No managed log')
+    const fd=fs.openSync(run.log,'r')
+    try {
+      const buf=Buffer.alloc(65536)
+      const n=fs.readSync(fd,buf,0,buf.length,Math.max(0,fs.fstatSync(fd).size-buf.length))
+      return buf.subarray(0,n).toString().trimEnd().split('\n').slice(-100).join('\n')
+    } finally {fs.closeSync(fd)}
+  }
+  const t=task(s,name)
+  need(t.worktree && !t.cleaned,'No active worktree')
+  const other=git(t.worktree,'ls-files','--others','--exclude-standard')
+  return git(t.worktree,'diff','--no-color','--no-ext-diff','--no-textconv',t.base,'--')+
+    (other?'\nUntracked files:\n'+other:'')
+}
