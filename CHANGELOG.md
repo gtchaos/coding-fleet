@@ -4,6 +4,8 @@
 
 ### Added
 
+- Full task rosters through completion, with vendor, model and reasoning effort for workers and reviewers. Native settings are labeled as host reports.
+
 - Antigravity CLI installation, discovery, Gemini workers, exact conversation recovery and independent commit review.
 - Private task session references, early native binding and a targeted resume command with assignment and session checks.
 

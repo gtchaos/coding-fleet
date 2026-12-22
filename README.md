@@ -44,7 +44,7 @@ After dispatch the host pairs session names with concrete tasks. For example, a 
 | `/root/manager` | 🟢 OpenAI · native | Manager · validate renewal requests | Unknown / unknown | Started |
 | `peer` | 🟠 Anthropic · Claude | Review the integrated change | Default / high requested | Reserved |
 
-Ask “Which tasks are running?” for an updated roster. Vendor icons are text markers. Native session labels and activity come from the host. The host reports changes when it receives events.
+Ask “Which tasks are running?” for an updated roster. Vendor icons are text markers. Native session labels and activity come from the host. Each progress update and the final summary include the full roster, including completed tasks. Updates follow events. The host controls terminal rendering. Fleet does not pin a live panel or poll workers.
 
 For a local view, run the following inside the repository, replacing `pagination` with your fleet ID.
 
@@ -52,7 +52,7 @@ For a local view, run the following inside the repository, replacing `pagination
 python3 ~/.engineering-governance/skills/engineering-governance/scripts/fleet.py --fleet pagination status --brief
 ```
 
-This reads recorded state without contacting models. An assignment alone does not establish that a native session started. Omit `--brief` for the full JSON record. See [progress reporting](skills/engineering-governance/references/fleet.md#show-task-progress).
+This reads recorded state without contacting models. External workers and reviewers show requested and observed model and reasoning effort separately. Native settings come from the host. A question mark indicates missing evidence. A model name containing “High” alone does not confirm an effort setting. An assignment alone does not establish that a native session started. Omit `--brief` for the full JSON record. See [progress reporting](skills/engineering-governance/references/fleet.md#show-task-progress).
 
 ## Engineering Governance
 

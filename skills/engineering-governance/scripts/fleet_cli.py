@@ -377,7 +377,9 @@ def review(state, audit, args, path, run_dir, lease):
         session = record.pop("session", None)
         fleet.need(isinstance(session, str) and session.strip() and session == session.strip()
                    and session not in fleet.developers(state), "Require separate native session")
-        audit["source"] = {**preferences(args), "type": "native_assertion", "session": session}
+        settings = fleet.host_settings(record.pop("model", None), record.pop("effort", None))
+        audit["source"] = {**preferences(args), "type": "native_assertion", "session": session,
+                           "host_settings": settings}
     else:
         fleet.need(not args.review and args.provider in state["providers"] and args.reviewer,
                    "Cross-provider review requires a live reviewer CLI")
