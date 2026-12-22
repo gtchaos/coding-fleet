@@ -225,7 +225,8 @@ def record_session(receipt):
         fields = keys
         if tool == "agy" and event.get("event") == "result" and isinstance(event.get("result"), dict):
             usage = event["result"].get("usage")
-            fields = ("input_tokens", "cache_read_tokens", "output_tokens")
+            fields = ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens")
+            keys += ("total_tokens",)
         elif tool == "pi" and kind == "message_end" and isinstance(event.get("message"), dict):
             if event["message"].get("role") == "assistant":
                 usage = event["message"].get("usage")
@@ -377,7 +378,8 @@ def review(state, audit, args, path, run_dir, lease):
         session = record.pop("session", None)
         fleet.need(isinstance(session, str) and session.strip() and session == session.strip()
                    and session not in fleet.developers(state), "Require separate native session")
-        settings = fleet.host_settings(record.pop("model", None), record.pop("effort", None))
+        settings = fleet.host_settings(record.pop("model", None), record.pop("effort", None),
+                                       record.pop("tokens", None))
         audit["source"] = {**preferences(args), "type": "native_assertion", "session": session,
                            "host_settings": settings}
     else:
@@ -414,6 +416,8 @@ def review(state, audit, args, path, run_dir, lease):
             fleet.need(audit["source"].get("session"), "Missing or inconsistent Antigravity review session")
             record = json.loads(result["response"])
         elif args.pi_model:
+            audit["source"].update(tool="pi", requested_session=None, resume_requested=False)
+            record_session(audit["source"])
             answer = pi_result(log, audit["source"])
             fleet.need(answer, "Missing Pi review or unconfirmed model")
             record = json.loads(answer)

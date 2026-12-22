@@ -269,6 +269,37 @@ def status(directory):
     return state
 
 
+def token_label(records):
+    """Sum reported counts once per attempt. Missing evidence is never zero."""
+    total = 0
+    known = False
+    partial = False
+    for record in records:
+        usage = record.get("usage") or {}
+        count = record.get("tokens")
+        if count is None and usage:
+            count = usage.get("total_tokens")
+            if count is None:
+                parts = [usage[k] for k in ("input_tokens", "output_tokens") if k in usage]
+                partial |= len(parts) < 2
+                count = sum(parts) if parts else None
+        partial |= count is None or record.get("status") == "running"
+        if count is not None:
+            total += count
+            known = True
+    return f"{total:,}" + (" (partial)" if partial else "") if known else "?"
+
+
+def task_tokens(task, current):
+    for owner in [*task.get("releases", []), task]:
+        if owner.get("external") is False:
+            yield owner.get("host_settings", {})
+        yield from owner.get("attempts", [])
+        run = current if owner is task else owner.get("execution")
+        if run:
+            yield run
+
+
 def brief(state):
     """Read-only terminal summary. Native session activity is visible to the host."""
     labels = {"openai": "🟢 OpenAI", "anthropic": "🟠 Anthropic", "google": "✨ Google",
@@ -314,7 +345,8 @@ def brief(state):
                 fleet_cli.record_session(run)
             sid = run.get("session")
             source = "observed" if run.get("observed_session") == sid and sid else "requested"
-            lines.append(f"  session {sid} ({source})" if sid else "  session unknown")
+            session = f"{sid} ({source})" if sid else "unknown"
+            lines.append(f"  session {session} · tokens {token_label(task_tokens(task, run))}")
             if task["status"] == "claimed":
                 command = [sys.executable, str(Path(__file__).resolve()), "--repo", state["repo"],
                            "--fleet", state["fleet"]]
@@ -325,7 +357,10 @@ def brief(state):
                     lines.append("  " + shlex.join(command + ["resume"] + target + ["--session", sid]))
         elif task.get("external") is False:
             lines.append("  " + settings({"host_settings": task.get("host_settings", {})}))
-            lines.append("  host reference " + task.get("native_session", "unknown") + " (host only)")
+            lines.append("  host reference " + task.get("native_session", "unknown") + " (host only)"
+                         + " · tokens " + token_label(task_tokens(task, run)))
+        else:
+            lines.append("  session — · tokens " + token_label(task_tokens(task, run)))
     audit = state.get("audit", {})
     review = audit.get("review") if isinstance(audit.get("review"), dict) else {}
     if audit.get("status") == "stale":
@@ -336,8 +371,8 @@ def brief(state):
                  f" · review {audit.get('peer_review', 'not_run')} {label(source.get('provider') or review.get('provider'))}")
     if source:
         lines.append("  " + settings(source))
-        if source.get("session"):
-            lines.append("  review session " + source["session"])
+        lines.append("  review session " + (source.get("session") or "unknown")
+                     + " · tokens " + token_label([source.get("host_settings", source)]))
     return "\n".join("".join(c if c.isprintable() else " " for c in line) for line in lines)
 
 
@@ -403,11 +438,17 @@ def assignment(state, args):
         need(not t["external"] and session and session.isprintable() and session == t.get("native_session", session),
              "Expected a consistent native session")
         t["native_session"] = session
+    if getattr(args, "tokens", None) is not None:
+        need(not t["external"] and t.get("native_session"), "Require bound native session for usage")
+        t.setdefault("host_settings", {}).update(host_settings(None, None, args.tokens))
     return t
 
 
-def host_settings(model, effort):
+def host_settings(model, effort, tokens=None):
     values = {}
+    if tokens is not None:
+        need(type(tokens) is int and tokens >= 0, "Invalid host token count")
+        values["tokens"] = tokens
     for key, value in (("model", model), ("effort", effort)):
         if value is not None:
             need(isinstance(value, str) and value.strip() and value.isprintable() and len(value) <= 128,
@@ -718,6 +759,8 @@ def main():
         parser = sub.add_parser(name)
         parser.add_argument("--task", required=True)
         parser.add_argument("--worker", required=True)
+        if name in ("bind", "finish", "release"):
+            parser.add_argument("--tokens", type=int, help="Cumulative host-reported tokens for this assignment")
         if name in ("finish", "release"):
             parser.add_argument("--session", help="Native developer session reference")
         return parser
