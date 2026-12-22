@@ -42,7 +42,7 @@ The installer clones into `~/.coding-fleet` and registers `fleet` on your PATH. 
 
 ### npm global CLI
 
-From a checkout of this repository, install the packed CLI into your npm global bin directory.
+For a local build, install the packed CLI into your npm global bin directory from a checkout of this repository.
 
 ```sh
 npm install -g --ignore-scripts "./$(npm pack --silent)"
@@ -381,4 +381,4 @@ npm test
 
 Tests create disposable Git repositories, fake CLI processes and an offline installer origin. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/fleet/references/fleet.md) includes a live smoke procedure.
 
-MIT licensed. Early preview.
+Licensed under [Apache 2.0](LICENSE). Early preview.

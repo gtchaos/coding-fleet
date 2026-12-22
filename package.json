@@ -1,6 +1,9 @@
 {
   "name": "coding-fleet",
-  "private": true,
+  "description": "Coordinate local coding agents with isolated Git worktrees, session recovery and delivery checks.",
+  "license": "Apache-2.0",
+  "repository": {"type": "git", "url": "git+https://github.com/gtchaos/coding-fleet.git"},
+  "publishConfig": {"access": "public", "registry": "https://registry.npmjs.org/"},
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -14,7 +17,7 @@
     "@types/node": "24.10.1",
     "typescript": "5.9.3"
   },
-  "version": "0.1.0-dev",
+  "version": "0.2.0",
   "bin": {
     "fleet": "dist/bin/fleet.js"
   },
