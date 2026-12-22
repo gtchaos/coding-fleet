@@ -151,5 +151,6 @@ export function view(dir,selected) {
     runs:s.audits.flatMap(a=>a.run?[a.run]:[]),commit:audit?.commit}))
   const tasks=rows.filter(r=>!selected||selected===r.task)
   need(tasks.length,'Unknown task')
-  return {fleet:s.name,head,slots:slots(s),audit:status,tasks}
+  const pr=s.pr && {...s.pr,stale:s.pr.head!==head}
+  return {fleet:s.name,head,pr,slots:slots(s),audit:status,tasks}
 }

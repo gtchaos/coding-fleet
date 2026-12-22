@@ -9,10 +9,15 @@ import {doctor} from '../src/agents/doctor.mjs'
 import {discover} from '../src/agents/agents.mjs'
 import {bootstrap,choose,background,wake,send,ask,reply} from '../src/orchestration/commander.mjs'
 import {inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.mjs'
+import {delivery} from '../src/orchestration/delivery.mjs'
+import {prLink,prSummary,clean} from '../src/tui/format.mjs'
 import {audit,gate,amend} from '../src/governance/audit.mjs'
 
 // One command catalog for help and positional validation.
 const commands = {
+  pr:['[create|open]','View, publish [--draft] or open the PR'],
+  checks:['','Show GitHub checks for the PR'],
+  fix:['','Request a local repair for failed checks or requested changes'],
   doctor:['','Check local Git and Codex sandbox access'],
   start:['GOAL','Start a commander [--agent TOOL]'],
   send:['TO','Queue --message TEXT for commander, user or TASK [--key KEY]'],
@@ -54,9 +59,6 @@ const usage=['Coding Fleet','', 'fleet [--repo PATH] [-f NAME] [command] [TASK] 
   ...Object.entries(commands).map(([name,[arg,help]])=>'  '+(name+' '+arg).padEnd(19)+help),
   '', 'Native controls stay in the host. ~ denotes requested settings.'].join('\n')
 
-function clean(value) {
-  return String(value ?? '—').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, ' ')
-}
 function fit(value, width) {
   let text = '', n = 0
   for (const ch of clean(value)) {
@@ -87,7 +89,7 @@ function roster(view, width, tokens = false) {
 async function main() {
   const string={type:'string'}, bool={type:'boolean'}
   const {values:a,positionals}=parseArgs({allowPositionals:true,options:{
-    option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,checkout:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
+    draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,checkout:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, help:{...bool,short:'h'},
     timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
@@ -102,6 +104,8 @@ async function main() {
   const arg=Object.hasOwn(commands,cmd) && commands[cmd][0]
   need(arg!==false && positionals.length<=2 && (name ? !!arg : !arg || arg.startsWith('['))
     && (!panel || (tty && !a.json)),'Check arguments or run fleet --help')
+  need(cmd!=='pr'||!name||['create','open'].includes(name),'Use fleet pr, fleet pr create or fleet pr open')
+  need(!(a.draft || a.title!==undefined || a.body!==undefined) || cmd==='pr' && name==='create','Use PR options with pr create')
   need(!a['verify-only'] || cmd==='resume','Use --verify-only with resume')
   need(!a.option || cmd==='gate-create' || (cmd==='ask' && a.human),'Options require a decision gate')
   need(!a.human || cmd==='ask','Use --human with ask')
@@ -135,11 +139,16 @@ async function main() {
     need(!a.fleet || a.fleet===plan.name,'Fleet name mismatch')
     return output(init(repo,plan))
   }
-  if (cmd==='start') {
-    const result=await wake(bootstrap(repo,a,name))
-    if (result.state==='blocked') process.exitCode=1
-    return output(result)
+  async function runCommander(dir,resume) {
+    const result=await wake(dir,resume)
+    const pr=read(dir).pr
+    if (pr) result.url=pr.url
+    if (cmd!=='wake' && result.state==='blocked') process.exitCode=1
+    output(result)
+    if (pr && !a.json) console.log(prLink(pr))
+    return
   }
+  if (cmd==='start') return runCommander(bootstrap(repo,a,name))
   const {list}=location(repo)
   if (cmd==='tui' && (!list.length || (!a.fleet && (list.length>1 || a.agent)))) {
     const {createInterface}=await import('node:readline/promises')
@@ -163,11 +172,21 @@ async function main() {
   const {dir}=location(repo,a.fleet??list[0])
   need(dir && list.includes(a.fleet??list[0]),'Unknown fleet')
   if (!panel) {
+    if (['pr','checks','fix'].includes(cmd)) {
+      const pr=delivery(dir,cmd==='pr'?name??'view':cmd,a)
+      if (a.json) return output(pr)
+      console.log(clean(prSummary(pr)))
+      if (cmd==='checks') for (const c of pr.checks) console.log(clean(c.state+'  '+c.name))
+      if (pr.action) console.log(clean(pr.action))
+      return console.log(prLink(pr))
+    }
     if (cmd==='status'||cmd==='usage') {
       const data=view(dir,name)
       if (a.json) return output(data)
       if (cmd==='status' && name) return console.log(format(data.tasks[0]))
-      return console.log(roster(data,Infinity,cmd==='usage').join('\n'))
+      console.log(roster(data,Infinity,cmd==='usage').join('\n'))
+      if (data.pr && cmd==='status') console.log(clean(prSummary(data.pr))+'\n'+prLink(data.pr))
+      return
     }
     if (cmd==='inbox') return output(inbox(dir,a))
     if (cmd==='ack') return output(ack(dir,name))
@@ -185,12 +204,8 @@ async function main() {
       if (!message.duplicate && name==='commander') background(dir,'wake')
       return output(message)
     }
-    if (cmd==='resume' && name==='commander') {
-      const result=await wake(dir,a)
-      if (result.state==='blocked') process.exitCode=1
-      return output(result)
-    }
-    if (cmd==='wake') return output(await wake(dir))
+    if (cmd==='resume' && name==='commander') return runCommander(dir,a)
+    if (cmd==='wake') return runCommander(dir)
     if (cmd==='dispatch') {
       const t=read(dir).tasks.find(t=>t.id===name)
       need(!t?.gate && t?.state==='claimed' && t.agent.tool!=='native','Claim an external task first')
@@ -213,7 +228,7 @@ async function main() {
   }
 
   const {dashboard}=await import('../src/tui/dashboard.mjs')
-  dashboard(dir,repo,cmd,roster,format,clean,fit,a)
+  dashboard(dir,repo,cmd,roster,format,fit,a)
 }
 
 main().catch(e=>{

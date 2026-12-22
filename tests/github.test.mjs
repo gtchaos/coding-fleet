@@ -1,0 +1,165 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {spawn,execFileSync} from 'node:child_process'
+import {repo,cli,sid} from './helpers.mjs'
+import {checks} from '../src/integrations/github.mjs'
+
+const url='https://github.com/Acme/Example/pull/42'
+function fixture(t) {
+  const r=repo(t)
+  const bare=path.join(r.tmp,'remote.git')
+  r.git(r.cwd,'init','--bare','-b','main',bare)
+  r.git(r.cwd,'remote','add','origin',bare)
+  r.git(r.cwd,'push','origin','HEAD:main')
+  Object.assign(r.env,{BASE:r.base,PR:path.join(r.tmp,'pr'),CALLS:path.join(r.tmp,'calls')})
+  // Keep real git pushes and refs local. Only remote URL discovery is simulated.
+  const git=execFileSync('sh',['-c','command -v git'],{encoding:'utf8'}).trim()
+  fs.writeFileSync(path.join(r.bin,'git'),[
+    '#!/bin/sh',
+    'case " $* " in',
+    '  *" remote get-url --push "*) echo "git@github.com:$PUSH.git";;',
+    '  *" remote get-url "*) echo https://github.com/Acme/Example.git;;',
+    '  *) exec "'+git+'" "$@";;',
+    'esac'
+  ].join('\n'),{mode:0o755})
+  r.env.PUSH='Acme/Example'
+  r.stub('gh',[
+    "const fs=require('fs'),a=process.argv.slice(2),file=process.env.PR",
+    "fs.appendFileSync(process.env.CALLS,JSON.stringify(a)+'\\n')",
+    "const print=x=>console.log(JSON.stringify(x)), get=k=>a[a.indexOf(k)+1]",
+    "const p=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):null",
+    "if(a[0]==='repo')print({defaultBranchRef:{name:'main'}})",
+    "else if(a[0]==='api') console.log(process.env.BASE)",
+    "else if(get('--repo')!=='github.com/acme/example')process.exit(9)",
+    "else if(a[1]==='list')print(p?[p]:[])",
+    "else if(a[1]==='view' && a[2]==='42')print(p)",
+    "else if(a[1]==='create'){",
+    "const sha=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+get('--head')],{encoding:'utf8'}).split('\\t')[0]",
+    "fs.writeFileSync(file,JSON.stringify({number:42,url:'"+url+"',headRefName:get('--head'),baseRefName:get('--base'),isCrossRepository:false,state:'OPEN',headRefOid:sha,isDraft:a.includes('--draft'),statusCheckRollup:[]}))",
+    "if(process.env.LOST)process.exit(1)",
+    "}else process.exit(7)"
+  ].join('\n'))
+  r.init()
+  const head=r.develop()
+  const audit=()=>r.call('audit','--review',r.review(head))
+  const patch=fields=>fs.writeFileSync(r.env.PR,JSON.stringify({...JSON.parse(fs.readFileSync(r.env.PR)),...fields}))
+  const calls=()=>fs.readFileSync(r.env.CALLS,'utf8').trim().split('\n').map(JSON.parse)
+  return {...r,bare,head,audit,patch,calls}
+}
+
+test('gate → exact Git push → draft PR → reuse → clickable URL → checks and repair',t=>{
+  const r=fixture(t)
+  r.fail('pr','create')
+  assert.ok(!fs.existsSync(r.env.CALLS))
+  r.audit()
+  r.env.LOST='1'
+  const p=r.call('pr','create','--draft','--title','My change')
+  assert.equal(p.url,url)
+  assert.equal(p.draft,true)
+  assert.equal(p.ci,'none')
+  assert.equal(r.git(r.bare,'rev-parse','integration'),r.head)
+  assert.equal(r.call('pr','create').number,42)
+  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+  assert.equal(r.invoke('pr').stdout.trim().split('\n').at(-1),url)
+  assert.equal(r.invoke('status').stdout.trim().split('\n').at(-1),url)
+  r.call('pr','open')
+  assert.ok(r.calls().at(-1).includes('--web'))
+  r.fail('fix')
+  r.patch({statusCheckRollup:[{name:'unit',conclusion:'FAILURE'}]})
+  assert.equal(r.call('checks').ci,'failed')
+  assert.match(r.call('fix').action,/original host/)
+  r.patch({statusCheckRollup:[],reviewDecision:'CHANGES_REQUESTED'})
+  assert.match(r.call('fix').action,/repair/)
+  assert.equal(r.call('status').pr.review,'CHANGES_REQUESTED')
+  r.patch({headRefOid:r.base})
+  assert.equal(r.call('pr').stale,true)
+  r.fail('fix')
+  r.fail('pr','create')
+  assert.ok(!r.calls().some(a=>a.includes('merge')))
+})
+
+test('wrong target, mismatched remote and changed integration block publication',t=>{
+  const r=fixture(t)
+  r.audit()
+  r.fail('pr','create','--base','integration')
+  r.env.PUSH='Acme/Elsewhere'
+  assert.match(r.fail('pr','create').message,/destination/)
+  assert.equal(r.git(r.cwd,'ls-remote','--refs','origin','refs/heads/integration'),'')
+  r.env.PUSH='Acme/Example'
+  fs.writeFileSync(path.join(r.cwd,'api'),'after audit')
+  r.commit(r.cwd)
+  r.fail('pr','create')
+  assert.equal(r.git(r.cwd,'ls-remote','--refs','origin','refs/heads/integration'),'')
+})
+
+test('missing gh does not block the local gate, and worker cannot publish',t=>{
+  const r=fixture(t)
+  r.audit()
+  r.env.FLEET_ROLE='api'
+  r.env.FLEET_NAME='demo'
+  r.fail('pr','create')
+  delete r.env.FLEET_ROLE
+  fs.unlinkSync(path.join(r.bin,'gh'))
+  r.env.PATH=r.bin
+  assert.equal(r.call('gate').state,'pass')
+  assert.match(r.fail('pr').message,/gh auth login/)
+})
+
+test('CI distinguishes absent, unknown, pending and failing contexts',()=>{
+  assert.equal(checks([]).ci,'none')
+  assert.equal(checks(null).ci,'unknown')
+  assert.equal(checks([{status:'COMPLETED'}]).ci,'unknown')
+  assert.equal(checks([{state:'SUCCESS'},{conclusion:'SKIPPED'}]).ci,'passed')
+  assert.equal(checks([{status:'IN_PROGRESS'}]).ci,'pending')
+  assert.equal(checks([{state:'PENDING'},{conclusion:'CANCELLED'}]).ci,'failed')
+})
+
+test('TUI renders a verified OSC 8 link and opens it with p',
+  {skip:process.platform!=='linux',timeout:20000},async t=>{
+  const r=fixture(t)
+  r.audit()
+  r.call('pr','create')
+  const child=spawn('script',['-qec','stty rows 26 cols 120; node "'+cli+'"','/dev/null'],
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>{if(child.exitCode===null)child.kill()})
+  let out='',step=0
+  await new Promise((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if (!step && out.includes('\x1b]8;;'+url+'\x1b\\PR #42')) {step++;child.stdin.write('p')}
+      if (step===1 && out.includes('Opening '+url)) {step++; child.stdin.write('q')}
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.equal(step,2)
+  assert.ok(out.split('\x1b[?1049l').at(-1).includes(url))
+  for(let n=0;n<60&&!r.calls().some(a=>a.includes('--web'));n++) await new Promise(resolve=>setTimeout(resolve,100))
+  assert.ok(r.calls().some(a=>a.includes('--web')))
+})
+
+test('fix wakes the original managed session once per PR head and does not publish',async t=>{
+  const r=fixture(t)
+  r.audit()
+  r.call('pr','create')
+  r.patch({reviewDecision:'CHANGES_REQUESTED'})
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))")
+  const state=r.call('history')
+  state.commander={id:'commander',state:'idle',timeout:10,
+    agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
+    runs:[{state:'passed',id:'prior',session:sid,evidence:'observed'}]}
+  state.mail=[]
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(state))
+  assert.equal(r.call('fix').action,'queued')
+  assert.equal(r.call('fix').action,'already requested')
+  for(let n=0;n<40;n++){
+    const c=r.call('history').commander
+    if(c.runs.length===2 && c.state==='idle') break
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  const c=r.call('history').commander
+  assert.equal(c.runs.length,2)
+  assert.equal(c.runs[1].evidence,'confirmed')
+  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+})

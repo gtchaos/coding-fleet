@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional GitHub CLI delivery, draft PRs, verified links, check summaries and explicit repair requests. Press `p` to open a linked PR for human review.
+
 - Add `fleet doctor`, check managed startup permissions, and allow one user-requested `fleet resume commander` within the original turn budget.
 - Require observed worker identity, exact resume confirmation and independent review evidence through the final gate. Validate restricted ephemeral Pi reviews separately.
 

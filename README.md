@@ -6,7 +6,7 @@ Coding Fleet is a lightweight, local-first orchestration runtime for AI coding a
 
 Type an objective in Coding Fleet or start from your existing agent. Open `fleet` in a second terminal or tmux pane to follow tasks, inspect changes and resume one interrupted worker.
 
-[Install](#install) · [Terminal controls](#terminal-controls) · [How it works](#how-it-works) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [How it works](#how-it-works) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -58,7 +58,7 @@ A new fleet begins with a commander row. The agent reads the workflow, builds a 
 
 ### Orchestration boundary
 
-The [orchestration directory](src/orchestration) contains three modules. `commander.mjs` starts native turns and routes questions. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `commander.mjs` starts native turns and routes questions. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. `delivery.mjs` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
 
 ### Messages and wake-ups
 
@@ -126,6 +126,27 @@ From another pane in the same repository, run `fleet`. A single fleet is selecte
 
 Illustrative data. `~` marks requested settings. `?` means unavailable. Open task details for full IDs, session evidence, path scope and attempts. The host reports native activity explicitly. A claimed worktree alone does not prove execution. Tokens are reported counts per task across retries and handoffs. Missing attempts and in-progress counts can be partial. Cache and reasoning accounting differ by provider. Keep IDs, logs and history private.
 
+## GitHub delivery
+
+GitHub is optional. Local work, review and `fleet gate` run without `gh`, a remote or CI. To publish, use an authenticated [GitHub CLI](https://cli.github.com/) and Git push access on the machine running Fleet. Run `gh auth status` to check the active account. Fleet stores no GitHub credentials.
+
+```sh
+fleet pr create --draft    # push the audited commit and request human review
+fleet pr                   # refresh the linked PR and show its URL
+fleet pr open              # open GitHub in your browser
+fleet checks               # list the latest reported checks
+fleet fix                  # request one local repair for actionable feedback
+```
+
+**You decide when to merge.** Ask the agent to “open a draft PR and leave it for me”. Click the PR link or press **p** in the TUI. The CLI prints the full URL last, including on reuse. The dashboard shows the last fetched state, review and CI. It prints the link again when you exit. Run `fleet pr` or `fleet checks` to refresh. A local SHA mismatch displays `STALE`. Dashboard refreshes never poll GitHub.
+
+- `fleet pr create` publishes only after a passing gate for the exact integration SHA. Use a dedicated branch on the same GitHub.com `origin` as the target. Forks, custom SSH aliases and multiple push destinations are outside this integration. The base defaults to the repository default branch for new PRs. Supply `--base BRANCH`, `--title TEXT` or `--body TEXT` as needed.
+- The command uses a normal Git push, verifies the remote SHA, then creates or reuses one PR. A push can succeed before PR creation fails. Inspect the remote before retrying. A retry looks up the same branch first. Existing titles, bodies and draft status are preserved. Fleet never marks drafts ready or merges PRs.
+- `fleet checks` reports GitHub's check snapshot. `none` means no checks reported yet, `unknown` means incomplete data. Neither implies passing CI. Review decisions and required branch protections remain with GitHub.
+- `fleet fix` requires an open PR at the local SHA with failed checks or a changes-requested decision. It can use model quota. One request per PR head wakes the managed agent, subject to existing budgets. A native-only host receives instructions via the command output. Inspect, re-audit and explicitly publish any repair. There is no automatic retry or push loop.
+
+The [GitHub adapter](src/integrations/github.mjs) delegates authentication, PR queries, creation and browser navigation to `gh`. The [delivery workflow](src/orchestration/delivery.mjs) uses the existing local gate and inbox. [Terminal formatting](src/tui/format.mjs) handles clickable links. The workflow borrows explicit repository and branch selection and recovery after uncertain creation from [Orca's PR client](https://github.com/stablyai/orca/blob/main/src/main/github/client/create/create-github-pull-request.ts).
+
 ## Terminal controls
 
 | Key | Action |
@@ -134,6 +155,7 @@ Illustrative data. `~` marks requested settings. `?` means unavailable. Open tas
 | n | Start a new objective |
 | m | Message the selected task or commander. For a waiting worker, answer its oldest open question. |
 | i | Read event history and receipt status |
+| p | Open the linked GitHub PR |
 | g | Answer the selected task’s pending human decision |
 | Enter | Inspect the selected task |
 | l / d | Read recent output or inspect changes |
@@ -175,7 +197,8 @@ flowchart TD
   D --> G["Host integration"]
   G --> H["Checks and independent review"]
   H --> I["Local gate"]
-  I --> J["Host publishes if authorized"]
+  I --> J["Publish only when authorized"]
+  J --> P["Verified PR link for human review"]
   C --> K["Private Git state"]
   K --> L["Terminal dashboard"]
 ```
