@@ -2,10 +2,10 @@ import {spawn} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
-import {control,inspect} from './orchestration/workers.mjs'
-import {choose,bootstrap,background,send,reply} from './orchestration/commander.mjs'
-import {inbox,resolveGate} from './orchestration/protocol.mjs'
-import {view} from './store.mjs'
+import {control,inspect} from '../orchestration/workers.mjs'
+import {choose,bootstrap,background,send,reply} from '../orchestration/commander.mjs'
+import {inbox,resolveGate} from '../orchestration/protocol.mjs'
+import {view} from '../store/store.mjs'
 
 export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
   let data=view(dir), input=null
@@ -123,7 +123,7 @@ export function dashboard(dir,repo,cmd,roster,format,clean,fit,options) {
         const action = confirm
         confirm = ''
         if (k==='y' && row.attempt) {
-          const target = [fileURLToPath(new URL('./fleet.mjs',import.meta.url)),action,row.task,'--repo',repo,'-f',data.fleet,'--attempt',row.attempt]
+          const target = [fileURLToPath(new URL('../../bin/fleet.mjs',import.meta.url)),action,row.task,'--repo',repo,'-f',data.fleet,'--attempt',row.attempt]
           if (action==='stop') notice = control(dir,row.task,{attempt:row.attempt},'stop')
           else {
             const child = spawn(process.execPath,target,{stdio:['ignore','ignore','pipe'], detached:true})

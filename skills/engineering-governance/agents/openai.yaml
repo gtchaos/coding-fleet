@@ -1,4 +1,0 @@
-interface:
-  display_name: "Engineering Governance"
-  short_description: "Minimal changes, isolated work, verified delivery"
-  default_prompt: "Use $engineering-governance to implement and verify this change with minimal scope."

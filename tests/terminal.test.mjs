@@ -4,17 +4,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 import {repo,root,cli,task,sid} from './helpers.mjs'
-import {route,invocation,observe} from '../skills/engineering-governance/scripts/agents.mjs'
+import {route,invocation,observe} from '../src/agents/agents.mjs'
 
 test('fresh install, upgrade, path conflict and dirty checkout',t=>{
   const r=repo(t)
   const remote=path.join(r.tmp,'origin.git')
   r.git(r.cwd,'init','--bare','-b','main',remote)
-  fs.cpSync(path.join(root,'skills'),path.join(r.cwd,'skills'),{recursive:true,filter:p=>!p.includes('__pycache__')})
+  for (const dir of ['bin','src','skills']) fs.cpSync(path.join(root,dir),path.join(r.cwd,dir),{recursive:true})
   r.git(r.cwd,'branch','-m','main')
   r.commit(r.cwd)
   r.git(r.cwd,'push',remote,'main')
-  r.git(r.cwd,'config','--global','url.file://'+remote+'.insteadOf','https://github.com/gtchaos/engineering-governance-skill.git')
+  r.git(r.cwd,'config','--global','url.file://'+remote+'.insteadOf','https://github.com/gtchaos/coding-fleet.git')
   r.stub('agy','process.exit(99)')
   const env={...r.env,FLEET_BIN_DIR:r.bin}
   const install=()=>spawnSync('sh',[path.join(root,'install.sh')],{env,encoding:'utf8'})
@@ -24,7 +24,8 @@ test('fresh install, upgrade, path conflict and dirty checkout',t=>{
   assert.equal(fs.readFileSync(bin,'utf8'),'mine')
   fs.unlinkSync(bin)
   assert.equal(install().status,0)
-  assert.equal(spawnSync(bin,['--help'],{env}).status,0)
+  assert.equal(fs.realpathSync(bin),path.join(r.tmp,'.coding-fleet/bin/fleet.mjs'))
+  assert.match(spawnSync(bin,['--help'],{env,encoding:'utf8'}).stdout,/Coding Fleet/)
   const skill=path.join(r.tmp,'.gemini/config/skills/fleet/SKILL.md')
   assert.ok(fs.existsSync(skill))
   fs.writeFileSync(path.join(r.cwd,'skills/fleet/SKILL.md'),'updated')

@@ -13,7 +13,7 @@ Protect review and testing configuration from unrelated changes. Legitimate gove
 The Node.js CLI requires Git and emits versioned JSON. Run from the target repo or use `--repo /path/to/repo`.
 
 - Local: `fleet verify --base <trusted-ancestor> --worktree`
-- CI: `node /path/to/trusted/skill/scripts/fleet.mjs verify --base <trusted-merge-base> --head HEAD`
+- CI: `node /path/to/trusted/coding-fleet/bin/fleet.mjs verify --base <trusted-merge-base> --head HEAD`
 
 Select the base independently of the candidate (usually the merge base with the intended target). Do not silently use HEAD or let an agent choose an arbitrary baseline to suppress changes. Non-ancestor comparisons fail.
 
@@ -23,7 +23,7 @@ The checker fixes the basic Git whitespace configuration for tracked diffs, but 
 
 ### Repository policy (optional)
 
-Commit a root-level `.engineering-governance.json` with `version: 1` and optional `protected_paths`, `review_paths`, and `required_checks` arrays of strings. Protected paths add to defaults, advisory review paths add to defaults, and required check names describe evidence to collect. Basename-only globs match at any depth; globs with slashes match root-relative paths (* and ? may cross separators). The checker loads the policy only from the chosen base commit; a proposed policy takes effect only once trusted. Use repeatable `--protect` for additional paths. Policy does not execute arbitrary commands.
+Commit a root-level `.coding-fleet.json` with `version: 1` and optional `protected_paths`, `review_paths`, and `required_checks` arrays of strings. Protected paths add to defaults, advisory review paths add to defaults, and required check names describe evidence to collect. Basename-only globs match at any depth; globs with slashes match root-relative paths (* and ? may cross separators). The checker loads the policy only from the chosen base commit; a proposed policy takes effect only once trusted. Use repeatable `--protect` for additional paths. Policy does not execute arbitrary commands.
 
 Verification exit codes include 0 built-in checks pass; 1 tracked diff or unmerged-index failure; 2 invalid input/Git/policy error; 3 protected paths or index visibility require review (may coexist with other failure). Advisory changes alone do not change the exit code. Reported required checks are explicitly `not_run` until separately executed.
 

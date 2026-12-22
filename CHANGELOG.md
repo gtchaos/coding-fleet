@@ -1,6 +1,11 @@
-# Fleet changelog
+# Coding Fleet changelog
 
 ## Unreleased
+
+### Coding Fleet
+
+- Standalone CLI and runtime in `bin/` and `src/`, with one `fleet` skill for host integration.
+- Install into `~/.coding-fleet` and use `.coding-fleet.json` for repository policy. Fresh installations only.
 
 ### Local event protocol
 

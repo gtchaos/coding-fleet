@@ -24,7 +24,7 @@ export function git(repo, ...args) {
 export const commit = (repo,ref) => git(repo,'rev-parse','--verify','--end-of-options',ref+'^{commit}').trim()
 export const ancestor = (repo,base,head) => gitResult(repo,['merge-base','--is-ancestor',base,head]).status === 0
 const records = raw => raw.split('\0').filter(Boolean)
-const policyName = '.engineering-governance.json'
+const policyName = '.coding-fleet.json'
 const protectedPaths = ['.github/workflows/**','.github/actions/**','CODEOWNERS','.github/dependabot.yml',
   '.gitlab-ci.yml','Jenkinsfile','.pre-commit-config.yaml','.gitleaks.toml','.semgrep.yml','.gitignore',
   '.gitattributes','.gitmodules',policyName,'AGENTS.md','CLAUDE.md','.claude/**','.codex/**',

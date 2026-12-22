@@ -1,18 +1,22 @@
-# Fleet
+# Coding Fleet
 
-**A small terminal dashboard for coding agents.** Type an objective in Fleet or start from your existing agent. Open `fleet` in a second terminal or tmux pane to follow tasks, inspect changes and resume one interrupted worker.
+**Your coding agents. One fleet.**
 
-[Install](#install) · [Terminal controls](#terminal-controls) · [How it works](#how-it-works) · [Host workflow](skills/engineering-governance/references/fleet.md) · [Changelog](CHANGELOG.md)
+Coding Fleet is a lightweight, local-first orchestration runtime for AI coding agents. Coordinate vendors, recover interrupted sessions and verify delivery using your existing tools.
+
+Type an objective in Coding Fleet or start from your existing agent. Open `fleet` in a second terminal or tmux pane to follow tasks, inspect changes and resume one interrupted worker.
+
+[Install](#install) · [Terminal controls](#terminal-controls) · [How it works](#how-it-works) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
 
 ## Install
 
 macOS or Linux, Git 2.31+, Node.js 20+ and a local coding agent. No npm install, build, database or background server. Review [install.sh](install.sh) first. Use the same command to install or upgrade.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gtchaos/engineering-governance-skill/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/gtchaos/coding-fleet/main/install.sh | sh
 ```
 
-The installer fast-forwards a clean main checkout in `~/.engineering-governance`, links the CLI into `~/.local/bin` and installs both skills for detected hosts. A conflicting file or dirty checkout is preserved. Use `FLEET_BIN_DIR` for another absolute installation directory. The installer leaves your shell profile untouched. If needed, add the first line below to your shell profile.
+The installer fast-forwards a clean main checkout in `~/.coding-fleet`, links the CLI into `~/.local/bin` and installs the `fleet` skill for detected hosts. A conflicting file or dirty checkout is preserved. Use `FLEET_BIN_DIR` for another absolute installation directory. The installer leaves your shell profile untouched. If needed, add the first line below to your shell profile.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -20,7 +24,7 @@ fleet --help
 fleet discover
 ```
 
-Restart the agent after installing. The new Node.js edition uses its own commands and state. **Finish active Python runs before upgrading.** The installer leaves old Git worktrees and records alone. This edition cannot resume a legacy run. A Git symlink pointing into the old installation will follow the upgrade.
+Restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
 
 | Detected command | User skill directory |
 | --- | --- |
@@ -31,7 +35,7 @@ Restart the agent after installing. The new Node.js edition uses its own command
 | pi | ~/.pi/agent/skills |
 | opencode | ~/.config/opencode/skills |
 
-## Start directly in Fleet
+## Start directly in Coding Fleet
 
 In a trusted Git repository with a commit, run `fleet`. Enter a one-line objective at the prompt. If a dashboard is already open, press **n**. With multiple fleets, choose one by name or press Enter to start another. Review the selected tool before submitting. The CLI can also start a commander directly.
 
@@ -48,7 +52,7 @@ A new fleet begins with a commander row. The agent reads the workflow, builds a 
 
 ### Orchestration boundary
 
-The [orchestration directory](skills/engineering-governance/scripts/orchestration) contains three modules. `commander.mjs` starts native turns and routes questions. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+The [orchestration directory](src/orchestration) contains three modules. `commander.mjs` starts native turns and routes questions. `workers.mjs` manages worktrees, attempts and recovery. `protocol.mjs` owns event identity, claims, receipts and human decisions. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
 
 ### Messages and wake-ups
 
@@ -148,7 +152,7 @@ Logs show the latest 100 stdout lines up to 64 KiB. Diff shows the patch from th
 
 ## How it works
 
-Fleet is the interface. Engineering Governance is the underlying design. Keep changes small, isolate concurrent writers, and attach evidence to the exact delivery commit.
+Coding Fleet is the interface. Engineering Governance is the underlying design. Keep changes small, isolate concurrent writers, and attach evidence to the exact delivery commit.
 
 ```mermaid
 flowchart TD
@@ -184,7 +188,7 @@ The interface borrows command discovery and machine-readable output from [Orca](
 - Codex, Claude Code, Gemini CLI, Antigravity, Pi and OpenCode use their own binaries. DeepSeek, Kimi, GLM and MiniMax can use confirmed Pi or OpenCode backend IDs. Model catalogs and session support depend on local CLI versions. Antigravity here is restricted to confirmed Gemini models.
 - Local records and private logs live under the Git common directory in `fleet-node/NAME`. Worktrees share history, credentials and machine access. Always use isolated, least-privilege environments. No local state file is tamper-proof against a process with the same user privileges.
 - The host integrates commits. Checks and review run in separate detached checkouts for external reviewers. A native reviewer supplies host-attested evidence. Protected changes require an explicit human approval record. A changed integration SHA invalidates the gate. Local checks work without remote CI. Required repository checks and branch protections still apply.
-- For standalone verification use `fleet verify --base SHA --worktree` or `fleet verify --base SHA --head HEAD`. Read [verification](skills/engineering-governance/references/verification.md) for policy semantics.
+- For standalone verification use `fleet verify --base SHA --worktree` or `fleet verify --base SHA --head HEAD`. Read [verification](skills/fleet/references/verification.md) for policy semantics.
 
 ## Development
 
@@ -192,6 +196,6 @@ The interface borrows command discovery and machine-readable output from [Orca](
 node --test tests/*.test.mjs
 ```
 
-Tests create disposable Git repositories, fake CLI processes and an offline installer origin. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/engineering-governance/references/fleet.md) includes a live smoke procedure.
+Tests create disposable Git repositories, fake CLI processes and an offline installer origin. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/fleet/references/fleet.md) includes a live smoke procedure.
 
 MIT licensed. Early preview.

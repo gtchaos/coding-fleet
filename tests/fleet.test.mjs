@@ -6,8 +6,8 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,task,native,cli,sid} from './helpers.mjs'
-import {planTasks} from '../skills/engineering-governance/scripts/store.mjs'
-import {verify} from '../skills/engineering-governance/scripts/git.mjs'
+import {planTasks} from '../src/store/store.mjs'
+import {verify} from '../src/governance/git.mjs'
 
 for (const scope of ['../escape','.git/config','/etc','./foo','a//b','*.ts','a\\b','a/..','a/','']) {
   test('reject path '+scope,()=>assert.throws(()=>planTasks([{...task(),paths:[scope]}])))
@@ -78,7 +78,7 @@ test('protected change requires approval on the exact integration SHA',t=>{
 })
 test('base policy, staging reversals, hidden index and whitespace',t=>{
   const r=repo(t)
-  const policy=path.join(r.cwd,'.engineering-governance.json')
+  const policy=path.join(r.cwd,'.coding-fleet.json')
   fs.writeFileSync(policy,JSON.stringify({version:1,protected_paths:['api/**'],required_checks:['lint']}))
   const base=r.commit(r.cwd)
   assert.match(r.fail('init',r.file({name:'demo',base,branch:'integration',checks:{unit:['true']},tasks:[task()],reviewer:native})).message,/required/)
@@ -260,7 +260,7 @@ test('staged protected edit reversed on disk remains visible',t=>{
 })
 test('untrusted candidate policy does not override base',t=>{
   const r=repo(t)
-  fs.writeFileSync(path.join(r.cwd,'.engineering-governance.json'),'invalid')
+  fs.writeFileSync(path.join(r.cwd,'.coding-fleet.json'),'invalid')
   const head=r.commit(r.cwd)
   assert.equal(verify(r.cwd,r.base,head).code,3)
   assert.throws(()=>verify(r.cwd,head))
