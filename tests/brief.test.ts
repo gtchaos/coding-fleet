@@ -23,7 +23,7 @@ test('native receipts are scoped to checkout and review commit',t=>{
   r.fail(...bind)
   r.fail(...bind,'--brief',r.call('brief','review').id)
   r.call(...bind,'--brief',brief.id)
-  const next=r.call('handoff','api','--native-stopped','--session','dev','--tool','native',
+  const next=r.call('handoff','api','--native-stopped','--session','dev','--agent','native',
     '--provider','openai','--summary','preserve draft')
   assert.notEqual(next.brief.id,brief.id)
   assert.ok(next.brief.prompt.includes(next.worktree))

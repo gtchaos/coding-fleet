@@ -11,6 +11,8 @@ Use `node ~/.coding-fleet/current/bin/fleet.ts` if the installed `fleet` is miss
 
 Use [the host workflow](references/fleet.md) when coordinating a fleet. With multiple eligible vendors, use at least two across implementation and independent review. Report blockers honestly and show the exact `fleet --run NAME` command for each repository.
 
+Use `fleet run "GOAL"` only for an authorized new run. Check `fleet status --json` for task readiness and tokens. Pass the observed `--attempt` and available `--session` when stopping, resuming or reassigning a worker. Refresh on mismatch. Use `fleet gates` for human decisions, `fleet gate` for delivery evidence and `fleet pr checks` for CI. Check action flags with `fleet COMMAND [ACTION] --help`.
+
 ## 1. Discover and scope
 
 - Read applicable repository instructions, existing implementations, tests, and CI commands. Inspect Git status; preserve pre-existing work.

@@ -50,8 +50,8 @@ test('catalog discovery is explicit, scoped and never invents authorization',t=>
   assert.equal(row('agy').models[0].model,'Gemini High')
   assert.ok(!fs.existsSync(r.cwd+'/unexpected'))
   r.stub('agy',"console.error('private failure');process.exit(1)")
-  assert.equal(r.call('discover','--models','--tool','agy')[0].source,'unknown')
-  r.fail('discover','--models','--tool','unknown')
+  assert.equal(r.call('discover','--models','--agent','agy')[0].source,'unknown')
+  r.fail('discover','--models','--agent','unknown')
 })
 
 test('scoped help and status filters use real scheduler readiness',t=>{
@@ -124,7 +124,7 @@ test('agent selection narrows catalog calls and rejects misplaced flags',t=>{
   assert.equal(rows[0].models[0].model,'Gemini High')
   assert.ok(!fs.existsSync(r.cwd+'/unexpected'))
   r.fail('discover','--agent','agy')
-  r.fail('discover','--models','--agent','agy','--tool','pi')
+  r.fail('discover','--models','--agent','agy','--agent','pi')
   r.fail('discover','--models','--model','unknown')
   r.fail('discover','--models','--timeout','7')
 })
@@ -174,4 +174,38 @@ test('rebuild the key index once without replaying a previous request',t=>{
   fs.rmSync(r.cwd+'/.git/fleet-node/.requests',{recursive:true})
   assert.equal(r.call(...args).duplicate,true)
   assert.equal(r.call('history').leader.runs.length,1)
+})
+
+test('command paths reject typos, misplaced flags and duplicate selectors before startup',t=>{
+  const r=repo(t)
+  r.stub('codex',"require('fs').writeFileSync('unexpected','yes')")
+  assert.equal(Object.keys(commands).length,34)
+  assert.equal(r.invoke('-V').stdout,r.invoke('--version').stdout)
+  assert.match(r.invoke('pr','checks','--help').stdout,/fleet pr checks/)
+  for(const args of [['status api'],['修复登录'],['run','Goal','--run','a','-f','b'],
+    ['status','--message','x'],['pr','checks','--draft'],['run','Goal','--session','s'],
+    ...'usage watch checks fix gate-create gate-resolve version'.split(' ').map(x=>[x])])
+    assert.equal(r.invoke(...args).status,2,args.join(' '))
+  assert.equal(fs.existsSync(r.cwd+'/unexpected'),false)
+  assert.deepEqual(r.call('list'),[])
+})
+
+test('native doctor does not require an ACP handshake',t=>{
+  const r=repo(t)
+  r.stub('claude','process.exit(1)')
+  const d=r.call('doctor','--agent','claude')
+  assert.deepEqual(Object.keys(d.tools),['claude'])
+  assert.equal(d.acp,undefined)
+})
+
+test('status accounts for occupied slots even without dependencies',t=>{
+  const r=repo(t)
+  r.init({tasks:[task(),task('db')],limit:1})
+  r.call('claim','api')
+  const ready=r.call('status','--ready'), blocked=r.call('status','--blocked')
+  assert.deepEqual(ready.tasks.map((x:{task:string})=>x.task),['api'])
+  assert.deepEqual(blocked.progress.blocked,['db'])
+  assert.equal(blocked.tasks[0].task,'db')
+  assert.equal(blocked.tasks[0].state,'blocked')
+  r.fail('claim','db')
 })

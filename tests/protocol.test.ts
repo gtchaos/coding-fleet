@@ -21,7 +21,7 @@ test('concurrent sends and takes commit once, ACK belongs to the recipient',asyn
   r.fail('ack',a.id)
   assert.equal(r.call('inbox').length,1)
   assert.equal(r.call('inbox')[0].status,'queued')
-  r.call('gate-create','api','--message','Which shape?')
+  r.call('gates','create','api','--message','Which shape?')
   const q=r.call('gates')[0]
   r.fail('ack',q.id)
   r.fail('reply',q.id,'--message','bypass')
@@ -31,27 +31,27 @@ test('concurrent sends and takes commit once, ACK belongs to the recipient',asyn
 test('a human gate serializes competing decisions and blocks only its task',async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('ui')]})
-  const create=()=>r.call('gate-create','api','--message','Choose','--key','pick','--option','one','--option','two')
+  const create=()=>r.call('gates','create','api','--message','Choose','--key','pick','--option','one','--option','two')
   const q=create()
   assert.equal(create().id,q.id)
   assert.equal(r.call('status','api').tasks[0].state,'input_required')
   r.fail('claim','api')
   r.call('claim','ui')
-  r.fail('gate-resolve',q.id,'--message','three')
-  const results=await Promise.allSettled(['one','two'].map(v=>invoke(r,'gate-resolve',q.id,'--message',v)))
+  r.fail('gates','resolve',q.id,'--message','three')
+  const results=await Promise.allSettled(['one','two'].map(v=>invoke(r,'gates','resolve',q.id,'--message',v)))
   assert.equal(results.filter(x=>x.status==='fulfilled').length,1)
   const answer=results.find(x=>x.status==='fulfilled')!.value
-  assert.equal(r.call('gate-resolve',q.id,'--message',answer.body).id,answer.id)
+  assert.equal(r.call('gates','resolve',q.id,'--message',answer.body).id,answer.id)
   assert.equal(create().id,q.id)
   assert.deepEqual(r.call('gates'),[])
   r.call('claim','api')
-  const second=r.call('gate-create','api','--message','Scope?')
+  const second=r.call('gates','create','api','--message','Scope?')
   r.fail('bind','api','--session','host')
-  r.call('gate-resolve',second.id,'--message','original')
+  r.call('gates','resolve',second.id,'--message','original')
   r.call('bind','api','--brief',r.call('brief','api').id,'--session','host')
-  r.call('gate-create','api','--message','Check?')
+  r.call('gates','create','api','--message','Check?')
   assert.match(r.fail('finish','api','--session','host').message,/input required/)
-  assert.match(r.fail('handoff','api','--tool','codex','--summary','skip').message,/input required/)
+  assert.match(r.fail('handoff','api','--agent','codex','--summary','skip').message,/input required/)
 })
 
 test('worker waits on human, resumes once and produces a typed, claimable result',async t=>{
@@ -79,12 +79,12 @@ test('worker waits on human, resumes once and produces a typed, claimable result
   r.env.FLEET_ROLE='api'
   r.env.FLEET_NAME='demo'
   r.env.FLEET_TURN=gate.attempt
-  r.fail('gate-resolve',gate.id,'--message','no')
+  r.fail('gates','resolve',gate.id,'--message','no')
   r.env.FLEET_TURN='stale'
   r.fail('ack',note.id)
   delete r.env.FLEET_ROLE
   delete r.env.FLEET_TURN
-  r.call('gate-resolve',gate.id,'--message','array')
+  r.call('gates','resolve',gate.id,'--message','array')
   assert.equal((await done).state,'passed')
   const rows=(await Promise.all([invoke(r,'inbox','--take'),invoke(r,'inbox','--take')])).flat()
   assert.equal(rows.length,1)
@@ -130,7 +130,7 @@ test('a negative approval stops the waiting worker and blocks resume',async t=>{
   let q
   for(let i=0;i<40 && !q;i++) {await wait(80);q=r.call('gates')[0]}
   assert.deepEqual(q.options,['approve','reject'])
-  r.call('gate-resolve',q.id,'--message','reject')
+  r.call('gates','resolve',q.id,'--message','reject')
   for(let i=0;i<40 && r.call('history').tasks[0].state==='running';i++) await wait(80)
   assert.equal(r.call('history').tasks[0].state,'failed')
   assert.match(r.fail('resume','api').message,/rejected/)

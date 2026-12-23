@@ -70,7 +70,7 @@ test('ACP discovery is opt-in, probe never creates a session, login resumes the 
   const d=r.call('doctor')
   assert.deepEqual(d.agents.find((a:Record<string,unknown>)=>a.tool==='agy').transports,['cli','acp'])
   assert.ok(!fs.existsSync(r.env.TRACE!))
-  assert.equal(r.call('doctor','--tool','agy').acp.resume,'session/load')
+  assert.equal(r.call('doctor','--agent','agy','--transport','acp').acp.resume,'session/load')
   assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\n')
   plan(r)
   assert.equal(r.fail('dispatch','api','--wait').failure,'login_required')
@@ -117,12 +117,12 @@ test('prefer session/resume when advertised and reject unregistered transports',
 })
 if(process.env.FLEET_SMOKE_AGY==='1') test('installed agy negotiates ACP v1 without a prompt',t=>{
   const r=repo(t)
-  assert.equal(r.call('doctor','--tool','agy').acp.protocolVersion,1)
+  assert.equal(r.call('doctor','--agent','agy','--transport','acp').acp.protocolVersion,1)
 })
 
 test('explicit ACP catalog reads model names without submitting a prompt',t=>{
   const r=server(t,'load')
-  const [row]=r.call('discover','--models','--tool','agy','--transport','acp')
+  const [row]=r.call('discover','--models','--agent','agy','--transport','acp')
   assert.equal(row.source,'acp')
   assert.deepEqual(row.models,[{provider:'google',model:'Gemini High'}])
   assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\nsession/new\n')

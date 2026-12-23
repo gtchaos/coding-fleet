@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawn} from 'node:child_process'
+import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid} from './helpers.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
@@ -10,7 +10,7 @@ test('real terminal renders, navigates and restores cursor without launching wor
   {skip:process.platform!=='linux',timeout:12000},async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
-  r.call('gate-create','api','--message','Select shape','--option','array','--option','object')
+  r.call('gates','create','api','--message','Select shape','--option','array','--option','object')
   const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
@@ -67,7 +67,21 @@ test('read-only CLI lists fleets, requires explicit selection and escapes termin
   assert.equal(r.call('status','--run','second').fleet,'second')
   r.fail('status')
   assert.equal(r.call('status','-f','demo').fleet,'demo')
-  assert.equal(r.invoke('watch').status,2)
+  assert.equal(r.invoke('status','--watch').status,2)
   assert.equal(r.invoke('status','-f','demo').status,0)
   assert.match(r.invoke('--help').stdout,/resume/)
+})
+
+test('status fits the terminal and keeps tokens visible at 80 columns',
+  {skip:process.platform!=='linux'},t=>{
+  const r=repo(t)
+  r.init()
+  for(const width of [80,120,180]){
+    const out=execFileSync('script',['-qec','stty rows 24 cols '+width+'; node "'+cli+'" status','/dev/null'],
+      {cwd:r.cwd,env:r.env,encoding:'utf8'})
+    assert.match(out,/TOKENS/)
+    assert.equal(out.includes('MODEL'),width>=120)
+    assert.equal(out.includes('SESSION'),width>=180)
+    for(const line of out.trim().split(/\r?\n/)) assert.ok(line.length<=width,line)
+  }
 })

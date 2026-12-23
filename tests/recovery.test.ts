@@ -60,7 +60,7 @@ function setup(t:Pick<import('node:test').TestContext,'after'>,code:string,field
 }
 const failure=(error:string)=>"console.log(JSON.stringify({event:'result',result:{conversation_id:'"+sid+"',status:'ERROR',error:'"+error+"'}}));process.exit(1)"
 const draft="require('fs').writeFileSync('api','draft');"
-const switchArgs=['handoff','api','--tool','codex','--summary','verify existing changes']
+const switchArgs=['handoff','api','--agent','codex','--summary','verify existing changes']
 test('login pause survives a modified verification checkout',t=>{
   const r=setup(t,draft+failure('session expired'),{type:'verify'})
   assert.equal(r.fail('dispatch','api','--wait').state,'modified')
