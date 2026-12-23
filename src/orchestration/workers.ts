@@ -201,7 +201,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     else need(!dirty && head===t.base,'Unexpected changes before launch')
     const verifyOnly=!!(t.type==='verify' || a['verify-only'] || last?.verifyOnly)
     need(t.type==='verify' || !verifyOnly || resume || (t.transfer && tree!==git(s.root,'rev-parse',t.base+'^{tree}').trim()),'Verification requires a recorded attempt')
-    const run:Run={...invocation(t.agent,last),agent:t.agent,id:randomUUID(),owner:process.pid,
+    const run:Run={...invocation(t.agent,last),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,
       log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
     if (resume) transferMail(s,t)
     const messages=(s.mail??[]).filter(m=>m.to===t.id && (!m.attempt || m.attempt===last?.id) && !m.turn && !m.ack)

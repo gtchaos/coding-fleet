@@ -73,10 +73,23 @@ async function main() {
   if (positionals.length===1 && !Object.hasOwn(commands,positionals[0]) && /[\s\p{Script=Han}]/u.test(positionals[0]))
     positionals.unshift('run')
   const [cmd=tty && !a.json?'tui':'status',name]=positionals
+  if (a.agent!==undefined || a.tool!==undefined) {
+    need(a.agent===undefined || a.tool===undefined,'Specify one --agent')
+    a.agent??=a.tool
+    need(a.agent && (['run','tui','handoff','doctor'].includes(cmd) || (cmd==='discover' && a.models)),'Unsupported --agent for this command')
+    a.tool=a.agent
+  }
+  for (const key of ['model','effort','provider']) {
+    need(a[key]===undefined || ['run','tui','handoff'].includes(cmd) || (key!=='provider' && cmd==='bind'),'Unsupported --'+key)
+  }
   need(!a.wait || cmd==='dispatch','Use --wait with dispatch')
   if (a.run!==undefined) {
     need(a.run && !a.fleet,'Specify one run')
     a.fleet=a.run
+  }
+  if (cmd==='discover') {
+    for (const key of Object.keys(values))
+      need(['repo','fleet','run','json','models','agent','tool','transport'].includes(key),'Unsupported discover option --'+key)
   }
   const panel=cmd==='tui'||cmd==='watch'
   const arg=Object.hasOwn(commands,cmd) && commands[cmd][0]

@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need} from '../governance/git.ts'
 import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.ts'
-import {locked,id,location,read,edit,save,task,progress} from '../store/store.ts'
+import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress} from '../store/store.ts'
 import {checkStart} from '../agents/doctor.ts'
 import {identified,resumable,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
 
@@ -25,7 +25,7 @@ export function choose(repo:string,a:Fields) {
     // Only reuse a known direct tool name. Never execute a path taken from old records.
     const allowed=vendorList(a.vendors)
     const candidates=['codex','claude','gemini'].filter(tool=>!allowed.length || allowed.includes(vendorList(tool)[0]))
-    const prior=list.map(n=>read(path.join(home,n))).filter(s=>s.leader?.runs.some((r:Run)=>r.state==='passed'))
+    const prior=list.map(n=>optionalRun(path.join(home,n))).filter((s):s is Fleet=>s?.leader?.runs?.some((r:Run)=>r.state==='passed'))
       .sort((a,b)=>b.updated.localeCompare(a.updated))
     const last=prior.find(s=>candidates.includes(s.leader.agent.tool) && found[s.leader.agent.tool])
     tool=last?.leader.agent.tool ?? candidates.find(k=>found[k])
@@ -41,20 +41,20 @@ export function start(repo:string,a:Fields,goal:string) {
   const {root,home}=location(repo)
   const request=JSON.stringify([root,goal,a.fleet,a.agent??'auto',a.provider,a.model,a.effort,
     a.transport,vendorList(a.vendors).sort(),a.timeout])
+  fs.mkdirSync(home,{recursive:true,mode:0o700})
   function lookup() {
-    for (const name of location(repo).list) {
-      const dir=path.join(home,name)
-      const prior=read(dir).startRequest
-      if (prior?.key!==a.key) continue
-      need(prior.request===request,'Start key already used for a different request')
-      return {dir,duplicate:true}
-    }
+    const file=receipt(requestIndex(home),a.key)
+    if (!fs.existsSync(file)) return
+    const dir=path.join(home,id(fs.readFileSync(file,'utf8')))
+    const prior=optionalRun(dir)?.startRequest
+    need(prior?.key===a.key,'Launch receipt unavailable. Inspect the original run before retrying')
+    need(prior.request===request,'Start key already used for a different request')
+    return {dir,duplicate:true}
   }
-  const prior=lookup()
+  const prior=locked(home,lookup,'.starting')
   if (prior) return prior
   const agent=choose(repo,a)
   checkStart(root,agent)
-  fs.mkdirSync(home,{recursive:true,mode:0o700})
   return locked(home,()=>lookup()??{dir:bootstrap(repo,a,goal,agent,{key:a.key,request}),duplicate:false},'.starting')
 }
 
@@ -70,7 +70,9 @@ export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),
   const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader}
   post(state as Fleet,'user','leader',goal,undefined,'objective')
   fs.mkdirSync(home,{recursive:true,mode:0o700})
+  if (!startRequest && !location(repo).list.length) requestIndex(home)
   fs.mkdirSync(dir,{mode:0o700})
+  if (startRequest) fs.writeFileSync(receipt(requestIndex(home),startRequest.key),name,{flag:'wx',mode:0o600,flush:true})
   save(dir,state)
   return dir
 }
@@ -163,7 +165,7 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     s.ref?'Continue the existing plan. Check status before acting.':
       'Plan the objective now. Create a dedicated local integration branch at '+s.base+
       ' without switching the current checkout. Use fleet init FILE with name '+s.name+' exactly.',
-    'For model IDs when needed use fleet discover --models --tool TOOL. A listing does not prove authorization or quota.',
+    'For model IDs when needed use fleet discover --models --agent TOOL. A listing does not prove authorization or quota.',
     'Use only providers explicitly authorized for this code. Ask the user before sharing with another provider if uncertain.',
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',
     'Claim ready work and use dispatch TASK for asynchronous CLI workers. Do not wait or poll. Return a short progress report.',
