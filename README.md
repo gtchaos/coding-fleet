@@ -217,14 +217,18 @@ The design follows Orca’s [mailbox transactions](https://github.com/stablyai/o
 
 #### Bounded wake-ups
 
-The roster’s **LEFT** column shows remaining / allowed turns for the leader and attempts for each worker. `fleet status --json` exposes `remaining` and `limit` per row. Review has no worker attempt budget.
+The roster’s **LEFT** column shows remaining / allowed turns for the leader and attempts for each worker. `fleet status --json` exposes `remaining` and `limit` per row. External review has a separate budget. Each Run allows two external reviewer launches per integration SHA across all pinned reviewers. After that, only a human can grant one extra launch at a time with `fleet audit --once`. Changing reviewers preserves the count. A new SHA gets its own budget. Submitting native review evidence and failed checks before review do not spend it. After an explicit quota failure, agents must change to another authorized reviewer or wait for the user.
 
-A message to the leader, a worker question or a managed worker exit triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight leader turns per fleet by default** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
+A message to the leader, a worker question or a managed worker exit (except an explicit stop) triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight leader turns per fleet by default** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
+
+**Manual stop.** `fleet stop api` keeps the interrupted attempt and worktree locally. Its exit sends no completion and schedules no leader wake. Previously queued messages and independent workers can still wake the leader.
 
 **Human recovery.** Inspect `fleet status leader` and choose one action. Agents cannot authorize a transfer or additional turn.
 
 | Situation | Action |
 | --- | --- |
+| Leader CLI missing before a wake | Restore the same executable, then run `fleet resume leader` to drain pending events in the confirmed session |
+| New leader rejected at login before session creation | Sign in to that CLI, inspect the checkout and use `fleet resume leader` for one guarded retry of the handoff |
 | Login expired | Sign in with the original CLI, then `fleet resume leader` with verified identity |
 | No turns left | `fleet resume leader --once` grants and consumes exactly one additional turn in the same session |
 | Structured quota exhaustion | `fleet handoff leader --agent claude` starts a fresh session with another authorized vendor |
@@ -257,7 +261,7 @@ fleet resume api
 
 Use `--attempt ID` to guard against stale actions. A suggested command never runs automatically. Repeat the same `--run NAME` selector when several Runs exist.
 
-**After a crash**, recovering the leader leaves it paused. Messages cannot reactivate a stopped, signed-out or quota-blocked leader. After signing in, use `fleet resume leader` or `fleet resume TASK`. A confirmed session is resumed in place. A first attempt with no ID may start fresh only on a manual request after a single recognized authentication rejection, with no observed work and unchanged repository evidence. The leader requires a clean checkout, matching Git refs and only the original objective. Workers require an unchanged clean scoped checkout and no consumed instructions. Inspect history when evidence is incomplete. Git checks cannot prove the absence of external effects.
+**After a crash**, recovering the leader leaves it paused. Messages cannot reactivate a stopped, signed-out or quota-blocked leader. After signing in, use `fleet resume leader` or `fleet resume TASK`. A confirmed session is resumed in place. A first attempt with no ID may start fresh only on a manual request after a single recognized authentication rejection, with no observed work and unchanged repository evidence. Initial planning requires a clean checkout, matching Git refs and only the original objective. For a new leader after transfer, the same clean Git evidence and an unacknowledged handoff batch permit one manual retry on that vendor. Fleet preserves event IDs and the transfer summary. It refuses uncertain starts without a recognized pre-session rejection. Workers require an unchanged clean scoped checkout and no consumed instructions. Inspect history when evidence is incomplete. Git checks cannot prove the absence of external effects.
 
 Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop leader` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover leader`. To continue a failed or interrupted turn with verified identity, run `fleet resume leader` or press **r** on its row. This consumes one available turn, asks the agent to reconcile history and the diff, and leaves uncertain events alone. New events that arrive during resume drain within the same turn budget. Use `fleet wake` for any remaining queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second leader.
 

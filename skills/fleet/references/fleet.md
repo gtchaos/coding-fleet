@@ -70,7 +70,7 @@ After dispatch, every meaningful progress update, status request and final summa
 
 ## 4. Verify the integrated commit
 
-Run `fleet audit` for live external review. The reviewer needs an isolated, read-only environment, especially for agy, Pi, MCP and OpenCode. The host must enforce permissions. For native-only teams, obtain an independent review of the exact integrated SHA from a separate session. Run `fleet brief review` and forward its complete prompt to that reviewer. Supply `fleet audit --review FILE` with a JSON object containing brief (the returned ID), session, commit, verdict (`pass` or `fail`), findings (open issue strings), coverage (one line), simplicity (one-line strings for reuse, dependencies and complexity) and optional numeric tokens. Never self-attest.
+Run `fleet audit` for live external review. At most two external launches per SHA across reviewers. On structured quota exhaustion switch to a pinned alternative within budget or pause. Never grant `--once` yourself. The reviewer needs an isolated, read-only environment, especially for agy, Pi, MCP and OpenCode. The host must enforce permissions. For native-only teams, obtain an independent review of the exact integrated SHA from a separate session. Run `fleet brief review` and forward its complete prompt to that reviewer. Supply `fleet audit --review FILE` with a JSON object containing brief (the returned ID), session, commit, verdict (`pass` or `fail`), findings (open issue strings), coverage (one line), simplicity (one-line strings for reuse, dependencies and complexity) and optional numeric tokens. Never self-attest.
 
 Inspect `fleet history` privately. A failed audit replaces prior evidence. After actual human approval only, use `fleet approve --commit SHA --reason RECORD` when required. Run `fleet gate`. Stop if it does not pass. A passing gate covers this SHA only.
 
@@ -84,13 +84,15 @@ For other hosts, verify repository, base and head before using native Git and ho
 
 ## Recover and resume
 
-For abandoned work, use `fleet recover TASK|leader|review` after confirming process exit. It only repairs local state. It never invokes a model, wakes the leader, sends a completion event or retries work. Existing usage may be reconstructed from logs. Read `next` as guidance. On a recovery-only request report the result and stop. Never chain wake, resume, dispatch, finish, audit or handoff automatically.
+Manual Worker stop publishes no completion and schedules no wake. Leave that task paused. For abandoned work, use `fleet recover TASK|leader|review` after confirming process exit. It only repairs local state. It never invokes a model, wakes the leader, sends a completion event or retries work. Existing usage may be reconstructed from logs. Read `next` as guidance. On a recovery-only request report the result and stop. Never chain wake, resume, dispatch, finish, audit or handoff automatically.
 
 When separately authorized, inspect the checkout and session before `fleet resume TASK` or `fleet resume leader`. These can consume quota. Retry interrupted checks with `finish`, failed startup with `dispatch` and interrupted review with a fresh `audit` after inspection.
 
 ## Leader recovery
 
 Use an explicit `--agent` for ambiguous model names. Auto selection deprioritizes recent login and quota failures. Never switch a live session on that basis. After a crash, inspect the recovered state before acting. Only a user may retry a first rejected login with no session and no observed effects. Never replay uncertain instructions. When the vendor changes, leave native sessions with their original host. Ask the user to confirm unstarted work with `fleet handoff TASK --agent native --provider VENDOR --summary TEXT` and request a new brief. Bound sessions need stop confirmation and their original ID. Use `tokensByVendor` from task details to attribute reported usage.
+
+If a wake failed before launch, ask the user to restore the exact CLI and run `fleet resume leader` for the pending events. After a confirmed pre-session login rejection during handoff, the user may sign in and retry that unchanged batch once with the same command. Do not restart the fleet.
 
 Read the leader row's remaining turns. Only the user can grant `fleet resume leader --once` at zero or explicitly transfer a blocked leader with `fleet handoff leader --agent TOOL`. Quota exhaustion permits transfer. Login expiry requires signing back in and resuming. Other failures require a human override reason for transfer. On takeover, inspect objective, plan, pending and uncertain events, worktrees, existing worker sessions, gates and current PR before acting. Do not replay work or reuse publication grants. Omit the Run selector on list, discover, doctor, update and verify.
 

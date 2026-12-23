@@ -242,8 +242,8 @@ async function main() {
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
       return output(await ({claim,finish,cleanup,bind,handoff})[cmd as "claim"|"finish"|"cleanup"|"bind"|"handoff"](dir,name,a))
-    const result=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):a.dispatch?await dispatchedRun(dir,name,a):await launch(dir,name,a,cmd)
-    if (['dispatch','resume'].includes(cmd) && read(dir).leader) background(dir,'wake')
+    const result:Fields=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):a.dispatch?await dispatchedRun(dir,name,a):await launch(dir,name,a,cmd)
+    if (['dispatch','resume'].includes(cmd) && !result.userStopped && read(dir).leader) background(dir,'wake')
     if (!['pass','passed'].includes(result.state??"")) process.exitCode=result.state==='review_required'?3:1
     return output(result)
   }

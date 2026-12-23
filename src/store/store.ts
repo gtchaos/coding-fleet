@@ -196,7 +196,8 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,tokensByVendor,partial,session:current.session??null,evidence:current.evidence,
     note:current.note,userStopped:t.userStopped,budgetExhausted:exhausted,
-    failure:current.failure,resumable:!exhausted && recovery(current).canResume && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
+    failure:current.failure,resumable:!exhausted && recovery(current).canResume &&
+      (t.preflight===current.id && !!current.id || ['failed','timed_out','interrupted','no_output'].includes(current.state??"")),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:t.dispatchError??t.verification?.error??current.error}
 }

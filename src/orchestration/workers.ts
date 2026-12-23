@@ -260,8 +260,9 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     const current=task(s,name)
     const receipt=selected(current,{attempt:run.id})
     Object.assign(receipt,result)
-    // Only a real dispatch or resume publishes a completion event.
     const report=collect(current,receipt,result.state,s)
+    // A stop is a local receipt, never a completion for this or a later wake.
+    if (current.userStopped) return {...receipt,userStopped:true}
     post(s,name,s.leader?'leader':'user',receipt.state+' '+report,receipt.id,'worker_done',
       {outcome:receipt.state==='passed'?'succeeded':'failed',phase:receipt.state,failure:receipt.failure})
     return receipt

@@ -1,5 +1,6 @@
 import type {Run,AcpOptions,Task,Fields,Audit,Fleet} from '../types.ts'
 import {instructions,nativeBrief} from './brief.ts'
+import {isDeepStrictEqual} from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -103,7 +104,16 @@ export async function audit(dir:string,options:Fields) {
   const {state:s,record:a}=edit(dir,s=>{
     need(!process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure!=='login_required','User must sign in locally and rerun fleet audit')
     need(s.audits.at(-1)?.state!=='running','Audit in progress')
-    const record:Audit={id:randomUUID(),commit:commit(s.root,s.ref),state:'running',owner:process.pid,checks:[]}
+    const head=commit(s.root,s.ref)
+    if (s.reviewer.tool!=='native') {
+      const reviews=s.audits.filter(a=>a.commit===head && a.run && a.run.agent?.tool!=='native')
+      const prior=reviews.findLast(a=>isDeepStrictEqual(a.run?.agent,s.reviewer))
+      need(!process.env.FLEET_ROLE || prior?.run?.failure!=='quota_exhausted',
+        'Reviewer quota exhausted. Choose another pinned reviewer or wait for the user.')
+      need(reviews.length<2 || (options.once && !process.env.FLEET_ROLE),
+        'Review budget exhausted for this commit. A user may authorize fleet audit --once')
+    } else need(!options.once,'Native review evidence requires no extra call')
+    const record:Audit={id:randomUUID(),commit:head,state:'running',owner:process.pid,checks:[]}
     s.audits.push(record)
     return {state:s,record}
   })
