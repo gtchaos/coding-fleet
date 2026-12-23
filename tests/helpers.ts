@@ -15,7 +15,9 @@ export function repo(t:Pick<import('node:test').TestContext,'after'>) {
   t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
   const cwd=path.join(tmp,'repo'), bin=path.join(tmp,'bin')
   for (const dir of [cwd,bin]) fs.mkdirSync(dir)
-  const env:NodeJS.ProcessEnv={...process.env,HOME:tmp,GIT_CONFIG_NOSYSTEM:'1',PATH:bin+':'+process.env.PATH}
+  // Keep developer-installed agent binaries outside the offline fixtures.
+  fs.symlinkSync(process.execPath,path.join(bin,'node'))
+  const env:NodeJS.ProcessEnv={...process.env,HOME:tmp,GIT_CONFIG_NOSYSTEM:'1',PATH:bin+':/usr/bin:/bin'}
   const git=(dir:string,...args:string[])=>execFileSync('git',args,{cwd:dir,env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   const commit=(dir:string)=>{
     git(dir,'add','.')

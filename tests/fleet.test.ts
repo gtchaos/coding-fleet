@@ -197,7 +197,7 @@ test('no fresh session on timeout without ID, no unapproved route',t=>{
   const r=repo(t)
   r.stub('codex',"setTimeout(()=>{},30000)")
   r.stub('claude',"process.exit(1)")
-  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.init({singleVendorReason:'Claude not authorized',tasks:[task('api',{tool:'codex'})]})
   r.call('claim','api')
   assert.equal(r.fail('dispatch','api','--wait','--timeout','1').state,'timed_out')
   assert.match(r.fail('resume','api').message,/session/)

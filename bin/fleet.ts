@@ -40,7 +40,7 @@ function format(data:unknown) {
     k.padEnd(12) + clean(Array.isArray(v) ? JSON.stringify(v) : v)).join('\n')
 }
 function roster(view:Fields, width:number) {
-  const fields:[string,number][]=[['task',16],['vendor',14],['state',18],['tokens',16],['model',20]]
+  const fields:[string,number][]=[['task',16],['vendor',14],['state',18],['tokens',16],['left',7],['model',20]]
   if (view.tasks.some((t:Fields)=>t.note)) fields.push(['note',24])
   fields.push(['effort',8],['session',36])
   let remaining=width
@@ -76,7 +76,7 @@ async function main() {
   need(cmd!=='resume'||name!=='leader'||!a.timeout,'Leader uses its original timeout')
   need(!a.dispatch || a.wait,'Invalid dispatch')
   if (cmd==='ask' && a.approval) a.human=true
-  need(!a.once || (!process.env.FLEET_ROLE && !['leader','review'].includes(name)),'Only a user can authorize one extra task attempt')
+  need(!a.once || (!process.env.FLEET_ROLE && name!=='review'),'Only a user can authorize one extra task attempt')
   need(!a.option || cmd==='gates' || a.human,'Options require a decision gate')
   a.timeout=Number(a.timeout??900)
   need(Number.isInteger(a.timeout) && a.timeout>0 && a.timeout<=3600,'Timeout must be 1–3600 seconds')
@@ -136,10 +136,10 @@ async function main() {
     return output(init(repo,plan,vendorList(a.vendors)))
   }
   async function runLeader(dir:string,resume?:Fields) {
-    const result:Fields=await wake(dir,resume)
+    const result:Fields=await wake(dir,resume,cmd==='handoff')
     const pr=read(dir).pr
     if (pr) result.url=pr.url
-    if (cmd!=='wake' && result.state==='blocked') process.exitCode=1
+    if (cmd!=='wake' && result.state==='blocked' && !(a.once && result.lastTurn==='passed')) process.exitCode=1
     output(a.json?result:{...result,progress:result.progress.nextAction})
     if (pr && !a.json) console.log(prLink(pr))
     return
@@ -216,7 +216,10 @@ async function main() {
       if (!message.duplicate && name==='leader') background(dir,'wake')
       return output(message)
     }
-    if (cmd==='resume' && name==='leader') return runLeader(dir,a)
+    if (name==='leader' && (cmd==='resume'||cmd==='handoff')) {
+      if (cmd==='handoff') need(a.agent && a.agent!=='auto' && a.agent!=='native' && !a.reviewer && !a['native-stopped'],'Select an explicit CLI leader')
+      return runLeader(dir,a)
+    }
     if (cmd==='wake') return runLeader(dir)
     if (cmd==='dispatch' && !a.wait) return output(dispatch(dir,name,a.timeout,a['verify-only']))
     if (cmd==='brief') {

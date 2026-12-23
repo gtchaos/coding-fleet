@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
-import {route,observe,resumable,discover} from '../agents/agents.ts'
+import {route,observe,resumable,capabilities,discover} from '../agents/agents.ts'
 
 export const id = (value:unknown) => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')
@@ -120,13 +120,14 @@ export function init(repo:string,plan:Fields,vendors:string[]=[]) {
   need(!cross || (reviewer.tool!=='native' && independent(tasks,reviewer)),
     'Reserve an independent CLI reviewer spanning vendors')
   need(unique(routes.filter(a=>a.tool==='native').map(a=>a.vendor)).length<=1,'Only one native host vendor')
+  const found=discover()
   const state:Fields={name,root,ref,base:sha,limit,checks,tasks,reviewer,cross,routes,audits:[],
-    detected:Object.keys(discover()),workspace:path.join(path.dirname(root),path.basename(root)+'-fleet',name)}
-  function authorize(allowed:string[]) {
-    if (!allowed?.length) return
-    need(routes.every(r=>allowed.includes(r.vendor)),'Route outside authorized vendors')
-    if (allowed.length>1 && !cross) {
-      need(text(plan.singleVendorReason),'Use multiple authorized vendors or record singleVendorReason')
+    detected:Object.keys(found),workspace:path.join(path.dirname(root),path.basename(root)+'-fleet',name)}
+  function authorize(allowed:string[]=[]) {
+    const detected=capabilities(found).filter(a=>a.installed && a.vendor!=='backend').map(a=>a.vendor)
+    need(!allowed.length || routes.every(r=>allowed.includes(r.vendor)),'Route outside authorized vendors')
+    if (!cross && (allowed.length || unique([...detected,reviewer.vendor]).length)>1) {
+      need(text(plan.singleVendorReason),'Use multiple authorized vendors or record singleVendorReason (installation alone does not authorize sharing)')
       state.singleVendorReason=plan.singleVendorReason
     }
     state.vendors=allowed
@@ -158,6 +159,7 @@ export function integrated(state:Fleet,t:Task,head:string) {
   return t.state==='done' && ancestor(state.root,t.commit,head)
 }
 export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
+export const turnLimit=(leader:Fields):number=>leader.turnLimit??8
 export const runLimit=(t:Fields)=>t.runLimit??4
 export function independent(tasks:Task[],reviewer:{vendor:string}) {
   const authors=tasks.filter(t=>t.type==='implement')
@@ -179,12 +181,15 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
-  return {task:t.id,transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
+  const limit=t.id==='leader'?turnLimit(t):t.type?runLimit(t):undefined
+  const remaining=limit===undefined?undefined:Math.max(0,limit-t.runs.length)
+  const exhausted=t.id==='leader'?remaining===0:budgetExhausted(t)
+  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
-    note:current.note,userStopped:t.userStopped,budgetExhausted:budgetExhausted(t),
-    failure:current.failure,resumable:!budgetExhausted(t) && current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
+    note:current.note,userStopped:t.userStopped,budgetExhausted:exhausted,
+    failure:current.failure,resumable:!exhausted && current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:t.dispatchError??t.verification?.error??current.error}
 }

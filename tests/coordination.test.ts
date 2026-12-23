@@ -120,7 +120,7 @@ test('resume drains new messages once without replaying an uncertain objective',
   r.stub('codex',emit+[
     "if(!process.argv.includes('resume')) process.exit(1)",
     "const events=JSON.parse(process.argv.at(-1).split('Incoming events: ').at(-1))",
-    "if(events[0].kind==='resume'){require('fs').writeFileSync('signal','1');setTimeout(()=>{},1600)}",
+    "if(events[0].kind==='resume'){const fs=require('fs');fs.writeFileSync('signal','1');const timer=setInterval(()=>{if(fs.existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()}",
     "else if(events.length!==1 || events[0].body!=='follow up')process.exit(2)"
   ].join('\n'))
   r.fail('run','original','-f','demo')
@@ -128,6 +128,7 @@ test('resume drains new messages once without replaying an uncertain objective',
   const done=new Promise(resolve=>proc.once('exit',resolve))
   for(let i=0;i<100&&!fs.existsSync(path.join(r.cwd,'signal'));i++) await wait(50)
   r.call('send','leader','--message','follow up')
+  fs.writeFileSync(path.join(r.cwd,'sent'),'1')
   assert.equal(await done,0)
   const s=r.call('history')
   assert.equal(s.leader.runs.length,3)

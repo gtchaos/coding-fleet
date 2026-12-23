@@ -1,34 +1,50 @@
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
-import type {Run,Fields,Message,Fleet} from '../types.ts'
+import type {Run,Fields,Message,Fleet,Tool} from '../types.ts'
 import {instructions} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
-import {commit,need} from '../governance/git.ts'
+import {commit,need,text} from '../governance/git.ts'
 import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.ts'
-import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress} from '../store/store.ts'
-import {checkStart} from '../agents/doctor.ts'
-import {identified,resumable,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
+import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit} from '../store/store.ts'
+import {checkStart,nativeModels} from '../agents/doctor.ts'
+import {identified,resumable,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
 
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
-const maxTurns=8
 const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('FLEET_')))
 
 export function choose(repo:string,a:Fields) {
   const {home,list}=location(repo)
   const found=discover()
-  let tool=a.agent
+  const tool=a.agent
   if (!tool || tool==='auto') {
     // Only reuse a known direct tool name. Never execute a path taken from old records.
     const allowed=vendorList(a.vendors)
-    const candidates=['codex','claude','gemini'].filter(tool=>!allowed.length || allowed.includes(vendorList(tool)[0]))
+    const candidates=capabilities(found).filter(c=>c.installed &&
+      (!a.transport || c.transports.includes(a.transport)) && (!a.effort || c.effort) &&
+      (c.vendor==='backend'?a.provider && a.model:!a.provider || a.provider===c.vendor) &&
+      (!allowed.length || allowed.includes(c.vendor==='backend'?vendorList(a.provider)[0]:c.vendor)))
     const prior=list.map(n=>optionalRun(path.join(home,n))).filter((s):s is Fleet=>s?.leader?.runs?.some((r:Run)=>r.state==='passed'))
       .sort((a,b)=>b.updated.localeCompare(a.updated))
-    const last=prior.find(s=>candidates.includes(s.leader.agent.tool) && found[s.leader.agent.tool])
-    tool=last?.leader.agent.tool ?? candidates.find(k=>found[k])
+    const routes=candidates.flatMap(c=>{
+      const last=prior.find(s=>s.leader.agent.tool===c.tool && s.leader.runs.some((r:Run)=>r.state==='passed' && r.agent?.tool===c.tool))
+      const model=a.model??(c.requiresModel?last?.leader.agent.model:undefined)
+      if (c.requiresModel && !model) return []
+      try {
+        return [{agent:route({...a,tool:c.tool,model}),rank:last?prior.indexOf(last):Infinity}]
+      } catch {return []}
+    })
+    const best=routes.sort((a,b)=>a.rank-b.rank)[0]
+    if (!best && candidates.length===1 && !a.model && allowed.includes(candidates[0].vendor)) {
+      const only=candidates[0].tool as Tool
+      const models=nativeModels(repo,only,found[only])
+      if (models.length===1) return route({...a,tool:only,model:models[0].model})
+    }
+    need(best,'No eligible leader. Use fleet discover --models and specify --agent, --model or --provider as required.')
+    return best.agent
   }
   need(tool && Object.hasOwn(found,tool),'No direct leader. Check fleet discover or specify --agent and its model.')
   return route({tool,provider:a.provider,model:a.model,effort:a.effort,transport:a.transport})
@@ -109,7 +125,7 @@ export function send(dir:string,to:string,body:string,{asking,expected,replyId,k
     let attempt=asking?process.env.FLEET_TURN:undefined
     if (to==='leader') {
       need(s.leader,'No managed leader. Use the original host.')
-      need(s.leader.state!=='blocked' && s.leader.runs.length<maxTurns,'Leader paused or turn budget exhausted. Inspect fleet history.')
+      need(s.leader.state!=='blocked' && s.leader.runs.length<turnLimit(s.leader),'Leader paused or turn budget exhausted. Inspect fleet history.')
     }
     else if (to!=='user') {
       const t=task(s,to)
@@ -165,6 +181,7 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     s.ref?'Continue the existing plan. Check status before acting.':
       'Plan the objective now. Create a dedicated local integration branch at '+s.base+
       ' without switching the current checkout. Use fleet init FILE with name '+s.name+' exactly.',
+    'Omit the Run selector for discover, doctor, list and verify. Authorized vendor scope: '+JSON.stringify(s.vendors??[]),
     'For model IDs when needed use fleet discover --models --agent TOOL. A listing does not prove authorization or quota.',
     'Use only providers explicitly authorized for this code. Ask the user before sharing with another provider if uncertain.',
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',
@@ -177,21 +194,28 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     'Progress: '+JSON.stringify(progress(s)),
     'On login_required pause that assignment. Ask the user to sign in locally and resume it. Do not retry or switch providers. Never request credentials. Summarize progress, checks and next steps without private logs.',
     'On quota_exhausted inspect the diff and hand off existing work to a pinned alternative, then dispatch it. Use dispatch TASK --verify-only for completed changes awaiting verification. Never restart from scratch. If none is available, ask the user.',
-    'Prefer a reviewer outside the implementation vendors. Act on ready work or explain the blocker. For one vendor among multiple authorized vendors record singleVendorReason in the plan.',
+    'Prefer a reviewer outside the implementation vendors. Act on ready work or explain the blocker. When several vendors are installed or authorized, use independent authorized vendors or record singleVendorReason in the plan.',
     'Incoming events: '+JSON.stringify(batch)
   ].join('\n')
 }
 
-export async function wake(dir:string,resume?:Fields) {
+export async function wake(dir:string,resume?:Fields,transfer=false) {
   if (resume) {
     const s=read(dir)
     need(!process.env.FLEET_ROLE && s.leader && !resume['verify-only'],'Only a user can resume a managed leader')
-    checkStart(s.root,s.leader.agent)
+    resume={...resume,attempt:resume.attempt??s.leader.runs.at(-1)?.id}
+    if (!transfer) checkStart(s.root,s.leader.agent)
   }
   const result=()=>{
     const s=read(dir), c=s.leader
     const summary=progress(s)
-    return {fleet:s.name,state:c.state==='idle' && summary.nextAction.endsWith('_required')?summary.nextAction:c.state,progress:summary,error:c.error,turns:c.runs.length,answer:c.runs.at(-1)?.answer}
+    return {fleet:s.name,state:c.state==='idle' && summary.nextAction.endsWith('_required')?summary.nextAction:c.state,progress:summary,error:c.error,turns:c.runs.length,remaining:turnLimit(c)-c.runs.length,lastTurn:c.runs.at(-1)?.state,answer:c.runs.at(-1)?.answer}
+  }
+  let replacement=transfer && resume?route({...resume,tool:resume.agent}):undefined
+  if (replacement) {
+    const s=read(dir)
+    need(!s.vendors?.length || s.vendors.includes(replacement.vendor),'Leader outside authorized vendors')
+    checkStart(s.root,replacement)
   }
   const rules=instructions('Leader')
   for (;;) {
@@ -200,26 +224,39 @@ export async function wake(dir:string,resume?:Fields) {
       need(c,'No managed leader')
       const last=c.runs.at(-1)
       if (resume) {
-        need((c.state==='blocked'||c.state==='idle') && ['failed','interrupted'].includes(last?.state) &&
-          resumable(last) && (!resume.session || last.session===resume.session) &&
-          (!resume.attempt || last.id===resume.attempt),'No matching interrupted leader session')
-        need(c.runs.length<maxTurns,'Turn budget exhausted')
+        const exhausted=c.runs.length>=turnLimit(c)
+        need(last && ['blocked','idle'].includes(c.state) &&
+          (!resume.session || last.session===resume.session) && (!resume.attempt || last.id===resume.attempt),
+          'No matching interrupted leader session')
+        need(exhausted===!!resume.once,exhausted?'Turn budget exhausted. Authorize --once':'Leader still has turns')
+        if (replacement) {
+          need(c.state==='blocked' && last.failure!=='login_required','Sign in and resume, or wait for a blocked leader')
+          need(replacement.vendor!==c.agent.vendor,'Select another vendor')
+          need(last.failure==='quota_exhausted'||text(resume.reason),'Resume first or supply --reason for a human override')
+        } else need((['failed','interrupted'].includes(last.state)||exhausted && last.state==='passed') &&
+          resumable(last) && last.failure!=='quota_exhausted','No matching interrupted leader session')
+        if (exhausted) c.turnLimit=c.runs.length+1
       } else if (c.state==='running'||c.state==='blocked') return
       const pending=s.mail.filter(m=>m.to==='leader'&&!m.turn&&!m.ack)
       if (!resume && !pending.length) return
-      if (c.runs.length>=maxTurns) {c.state='blocked';c.error='Turn budget exhausted';return}
+      if (c.runs.length>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
-        const run:Run={...invocation(c.agent,c.runs.at(-1)),id:randomUUID(),owner:process.pid,
+        const run:Run={...invocation(replacement??c.agent,replacement?undefined:last),id:randomUUID(),owner:process.pid,
           state:'running',log:path.join(dir,randomUUID()+'.log')}
         const batch=pending.slice(0,resume?7:8)
-        if (resume) batch.unshift(post(s,'user','leader',
+        if (resume && replacement) {
+          batch.unshift(post(s,'user','leader','Continue the existing objective. Inspect status, history, gates and diffs. Preserve worker sessions and reconcile uncertain effects before acting.',
+            last.id,'handoff',{goal:c.goal,fromVendor:c.agent.vendor,toVendor:replacement.vendor,reason:resume.reason??last.failure,summary:resume.summary}))
+          c.agent=replacement
+          delete s.publication
+        } else if (resume) batch.unshift(post(s,'user','leader',
           'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
         reserve(batch,run.id)
         c.state='running'
         delete c.error
         c.runs.push(run)
         return {run,c,s,input:prompt(s,batch,rules)}
-      } catch(e) {if (!(e instanceof Error)) throw e;c.state='blocked';c.error=e.message}
+      } catch(e) {if (resume || !(e instanceof Error)) throw e;c.state='blocked';c.error=e.message}
     })
     if (!turn) return result()
     const {s,c,run,input}=turn
@@ -239,12 +276,13 @@ export async function wake(dir:string,resume?:Fields) {
       settle(state,run)
       current.state=run.state==='passed'?'idle':'blocked'
       current.error=run.error
-      if (run.state==='passed' && current.runs.length>=maxTurns) {
+      if (run.state==='passed' && current.runs.length>=turnLimit(current)) {
         current.state='blocked'
         current.error='Turn budget exhausted'
       }
       if (run.answer && run.evidence!=='mismatch') post(state,'leader','user',run.answer.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,4000)||'(empty)')
     })
+    replacement=undefined
     resume=undefined
   }
 }

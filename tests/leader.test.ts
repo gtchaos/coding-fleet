@@ -143,6 +143,19 @@ test('last successful direct tool wins and only eight turns may run',async t=>{
   r.fail('-f','demo','send','leader','--message','ninth turn')
   r.call('-f','demo','wake')
   assert.equal(state(r).leader.runs.length,8)
+  const row=r.call('-f','demo','status','leader').tasks[0]
+  assert.equal(row.remaining,0)
+  const args=['-f','demo','resume','leader','--attempt',row.attempt]
+  r.fail(...args)
+  const extended=r.call(...args,'--once')
+  assert.equal(extended.lastTurn,'passed')
+  assert.equal(extended.remaining,0)
+  assert.equal(extended.turns,9)
+  r.fail(...args,'--once')
+  r.call('-f','demo','wake')
+  const runs=state(r).leader.runs
+  assert.equal(runs.length,9)
+  assert.equal(runs[8].session,runs[7].session)
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
 
@@ -314,4 +327,54 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
   assert.equal(fs.readFileSync(path.join(r.cwd,'api'),'utf8'),'partial complete')
   assert.deepEqual(task.runs.map((x:Run)=>x.agent?.vendor),['google','deepseek'])
   assert.equal(r.call('status').progress.nextAction,'ready')
+})
+
+test('registry picks an eligible agy leader and reuses its confirmed model',t=>{
+  const r=repo(t)
+  mock(r,'agy',"if(!process.argv.includes('Gemini High'))process.exit(7);emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'ok'}})")
+  r.fail('run','first','--vendors','google','--effort','high')
+  r.stub('agy',"if(process.argv[2]==='models'){console.log('Gemini High');process.exit(0)};if(!process.argv.includes('Gemini High'))process.exit(5);console.log(JSON.stringify({event:'result',result:{conversation_id:'"+sid+"',status:'SUCCESS',response:'ok'}}))")
+  r.call('run','first','--vendors','google','--effort','high','-f','demo')
+  assert.equal(state(r).leader.agent.tool,'agy')
+  r.call('run','second','--effort','high','-f','next')
+  assert.equal(state(r,'next').leader.agent.model,'Gemini High')
+})
+
+test('explicit leader transfer keeps work and starts a new vendor session after quota',t=>{
+  const r=repo(t)
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});emit({type:'turn.failed',error:{code:'quota_exhausted'}})")
+  mock(r,'gemini',"process.exit(7)")
+  mock(r,'claude',[
+    "if(events()[0].goal!=='finish api'||prompt.includes('PRIVATE_SESSION')||process.argv.includes('--resume'))process.exit(7)",
+    "if(call('status','api').tasks[0].state!=='claimed')process.exit(8)",
+    "emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'continued'})"
+  ].join('\n'))
+  r.fail('run','finish api','--agent','codex','-f','demo','--vendors','openai,anthropic')
+  r.init({reviewer:{tool:'claude'}})
+  const {worktree}=r.call('claim','api')
+  fs.writeFileSync(path.join(worktree,'api'),'draft')
+  const args=['handoff','leader','--agent','claude']
+  r.fail('handoff','leader','--agent','gemini')
+  r.fail(...args,'--attempt','old')
+  r.fail('resume','leader')
+  fs.unlinkSync(path.join(r.bin,'codex'))
+  const result=r.call(...args,'--session',sid)
+  assert.equal(result.answer,'continued')
+  const s=state(r)
+  assert.equal(s.leader.runs.length,2)
+  assert.notEqual(s.leader.runs[1].session,sid)
+  assert.equal(s.leader.runs[0].session,sid)
+  assert.equal(s.tasks[0].worktree,worktree)
+  assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'draft')
+  assert.equal(r.call('status','api').tasks[0].remaining,4)
+  r.fail(...args)
+})
+
+test('login expiry cannot be overridden by a leader transfer',t=>{
+  const r=repo(t)
+  mock(r,'claude','process.exit(7)')
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});emit({type:'turn.failed',error:{code:'login_expired'}})")
+  r.fail('run','goal','-f','demo','--agent','codex')
+  assert.match(r.fail('handoff','leader','--agent','claude','--reason','override').message,/Sign in/)
+  assert.equal(state(r).leader.runs.length,1)
 })
