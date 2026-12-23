@@ -124,7 +124,7 @@ export async function audit(dir:string,options:Fields) {
       need(!s.cross && options.review,'Supply independent host review JSON')
       const review=json(options.review)
       need(text(review.session),'Missing peer session')
-      a.run={id:a.id,session:review.session,evidence:'host'}
+      a.run={id:a.id,session:review.session,evidence:'host',agent:s.reviewer}
       if (Number.isSafeInteger(review.tokens) && review.tokens>=0) a.run.tokens=review.tokens
       validate(s,a,review)
     } else {

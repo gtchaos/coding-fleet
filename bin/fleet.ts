@@ -37,7 +37,7 @@ function format(data:unknown) {
   if (typeof data === 'string') return data.split('\n').map(clean).join('\n')
   if (Array.isArray(data)) return data.map(clean).join('\n')
   return Object.entries(data??{}).map(([k,v]) =>
-    k.padEnd(12) + clean(Array.isArray(v) ? JSON.stringify(v) : v)).join('\n')
+    k.padEnd(16) + clean(v && typeof v==='object' ? JSON.stringify(v) : v)).join('\n')
 }
 function roster(view:Fields, width:number) {
   const fields:[string,number][]=[['task',16],['vendor',14],['state',18],['tokens',16],['left',7],['model',20]]

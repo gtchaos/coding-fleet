@@ -1,4 +1,4 @@
-import type {Phase,Fields,Route,Tool,AcpOptions,Run} from '../types.ts'
+import type {Fleet,Phase,Fields,Route,Tool,AcpOptions,Run} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -52,6 +52,10 @@ export function route(input:Fields):Route {
   return {tool,provider:id,vendor,model,effort,binary,transport}
 }
 
+export function originalHost(s:Fleet,agent:Route) {
+  return agent.tool==='native' && s.leader && agent.vendor!==s.leader.agent?.vendor ? agent.vendor : undefined
+}
+
 export function identified(run:Partial<Run>|undefined) {
   return !!run?.session && (run.resuming
     ? run.evidence==='confirmed' && run.requested===run.session
@@ -62,6 +66,16 @@ export function identified(run:Partial<Run>|undefined) {
 export function resumable(run:Partial<Run>|undefined) {
   return identified(run) || !!(run?.resuming && run.failure==='login_required' &&
     run.evidence==='unverified' && run.requested && run.session===run.requested)
+}
+
+// Recovery decisions apply equally to live exits, crash receipts and status.
+export function recovery(run:Partial<Run>,stopped=false) {
+  const conflict=run.evidence==='mismatch' || !!run.unexpectedModel
+  const canResume=!conflict && run.failure!=='quota_exhausted' && resumable(run)
+  const pause=stopped?'user_stopped':conflict?'inspection_required':run.failure
+  const rejectedBeforeStart=pause==='login_required' && run.state==='failed' &&
+    run.authRejected===true && !run.session && !run.requested && !run.resuming
+  return {pause,canResume,rejectedBeforeStart}
 }
 
 export function capabilities(found=discover()) {
@@ -96,7 +110,8 @@ export function observe(tool:string,run:Partial<Run>) {
   const acp=run.transport==='acp', adapter=adapters[tool as Tool]
   let total, answer='', success:boolean|undefined, failed=false
   if (!fs.existsSync(run.log)) {run.success=false;run.incomplete=true;return ''}
-  for (const line of fs.readFileSync(run.log,'utf8').split('\n')) {
+  const lines=fs.readFileSync(run.log,'utf8').split('\n').filter(line=>line.trim())
+  for (const line of lines) {
     let e
     try { e=JSON.parse(line) } catch { continue }
     if (!e || typeof e!=='object') continue
@@ -114,6 +129,10 @@ export function observe(tool:string,run:Partial<Run>) {
       failed=true
       const failure=accessFailure(event.error)
       if (failure && run.failure!=='login_required') run.failure=failure
+      if (failure==='login_required' && lines.length===1 && !sid && !usage && !answer &&
+        !run.resuming && !run.requested && !acp && typeof event.error?.code==='string' &&
+        /^(login_expired|unauthenticated|authentication_error|invalid_grant)$/i.test(event.error.code))
+        run.authRejected=true
     }
     if (ok!==undefined) success=ok
     if (typeof sid==='string' && (acp?/^[^\s\x00-\x1f]{1,256}$/:tool==='opencode'? /^ses_[\w-]+$/ : /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i).test(sid)) seen.add(sid)

@@ -1,3 +1,4 @@
+import {originalHost} from '../agents/agents.ts'
 import {references} from '../paths.ts'
 import type {Task,Fleet} from '../types.ts'
 import {guidance} from '../orchestration/protocol.ts'
@@ -20,7 +21,10 @@ export function instructions(role:string) {
 
 export function nativeBrief(s:Fleet,t?:Task,rules?:string) {
   const review=!t
-  need((review?s.reviewer:t.agent)?.tool==='native','Require a native assignment')
+  const agent=review?s.reviewer:t.agent
+  need(agent?.tool==='native','Require a native assignment')
+  need(!originalHost(s,agent),
+    'Native assignment belongs to the original host. Confirm an explicit handoff first')
   if (t) need(['claimed','native','verification_failed'].includes(t.state) && !t.gate && !t.rejected,'Native task unavailable')
   const messages=review?[]:(s.mail??[]).filter(m=>m.to===t.id && m.kind==='message' &&
     (!m.ack || (t.state!=='claimed' && m.turn===t.runs.at(-1)?.id)) && (!m.turn || m.required || m.ack))
@@ -29,7 +33,7 @@ export function nativeBrief(s:Fleet,t?:Task,rules?:string) {
     ? {commit:commit(s.root,s.ref),base:s.base,goals:s.tasks.map(x=>x.goal)}
     : {task:t.id,goal:t.goal,paths:t.paths,contracts:t.contracts,worktree:t.worktree,summary:t.transfer?.summary,...guidance(s,t),messages:messages.length?messages:undefined}
   const body=(rules??instructions(review?'Reviewer':'Worker'))+'\nAssignment data: '+JSON.stringify(context)
-  const id=createHash('sha256').update(JSON.stringify([s.root,s.name,body])).digest('hex').slice(0,20)
+  const id=createHash('sha256').update(JSON.stringify([s.root,s.name,agent.vendor,body])).digest('hex').slice(0,20)
   const reply=review?'Return JSON with brief, session, commit, verdict (pass or fail), coverage and findings array. Set brief to ':
     'Report processed message IDs to the host. Verify tasks must leave files unchanged. Acknowledge this brief ID: '
   return {id,prompt:body+'\n'+reply+id}
