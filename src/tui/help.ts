@@ -18,7 +18,7 @@ export const commands:Record<string,CommandSpec>={
   diff:spec('Patch and untracked names','TASK'),
   send:spec('Send a message or passive note','TO','message note require-ack key'),
   inbox:spec('Inspect or claim events','','take pending'),
-  stop:spec('Stop one managed attempt','TASK',target),
+  stop:spec('Stop one managed attempt without waking the leader','TASK',target),
   resume:spec('Continue a worker or leader. May consume model quota.','TASK|leader',target+' once verify-only timeout'),
   handoff:spec('Transfer scoped progress','TASK|review|leader',route+' summary reason native-stopped reviewer once '+target),
   pr:spec('Inspect the pull request','','',{
@@ -49,7 +49,7 @@ export const commands:Record<string,CommandSpec>={
   recover:spec('Repair stale state locally. No model calls.','TASK|leader|review','attempt'),
   cleanup:spec('Remove a clean integrated worktree','TASK'),
   verify:spec('Verify changed paths and policy','','base head worktree protect'),
-  audit:spec('Run checks and peer review','','review timeout'),
+  audit:spec('Run checks and peer review','','review timeout once'),
   gate:spec('Require current passing evidence'),
   approve:spec('Approve a protected commit','','commit reason'),
   repair:spec('Add scoped work','','plan commit reason')
@@ -57,6 +57,7 @@ export const commands:Record<string,CommandSpec>={
 const examples:Record<string,string[]>={
   run:['fleet run "Fix login" --key login-1 --vendors openai,google'],
   dispatch:['fleet dispatch api --wait'],
+  audit:['Two external reviews per commit. Only a user may grant one extra call with fleet audit --once.'],
   recover:['fleet recover api --attempt ID','fleet recover leader','fleet recover review',
     'Only after the controller and process group exit. Inspect the returned next step.',
     'No model calls or leader wake. No retries of checks or audits. Other tasks continue.'],

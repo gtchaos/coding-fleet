@@ -244,6 +244,8 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       need(c,'No managed leader')
       const last=c.runs.at(-1)
       let retryStart=false
+      let retryHandoff:Message[]|undefined
+      const retryWake=resume && !replacement && c.preflight===last?.id && last?.state==='passed'
       if (resume) {
         const policy=recovery(last??{},c.userStopped)
         const exhausted=c.runs.length>=turnLimit(c)
@@ -260,35 +262,56 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
             last.startDigest && last.startDigest===cleanStart(s.root) &&
             !s.ref && !s.tasks.length && s.mail.length===1 && s.mail[0].kind==='objective' &&
             !s.mail[0].ack && s.mail[0].turn===last.id)
-          need(retryStart || ((['failed','interrupted'].includes(last.state)||exhausted && last.state==='passed') &&
+          // Only the first, rejected launch of this handoff may repeat its own context.
+          if (policy.rejectedBeforeStart && last.handoff && last.startDigest &&
+              last.startDigest===cleanStart(s.root)) {
+            const claimed=s.mail.filter(m=>m.turn===last.id)
+            const event=claimed.find(m=>m.id===last.handoff && m.kind==='handoff')
+            if (event && !claimed.some(m=>m.ack) && !s.mail.slice(s.mail.indexOf(event)).some(m=>m.from==='leader'))
+              retryHandoff=[event,...claimed.filter(m=>m!==event)]
+          }
+          need(retryWake || retryHandoff || retryStart || ((['failed','interrupted'].includes(last.state)||exhausted && last.state==='passed') &&
             policy.canResume),'No matching interrupted leader session. Inspect history before retrying.')
         }
         if (exhausted) c.turnLimit=c.runs.length+1
       } else if (c.state==='running'||c.state==='blocked') return
       const pending=s.mail.filter(m=>m.to==='leader'&&!m.turn&&!m.ack)
+      if (retryWake) need(pending.length,'No pending events to resume')
       if (!resume && !pending.length) return
       if (c.runs.length>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
-        const run:Run={...invocation(replacement??c.agent,replacement||retryStart?undefined:last),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
+        const run:Run={...invocation(replacement??c.agent,replacement||retryStart||retryHandoff?undefined:last),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
-        if (!last || retryStart) run.startDigest=cleanStart(s.root)
+        if (!last || replacement) run.startDigest=cleanStart(s.root)
         delete c.userStopped
-        const batch=pending.slice(0,resume?7:8)
-        if (retryStart) {
+        const batch=retryHandoff??pending.slice(0,resume && !retryWake?7:8)
+        if (retryHandoff) {
+          for (const m of batch) (m.previousTurns??=[]).push(last.id)
+        } else if (retryStart) {
           batch.unshift(post(s,'user','leader',c.goal,last.id,'objective'))
         } else if (resume && replacement) {
           batch.unshift(post(s,'user','leader','Continue the existing objective. Inspect status, history, gates and diffs. Preserve worker sessions and reconcile uncertain effects before acting.',
             last.id,'handoff',{goal:c.goal,fromVendor:c.agent.vendor,toVendor:replacement.vendor,reason:resume.reason??last.failure,summary:resume.summary}))
+          run.handoff=batch[0].id
           c.agent=replacement
           delete s.publication
-        } else if (resume) batch.unshift(post(s,'user','leader',
+        } else if (resume && !retryWake) batch.unshift(post(s,'user','leader',
           'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
         reserve(batch,run.id)
         c.state='running'
+        delete c.preflight
         delete c.error
         c.runs.push(run)
         return {run,c,s,input:prompt(s,batch,rules)}
-      } catch(e) {if (resume || !(e instanceof Error)) throw e;c.state='blocked';c.error=e.message}
+      } catch(e) {
+        if (resume || !(e instanceof Error)) throw e
+        c.state='blocked'
+        c.error=e.message
+        if (last?.state==='passed' && c.runs.at(-1)===last && identified(last)) {
+          c.preflight=last.id
+          c.error+='. Restore the original CLI and run fleet resume leader.'
+        }
+      }
     })
     if (!turn) return result()
     const {s,c,run,input}=turn
