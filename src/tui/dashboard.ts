@@ -4,7 +4,8 @@ import {spawn} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
-import {control,inspect} from '../orchestration/workers.ts'
+import {recent} from '../orchestration/logs.ts'
+import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,reply} from '../orchestration/leader.ts'
 import {inbox,resolveGate} from '../orchestration/protocol.ts'
 import {view} from '../store/store.ts'
@@ -47,7 +48,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const color=({running:36,native:36,done:32,pass:32,failed:31,fail:31,interrupted:33,blocked:33} as Record<string,number>)[phase]
         screen.push(selected ? paint(text,'7') : color ? paint(text,color) : text)
       })
-      const latest=row.gate?row.question:row.error||messages().at(-1)
+      const latest=row.gate?row.question:row.error||row.note||messages().at(-1)
       screen.push(fit(latest||row.goal,w), fit(`${row.model} / ${row.effort}   Session ${row.session ?? '?'}   ~ requested`,w))
     }
     const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m send  i inbox  g decide  l log  d diff  r resume  s stop  q quit'
@@ -162,7 +163,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         if (page) offset += delta
         else index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
       } else if (!page && k==='return') page = format(row)
-      else if (!page && (k==='l'||k==='d')) page = format(inspect(dir,row.task,k==='l'?'logs':'diff')) || '(empty)'
+      else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
       else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
         if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
         else if (k==='s' && (row.phase??row.state)!=='running') notice='No running attempt'

@@ -69,7 +69,7 @@ test('worker waits on human, resumes once and produces a typed, claimable result
   r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'codex'}})
   const note=r.call('send','api','--message','ask first')
   r.call('claim','api')
-  const done=invoke(r,'run','api')
+  const done=invoke(r,'dispatch','api','--wait')
   let gate
   for(let n=0;n<30 && !gate;n++) {
     await wait(80)
@@ -100,7 +100,7 @@ test('worker waits on human, resumes once and produces a typed, claimable result
 test('failed turn keeps uncertainty and another wake cannot launch another model',t=>{
   const r=repo(t)
   r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));process.exitCode=1")
-  r.fail('start','build','-f','demo')
+  r.fail('run','build','-f','demo')
   assert.equal(r.call('inbox')[0].status,'uncertain')
   r.call('wake')
   assert.equal(r.call('history').leader.runs.length,1)
@@ -111,7 +111,7 @@ test('worker timeout leaves human gate in place across CLI exits',t=>{
   r.stub('codex',"require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'ask','Proceed?','--human','--timeout','1'])")
   r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'codex'}})
   r.call('claim','api')
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   assert.equal(r.call('gates').length,1)
   assert.match(r.fail('resume','api').message,/input required/)
   assert.equal(r.call('inbox').at(-1).outcome,'failed')

@@ -15,7 +15,7 @@ export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boole
     need((t.dispatchCount??0)<runLimit(t) && t.runs.length<runLimit(t),'Dispatch budget exhausted')
     need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
     const id=randomUUID()
-    const pid=background(dir,'run',name,'--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
+    const pid=background(dir,'dispatch',name,'--wait','--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
     need(pid,'Cannot start dispatcher')
     t.dispatchCount=(t.dispatchCount??0)+1
     t.dispatch={id,pid}
@@ -26,7 +26,7 @@ export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boole
 }
 
 export async function dispatchedRun(dir:string,name:string,a:Fields) {
-  try {return await launch(dir,name,a,'run')}
+  try {return await launch(dir,name,a,'dispatch')}
   catch(error) {if (!(error instanceof Error)) throw error;
     return edit(dir,s=>{
       const t=task(s,name)

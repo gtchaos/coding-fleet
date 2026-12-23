@@ -55,14 +55,19 @@ export async function converse(child:import('node:child_process').ChildProcess,c
     sessionId=old??session?.sessionId
     need(typeof sessionId==='string' && /^[^\s\x00-\x1f]{1,256}$/.test(sessionId) &&
       (!session?.sessionId || session.sessionId===sessionId),'Invalid ACP session')
-    emit({sid:sessionId})
+    if (!options.catalog) emit({sid:sessionId})
     let config=session.configOptions
-    for (const [category,wanted] of [['model',model],['thought_level',effort]]) {
-      if (!wanted) continue
+    function choices(category:string) {
       const opt=config?.find((x:Fields)=>x.category===category || x.id===category)
       const legacy=!opt && category==='model' && session.models
       const values=legacy?legacy.availableModels.map((m:Fields)=>({value:m.modelId,name:m.name})):
         opt?.options?.flatMap((x:Fields)=>x.options??[x])
+      return {opt,legacy,values}
+    }
+    if (options.catalog) return emit({models:choices('model').values??[]})
+    for (const [category,wanted] of [['model',model],['thought_level',effort]] as const) {
+      if (!wanted) continue
+      const {opt,legacy,values}=choices(category)
       const matches=values?.filter((x:Fields)=>x.value===wanted || x.name===wanted)
       need(matches?.length===1 && typeof matches[0].value==='string','Unconfirmed ACP '+category)
       const value=matches[0].value

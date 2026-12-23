@@ -12,7 +12,7 @@ export interface Route {
   transport?: 'acp'
 }
 export type Installed = Route & {binary:string}
-export interface AcpOptions { old?:string; model?:string; effort?:string; probe?:boolean }
+export interface AcpOptions { old?:string; model?:string; effort?:string; probe?:boolean; catalog?:boolean }
 export interface AgentEvent {
   sid?:string
   ok?:boolean
@@ -27,6 +27,7 @@ export interface Adapter {
   resume:string
   effort?:boolean
   assign?:boolean
+  catalog?:string[]
   terminal?:boolean
   acp?:string[]
   launch(agent:Installed,old:string|undefined,session:string|null,review:boolean):string[]

@@ -58,6 +58,7 @@ export const adapters:Record<Tool,Adapter>={
     }
   },
   agy:{
+    catalog:['models'],
     vendor:'google',resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
     event(e) {
       if (e.event==='init') return {sid:e.conversation_id}
@@ -69,6 +70,7 @@ export const adapters:Record<Tool,Adapter>={
     }
   },
   pi:{
+    catalog:['--list-models'],
     resume:'--session',effort:true,assign:true,terminal:true,
     launch(agent,old,session,review) {
       const args=piArgs(agent,review)
@@ -86,6 +88,7 @@ export const adapters:Record<Tool,Adapter>={
     }
   },
   opencode:{
+    catalog:['models'],
     resume:'--session',
     launch({binary,provider,model},old) {
       const args=[binary,'run','--model',provider+'/'+model,'--format','json']

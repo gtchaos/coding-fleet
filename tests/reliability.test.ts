@@ -47,7 +47,7 @@ test('dispatch startup errors have a receipt and permit retry',async t=>{
   assert.equal(s.mail[0].kind,'dispatch_failed')
   assert.equal(s.tasks[0].state,'dispatch_failed')
   fs.unlinkSync(path.join(worktree,'api'))
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   assert.equal(r.call('history').tasks[0].runs.length,1)
 })
 
@@ -68,7 +68,7 @@ test('resume before reassignment, restore the pre-verification tree and swap rev
   ].join('\n'))
   r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'claude'},alternates:[{tool:'gemini'}]})
   const old=r.call('claim','api').worktree
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   const args=['handoff','api','--tool','claude','--summary','continue']
   assert.match(r.fail(...args,'--reviewer','codex').message,/resume/)
   assert.equal(r.fail('resume','api','--verify-only').state,'modified')
@@ -77,7 +77,7 @@ test('resume before reassignment, restore the pre-verification tree and swap rev
   assert.equal(fs.readFileSync(path.join(next.worktree,'api'),'utf8'),'draft')
   assert.equal(fs.readFileSync(path.join(old,'api'),'utf8'),'tainted')
   assert.equal(r.call('history').reviewer.tool,'codex')
-  r.call('run','api')
+  r.call('dispatch','api','--wait')
   r.commit(next.worktree)
   const head=r.integrate()
   r.fail('audit')

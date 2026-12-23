@@ -1,6 +1,6 @@
 # Fleet host workflow
 
-Use the installed `fleet` command, or `node ~/.coding-fleet/current/bin/fleet.ts`. Pass `--repo PATH -f NAME` on every operation after init. Use `--json` for machine output. Never send secrets, session credentials or raw logs to public outputs.
+Use the installed `fleet` command, or `node ~/.coding-fleet/current/bin/fleet.ts`. Pass `--repo PATH --run NAME` on every operation after init. Use `--json` for machine output. Never send secrets, session credentials or raw logs to public outputs.
 
 ## Managed leader
 
@@ -20,7 +20,7 @@ Use `fleet dispatch TASK` after claim for asynchronous external work. Inspect st
 
 Use `fleet doctor` before managed startup to diagnose Git and Codex sandbox access. A blocked Codex probe rules out that managed leader. Keep the existing authorized host or ask the user to choose another provider. Run `fleet discover` on the execution machine. Confirm trusted binary paths, account access, exact model IDs, headless flags and repository-sharing authorization with the host. Never read tokens. Group routes by actual vendor. Skip ambiguous aliases and unavailable accounts. Check agy separately from gemini. For authorized agy, try `fleet doctor --tool agy` before planning. Prefer `"transport":"acp"` when resume or load is advertised and the model and permissions are suitable. Otherwise verify the native stream-json and --conversation path before starting. Pin the same transport on handoff. Never replay a failed ACP prompt via CLI. Use a Gemini model from `agy models`. Count both as Google.
 
-Choose the smallest useful team. Independent changes can run in parallel. Prefer low effort for mechanical tasks, medium for ordinary implementation, high for risky design or review where supported. Use native defaults when uncertain. Reserve an independent peer before launch. With one vendor use separate native sessions. With multiple eligible vendors actually use at least two, including an independent external reviewer. The main host coordinates, integrates and publishes only as authorized. A worker may not delegate further.
+Use `fleet discover --models --tool TOOL --json` when you need a native model ID. A listing does not establish authorization. Choose the smallest useful team. Independent changes can run in parallel. Prefer low effort for mechanical tasks, medium for ordinary implementation, high for risky design or review where supported. Use native defaults when uncertain. Reserve an independent peer before launch. With one vendor use separate native sessions. With multiple eligible vendors actually use at least two, including an independent external reviewer. The main host coordinates, integrates and publishes only as authorized. A worker may not delegate further.
 
 ## 2. Pin a local plan
 
@@ -52,11 +52,13 @@ Use `"type":"verify"` for a read-only verification task. Schedule it after its p
 
 Use `fleet status --json` to choose ready work. Claim each selected task with `fleet claim api`. Always use the returned worktree. For native sessions, forward the entire returned `brief.prompt` through the host before work starts. On resume use `fleet brief api` and forward its `prompt` again. On handoff use the new checkout and its new brief. Wait for the worker to echo the ID. Bind its stable non-secret reference with `fleet bind api --session REF --brief ID`. Stop if the host cannot forward instructions or the ID differs. Append known host reports with `--model MODEL --effort LEVEL --tokens N`. N is cumulative for this assignment. Never use parent totals. Repeat bind for the same reference as needed.
 
-For a claimed external task run `fleet run tests` through an asynchronous host shell. It waits for that attempt only. Set `--timeout 900` as appropriate (1–3600 seconds). Evaluate newly ready work after each meaningful change. A claim is a reservation. Native session activity comes from the host.
+A managed worker can use `fleet send leader --note "Running checks"` at milestones. Notes never trigger a wake. Use an actual question for decisions.
+
+For a claimed external task run `fleet dispatch tests --wait` through an asynchronous host shell. It waits for that attempt only. Set `--timeout 900` as appropriate (1–3600 seconds). Evaluate newly ready work after each meaningful change. A claim is a reservation. Native session activity comes from the host.
 
 ### Show task progress
 
-After dispatch, every meaningful progress update, status request and final summary, show the full private table in the user's language. Include pending, finished, leader and review rows. Use separate Task, Vendor with icon, Model, Effort, Session ID / host reference, Tokens and State columns. Give the actual assignment and repository. Keep requested settings distinct from observations. Show full safe IDs and label host paths as host-only. Use ? for missing values and preserve partial labels. Never infer usage, effort or billing. Include `fleet -f NAME` for interactive inspection. Do not poll agents to update progress.
+After dispatch, every meaningful progress update, status request and final summary, show the full private table in the user's language. Include pending, finished, leader and review rows. Use separate Task, Vendor with icon, Model, Effort, Session ID / host reference, Tokens and State columns. Give the actual assignment and repository. Keep requested settings distinct from observations. Show full safe IDs and label host paths as host-only. Use ? for missing values and preserve partial labels. Never infer usage, effort or billing. Include `fleet --run NAME` for interactive inspection. Do not poll agents to update progress.
 
 ### Resume first
 

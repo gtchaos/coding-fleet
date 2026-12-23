@@ -12,7 +12,7 @@ test('a zero exit without a matching resume event cannot deliver work',t=>{
   ].join('\n'))
   r.init({tasks:[task('api',{tool:'codex'})]})
   const {worktree}=r.call('claim','api')
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   const result=r.fail('resume','api')
   assert.equal(result.evidence,'unverified')
   assert.equal(result.state,'inspection_required')
@@ -61,7 +61,7 @@ test('requested session IDs alone do not authorize retries',t=>{
   r.stub('claude','process.exit(1)')
   r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'claude'}})
   r.call('claim','api')
-  assert.equal(r.fail('run','api').evidence,'requested')
+  assert.equal(r.fail('dispatch','api','--wait').evidence,'requested')
   assert.match(r.fail('resume','api').message,/session/)
   assert.equal(r.call('status','api').tasks[0].attempts,1)
 })
@@ -77,12 +77,12 @@ for (const role of ['leader','worker']) test('Pi '+role+' rejects transient back
     if(process.env.FLEET_ROLE==='api')require('fs').writeFileSync('api','draft')
   `)
   if(role==='leader'){
-    r.fail('start','build','--agent','pi','--provider','deepseek','--model','chat','--vendors','deepseek','-f','demo')
+    r.fail('run','build','--agent','pi','--provider','deepseek','--model','chat','--vendors','deepseek','-f','demo')
     assert.equal(r.call('history').leader.runs[0].unexpectedModel,'anthropic/chat')
   }else{
     r.init({tasks:[task('api',{tool:'pi',provider:'deepseek',model:'chat'})],reviewer:{tool:'codex'}})
     r.call('claim','api')
-    assert.equal(r.fail('run','api').unexpectedModel,'anthropic/chat')
+    assert.equal(r.fail('dispatch','api','--wait').unexpectedModel,'anthropic/chat')
     r.fail('finish','api')
   }
 })

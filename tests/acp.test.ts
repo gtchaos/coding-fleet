@@ -73,7 +73,7 @@ test('ACP discovery is opt-in, probe never creates a session, login resumes the 
   assert.equal(r.call('doctor','--tool','agy').acp.resume,'session/load')
   assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\n')
   plan(r)
-  assert.equal(r.fail('run','api').failure,'login_required')
+  assert.equal(r.fail('dispatch','api','--wait').failure,'login_required')
   const run=r.call('resume','api','--session','agy-123')
   assert.equal(run.evidence,'confirmed')
   assert.equal(run.tokens,17)
@@ -93,7 +93,7 @@ test('ACP independent reviewer through audit and gate',t=>{
 for(const mode of ['permission','unsupported','wrong-model']) test('ACP fails closed on '+mode,t=>{
   const r=server(t,mode)
   plan(r,mode==='wrong-model'?{...agent,model:'Gemini Other'}:agent)
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   if(mode==='unsupported')r.fail('resume','api')
   const trace=fs.readFileSync(r.env.TRACE!,'utf8')
   if(mode==='permission')assert.match(trace,/cancelled/)
@@ -103,19 +103,27 @@ for(const mode of ['permission','unsupported','wrong-model']) test('ACP fails cl
 })
 test('managed leader can use the registered ACP transport',t=>{
   const r=server(t,'leader')
-  const start=r.call('start','test','--agent','agy','--transport','acp','--model',agent.model)
+  const start=r.call('run','test','--agent','agy','--transport','acp','--model',agent.model)
   assert.equal(start.answer,'ready')
   assert.equal(r.call('status','leader').tasks[0].transport,'acp')
 })
 test('prefer session/resume when advertised and reject unregistered transports',t=>{
   const r=server(t,'resume')
-  assert.match(r.fail('start','test','--agent','codex','--transport','acp').message,/Unsupported transport/)
+  assert.match(r.fail('run','test','--agent','codex','--transport','acp').message,/Unsupported transport/)
   plan(r)
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   r.call('resume','api')
   assert.match(fs.readFileSync(r.env.TRACE!,'utf8'),/session\/resume/)
 })
 if(process.env.FLEET_SMOKE_AGY==='1') test('installed agy negotiates ACP v1 without a prompt',t=>{
   const r=repo(t)
   assert.equal(r.call('doctor','--tool','agy').acp.protocolVersion,1)
+})
+
+test('explicit ACP catalog reads model names without submitting a prompt',t=>{
+  const r=server(t,'load')
+  const [row]=r.call('discover','--models','--tool','agy','--transport','acp')
+  assert.equal(row.source,'acp')
+  assert.deepEqual(row.models,[{provider:'google',model:'Gemini High'}])
+  assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\nsession/new\n')
 })
