@@ -210,7 +210,7 @@ test('leader needs a human one-shot grant bound to audit, head and draft',t=>{
   const r=fixture(t)
   r.audit()
   const s=r.call('history')
-  s.leader={state:'running',id:'leader',runs:[{id:'turn'}]}
+  s.leader={state:'running',id:'leader',agent:{tool:'codex',vendor:'openai'},runs:[{id:'turn'}]}
   fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
   Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_TURN:'turn',FLEET_NAME:'demo'})
   r.fail('pr','create')

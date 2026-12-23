@@ -53,7 +53,7 @@ export function route(input:Fields):Route {
 }
 
 export function originalHost(s:Fleet,agent:Route) {
-  return agent.tool==='native' && s.leader && agent.vendor!==s.leader.agent.vendor ? agent.vendor : undefined
+  return agent.tool==='native' && s.leader && agent.vendor!==s.leader.agent?.vendor ? agent.vendor : undefined
 }
 
 export function identified(run:Partial<Run>|undefined) {

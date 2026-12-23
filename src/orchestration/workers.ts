@@ -273,7 +273,7 @@ export function handoff(dir:string,name:string,a:Fields) {
     const old=t?.agent??s.reviewer
     const foreign=originalHost(s,old)
     const confirmHost=foreign && agent.tool==='native' && !process.env.FLEET_ROLE &&
-      agent.vendor===s.leader.agent.vendor && !agent.model && !agent.effort
+      agent.vendor===s.leader.agent?.vendor && !agent.model && !agent.effort
     need(confirmHost || s.routes.some(r=>isDeepStrictEqual(r,agent)),'Route not authorized in plan')
     need(!originalHost(s,agent),'Wrong native host')
     if (foreign) need(!process.env.FLEET_ROLE,'Only a user can transfer an original native assignment')
