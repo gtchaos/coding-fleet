@@ -7,8 +7,8 @@ import {randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need} from '../governance/git.ts'
-import {actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.ts'
-import {id,location,read,edit,save,task,progress} from '../store/store.ts'
+import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.ts'
+import {locked,id,location,read,edit,save,task,progress} from '../store/store.ts'
 import {checkStart} from '../agents/doctor.ts'
 import {identified,resumable,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
 
@@ -34,16 +34,40 @@ export function choose(repo:string,a:Fields) {
   return route({tool,provider:a.provider,model:a.model,effort:a.effort,transport:a.transport})
 }
 
-export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a)) {
+// A retry reads the original receipt even if its CLI disappeared or HEAD advanced.
+export function start(repo:string,a:Fields,goal:string) {
+  if (a.key===undefined) return {dir:bootstrap(repo,a,goal),duplicate:false}
+  validateKey(a.key)
+  const {root,home}=location(repo)
+  const request=JSON.stringify([root,goal,a.fleet,a.agent??'auto',a.provider,a.model,a.effort,
+    a.transport,vendorList(a.vendors).sort(),a.timeout])
+  function lookup() {
+    for (const name of location(repo).list) {
+      const dir=path.join(home,name)
+      const prior=read(dir).startRequest
+      if (prior?.key!==a.key) continue
+      need(prior.request===request,'Start key already used for a different request')
+      return {dir,duplicate:true}
+    }
+  }
+  const prior=lookup()
+  if (prior) return prior
+  const agent=choose(repo,a)
+  checkStart(root,agent)
+  fs.mkdirSync(home,{recursive:true,mode:0o700})
+  return locked(home,()=>lookup()??{dir:bootstrap(repo,a,goal,agent,{key:a.key,request}),duplicate:false},'.starting')
+}
+
+export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),startRequest?:{key:string,request:string}) {
   need(!process.env.FLEET_ROLE,'Agents cannot recursively start leaders')
   const name=id(a.fleet??'run-'+randomUUID().slice(0,8))
   const {root,dir,home}=location(repo,name)
   need(dir,"Missing fleet directory")
   const vendors=vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor),'Leader outside authorized vendors')
-  checkStart(root,agent)
+  if (!startRequest) checkStart(root,agent)
   const leader={id:'leader',agent,goal,runs:[],state:'queued',timeout:a.timeout}
-  const state:Fields={name,root,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader}
+  const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader}
   post(state as Fleet,'user','leader',goal,undefined,'objective')
   fs.mkdirSync(home,{recursive:true,mode:0o700})
   fs.mkdirSync(dir,{mode:0o700})
@@ -139,8 +163,9 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     s.ref?'Continue the existing plan. Check status before acting.':
       'Plan the objective now. Create a dedicated local integration branch at '+s.base+
       ' without switching the current checkout. Use fleet init FILE with name '+s.name+' exactly.',
+    'For model IDs when needed use fleet discover --models --tool TOOL. A listing does not prove authorization or quota.',
     'Use only providers explicitly authorized for this code. Ask the user before sharing with another provider if uncertain.',
-    'Do not call fleet start, approve or wake. Never self-approve protected edits.',
+    'Do not call fleet run, approve or wake. Never self-approve protected edits.',
     'Claim ready work and use dispatch TASK for asynchronous CLI workers. Do not wait or poll. Return a short progress report.',
     'Use native delegation only when the host supports it. No recursive leaders. Do not publish or merge without explicit authorization.',
     'After gate, ask the human for fleet pr allow before fleet pr create. Stop without a grant. Never bypass via Git or gh. Use --draft for human review when requested. End your report with the verified clickable PR URL. Never auto-merge.',

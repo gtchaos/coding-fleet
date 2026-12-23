@@ -34,6 +34,7 @@ const state=(r:ReturnType<typeof repo>,name='demo')=>JSON.parse(fs.readFileSync(
 test('cold leader → init → dispatch → ask → exact reply → completion wake', async t=>{
   const r=repo(t)
   mock(r,'claude',[
+    "call('send','leader','--note','Checking shape')",
     "const question=call('ask','Which shape?','--timeout','8')",
     "if(question.body!=='array') process.exit(4)",
     "fs.writeFileSync('api','[]')",
@@ -53,11 +54,12 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
     "else answer('worker received: '+e.body)",
     "}"
   ].join('\n'))
-  const result=r.call('start','implement the feature','-f','demo')
+  const result=r.call('run','implement the feature','-f','demo')
   assert.equal(result.state,'idle')
   await until(()=>state(r).mail.some((m:Message)=>m.body.includes('worker received: passed')))
   const s=state(r)
   assert.equal(s.leader.runs.length,3)
+  assert.equal(r.call('status','api','--run','demo').tasks[0].note,'Checking shape')
   assert.equal(s.leader.runs.at(-1).evidence,'confirmed')
   assert.equal(s.tasks[0].state,'passed')
   assert.equal(s.mail.filter((m:Message)=>m.reply).length,1)
@@ -81,7 +83,7 @@ test('busy leader batches messages and stale sessions fail closed',async t=>{
     "emit({type:'thread.started',thread_id:'22345678-1234-1234-1234-123456789abc'})",
     "} else {emit({type:'thread.started',thread_id:sid});setTimeout(()=>answer('hello'),1400)}"
   ].join('\n'))
-  const p=spawn(process.execPath,[cli,'-f','demo','start','do work'],{cwd:r.cwd,env:r.env})
+  const p=spawn(process.execPath,[cli,'-f','demo','run','do work'],{cwd:r.cwd,env:r.env})
   const done=new Promise(resolve=>p.once('exit',resolve))
   await until(()=>fs.existsSync(path.join(r.cwd,'.git/fleet-node/demo/state.json')) && state(r).leader.state==='running')
   r.call('send','leader','--message','one')
@@ -130,8 +132,8 @@ test('last successful direct tool wins and only eight turns may run',async t=>{
   const r=repo(t)
   mock(r,'claude',"emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})")
   mock(r,'codex',"fs.writeFileSync('unexpected','bad')")
-  r.call('start','initial','--agent','claude','-f','prior')
-  r.call('start','next','-f','demo')
+  r.call('run','initial','--agent','claude','-f','prior')
+  r.call('run','next','-f','demo')
   assert.equal(state(r).leader.agent.tool,'claude')
   for (let i=2;i<=8;i++) {
     r.call('-f','demo','send','leader','--message','turn '+i)
@@ -157,7 +159,7 @@ test('worker mail is task-scoped and worker replies stay in private history',t=>
   r.call('send','api','--message','only api')
   r.call('send','ui','--message','only ui')
   r.call('claim','api')
-  r.call('run','api')
+  r.call('dispatch','api','--wait')
   assert.ok(r.call('inbox').some((m:Message)=>m.from==='api'&&m.body==='api reply'))
   r.fail('send','review','--message','approve')
   r.fail('send','api','--message','after completion')
@@ -167,7 +169,7 @@ test('worker mail is task-scoped and worker replies stay in private history',t=>
 
 test('reserved participant IDs, bad routes and missing binaries fail before launch',t=>{
   const r=repo(t)
-  r.fail('start','goal','--agent','unknown')
+  r.fail('run','goal','--agent','unknown')
   assert.deepEqual(r.call('list'),[])
   for(const id of ['leader','user','review']) {
     r.fail('init',r.file({name:'demo',branch:'integration',base:r.base,tasks:[{id,goal:'x',paths:['api'],agent:{tool:'native',provider:'openai'}}]}))
@@ -186,9 +188,9 @@ test('doctor runs the local probe without a model and denies a blocked leader be
   assert.match(r.call('doctor').github,/auth status/)
   r.stub('codex',unexpected,"process.stdout.write('Git refs: write denied');process.exit(0)")
   assert.match(r.fail('doctor').codex,/Git refs/)
-  assert.match(r.fail('start','add feature','--agent','codex').message,/fleet doctor/)
+  assert.match(r.fail('run','add feature','--agent','codex').message,/fleet doctor/)
   r.stub('codex',unexpected,"process.exit(1)")
-  assert.match(r.fail('start','add feature','--agent','codex').message,/unavailable/)
+  assert.match(r.fail('run','add feature','--agent','codex').message,/unavailable/)
   assert.deepEqual(r.call('list'),[])
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
@@ -201,7 +203,7 @@ test('user resumes a failed leader once without replaying the original event',t=
     "if(!process.argv.includes(sid)||events().length!==1||events()[0].type!=='resume')process.exit(3)",
     "answer('reconciled')"
   ].join('\n'))
-  r.fail('start','do work','-f','demo')
+  r.fail('run','do work','-f','demo')
   r.fail('resume','leader','--session','wrong')
   assert.equal(r.call('wake').turns,1)
   const resumed=r.call('resume','leader')
@@ -241,7 +243,7 @@ test('managed host relays native briefs for work and independent SHA review',t=>
     "call('audit','--review',file)",
     "answer(call('gate').state)"
   ].join('\n'))
-  assert.equal(r.call('start','native workflow','--agent','codex','-f','demo').answer,'pass')
+  assert.equal(r.call('run','native workflow','--agent','codex','-f','demo').answer,'pass')
 })
 
 test('resume restores the original leader and preserves user text',t=>{
@@ -252,7 +254,7 @@ test('resume restores the original leader and preserves user text',t=>{
     "if(!process.argv.includes(sid)||process.env.FLEET_ROLE!=='leader')process.exit(2)",
     "answer('continued')"
   ].join('\n'))
-  r.fail('start','leader notes','-f','demo')
+  r.fail('run','leader notes','-f','demo')
   assert.equal(r.call('resume','leader').answer,'continued')
   const updated=state(r)
   assert.equal(updated.leader.id,'leader')
@@ -298,7 +300,7 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
     "}else process.exit(8)",
     "call('ack',m.id)}","emit({type:'turn.completed'})"
   ].join('\n'))
-  r.call('start','complete API','-f','demo','--vendors','openai,google,deepseek')
+  r.call('run','complete API','-f','demo','--vendors','openai,google,deepseek')
   for(let i=0;i<240;i++){
     const s=state(r)
     if(s.gated && s.leader.state==='idle' || s.leader.state==='blocked')break

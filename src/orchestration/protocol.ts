@@ -12,9 +12,24 @@ export function actor(s:Fleet) {
   return who
 }
 
+export function progressNote(dir:string,note:string) {
+  need(text(note) && note.length<=500,'Use a one-line note of 1–500 characters')
+  return edit(dir,s=>{
+    const who=actor(s)
+    need(who!=='user' && who!=='leader','Only active workers can report progress')
+    const t=task(s,who)
+    need(!t.userStopped,'Worker stopped')
+    t.runs.at(-1)!.note=note
+    return {task:who,note}
+  })
+}
+
+export function validateKey(key:string) {
+  need(/^[\w.:-]{1,128}$/.test(key),'Invalid idempotency key')
+}
 export function duplicate(s:Fleet,from:string,key:string|undefined,to:string,kind:string,body:string,target?:string|undefined) {
   if (key===undefined) return
-  need(/^[\w.:-]{1,128}$/.test(key),'Invalid idempotency key')
+  validateKey(key)
   const prior=s.mail?.find(m=>m.from===from && m.key===key)
   if (!prior) return
   need(prior.to===to && prior.kind===kind && prior.body===body && prior.task===target,'Key already used for a different event')

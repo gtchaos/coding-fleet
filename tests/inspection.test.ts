@@ -1,0 +1,116 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {promisify} from 'node:util'
+import {execFile} from 'node:child_process'
+import fs from 'node:fs'
+import {setTimeout as wait} from 'node:timers/promises'
+import {cli,repo,sid,task} from './helpers.ts'
+import {commands,help} from '../src/tui/help.ts'
+
+const codex={tool:'codex'}
+const begin="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
+const end="console.log(JSON.stringify({type:'turn.completed',usage:{total_tokens:27}}));"
+const asyncCli=(r:ReturnType<typeof repo>,...args:string[])=>promisify(execFile)(process.execPath,[cli,...args],{cwd:r.cwd,env:r.env,timeout:20000})
+
+test('concurrent keyed start launches once, verifies request and survives missing binary',async t=>{
+  const r=repo(t)
+  r.stub('codex',begin+"require('fs').appendFileSync('calls','x');"+end)
+  const args=['run','Fix login','--agent','codex','--key','issue:1','--vendors','openai','--json']
+  const receipts=await Promise.all([asyncCli(r,...args),asyncCli(r,...args)])
+  const [a,b]=receipts.map(x=>JSON.parse(x.stdout))
+  assert.equal(a.fleet,b.fleet)
+  assert.notEqual(!!a.duplicate,!!b.duplicate)
+  assert.equal(fs.readFileSync(r.cwd+'/calls','utf8'),'x')
+  fs.unlinkSync(r.bin+'/codex')
+  r.env.PATH=r.bin+':/usr/bin:/bin'
+  assert.equal(JSON.parse(r.invoke(...args).stdout).duplicate,true)
+  assert.match(r.fail('run','different','--key','issue:1').message,/different/)
+  assert.match(r.fail('run','Fix login','--key','issue:1','--agent','claude').message,/different/)
+  assert.equal(r.call('list')[0].objective,'Fix login')
+  assert.equal(r.call('list')[0].tokens,27)
+  assert.match(r.invoke('list').stdout,/Fix login/)
+  assert.equal(r.call('history').leader.runs.length,1)
+})
+
+test('catalog discovery is explicit, scoped and never invents authorization',t=>{
+  const r=repo(t)
+  r.stub('codex',"require('fs').writeFileSync('unexpected','x')")
+  r.stub('pi',"if(process.argv[2]!=='--list-models')process.exit(1);console.log('provider  model  context\\ndeepseek  chat  128k')")
+  r.stub('opencode',"if(process.argv[2]!=='models')process.exit(1);console.log('zai/glm-5')")
+  r.stub('agy',"if(process.argv[2]!=='models')process.exit(1);console.log('Gemini High')")
+  r.stub('gemini',"process.exit(9)")
+  r.stub('claude',"process.exit(9)")
+  assert.equal(r.call('discover').pi,r.bin+'/pi')
+  const models=r.call('discover','--models')
+  const row=(tool:string)=>models.find((m:{tool:string})=>m.tool===tool)
+  assert.equal(row('codex').source,'default')
+  assert.equal(row('codex').authorization,'unknown')
+  assert.deepEqual(row('pi').models,[{provider:'deepseek',model:'chat'}])
+  assert.equal(row('opencode').models[0].provider,'zai')
+  assert.equal(row('agy').models[0].model,'Gemini High')
+  assert.ok(!fs.existsSync(r.cwd+'/unexpected'))
+  r.stub('agy',"console.error('private failure');process.exit(1)")
+  assert.equal(r.call('discover','--models','--tool','agy')[0].source,'unknown')
+  r.fail('discover','--models','--tool','unknown')
+})
+
+test('scoped help and status filters use real scheduler readiness',t=>{
+  const r=repo(t)
+  for (const name of Object.keys(commands)) {
+    assert.ok(help().includes('  '+name+' '))
+    assert.ok(help(name).startsWith('fleet '+name))
+  }
+  const h=r.invoke('resume','--help').stdout
+  assert.match(h,/--once/)
+  assert.doesNotMatch(h,/fleet run/)
+  r.init({tasks:[task(),{...task('db'),after:['api']}]})
+  assert.equal(r.call('status','--ready').tasks[0].task,'api')
+  assert.equal(r.call('status','--blocked').tasks[0].task,'db')
+  assert.deepEqual(r.call('status','--running').tasks,[])
+  r.fail('status','--running','--ready')
+  r.fail('send','leader','--note','user cannot impersonate')
+  r.fail('send','leader','--note','test','--message','test')
+  r.fail('logs','api','--tail','0')
+})
+
+test('active notes overwrite without mail, and follow drains only this attempt',async t=>{
+  const r=repo(t)
+  r.stub('codex',begin+`
+    const fs=require('fs'),cp=require('child_process')
+    for(const note of ['building','checking schema']){
+      cp.execFileSync(process.execPath,[${JSON.stringify(cli)},'send','leader','--note',note])
+    }
+    fs.writeFileSync('api','ready')
+    console.error('warning')
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'working'}}))
+    const timer=setInterval(()=>{
+      if (!fs.existsSync(${JSON.stringify(r.tmp+'/finish')}))return
+      clearInterval(timer)
+      ${end}
+    },50)
+  `)
+  r.init({tasks:[task('api',codex)]})
+  const {worktree}=r.call('claim','api')
+  const worker=asyncCli(r,'dispatch','api','--wait','--timeout','15')
+  try {
+    for(let n=0;n<120 && !fs.existsSync(worktree+'/api');n++)await wait(50)
+    const [row]=r.call('status','--running').tasks
+    assert.equal(row.note,'checking schema')
+    assert.match(r.invoke('status').stdout,/checking schema/)
+    assert.deepEqual(r.call('history').mail??[],[])
+    assert.equal(r.call('logs','api','--stderr'),'warning')
+    assert.match(r.call('logs','api','--raw'),/"agent_message"/)
+    assert.equal(r.call('logs','api','--tail','1'),'item.completed working')
+    const stream=asyncCli(r,'logs','api','--follow','--json')
+    await wait(300)
+    fs.writeFileSync(r.tmp+'/finish','')
+    const {stdout}=await stream
+    assert.deepEqual(stdout.trim().split('\n').map(x=>JSON.parse(x)),['thread.started '+sid,'item.completed working','turn.completed'])
+  } finally {
+    fs.writeFileSync(r.tmp+'/finish','')
+    await worker
+  }
+  assert.equal(r.call('list')[0].tokens,27)
+  Object.assign(r.env,{FLEET_ROLE:'api',FLEET_NAME:'demo',FLEET_TURN:'stale'})
+  assert.match(r.fail('send','leader','--note','late').message,/Stale/)
+})

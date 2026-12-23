@@ -1,4 +1,4 @@
-import type {Route} from '../types.ts'
+import type {Route,Fields,Tool} from '../types.ts'
 import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -47,13 +47,57 @@ export function checkStart(repo:string,agent:Route) {
     '. Run fleet doctor. Use the fleet skill in an authorized host or choose another approved agent.')
 }
 
-export async function probeAcp({tools,root}:ReturnType<typeof doctor>,tool:string) {
+export async function probeAcp({tools,root}:Pick<ReturnType<typeof doctor>,'tools'|'root'>,tool:string,catalog=false) {
   need(Object.hasOwn(tools,tool) && adapters[tool as keyof typeof adapters]?.acp,'No installed ACP adapter for '+tool)
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fleet-acp-'))
   try {
     const log=path.join(tmp,'probe')
-    const result=await execute([tools[tool],...adapters[tool as keyof typeof adapters].acp!,''],root,log,8,undefined,process.env,{probe:true})
+    const result=await execute([tools[tool],...adapters[tool as keyof typeof adapters].acp!,''],root,log,8,undefined,process.env,{probe:!catalog,catalog})
     need(result.state==='passed','ACP handshake unavailable')
     return JSON.parse(fs.readFileSync(log,'utf8'))
   } finally {fs.rmSync(tmp,{recursive:true,force:true})}
+}
+
+type Model={provider:string,model:string}
+function parseCatalog(tool:Tool,output:string) {
+  const models:Model[]=[]
+  let table=false
+  for (const raw of output.split('\n')) {
+    const line=raw.trim()
+    if (tool==='pi' && /^provider\s+model\b/i.test(line)) {table=true;continue}
+    if (tool==='agy') {
+      const label=line.replace(/^[*•-]\s*/,'')
+      if (/^Gemini[\w .:/()+-]{0,120}$/i.test(label)) models.push({provider:'google',model:label})
+      continue
+    }
+    const match=table?/^([a-z0-9_.-]+)\s+([\w./:@+-]+)(?:\s|$)/.exec(line):
+      tool==='opencode'?/^([a-z0-9_.-]+)\/([\w./:@+-]+)$/.exec(line):null
+    if (match) models.push({provider:match[1],model:match[2]})
+  }
+  return models
+}
+
+// Only explicit catalog requests execute a listing command. Never probe by sending a prompt.
+export async function catalogs(root:string,only?:string,transport?:string) {
+  const tools=discover()
+  need(!only || Object.hasOwn(tools,only),'Agent not installed')
+  need(!transport || (transport==='acp' && only && adapters[only as Tool]?.acp),'Specify an installed ACP tool')
+  const rows=[]
+  for (const tool of Object.keys(tools) as Tool[]) {
+    if (only && tool!==only) continue
+    const {catalog,vendor,effort}=adapters[tool]
+    let models:Model[]=[]
+    if (transport) {
+      const result=await probeAcp({root:fs.realpathSync(root),tools},tool,true)
+      models=result.models.map(({name,value}:Fields)=>({provider:vendor!,model:/^gemini/i.test(value)?value:name}))
+        .filter((x:Model)=>typeof x.model==='string' && /^gemini[\w .:/()+-]{0,120}$/i.test(x.model))
+    } else if (catalog) {
+      const result=spawnSync(tools[tool],catalog,{cwd:root,encoding:'utf8',timeout:5000,killSignal:'SIGKILL',
+        maxBuffer:512*1024,env:{...process.env,NO_COLOR:'1'},stdio:['ignore','pipe','ignore']})
+      if (result.status===0) models=parseCatalog(tool,result.stdout)
+    }
+    rows.push({tool,provider:vendor,source:models.length?(transport??'cli'):catalog?'unknown':'default',
+      effort:!!effort,authorization:'unknown',quota:'unknown',models})
+  }
+  return rows
 }

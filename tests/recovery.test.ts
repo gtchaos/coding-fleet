@@ -63,14 +63,14 @@ const draft="require('fs').writeFileSync('api','draft');"
 const switchArgs=['handoff','api','--tool','codex','--summary','verify existing changes']
 test('login pause survives a modified verification checkout',t=>{
   const r=setup(t,draft+failure('session expired'),{type:'verify'})
-  assert.equal(r.fail('run','api').state,'modified')
+  assert.equal(r.fail('dispatch','api','--wait').state,'modified')
   assert.deepEqual(r.call('status').progress.login,['api'])
   Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
   assert.match(r.fail(...switchArgs,'--reason','switch').message,/human/)
 })
 test('login retry without an ID keeps the previously verified target only',t=>{
   const r=setup(t,draft+failure('session expired'))
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   r.stub('agy',failure('session expired').replace(sid,''))
   assert.equal(r.fail('resume','api').evidence,'unverified')
   assert.equal(r.call('status').tasks[0].resumable,true)
@@ -78,11 +78,11 @@ test('login retry without an ID keeps the previously verified target only',t=>{
   r.stub('agy',"if(!process.argv.includes('"+sid+"'))process.exit(2);require('fs').appendFileSync('api','done');console.log(JSON.stringify({event:'result',result:{conversation_id:'"+sid+"',status:'SUCCESS'}}))")
   assert.equal(r.call('resume','api','--session',sid).evidence,'confirmed')
 })
-for (const cmd of ['run','dispatch']) test(cmd+' verification handoff accepts existing work without another edit',async t=>{
+for (const cmd of ['sync','dispatch']) test(cmd+' verification handoff accepts existing work without another edit',async t=>{
   const r=setup(t,draft+failure('quota exhausted'))
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   const {worktree}=r.call(...switchArgs)
-  r.call(cmd,'api','--verify-only')
+  r.call('dispatch','api','--verify-only',...(cmd==='sync'?['--wait']:[]))
   let state
   for(let i=0;i<40;i++){
     state=r.call('status','api').tasks[0].state
@@ -99,8 +99,8 @@ test('explicit Codex failure outweighs exit zero and partial output',t=>{
   r.stub('codex',emit+draft+"console.log(JSON.stringify({type:'turn.failed',error:{message:'internal error'}}))")
   r.init({tasks:[task('api',codex)],reviewer:native})
   r.call('claim','api')
-  r.fail('run','api','--verify-only')
-  assert.equal(r.fail('run','api').state,'failed')
+  r.fail('dispatch','api','--wait','--verify-only')
+  assert.equal(r.fail('dispatch','api','--wait').state,'failed')
   r.fail('finish','api')
 })
 
@@ -109,7 +109,7 @@ test('truncated Codex turn preserves progress but cannot finish until confirmed 
   r.stub('codex',emit+draft)
   r.init({tasks:[task('api',codex)]})
   const {worktree}=r.call('claim','api')
-  assert.equal(r.fail('run','api').state,'interrupted')
+  assert.equal(r.fail('dispatch','api','--wait').state,'interrupted')
   r.fail('finish','api')
   r.stub('codex',emit+"require('fs').appendFileSync('api',' done');console.log(JSON.stringify({type:'turn.completed'}))")
   assert.equal(r.call('resume','api').state,'passed')
@@ -123,14 +123,14 @@ test('structured numeric code does not hide expired login',t=>{
   r.stub('codex',emit+"console.log(JSON.stringify({type:'turn.failed',error:{code:401,message:'session expired'}}))")
   r.init({tasks:[task('api',codex)]})
   r.call('claim','api')
-  assert.equal(r.fail('run','api').failure,'login_required')
+  assert.equal(r.fail('dispatch','api','--wait').failure,'login_required')
   Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
   assert.match(r.fail('resume','api').message,/sign in/)
 })
 
 for (const action of ['resume','handoff']) test('only user can authorize one more '+action,t=>{
   const r=setup(t,draft+failure('network'))
-  r.fail('run','api')
+  r.fail('dispatch','api','--wait')
   for(let i=0;i<3;i++) assert.equal(r.fail('resume','api').state,'failed')
   const state=r.call('status')
   assert.equal(state.tasks[0].resumable,false)
@@ -146,6 +146,6 @@ for (const action of ['resume','handoff']) test('only user can authorize one mor
   }else{
     const {worktree}=r.call(...args,'--once')
     assert.equal(fs.readFileSync(worktree+'/api','utf8'),'draft')
-    assert.equal(r.call('run','api','--verify-only').state,'passed')
+    assert.equal(r.call('dispatch','api','--wait','--verify-only').state,'passed')
   }
 })

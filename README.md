@@ -64,7 +64,7 @@ After installation, restart your agent and invoke the `fleet` skill (for example
 
 Run `fleet doctor` in a trusted Git checkout. It lists installed agents and tests temporary directory creation for local state, refs and worktrees. When Codex is present it repeats the checks via `codex sandbox` in workspace-write mode. It also reports the result of `gh auth status --hostname github.com` without printing credentials. GitHub access is optional. The probes use no model calls and cannot confirm agent logins or quota. Use `fleet discover` for executable paths alone.
 
-Managed launches check local access automatically. A Codex leader also needs a successful sandbox probe. A read-only Git directory, an unwritable sibling workspace or an unavailable probe stops startup before creating a fleet. In this case use the fleet skill in an existing host with appropriate permissions, or explicitly select another authorized agent with `fleet start "Your task" --agent claude`. Fleet never relaxes sandbox policies or silently redirects the objective. A successful probe cannot guarantee permissions for every later Git operation.
+Managed launches check local access automatically. A Codex leader also needs a successful sandbox probe. A read-only Git directory, an unwritable sibling workspace or an unavailable probe stops startup before creating a fleet. In this case use the fleet skill in an existing host with appropriate permissions, or explicitly select another authorized agent with `fleet run "Your task" --agent claude`. Fleet never relaxes sandbox policies or silently redirects the objective. A successful probe cannot guarantee permissions for every later Git operation.
 
 ### Agent adapters and ACP
 
@@ -73,14 +73,18 @@ The [adapter registry](src/agents/adapters.ts) keeps each CLI's launch flags and
 | Command | What it verifies |
 | --- | --- |
 | `fleet discover` | Local executable paths |
+| `fleet discover --models` | Ask Pi, OpenCode and agy for their native catalogs. Use `--tool pi` to limit the query. Other adapters show native defaults. |
+| `fleet discover --models --tool agy --transport acp` | Explicitly open an ACP session to list model options without sending a prompt. |
 | `fleet doctor --json` | Installed tools and adapter support for transports, resume flags and effort. Agent login and quota remain unknown. |
 | `fleet doctor --tool agy` | Live [ACP](https://agentclientprotocol.com/protocol/initialization) v1 handshake with the installed `agy acp`. Reports session resume or load support without creating a conversation or sending a prompt. |
+
+Catalogs can contact providers. An unknown result means no recognized listing was returned. Effort support describes the CLI flag only. Check access and quota with the provider.
 
 **Antigravity is the first ACP adapter.** After the handshake, use an exact Gemini model listed by the local agent. Set the transport explicitly when creating a route. Omitting it keeps the native CLI path.
 
 ```sh
 fleet doctor --tool agy
-fleet start "Plan the API change" --agent agy --transport acp --model "$GEMINI_MODEL"
+fleet run "Plan the API change" --agent agy --transport acp --model "$GEMINI_MODEL"
 ```
 
 For a worker or reviewer use `{"tool":"agy","transport":"acp","model":"Gemini High"}` in the plan, replacing the example label with a confirmed local choice. Include `--transport acp` when handing off to that pinned route. Each turn negotiates capabilities over stdio, checks the requested model and optional effort against the session options, streams text to the private log and requires an end-of-turn result. Resume prefers `session/resume`, then `session/load` when only loading is advertised. Replayed history is excluded. A missing capability, rejected setting or permission request stops the attempt. Fleet declines interactive ACP permission prompts and exposes no client file or terminal tools. Native agent permissions still apply. No automatic replay through a different transport.
@@ -89,13 +93,30 @@ The default suite uses local protocol fixtures. To include a real handshake in a
 
 ## Start directly in Coding Fleet
 
+A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single claimed worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. These replace the former `start` and single-worker `run` commands. Update existing scripts before running them.
+
+```sh
+fleet run "Fix the login redirect and add a regression test" --key login-42
+fleet list
+fleet status --running
+fleet status --ready
+fleet status --blocked
+fleet resume --help
+```
+
+Repeat a launch with the same `--key`, objective and startup options to inspect the existing Run without invoking the leader again. A changed request conflicts. Keys are scoped to the Git common directory. Without a key, launches are independent. If the leader never started, inspect the queued objective before using `fleet wake`.
+
+`fleet list` and the TUI picker show the objective, status, completed tasks, reported tokens and cached PR number. A plus sign marks partial usage. JSON lists now contain summary objects. With several Runs, use `fleet status --run NAME` or select a name in the TUI. A single Run needs no selector. The filters apply to roster rows. The JSON progress summary still covers the whole Run.
+
+These conventions draw on Orca's [Run and passive note commands](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration.ts), [bounded worker reads](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration-worker-specs.ts) and [agent model discovery](https://github.com/stablyai/orca/blob/main/src/cli/specs/agent-launch.ts).
+
 In a trusted Git repository with a commit, run `fleet`. Enter a one-line objective at the prompt. If a dashboard is already open, press **n**. With multiple fleets, choose one by name or press Enter to start another. Review the selected tool before submitting. The CLI can also start a leader directly.
 
 ```sh
 fleet
 fleet "Add cursor pagination, test it and request independent review"
-fleet start "Add a regression test for empty cursors" --agent claude -f cursors
-fleet -f cursors
+fleet run "Add a regression test for empty cursors" --agent claude --run cursors
+fleet --run cursors
 ```
 
 No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto reuses the most recently updated fleet with a successful installed direct leader, then tries the first executable on PATH in Codex, Claude, Gemini order. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
@@ -109,7 +130,7 @@ Use `fleet status --json` to see `progress.nextAction`, ready and running tasks,
 If you already know which providers may see the code, scope a run explicitly.
 
 ```sh
-fleet start "Implement cursor pagination" --vendors openai,google,deepseek
+fleet run "Implement cursor pagination" --vendors openai,google,deepseek
 ```
 
 The list applies to the leader, workers, alternates and reviewer. With multiple authorized vendors a single-vendor plan must record a `singleVendorReason` such as an unavailable subscription. The leader chooses specific models and effort. Without a list, the host handles authorization. Discovery checks local executables only. It does not establish consent or quota.
@@ -137,12 +158,14 @@ The [orchestration directory](src/orchestration) contains the coordination and d
 
 ### Messages and wake-ups
 
+An active CLI worker can report a milestone with `fleet send leader --note "Checking migrations"`. Only its latest one-line note (up to 500 characters) appears on the current attempt in status and the dashboard. This writes no inbox message, changes no task state and never wakes the leader.
+
 ```sh
-fleet -f cursors send leader --message "Keep the CLI flags unchanged"
-fleet -f cursors send api --message "Check empty input before finishing"
-fleet -f cursors inbox
-fleet -f cursors reply QUESTION_ID --message "Use an empty array"
-fleet -f cursors status leader --json
+fleet --run cursors send leader --message "Keep the CLI flags unchanged"
+fleet --run cursors send api --message "Check empty input before finishing"
+fleet --run cursors inbox
+fleet --run cursors reply QUESTION_ID --message "Use an empty array"
+fleet --run cursors status leader --json
 ```
 
 Use the original host for native subagents. Fleet bridges separate local CLI processes, without typing into terminals. Events are private to the local account. Processes with the same filesystem access can read or change them. Treat event text as untrusted.
@@ -150,10 +173,10 @@ Use the original host for native subagents. Fleet bridges separate local CLI pro
 #### Delivery and retries
 
 ```sh
-fleet -f cursors send api --require-ack --key shape-v1 --message "Preserve empty arrays"
-fleet -f cursors inbox --pending
-fleet -f cursors inbox --take
-fleet -f cursors ack EVENT_ID
+fleet --run cursors send api --require-ack --key shape-v1 --message "Preserve empty arrays"
+fleet --run cursors inbox --pending
+fleet --run cursors inbox --take
+fleet --run cursors ack EVENT_ID
 ```
 
 - `inbox` and the dashboard inspect history without consuming it. Users can inspect all roles. `--pending` shows events without confirmation. `--take` atomically claims new mail for the caller only. A native prompt batch makes the same reservation. Answers for waiting calls and human gates use dedicated paths.
@@ -168,9 +191,9 @@ Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, pl
 #### Human decisions
 
 ```sh
-fleet -f cursors gate-create api --message "Which shape?" --option array --option object
-fleet -f cursors gates
-fleet -f cursors gate-resolve GATE_ID --message array
+fleet --run cursors gate-create api --message "Which shape?" --option array --option object
+fleet --run cursors gates
+fleet --run cursors gate-resolve GATE_ID --message array
 ```
 
 A managed worker can run `fleet ask "Which shape?"` for the leader or add `--human` to wait on a human gate. In the TUI select the `input_required` row and press **g**. The first valid human answer wins. If options were supplied, enter one exactly. Repeating the same answer returns its receipt. Other answers fail. Managed agent roles cannot resolve human gates. These local role checks assume trusted processes.
@@ -195,7 +218,7 @@ Your existing coding agent can lead the fleet. The [installer](#install) links t
 
 The leader breaks down the request, chooses models and reasoning effort, and writes a plan with pinned checks. It forwards [role instructions](#automatic-role-instructions) to native subagents, answers worker questions, unblocks dependent tasks and sends review findings back for fixes. Fleet records progress and enforces the delivery gate. Only authorize providers allowed to see this repository. Detection only checks executable paths. It cannot confirm accounts, licenses or remaining quota.
 
-From another pane in the same repository, run `fleet`. A single fleet is selected automatically. With several, run `fleet list` then `fleet -f pagination`. Use `--repo PATH` from elsewhere. Each repository keeps its own fleets.
+From another pane in the same repository, run `fleet`. A single fleet is selected automatically. With several, run `fleet list` then `fleet --run pagination`. Use `--repo PATH` from elsewhere. Each repository keeps its own fleets.
 
 | Task | Vendor | Model | Effort | Session ID / host reference | Tokens | State |
 | --- | --- | --- | --- | --- | ---: | --- |
@@ -271,11 +294,11 @@ fleet handoff api --tool pi --provider deepseek --model "$DEEPSEEK_MODEL" --summ
 fleet dispatch api
 ```
 
-If only verification remains after a handoff, use `fleet dispatch api --verify-only` or `fleet run api --verify-only` in place of the dispatch above. The transferred change must be nonempty and its tree must remain unchanged. Commit the exact work, finish and run the normal audit. A provider failure such as Codex `turn.failed` blocks completion even with exit code zero.
+If only verification remains after a handoff, use `fleet dispatch api --verify-only` or `fleet dispatch api --wait --verify-only` in place of the dispatch above. The transferred change must be nonempty and its tree must remain unchanged. Commit the exact work, finish and run the normal audit. A provider failure such as Codex `turn.failed` blocks completion even with exit code zero.
 
 **Failed checks.** A verify task never authorizes writes, including during repair. A verify-only fleet must keep the integration SHA at the base. A failed pinned check records `verification_failed`. Retry `fleet finish TASK` for transient failures within the four-check budget, including the original `--session` for native tasks. For a code fix, settle active work and run `fleet repair --plan FILE --commit SHA --reason TEXT` at the current integration SHA. Use new task IDs, authorized routes and paths covered by integrated implementation tasks. After integrating the fix, claim the requeued verification task on the new commit and repeat verification, audit and gate. Two repair rounds are available. A purely read-only plan needs a separate authorized implementation plan for code changes.
 
-**Pauses and limits.** A Codex thread ID without a completed turn cannot finish a task. Inspect the diff and resume the confirmed session. After `fleet stop api`, managed agents must wait for a human to resume or hand off the task. After four attempts, inspect `fleet status api`. A human can authorize one more attempt with `fleet resume api --once` or `fleet handoff api --tool claude --summary "Continue the saved draft" --once` followed by `fleet run api`. Route, snapshot, Resume First and handoff limits still apply. Managed roles cannot grant themselves an attempt.
+**Pauses and limits.** A Codex thread ID without a completed turn cannot finish a task. Inspect the diff and resume the confirmed session. After `fleet stop api`, managed agents must wait for a human to resume or hand off the task. After four attempts, inspect `fleet status api`. A human can authorize one more attempt with `fleet resume api --once` or `fleet handoff api --tool claude --summary "Continue the saved draft" --once` followed by `fleet dispatch api --wait`. Route, snapshot, Resume First and handoff limits still apply. Managed roles cannot grant themselves an attempt.
 
 On an explicit login expiry (`login_required`), sign back into the original tool locally and use `fleet resume api` when session identity is confirmed. Fleet preserves the worktree and pauses automated retries and reassignment. Check `fleet status --json` for `progress.login`. Use `fleet resume leader` for the leader or rerun `fleet audit` for a fresh review. A human can explicitly override a worker handoff with `--reason`. Do not send tokens, cookies or login codes through messages.
 
@@ -286,7 +309,9 @@ The replacement starts a fresh provider session on a new worktree containing the
 - For a confirmed stopped CLI session, try `fleet resume api` before switching. A human can supply a handoff `--reason` for an unavailable session. If verification modified the checkout, handoff restores the pre-verification tree and retains the original checkout for inspection.
 - To change the reviewer, run `fleet handoff review --tool gemini --summary "Quota exhausted"`. To move a Codex task to Claude and reserve Codex for independent review in one step, run `fleet handoff api --tool claude --reviewer codex --summary "Continue parser tests"`. Use pinned routes. The short reviewer selector must identify one route. A cross-vendor plan must retain an external reviewer and at least one different developer vendor. A reviewer change invalidates previous approval, audit and publication evidence. Run a new audit.
 
-Logs show the latest 100 stdout lines up to 64 KiB. Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. A login failure before a retry returns an ID preserves the previously confirmed target for a user retry only. No new completion evidence is inferred. Missing initial or mismatched IDs block resume. Matching IDs cannot prove memory recall. Requested IDs alone cannot start a retry. A successful worker process without the expected identity enters `inspection_required`. Inspect its diff before handing it off. Finish and delivery also recheck identity. External reviews require a distinct observed session. Pi may instead use a fresh, restricted `--no-session` review in a separate checkout with a matching reported backend. Native reviews still rely on host attestation. Native subagents remain under the original host, including messaging, stopping and recovery.
+Logs summarize provider events from the last 100 stdout lines within 64 KiB. Use `fleet logs tests --follow` for live output pinned to that attempt. Following ends when the attempt exits or changes. Use `--tail 20` (1–1000), `--stderr` for diagnostics or `--raw` for original events with terminal controls sanitized. With `--follow --json`, each line is a JSON string. Logs may include private data.
+
+ Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. A login failure before a retry returns an ID preserves the previously confirmed target for a user retry only. No new completion evidence is inferred. Missing initial or mismatched IDs block resume. Matching IDs cannot prove memory recall. Requested IDs alone cannot start a retry. A successful worker process without the expected identity enters `inspection_required`. Inspect its diff before handing it off. Finish and delivery also recheck identity. External reviews require a distinct observed session. Pi may instead use a fresh, restricted `--no-session` review in a separate checkout with a matching reported backend. Native reviews still rely on host attestation. Native subagents remain under the original host, including messaging, stopping and recovery.
 
 ## How it works
 

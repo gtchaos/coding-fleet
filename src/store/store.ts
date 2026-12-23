@@ -27,8 +27,8 @@ export function save(dir:string,state:Fields) {
 }
 
 // Short synchronous critical sections only. Contenders wait without busy spinning.
-export function edit<T>(dir:string,fn:(s:Fleet)=>T) {
-  const lock=path.join(dir,'writing')
+export function locked<T>(dir:string,fn:()=>T,name='writing') {
+  const lock=path.join(dir,name)
   const until=Date.now()+10000
   while (true) {
     try {fs.symlinkSync(String(process.pid),lock); break}
@@ -38,12 +38,15 @@ export function edit<T>(dir:string,fn:(s:Fleet)=>T) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,40)
     }
   }
-  try {
+  try {return fn()} finally {fs.unlinkSync(lock)}
+}
+export function edit<T>(dir:string,fn:(s:Fleet)=>T) {
+  return locked(dir,()=>{
     const state=read(dir)
     const result=fn(state)
     save(dir,state)
     return result
-  } finally {fs.unlinkSync(lock)}
+  })
 }
 
 const strings = (a:unknown)=>Array.isArray(a) && a.every(text) && unique(a).length===a.length
@@ -141,7 +144,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const last=t.runs.at(-1)
   const run:Partial<Run>={...last}
   if (t.state==='running' && run.log) observe(tool,run)
-  const counts=[...t.runs.slice(0,-1),run].map(r=>r.tokens).filter((n):n is number=>Number.isSafeInteger(n))
+  const counts=tokenCounts([...t.runs.slice(0,-1),run])
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
@@ -149,7 +152,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
-    userStopped:t.userStopped,budgetExhausted:budgetExhausted(t),
+    note:current.note,userStopped:t.userStopped,budgetExhausted:budgetExhausted(t),
     failure:current.failure,resumable:!budgetExhausted(t) && current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:t.dispatchError??t.verification?.error??current.error}
@@ -210,4 +213,29 @@ export function view(dir:string,selected?:string) {
   need(tasks.length,'Unknown task')
   const pr=s.pr && {...s.pr,stale:s.pr.head!==head}
   return {fleet:s.name,head,pr,progress:progress(s,head),slots:slots(s),audit:status,tasks}
+}
+
+function tokenCounts(runs:Partial<Run>[]) {
+  return runs.map(r=>r.tokens).filter((n):n is number=>Number.isSafeInteger(n))
+}
+
+// A local overview uses persisted evidence only. Do not tail every live log or query GitHub.
+export function summaries(home:string,list:string[]) {
+  return list.map(name=>{
+    const s=read(path.join(home,name))
+    const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]
+    const counts=tokenCounts(runs)
+    let state=s.leader?.state
+    if (!['running','blocked','queued'].includes(state)) {
+      try {state=progress(s).nextAction} catch {state='unavailable'}
+    }
+    return {fleet:name,objective:s.leader?.goal??s.tasks[0]?.goal,state,done:s.tasks.filter(t=>t.state==='done').length,
+      tasks:s.tasks.length,tokens:counts.length?counts.reduce((a,b)=>a+b,0):null,
+      partial:counts.length<runs.length || runs.some(r=>r.state==='running'),pr:s.pr?.number,updated:s.updated}
+  }).sort((a,b)=>b.updated.localeCompare(a.updated))
+}
+
+export function filtered(data:ReturnType<typeof view>,filter:'ready'|'blocked'|'running') {
+  const ids=new Set(data.progress[filter])
+  return {...data,tasks:data.tasks.filter(t=>ids.has(t.task) || t.state===filter)}
 }
