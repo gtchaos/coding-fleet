@@ -82,6 +82,12 @@ For an authorized same-repository GitHub.com PR with `gh`, use `fleet pr create`
 
 For other hosts, verify repository, base and head before using native Git and hosting tools. Reuse one PR. Confirm the remote SHA and any configured checks. Distinguish absent CI from pending or failed CI. For failures or external feedback use `fleet repair --plan FILE --commit SHA --reason TEXT` with a JSON tasks array of new IDs inside the original scopes and approved routes. Up to two repair rounds. Run the new tasks and repeat audit and gate. Never auto-merge. Clean only integrated, clean tasks via `fleet cleanup TASK` when authorized.
 
+## Recover and resume
+
+For abandoned work, use `fleet recover TASK|leader|review` after confirming process exit. It only repairs local state. It never invokes a model, wakes the leader, sends a completion event or retries work. Existing usage may be reconstructed from logs. Read `next` as guidance. On a recovery-only request report the result and stop. Never chain wake, resume, dispatch, finish, audit or handoff automatically.
+
+When separately authorized, inspect the checkout and session before `fleet resume TASK` or `fleet resume leader`. These can consume quota. Retry interrupted checks with `finish`, failed startup with `dispatch` and interrupted review with a fresh `audit` after inspection.
+
 ## Leader recovery
 
 Use an explicit `--agent` for ambiguous model names. Auto selection deprioritizes recent login and quota failures. Never switch a live session on that basis. After a crash, inspect the recovered state before acting. Only a user may retry a first rejected login with no session and no observed effects. Never replay uncertain instructions. When the vendor changes, leave native sessions with their original host. Ask the user to confirm unstarted work with `fleet handoff TASK --agent native --provider VENDOR --summary TEXT` and request a new brief. Bound sessions need stop confirmation and their original ID. Use `tokensByVendor` from task details to attribute reported usage.

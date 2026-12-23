@@ -147,11 +147,9 @@ export function resolveGate(dir:string,id:string,body:string) {
   })
 }
 
-export function failedDispatch(s:Fleet,t:Task,error:string) {
+export function failedDispatch(t:Task,error:string) {
   t.state='dispatch_failed'
   t.dispatchError=error.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,500) || 'Launch failed'
-  post(s,t.id,s.leader?'leader':'user',t.dispatchError,t.dispatch.id,'dispatch_failed',
-    {outcome:'failed',phase:t.state})
   delete t.dispatch
   return {state:t.state,error:t.dispatchError}
 }

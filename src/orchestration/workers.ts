@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
-import {independent,runLimit,task,edit,slots,blockers,read} from '../store/store.ts'
+import {independent,runLimit,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.ts'
 import {identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
@@ -122,19 +122,30 @@ function collect(t:Task,run:Run,state:Phase,s:Fleet) {
   if (run.failure==='quota_exhausted') run.error='Quota exhausted. Hand off the saved work to an authorized route.'
   const report=!run.unexpectedModel && !run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
   settle(s,run)
-  post(s,t.id,s.leader?'leader':'user',state+' '+report,run.id,'worker_done',
-    {outcome:state==='passed'?'succeeded':'failed',phase:state,failure:run.failure})
-  return run
+  return report
+}
+
+function recovered(t:Fields,run:Run) {
+  const name=t.id, leader=name==='leader'
+  const {canResume}=recovery(run,t.userStopped)
+  const once=t.runs.length>=(leader?turnLimit(t):runLimit(t))?' --once':''
+  const check=leader?'fleet status leader':'fleet diff '+name
+  const next=t.gate || t.rejected?'Inspect fleet gates before continuing.':
+    run.failure==='quota_exhausted'?'Inspect '+check+' and use fleet handoff '+name+' --help to choose an authorized route.':
+    canResume && run.state==='interrupted'?'Inspect '+check+', then run fleet resume '+name+' --attempt '+run.id+once:
+    'Inspect '+check+' and fleet history. Automatic resume is unsafe.'
+  return {task:name,state:t.state,attempt:run.id,session:run.session,failure:run.failure,
+    next:(run.failure==='login_required'?'Sign in locally first. ':'')+next}
 }
 
 export function control(dir:string,name:string,a:Fields,command:string) {
   return edit(dir,s=>{
     if (name==='leader') {
       const c=s.leader
-      need(c?.state==='running','No active leader')
+      need(c?.state==='running','No active leader. Inspect fleet status leader before fleet resume leader.')
       const run=selected(c,a)
       if (command==='stop') {
-        need(alive(run.owner),'Controller gone. Inspect before recovery')
+        need(alive(run.owner),'Controller gone. Inspect fleet status leader before fleet recover leader.')
         fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
         c.userStopped=true
         return 'Leader stop requested. Workers are independent.'
@@ -147,39 +158,43 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       const policy=recovery(run,c.userStopped)
       c.state='blocked'
       c.error=policy.pause??(policy.canResume?'Interrupted. Resume leader manually.':'Interrupted without confirmed session')
-      return {state:c.state,session:run.session}
+      return recovered(c,run)
     }
     if (name==='review' && command==='recover') {
       const audit=s.audits.at(-1)
-      need(!a.attempt || a.attempt===audit?.run?.id,'Attempt changed. Refresh first')
+      need(!a.attempt || a.attempt===(audit?.run?.id??audit?.id),'Attempt changed. Refresh first')
       need(audit?.state==='running' && !alive(audit.owner) && (!audit.pid || !alive(-audit.pid)),
         'Review still active or already finished')
       audit.state='fail'
       audit.error='Audit interrupted. Inspect retained worktrees before retrying.'
-      return audit
+      return {state:audit.state,error:audit.error,next:'Inspect fleet history and retained worktrees before fleet audit.'}
     }
     const t=task(s,name)
     if (command==='recover' && t.checking) {
       if (a.attempt) selected(t,a)
       need(!alive(t.checking.owner) && (!t.checking.pid || !alive(-t.checking.pid)),'Checks still active')
       delete t.checking
-      return {state:t.state}
+      return {state:t.state,next:(t.checkCount??0)>=4?'Check budget exhausted. Inspect fleet history.':
+        'Inspect fleet status '+name+' and the evidence before retrying fleet finish '+name+'.'}
     }
     if (command==='recover' && t.dispatch) {
       need(!a.attempt || a.attempt===t.dispatch.id,'Attempt changed. Refresh first')
       need(!alive(t.dispatch.pid),'Dispatch still active')
-      return failedDispatch(s,t,'Dispatcher exited before startup')
+      return {...failedDispatch(t,'Dispatcher exited before startup'),
+        next:(t.dispatchCount??0)>=runLimit(t)?'Dispatch budget exhausted. Inspect fleet history.':
+          'Inspect fleet status '+name+' and the CLI before fleet dispatch '+name+'.'}
     }
     const run=selected(t,a)
-    need(t.state==='running' && run.log,'Use the original host for native sessions. No running CLI')
+    need(t.state==='running' && run.log,'No running CLI. Inspect fleet status '+name+' or use the original native host.')
     if (command==='stop') {
-      need(alive(run.owner),'Controller gone. Inspect the worker before recovery')
+      need(alive(run.owner),'Controller gone. Inspect fleet status '+name+' before fleet recover '+name+'.')
       fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
       t.userStopped=true
       return 'Stop requested for '+name
     }
     need(!alive(run.owner) && run.pid && !alive(-run.pid),'Confirm the controller and worker group have exited')
-    return collect(t,run,'interrupted',s)
+    collect(t,run,'interrupted',s)
+    return recovered(t,run)
   })
 }
 
@@ -245,7 +260,11 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     const current=task(s,name)
     const receipt=selected(current,{attempt:run.id})
     Object.assign(receipt,result)
-    return collect(current,receipt,result.state,s)
+    // Only a real dispatch or resume publishes a completion event.
+    const report=collect(current,receipt,result.state,s)
+    post(s,name,s.leader?'leader':'user',receipt.state+' '+report,receipt.id,'worker_done',
+      {outcome:receipt.state==='passed'?'succeeded':'failed',phase:receipt.state,failure:receipt.failure})
+    return receipt
   })
 }
 
