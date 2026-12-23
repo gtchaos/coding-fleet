@@ -130,7 +130,7 @@ fleet run "Add a regression test for empty cursors" --agent claude --run cursors
 fleet --run cursors
 ```
 
-No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto reuses the most recently updated fleet with a successful installed direct leader, then tries the first executable on PATH in Codex, Claude, Gemini order. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
+No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto filters the installed adapter registry by vendor scope, transport, effort and model requirements. It prefers a previously successful eligible leader in this repository, then registry order. For agy, provide a Gemini model or reuse a previous successful selection. If agy is the only eligible client and Google was explicitly authorized via `--vendors`, Fleet can use the sole Gemini entry from `agy models`. Multiple entries require a choice. Pi and OpenCode require both an explicit provider and model. An ambiguous or unavailable route stops before sending a prompt. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
 
 The **leader** is the main agent that coordinates the workers and reviewer. A new fleet begins with a `leader` row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and leader logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Fleet never disables sandbox or confirmation settings.
 
@@ -144,7 +144,7 @@ If you already know which providers may see the code, scope a run explicitly.
 fleet run "Implement cursor pagination" --vendors openai,google,deepseek
 ```
 
-The list applies to the leader, workers, alternates and reviewer. With multiple authorized vendors a single-vendor plan must record a `singleVendorReason` such as an unavailable subscription. The leader chooses specific models and effort. Without a list, the host handles authorization. Discovery checks local executables only. It does not establish consent or quota.
+The list applies to the leader, workers, alternates and reviewer. A single-vendor plan needs a `singleVendorReason` when multiple vendors are authorized, or when no list was supplied and Fleet detects another direct vendor. For example, record “Only OpenAI is approved for this repository.” A single explicit vendor narrows the scope. Multiple clients for Google count once. Unconfigured backend clients do not establish a second vendor. The leader chooses specific models and effort. Without a list, the host handles authorization. Discovery checks local executables only. It does not establish consent or quota.
 
 For Pi, Fleet checks every reported assistant provider and model against the pinned route, including the leader and reviewer. A later matching message cannot clear a mismatch. This detects reported drift after execution. It cannot prevent traffic inside a provider CLI. A verification task alone cannot establish reviewer independence from the implementation team.
 
@@ -217,9 +217,22 @@ The design follows Orca’s [mailbox transactions](https://github.com/stablyai/o
 
 #### Bounded wake-ups
 
-A message to the leader, a worker question or a managed worker exit triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight leader turns per fleet** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
+The roster’s **LEFT** column shows remaining / allowed turns for the leader and attempts for each worker. `fleet status --json` exposes `remaining` and `limit` per row. Review has no worker attempt budget.
 
-Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop leader` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover leader`. To continue a failed or interrupted turn with verified identity, run `fleet resume leader` or press **r** on its row. This consumes one of the eight turns, asks the agent to reconcile history and the diff, and leaves uncertain events alone. New events that arrive during resume drain within the same turn budget. Use `fleet wake` for any remaining queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second leader.
+A message to the leader, a worker question or a managed worker exit triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight leader turns per fleet by default** include the initial objective and follow-ups. Worker attempts have their own four-attempt limit. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
+
+**Human recovery.** Inspect `fleet status leader` and choose one action. Agents cannot authorize a transfer or additional turn.
+
+| Situation | Action |
+| --- | --- |
+| Login expired | Sign in with the original CLI, then `fleet resume leader` with verified identity |
+| No turns left | `fleet resume leader --once` grants and consumes exactly one additional turn in the same session |
+| Structured quota exhaustion | `fleet handoff leader --agent claude` starts a fresh session with another authorized vendor |
+| Other blocked leader | Try Resume First. A human may explicitly override with `fleet handoff leader --agent claude --reason "Original tool unavailable"` |
+
+Add `--once` to a transfer only when the budget is exhausted. Pass `--attempt ID` to guard against stale actions. Transfers preserve the objective, task plan, worktrees, evidence and remaining budget. The incoming leader reconciles progress and pending decisions from Fleet records. Private provider sessions stay with their original provider. Previously granted PR publication permission is revoked. A user must approve publication again. A transfer never changes a worker’s native host.
+
+Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop leader` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover leader`. To continue a failed or interrupted turn with verified identity, run `fleet resume leader` or press **r** on its row. This consumes one available turn, asks the agent to reconcile history and the diff, and leaves uncertain events alone. New events that arrive during resume drain within the same turn budget. Use `fleet wake` for any remaining queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second leader.
 
 ## Start from your agent
 
@@ -415,7 +428,7 @@ npm run typecheck
 npm test
 ```
 
-Tests create disposable Git repositories, fake CLI processes and offline release fixtures. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. The [host workflow](skills/fleet/references/fleet.md) includes a live smoke procedure.
+Tests create disposable Git repositories, fake CLI processes and offline release fixtures. The interactive test uses a Linux pseudo-terminal. They never request a real subscription. For an optional **paid** native session check from a source checkout, run `node scripts/smoke.ts --live --agent claude` or `node scripts/smoke.ts --live --agent agy --model "$GEMINI_MODEL" --transport acp`. Backend clients also need `--provider` and `--model`. The script uses your local credentials in a disposable Git directory and requests two turns at most. It verifies the session ID and recall of a random identifier. No real CLI call runs in CI. The [host workflow](skills/fleet/references/fleet.md) covers full manual delivery checks.
 
 MIT licensed. Early preview.
 

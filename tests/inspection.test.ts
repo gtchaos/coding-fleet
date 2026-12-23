@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {execFile} from 'node:child_process'
 import fs from 'node:fs'
@@ -208,4 +209,41 @@ test('status accounts for occupied slots even without dependencies',t=>{
   assert.equal(blocked.tasks[0].task,'db')
   assert.equal(blocked.tasks[0].state,'blocked')
   r.fail('claim','db')
+})
+
+test('global selectors apply only to commands with a run context',t=>{
+  const r=repo(t)
+  for (const command of ['list','doctor','discover','verify','update']) {
+    assert.doesNotMatch(help(command),/--run /)
+    assert.match(r.fail(command,'-f','unknown').message,/Unsupported --run/)
+  }
+  assert.equal(r.invoke('update','--repo','.').status,2)
+})
+
+test('installed vendor diversity requires an explanation without granting access',t=>{
+  const r=repo(t)
+  r.stub('codex','process.exit(1)')
+  r.stub('claude','process.exit(1)')
+  assert.throws(()=>r.init(),/singleVendorReason/)
+  r.init({singleVendorReason:'Only local host authorized'})
+  assert.equal(r.call('status').progress.singleVendorReason,'Only local host authorized')
+})
+
+test('live smoke is opt-in and verifies both identity and recall with a fake CLI',async t=>{
+  const r=repo(t)
+  const smoke=new URL('../scripts/smoke.ts',import.meta.url)
+  const call=(...args:string[])=>promisify(execFile)(process.execPath,[fileURLToPath(smoke),'--agent','codex',...args],{cwd:r.cwd,env:r.env})
+  const log=r.tmp+'/nonce'
+  r.stub('codex',begin+[
+    "const fs=require('fs'), file="+JSON.stringify(log),
+    "const id=process.argv.includes('resume')?fs.readFileSync(file,'utf8'):process.argv.at(-1).split(' ').at(-1)",
+    "if(process.argv.includes('resume') && (!process.argv.includes('"+sid+"')||process.argv.at(-1).includes(id)))process.exit(2)",
+    "fs.writeFileSync(file,id)",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:id}}))",end
+  ].join('\n'))
+  await assert.rejects(call(),/Explicit --live/)
+  assert.equal(fs.existsSync(log),false)
+  assert.match((await call('--live')).stdout,/recall confirmed/)
+  r.stub('codex',begin+end)
+  await assert.rejects(call('--live'),/Initial session/)
 })

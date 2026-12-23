@@ -59,7 +59,7 @@ export const adapters:Record<Tool,Adapter>={
   },
   agy:{
     catalog:['models'],
-    vendor:'google',resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
+    vendor:'google',modelPattern:/^gemini/i,resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
     event(e) {
       if (e.event==='init') return {sid:e.conversation_id}
       if (e.event==='result') {

@@ -13,6 +13,8 @@ Use [the host workflow](references/fleet.md) when coordinating a fleet. With mul
 
 Use `fleet run "GOAL"` only for an authorized new run. Check `fleet status --json` for task readiness and tokens. Pass the observed `--attempt` and available `--session` when stopping, resuming or reassigning a worker. Refresh on mismatch. Use `fleet gates` for human decisions, `fleet gate` for delivery evidence and `fleet pr checks` for CI. Check action flags with `fleet COMMAND [ACTION] --help`.
 
+Discovery never grants access. Document single-vendor fallback in `singleVendorReason` when other vendors are detected or authorized. Respect remaining turns. Leave leader transfer and extra turns to the user. On takeover reconcile the existing plan and evidence before acting.
+
 ## 1. Discover and scope
 
 - Read applicable repository instructions, existing implementations, tests, and CI commands. Inspect Git status; preserve pre-existing work.

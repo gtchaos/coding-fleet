@@ -4,7 +4,7 @@ Use the installed `fleet` command, or `node ~/.coding-fleet/current/bin/fleet.ts
 
 ## Managed leader
 
-Check progress.nextAction and advance available work or explain the blocker. Honor the authorized vendor list. When multiple vendors are authorized and only one can run, record the concrete reason in singleVendorReason. Use a pinned alternative when the worker reports quota_exhausted. Inspect the saved diff, hand off with a summary of completed work and remaining tests, then dispatch the replacement. Never start a new fleet to recover a task.
+Check progress.nextAction and advance available work or explain the blocker. Honor the authorized vendor list. When multiple vendors are authorized or another direct vendor is detected without an explicit list and only one can run, record the concrete reason in singleVendorReason. Use a pinned alternative when the worker reports quota_exhausted. Inspect the saved diff, hand off with a summary of completed work and remaining tests, then dispatch the replacement. Never start a new fleet to recover a task.
 
 Use `fleet send TASK --require-ack --key KEY --message TEXT` for mandatory worker guidance. On native sessions forward the refreshed brief and add `--ack MESSAGE_ID` to bind only for IDs the worker reports as handled. Reconcile effects before acting on redelivered instructions.
 
@@ -82,6 +82,12 @@ For an authorized same-repository GitHub.com PR with `gh`, use `fleet pr create`
 
 For other hosts, verify repository, base and head before using native Git and hosting tools. Reuse one PR. Confirm the remote SHA and any configured checks. Distinguish absent CI from pending or failed CI. For failures or external feedback use `fleet repair --plan FILE --commit SHA --reason TEXT` with a JSON tasks array of new IDs inside the original scopes and approved routes. Up to two repair rounds. Run the new tasks and repeat audit and gate. Never auto-merge. Clean only integrated, clean tasks via `fleet cleanup TASK` when authorized.
 
+## Leader recovery
+
+Read the leader row's remaining turns. Only the user can grant `fleet resume leader --once` at zero or explicitly transfer a blocked leader with `fleet handoff leader --agent TOOL`. Quota exhaustion permits transfer. Login expiry requires signing back in and resuming. Other failures require a human override reason for transfer. On takeover, inspect objective, plan, pending and uncertain events, worktrees, existing worker sessions, gates and current PR before acting. Do not replay work or reuse publication grants. Omit the Run selector on list, discover, doctor, update and verify.
+
 ## Optional live smoke
+
+From source, only on explicit approval, `node scripts/smoke.ts --live --agent TOOL` checks session identity and recall with up to two billable prompts.
 
 Use a disposable repository with no secrets and explicitly authorized accounts. Real calls can consume quota. Select a native author and an available external reviewer. Pin a check for a file containing 42, implement it, integrate and verify the exact gate SHA. Separately exercise a managed worker with `fleet stop TASK` after an ID appears, then inspect and resume once. Confirm ID evidence and actual recall separately. Stop if the CLI dialect, authorization or identity is uncertain.

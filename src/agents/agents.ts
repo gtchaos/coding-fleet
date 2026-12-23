@@ -44,7 +44,7 @@ export function route(input:Fields):Route {
   need(typeof id==='string' && token.test(id) && (!provider || id===provider),'Invalid agent provider')
   const vendor=aliases.get(id)??id
   if (model!==undefined) need(text(model) && /^[\w][\w.:/@+() -]{0,127}$/.test(model),'Invalid model')
-  if (tool==='agy') need(/^gemini/i.test(model??''),'Select a Gemini model from agy models')
+  if (adapter?.modelPattern) need(adapter.modelPattern.test(model??''),'Select a Gemini model from agy models')
   if (adapter && !adapter.vendor) need(model,'A confirmed backend model is required')
   if (effort!==undefined) need((adapter?.effort || tool==='native') && ['minimal','low','medium','high','xhigh'].includes(effort),'Unsupported effort')
   const binary=discover()[tool]
@@ -66,7 +66,7 @@ export function resumable(run:Partial<Run>|undefined) {
 
 export function capabilities(found=discover()) {
   return Object.entries(adapters).map(([tool,a])=>({
-    tool,installed:!!found[tool],vendor:a.vendor??'backend',authorization:'unknown',
+    tool,installed:!!found[tool],vendor:a.vendor??'backend',requiresModel:!!a.modelPattern || !a.vendor,authorization:'unknown',
     transports:a.acp?['cli','acp']:['cli'],effort:!!a.effort,resume:a.resume
   }))
 }

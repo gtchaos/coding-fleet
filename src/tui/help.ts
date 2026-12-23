@@ -20,7 +20,7 @@ export const commands:Record<string,CommandSpec>={
   inbox:spec('Inspect or claim events','','take pending'),
   stop:spec('Stop one managed attempt','TASK',target),
   resume:spec('Resume a worker or leader','TASK',target+' once verify-only timeout'),
-  handoff:spec('Transfer scoped progress','TASK|review',route+' summary reason native-stopped reviewer once '+target),
+  handoff:spec('Transfer scoped progress','TASK|review|leader',route+' summary reason native-stopped reviewer once '+target),
   pr:spec('Inspect the pull request','','',{
     allow:spec('Authorize publication once','','base draft'),
     create:spec('Publish the audited commit','','base draft title body'),
@@ -57,19 +57,26 @@ export const commands:Record<string,CommandSpec>={
 const examples:Record<string,string[]>={
   run:['fleet run "Fix login" --key login-1 --vendors openai,google'],
   dispatch:['fleet dispatch api --wait'],
-  resume:['fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
+  resume:['fleet resume leader --once','fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
   doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
   discover:['fleet discover --models --agent pi'],
   status:['fleet status --ready','fleet status --watch','fleet status api --json'],
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
-  handoff:['fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
+  handoff:['fleet handoff leader --agent claude','fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }
 const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
   transport:'acp',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+const unscoped=new Set(['list','doctor','discover','update','verify'])
 const globals=['repo','run','json','help','version']
+function supported(name:string,key:string) {
+  if (key==='help'||key==='version') return true
+  if (name==='update') return false
+  if (key==='run') return !unscoped.has(name)
+  return key!=='json'||name!=='tui'
+}
 const flags=Object.values(commands).flatMap(c=>[c,...Object.values(c.children??{})].flatMap(x=>x.flags))
 const options=Object.fromEntries([...globals,...new Set(flags)].map(k=>[k,{
   type:bool.has(k)||['json','help','version'].includes(k)?'boolean' as const:'string' as const,
@@ -83,7 +90,8 @@ function lookup(name:string,sub?:string) {
   return c.children[sub]
 }
 export function help(name?:string,sub?:string) {
-  const common='Global options  --repo PATH  --run NAME (-f)  --json  --help (-h)'
+  const common='Options  '+Object.entries({repo:'--repo PATH',run:'--run NAME (-f)',json:'--json',help:'--help (-h)'})
+    .filter(([k])=>supported(name??'',k)).map(([,label])=>label).join('  ')
   if (!name) return ['Coding Fleet','fleet COMMAND [options]   ·   fleet --version (-V)',common,
     ...Object.entries(commands).map(([key,c])=>(key==='history'?'\nAgent and governance commands\n':'')+'  '+(key+' '+c.arg).padEnd(24)+c.summary),
     'Use fleet COMMAND --help for options and examples.'].join('\n')
@@ -108,7 +116,7 @@ export function parseCommand(tty:boolean) {
   need(positionals.every(x=>x.trim()),'Empty argument')
   const sub=Object.hasOwn(commands,cmd) && commands[cmd].children?second:undefined
   const c=lookup(cmd,sub)
-  for(const k of seen) need(globals.includes(k)||c.flags.includes(k),'Unsupported --'+k+' for '+cmd)
+  for(const k of seen) need(globals.includes(k)?supported(cmd,k):c.flags.includes(k),'Unsupported --'+k+' for '+cmd)
   if (!a.help && !a.version) {
     const count=positionals.length-(positionals.length?1:0)-(sub?1:0)
     need(count===(c.arg?1:0) || (!count && c.arg.startsWith('[')),'Use fleet '+cmd+' --help')

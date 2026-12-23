@@ -77,7 +77,15 @@ function parseCatalog(tool:Tool,output:string) {
   return models
 }
 
-// Only explicit catalog requests execute a listing command. Never probe by sending a prompt.
+// Native catalog only. Never send a prompt to detect capabilities.
+export function nativeModels(root:string,tool:Tool,binary:string) {
+  const args=adapters[tool].catalog
+  if (!args) return []
+  const result=spawnSync(binary,args,{cwd:root,encoding:'utf8',timeout:5000,killSignal:'SIGKILL',
+    maxBuffer:512*1024,env:{...process.env,NO_COLOR:'1'},stdio:['ignore','pipe','ignore']})
+  return result.status===0?parseCatalog(tool,result.stdout):[]
+}
+
 export async function catalogs(root:string,only?:string,transport?:string) {
   const tools=discover()
   need(!only || Object.hasOwn(tools,only),'Agent not installed')
@@ -92,9 +100,7 @@ export async function catalogs(root:string,only?:string,transport?:string) {
       models=result.models.map(({name,value}:Fields)=>({provider:vendor!,model:/^gemini/i.test(value)?value:name}))
         .filter((x:Model)=>typeof x.model==='string' && /^gemini[\w .:/()+-]{0,120}$/i.test(x.model))
     } else if (catalog) {
-      const result=spawnSync(tools[tool],catalog,{cwd:root,encoding:'utf8',timeout:5000,killSignal:'SIGKILL',
-        maxBuffer:512*1024,env:{...process.env,NO_COLOR:'1'},stdio:['ignore','pipe','ignore']})
-      if (result.status===0) models=parseCatalog(tool,result.stdout)
+      models=nativeModels(root,tool,tools[tool])
     }
     rows.push({tool,provider:vendor,source:models.length?(transport??'cli'):catalog?'unknown':'default',
       effort:!!effort,authorization:'unknown',quota:'unknown',models})

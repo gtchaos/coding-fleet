@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
 export const cli=path.join(root,'bin/fleet.ts')
+// A busy fake must stay active until the test has actually queued its messages.
+export const waitForMail="const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"
 export const native={tool:'native',provider:'openai'}
 export const sid='12345678-1234-1234-1234-123456789abc'
 export const task=(id='api',agent:Record<string,string>=native)=>({id,agent,goal:'Implement '+id,paths:[id]})
@@ -15,7 +17,9 @@ export function repo(t:Pick<import('node:test').TestContext,'after'>) {
   t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
   const cwd=path.join(tmp,'repo'), bin=path.join(tmp,'bin')
   for (const dir of [cwd,bin]) fs.mkdirSync(dir)
-  const env:NodeJS.ProcessEnv={...process.env,HOME:tmp,GIT_CONFIG_NOSYSTEM:'1',PATH:bin+':'+process.env.PATH}
+  // Keep developer-installed agent binaries outside the offline fixtures.
+  fs.symlinkSync(process.execPath,path.join(bin,'node'))
+  const env:NodeJS.ProcessEnv={...process.env,HOME:tmp,GIT_CONFIG_NOSYSTEM:'1',PATH:bin+':/usr/bin:/bin'}
   const git=(dir:string,...args:string[])=>execFileSync('git',args,{cwd:dir,env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   const commit=(dir:string)=>{
     git(dir,'add','.')
