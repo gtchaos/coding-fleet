@@ -99,7 +99,7 @@ test('agent override and missing ID never trigger fallback or replay',t=>{
   const r=repo(t)
   mock(r,'gemini',"emit({type:'result',status:'success'})")
   mock(r,'codex',"fs.writeFileSync('unexpected','bad')")
-  r.fail('开发登录功能','--agent','gemini','-f','demo')
+  r.fail('run','开发登录功能','--agent','gemini','-f','demo')
   r.call('wake')
   assert.equal(state(r).leader.agent.tool,'gemini')
   assert.equal(state(r).leader.runs.length,1)
@@ -292,7 +292,7 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
     "emit({type:'thread.started',thread_id:'"+sid+"'})",
     "const [m]=JSON.parse(process.argv.at(-1).split('Incoming events: ')[1])",
     "if(m.kind==='objective'){call('init',"+JSON.stringify(plan)+");call('claim','api');call('dispatch','api')}",
-    "else if(m.failure==='quota_exhausted'){call('handoff','api','--tool','pi','--provider','deepseek','--model','chat','--summary','continue API');call('dispatch','api')}",
+    "else if(m.failure==='quota_exhausted'){call('handoff','api','--agent','pi','--provider','deepseek','--model','chat','--summary','continue API');call('dispatch','api')}",
     "else if(m.phase==='passed'){",
     "const work=call('status','api').tasks[0].worktree",
     "cp.execFileSync('git',['commit','-am','done'],{cwd:work})",

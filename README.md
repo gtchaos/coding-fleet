@@ -76,14 +76,15 @@ The [adapter registry](src/agents/adapters.ts) keeps each CLI's launch flags and
 | `fleet discover --models` | Ask Pi, OpenCode and agy for their native catalogs. Use `--agent pi` to limit the query. Other adapters show native defaults. |
 | `fleet discover --models --agent agy --transport acp` | Explicitly open an ACP session to list model options without sending a prompt. |
 | `fleet doctor --json` | Installed tools and adapter support for transports, resume flags and effort. Agent login and quota remain unknown. |
-| `fleet doctor --agent agy` | Live [ACP](https://agentclientprotocol.com/protocol/initialization) v1 handshake with the installed `agy acp`. Reports session resume or load support without creating a conversation or sending a prompt. |
+| `fleet doctor --agent claude` | Check the installed native agent and repository access without an ACP handshake. |
+| `fleet doctor --agent agy --transport acp` | Live [ACP](https://agentclientprotocol.com/protocol/initialization) v1 handshake with the installed `agy acp`. Reports session resume or load support without creating a conversation or sending a prompt. |
 
-Use `--agent` consistently for discovery, ACP diagnostics, launches and handoffs. For example, `fleet discover --models --agent pi` queries Pi alone. The older `--tool` spelling is accepted on its own. Catalogs can contact providers. An unknown result means no recognized listing was returned. Effort support describes the CLI flag only. Check access and quota with the provider.
+Use `--agent` consistently for discovery, ACP diagnostics, launches and handoffs. For example, `fleet discover --models --agent pi` queries Pi alone. Catalogs can contact providers. An unknown result means no recognized listing was returned. Effort support describes the CLI flag only. Check access and quota with the provider.
 
 **Antigravity is the first ACP adapter.** After the handshake, use an exact Gemini model listed by the local agent. Set the transport explicitly when creating a route. Omitting it keeps the native CLI path.
 
 ```sh
-fleet doctor --agent agy
+fleet doctor --agent agy --transport acp
 fleet run "Plan the API change" --agent agy --transport acp --model "$GEMINI_MODEL"
 ```
 
@@ -93,7 +94,17 @@ The default suite uses local protocol fixtures. To include a real handshake in a
 
 ## Start directly in Coding Fleet
 
-A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single claimed worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. These replace the former `start` and single-worker `run` commands. Update existing scripts before running them.
+A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single claimed worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. Use an explicit `run` or enter the goal in the TUI. A bare sentence or misspelled command exits before a model can spend quota.
+
+`fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/tui/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
+
+| Intent | Command |
+| --- | --- |
+| Inspect tasks and token usage, or follow without controls | `fleet status` · `fleet status --watch` |
+| Check GitHub or request a local repair | `fleet pr checks` · `fleet pr fix` |
+| List, request or answer human decisions | `fleet gates` · `fleet gates create TASK --message TEXT` · `fleet gates resolve ID --message TEXT` |
+| Verify delivery evidence for this commit | `fleet gate` |
+| Print the installed version | `fleet --version` or `fleet -V` |
 
 ```sh
 fleet run "Fix the login redirect and add a regression test" --key login-42
@@ -106,7 +117,7 @@ fleet resume --help
 
 Repeat a launch with the same `--key`, objective and startup options to inspect the existing Run without invoking the leader again. A changed request conflicts. Keys are scoped to the Git common directory. Fleet keeps a separate key-to-Run index there. A damaged Run appears as `unavailable` in the picker. Retrying its key stops safely. When importing an older repository without an index, repair any unreadable records before retrying a keyed launch. Without a key, launches are independent. If the leader never started, inspect the queued objective before using `fleet wake`.
 
-`fleet list` and the TUI picker show the objective, status, completed tasks, reported tokens and cached PR number. A plus sign marks partial usage. JSON lists now contain summary objects. With several Runs, use `fleet status --run NAME` or select a name in the TUI. A single Run needs no selector. The filters apply to roster rows. The JSON progress summary still covers the whole Run.
+`fleet list` and the TUI picker show the objective, status, completed tasks, reported tokens and cached PR number. A plus sign marks partial usage. JSON lists now contain summary objects. With several Runs, use `fleet status --run NAME` or select a name in the TUI. A single Run needs no selector. The filters apply to roster rows. A pending task with no free slot is blocked even if all dependencies have landed. A claimed task already owns a slot and can still be ready. The JSON progress summary still covers the whole Run.
 
 These conventions draw on Orca's [Run and passive note commands](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration.ts), [bounded worker reads](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration-worker-specs.ts) and [agent model discovery](https://github.com/stablyai/orca/blob/main/src/cli/specs/agent-launch.ts).
 
@@ -114,7 +125,7 @@ In a trusted Git repository with a commit, run `fleet`. Enter a one-line objecti
 
 ```sh
 fleet
-fleet "Add cursor pagination, test it and request independent review"
+fleet run "Add cursor pagination, test it and request independent review"
 fleet run "Add a regression test for empty cursors" --agent claude --run cursors
 fleet --run cursors
 ```
@@ -180,8 +191,8 @@ fleet --run cursors ack EVENT_ID
 ```
 
 - `inbox` and the dashboard inspect history without consuming it. Users can inspect all roles. `--pending` shows events without confirmation. `--take` atomically claims new mail for the caller only. A native prompt batch makes the same reservation. Answers for waiting calls and human gates use dedicated paths.
-- A receipt starts as `queued`. A claim marks it `claimed`. After handling it, the recipient runs `ack ID` to record `processed`. Repeat ACKs preserve the first receipt. Answer questions with `reply` and decisions with `gate-resolve`. Both confirm the request atomically. A waiting `ask` confirms receipt of its answer.
-- Use the same `--key` on retries of `send`, `ask` or `gate-create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
+- A receipt starts as `queued`. A claim marks it `claimed`. After handling it, the recipient runs `ack ID` to record `processed`. Repeat ACKs preserve the first receipt. Answer questions with `reply` and decisions with `gates resolve`. Both confirm the request atomically. A waiting `ask` confirms receipt of its answer.
+- Use the same `--key` on retries of `send`, `ask` or `gates create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
 - Use `--require-ack` for worker instructions that must be acknowledged before completion. CLI workers claim and acknowledge the message themselves. For native workers, forward the refreshed brief and record their reported message IDs with `fleet bind api --session REF --brief ID --ack MESSAGE_ID`. Repeat `--ack` as needed. A receipt records acknowledgment. Check the actual diff for compliance.
 - Resume and handoff carry unread instructions and unresolved required messages with their original IDs, plus decision context and relevant repair findings. Reconcile prior effects before acting. Previously claimed ordinary messages stay in history.
 - A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. For ordinary messages neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
@@ -191,14 +202,14 @@ Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, pl
 #### Human decisions
 
 ```sh
-fleet --run cursors gate-create api --message "Which shape?" --option array --option object
+fleet --run cursors gates create api --message "Which shape?" --option array --option object
 fleet --run cursors gates
-fleet --run cursors gate-resolve GATE_ID --message array
+fleet --run cursors gates resolve GATE_ID --message array
 ```
 
 A managed worker can run `fleet ask "Which shape?"` for the leader or add `--human` to wait on a human gate. In the TUI select the `input_required` row and press **g**. The first valid human answer wins. If options were supplied, enter one exactly. Repeating the same answer returns its receipt. Other answers fail. Managed agent roles cannot resolve human gates. These local role checks assume trusted processes.
 
-Use `fleet gate-create api --approval --message "Proceed with the change?"` for an explicit veto. A worker can use `fleet ask "Proceed?" --approval`. Answer with `approve` or `reject` via **g** or `fleet gate-resolve ID --message reject`. Rejection makes the waiting command fail and keeps the task blocked. Only a human can open a fresh approval and approve it. Ordinary decisions accept guidance without interpreting its wording.
+Use `fleet gates create api --approval --message "Proceed with the change?"` for an explicit veto. A worker can use `fleet ask "Proceed?" --approval`. Answer with `approve` or `reject` via **g** or `fleet gates resolve ID --message reject`. Rejection makes the waiting command fail and keeps the task blocked. Only a human can open a fresh approval and approve it. Ordinary decisions accept guidance without interpreting its wording.
 
 One open decision per task blocks claim, dispatch, run, bind, resume, handoff and finish. Unrelated work, stop and recovery remain available. A timeout keeps the gate open. A running process must cooperate by waiting at `ask --human`. Opening a gate does not suspend an OS process. Resolution records guidance and notifies a managed leader. It grants no protected-edit, publish or merge permission. The separate `fleet gate` still checks delivery evidence.
 
@@ -236,8 +247,8 @@ GitHub is optional. Local work, review and `fleet gate` run without `gh`, a remo
 fleet pr create --draft    # push the audited commit and request human review
 fleet pr                   # refresh the linked PR and show its URL
 fleet pr open              # open GitHub in your browser
-fleet checks               # list the latest reported checks
-fleet fix                  # request one local repair for actionable feedback
+fleet pr checks            # list the latest reported checks
+fleet pr fix               # request one local repair for actionable feedback
 ```
 
 Refresh with `fleet pr` or press `u` in the TUI. For the current head, `fleet status` uses that snapshot to show draft, pending or failed checks, review requests, approval, closure or merge. A repository without checks can proceed to review. There is no background GitHub polling.
@@ -246,12 +257,12 @@ Refresh with `fleet pr` or press `u` in the TUI. For the current head, `fleet st
 
 The local role checks assume trusted processes. An unmanaged host with the same account can run Git and gh directly. Use restricted credentials and GitHub branch protection for enforcement outside Fleet.
 
-**You decide when to merge.** Ask the agent to “open a draft PR and leave it for me”. Click the PR link or press **p** in the TUI. The CLI prints the full URL last, including on reuse. The dashboard shows the last fetched state, review and CI. It prints the link again when you exit. Press **u** or run `fleet pr` or `fleet checks` to refresh the timestamped snapshot. A local SHA mismatch displays `STALE`. Dashboard refreshes never poll GitHub.
+**You decide when to merge.** Ask the agent to “open a draft PR and leave it for me”. Click the PR link or press **p** in the TUI. The CLI prints the full URL last, including on reuse. The dashboard shows the last fetched state, review and CI. It prints the link again when you exit. Press **u** or run `fleet pr` or `fleet pr checks` to refresh the timestamped snapshot. A local SHA mismatch displays `STALE`. Dashboard refreshes never poll GitHub.
 
 - `fleet pr create` publishes only after a passing gate for the exact integration SHA. Use a dedicated branch on the same GitHub.com `origin` as the target. Forks, custom SSH aliases and multiple push destinations are outside this integration. The base defaults to the repository default branch for new PRs. Supply `--base BRANCH`, `--title TEXT` or `--body TEXT` as needed.
 - The command uses a normal Git push, verifies the remote SHA, then creates or reuses one PR. A push can succeed before PR creation fails. Inspect the remote before retrying. A retry looks up the same branch first. Existing titles, bodies and draft status are preserved. Fleet never marks drafts ready or merges PRs.
-- `fleet checks` reports GitHub's check snapshot. `none` means no checks reported yet, `unknown` means incomplete data. Exit codes are 0 for passed or no reported checks, 1 for failures, 2 for stale, unknown or lookup errors, and 8 for pending. For mandatory CI inspect the JSON `ci` field for `passed`. Review decisions and required branch protections remain with GitHub.
-- `fleet fix` requires an open PR at the local SHA with failed checks or a changes-requested decision. It can use model quota. One request per PR head wakes the managed agent, subject to existing budgets. After the original turn completes, a human can request one additional attempt per head with `fleet fix --retry`. A native-only host receives instructions via the command output. Inspect, re-audit and explicitly publish any repair. There is no automatic retry or push loop.
+- `fleet pr checks` reports GitHub's check snapshot. `none` means no checks reported yet, `unknown` means incomplete data. Exit codes are 0 for passed or no reported checks, 1 for failures, 2 for stale, unknown or lookup errors, and 8 for pending. For mandatory CI inspect the JSON `ci` field for `passed`. Review decisions and required branch protections remain with GitHub.
+- `fleet pr fix` requires an open PR at the local SHA with failed checks or a changes-requested decision. It can use model quota. One request per PR head wakes the managed agent, subject to existing budgets. After the original turn completes, a human can request one additional attempt per head with `fleet pr fix --retry`. A native-only host receives instructions via the command output. Inspect, re-audit and explicitly publish any repair. There is no automatic retry or push loop.
 
 The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR queries, creation and browser navigation to `gh`. The [delivery workflow](src/orchestration/delivery.ts) uses the existing local gate and inbox. [Terminal formatting](src/tui/format.ts) handles clickable links. The workflow borrows explicit repository and branch selection and recovery after uncertain creation from [Orca's PR client](https://github.com/stablyai/orca/blob/main/src/main/github/client/create/create-github-pull-request.ts).
 
@@ -273,17 +284,19 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 | y / n | Confirm or cancel |
 | q / Ctrl+C | Leave the dashboard. Workers keep running. |
 
-The roster refreshes local state every two seconds. Detail, log and patch views are snapshots. Reopen them to refresh. `fleet watch` disables control keys. Piping the bare command returns one status snapshot. No model calls are made to refresh the UI.
+The roster refreshes local state every two seconds. Detail, log and patch views are snapshots. Reopen them to refresh. `fleet status --watch` disables control keys. Piping the bare command returns one status snapshot. No model calls are made to refresh the UI.
 
 ```sh
 fleet status
 fleet status api --json
-fleet usage
+fleet status --watch
 fleet logs tests
 fleet diff tests
 fleet stop tests
 fleet resume tests
 ```
+
+At 80 columns the roster keeps task, vendor, state and tokens visible. Wider terminals add model and other details. Use `fleet status api --json` for full identifiers. When acting on a snapshot, pass its `--attempt ID` and, when available, `--session ID` to `stop`, `resume` or `handoff`. A stale identifier rejects the action. Refresh before deciding again.
 
 ### Recovery and reassignment
 

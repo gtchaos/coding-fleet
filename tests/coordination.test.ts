@@ -73,9 +73,9 @@ test('handoff forwards queued guidance, human decision and explicit native ACK',
   r.call('claim','api')
   r.fail('dispatch','api','--wait')
   const msg=r.call('send','api','--message','reuse parser','--require-ack')
-  const gate=r.call('gate-create','api','--message','format?')
-  r.call('gate-resolve',gate.id,'--message','array')
-  const {brief,worktree}=r.call('handoff','api','--tool','native','--provider','openai','--summary','tests','--reason','quota')
+  const gate=r.call('gates','create','api','--message','format?')
+  r.call('gates','resolve',gate.id,'--message','array')
+  const {brief,worktree}=r.call('handoff','api','--agent','native','--provider','openai','--summary','tests','--reason','quota')
   assert.match(brief.prompt,/reuse parser/)
   assert.match(brief.prompt,/array/)
   const bind=['bind','api','--session','new','--brief',brief.id]
@@ -143,7 +143,7 @@ test('generic throttling and model prose do not waive Resume First',t=>{
   r.init({tasks:[task('api',{tool:'agy',model:'Gemini High'})],reviewer:codex,alternates:[{tool:'pi',provider:'deepseek',model:'chat'}]})
   r.call('claim','api')
   r.fail('dispatch','api','--wait')
-  assert.match(r.fail('handoff','api','--tool','pi','--provider','deepseek','--model','chat','--summary','test').message,/resume/)
+  assert.match(r.fail('handoff','api','--agent','pi','--provider','deepseek','--model','chat','--summary','test').message,/resume/)
 })
 
 for (const mode of ['resume','handoff']) test('expired login preserves draft for '+mode,t=>{
@@ -162,7 +162,7 @@ for (const mode of ['resume','handoff']) test('expired login preserves draft for
   assert.equal(r.fail('dispatch','api','--wait').failure,'login_required')
   assert.ok(!JSON.stringify(r.call('inbox')).includes('PRIVATE_DETAIL'))
   assert.deepEqual(r.call('status').progress.login,['api'])
-  const args=['handoff','api','--tool','native','--provider','openai','--summary','finish tests']
+  const args=['handoff','api','--agent','native','--provider','openai','--summary','finish tests']
   r.fail(...args,'--reviewer','claude')
   Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
   assert.match(r.fail('resume','api').message,/sign in/)
@@ -204,5 +204,5 @@ test('expired reviewer waits for a human audit rather than rotating or retrying'
   assert.deepEqual(r.call('status').progress.login,['review'])
   Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
   assert.match(r.fail('audit').message,/sign in/)
-  assert.match(r.fail('handoff','review','--tool','codex','--summary','change').message,/sign-in/)
+  assert.match(r.fail('handoff','review','--agent','codex','--summary','change').message,/sign-in/)
 })

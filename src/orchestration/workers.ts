@@ -82,6 +82,11 @@ function alive(pid:number) {
 function selected(t:Task,a:Fields) {
   const run=t.runs.at(-1)
   need(run && (!a.attempt || a.attempt===run.id),'Attempt changed. Refresh first')
+  if (a.session) {
+    const current={...run}
+    if (t.state==='running' && current.log) observe(t.agent.tool,current)
+    need(current.evidence!=='mismatch' && a.session===current.session,'Session changed. Refresh first')
+  }
   return run
 }
 function collect(t:Task,run:Run,state:Phase,s:Fleet) {
@@ -142,6 +147,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     }
     if (name==='review' && command==='recover') {
       const audit=s.audits.at(-1)
+      need(!a.attempt || a.attempt===audit?.run?.id,'Attempt changed. Refresh first')
       need(audit?.state==='running' && !alive(audit.owner) && (!audit.pid || !alive(-audit.pid)),
         'Review still active or already finished')
       audit.state='fail'
@@ -150,11 +156,13 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     }
     const t=task(s,name)
     if (command==='recover' && t.checking) {
+      if (a.attempt) selected(t,a)
       need(!alive(t.checking.owner) && (!t.checking.pid || !alive(-t.checking.pid)),'Checks still active')
       delete t.checking
       return {state:t.state}
     }
     if (command==='recover' && t.dispatch) {
+      need(!a.attempt || a.attempt===t.dispatch.id,'Attempt changed. Refresh first')
       need(!alive(t.dispatch.pid),'Dispatch still active')
       return failedDispatch(s,t,'Dispatcher exited before startup')
     }
@@ -193,7 +201,6 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
       need(last.failure!=='quota_exhausted','Quota exhausted. Hand off the saved work')
       need(last.failure!=='login_required' || !process.env.FLEET_ROLE,'User must sign in locally and resume this task')
       need(['failed','timed_out','interrupted','no_output'].includes(t.state),'Task is not resumable')
-      need(!a.session || last.session===a.session,'Session changed')
     } else need(a.dispatch?t.state==='dispatching':['claimed','dispatch_failed'].includes(t.state),'Claim a new assignment first')
     const {tree,head,dirty}=snapshot(t)
     if (last) need(tree===last.tree && head===last.head,'Interrupted work changed. Inspect before handoff')
@@ -255,6 +262,10 @@ export function handoff(dir:string,name:string,a:Fields) {
     const t=name==='review'?undefined:ready(s,name)
     const agent=JSON.parse(JSON.stringify(route(a)))
     need(s.routes.some(r=>isDeepStrictEqual(r,agent)),'Route not authorized in plan')
+    if (a.session || a.attempt) {
+      need(t && !['claimed','dispatch_failed'].includes(t.state),'No current worker attempt')
+      selected(t,a)
+    }
     if (!t) return changeReviewer(s,agent,a.summary)
     const last=t.runs.at(-1)
     const stopped=['failed','interrupted','no_output','timed_out'].includes(t.state)

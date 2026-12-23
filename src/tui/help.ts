@@ -1,75 +1,119 @@
-// One command catalog for help and positional validation.
-export const commands:Record<string,string[]> = {
-  update:['','Install the latest stable GitHub Release'],
-  version:['','Print the installed version'],
-  pr:['[allow|create|open]','View, authorize once, publish [--draft] or open the PR'],
-  checks:['','Show GitHub checks for the PR'],
-  fix:['','Request local PR repair [--retry]'],
-  doctor:['','Check Git and agent support [--agent agy for ACP handshake]'],
-  run:['GOAL','Start a leader [--key KEY] [--agent TOOL] [--vendors LIST]'],
-  send:['TO','--message TEXT [--require-ack] [--key KEY] or leader --note TEXT'],
-  inbox:['','Inspect events [--pending] or claim new mail [--take]'],
-  ack:['ID','Confirm processing an event'],
-  'gate-create':['TASK','Pause [--approval] --message TEXT [--option LABEL] [--key KEY]'],
-  gates:['','Show unresolved decisions'],
-  'gate-resolve':['ID','Record a human decision --message TEXT'],
-  ask:['TEXT','Worker waits for a decision [--human|--approval] [--key KEY]'],
-  reply:['ID','Answer a question with --message TEXT'],
-  wake:['','Drain pending events in the same leader session'],
-  dispatch:['TASK','Launch worker [--wait] [--verify-only]'],
-  tui:['','Interactive terminal (default when attached)'],
-  watch:['','Read-only live roster'],
-  list:['','List local runs'],
-  status:['[TASK]','Roster or details [--ready | --running | --blocked]'],
-  usage:['[TASK]','Reported tokens across attempts'],
-  logs:['TASK','[--follow] [--tail N] [--stderr] [--raw]'],
-  diff:['TASK','Patch and untracked names'],
-  stop:['TASK','Request stop of one managed attempt'],
-  resume:['TASK','Resume worker or leader [--session ID] [--verify-only] [--once]'],
-  history:['','Private evidence and audit history'],
-  discover:['','Find local CLI paths'],
-  init:['FILE','Pin a trusted plan'],
-  claim:['TASK','Reserve a worktree'],
-  brief:['TASK|review','Get instructions for a native session'],
-  bind:['TASK','Record native --session REF --brief ID [--tokens N]'],
-  finish:['TASK','Accept a scoped commit [--session REF]'],
-  handoff:['TASK|review','--agent TOOL --summary TEXT [--reviewer TOOL] [--once]'],
-  recover:['TASK','Inspect abandoned worker or review'],
-  cleanup:['TASK','Remove a clean integrated worktree'],
-  verify:['','--base SHA (--head SHA | --worktree)'],
-  audit:['','Run checks and peer review [--review FILE]'],
-  gate:['','Require current passing evidence'],
-  approve:['','Record human approval --commit SHA --reason TEXT'],
-  repair:['','Add scoped work --plan FILE --commit SHA --reason TEXT']
-}
-const groups={
-  'Daily use':'run list status tui watch send inbox usage history logs diff stop resume handoff',
-  'GitHub':'pr checks fix',
-  'Setup':'discover doctor update version',
-  'Coordination':'ask reply ack gates gate-create gate-resolve wake dispatch init claim brief bind finish recover cleanup',
-  'Governance':'verify audit gate approve repair'
+import {parseArgs} from 'node:util'
+import {need} from '../governance/git.ts'
+import type {Fields} from '../types.ts'
+
+// Like Orca's CommandSpec, one path owns both flag validation and help.
+type CommandSpec={summary:string,arg:string,flags:string[],children?:Record<string,CommandSpec>}
+const spec=(summary:string,arg='',flags='',children?:CommandSpec['children']):CommandSpec=>
+  ({summary,arg,flags:flags.split(' ').filter(Boolean),children})
+const route='agent provider model effort transport'
+const launch=route+' vendors timeout'
+const target='attempt session'
+export const commands:Record<string,CommandSpec>={
+  run:spec('Start a team','GOAL',launch+' key'),
+  list:spec('List local runs'),
+  status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
+  tui:spec('Interactive dashboard (default in a terminal)','',launch),
+  logs:spec('Read worker output','TASK','follow tail stderr raw'),
+  diff:spec('Patch and untracked names','TASK'),
+  send:spec('Send a message or passive note','TO','message note require-ack key'),
+  inbox:spec('Inspect or claim events','','take pending'),
+  stop:spec('Stop one managed attempt','TASK',target),
+  resume:spec('Resume a worker or leader','TASK',target+' once verify-only timeout'),
+  handoff:spec('Transfer scoped progress','TASK|review',route+' summary reason native-stopped reviewer once '+target),
+  pr:spec('Inspect the pull request','','',{
+    allow:spec('Authorize publication once','','base draft'),
+    create:spec('Publish the audited commit','','base draft title body'),
+    open:spec('Open the PR in a browser'),
+    checks:spec('Show GitHub checks'),
+    fix:spec('Request local PR repair','','retry')
+  }),
+  gates:spec('List human decisions','','',{
+    create:spec('Request a decision','TASK','approval message option key'),
+    resolve:spec('Record a human answer','ID','message')
+  }),
+  discover:spec('Find installed agents or query model catalogs','','models agent transport'),
+  doctor:spec('Check Git and native agents or explicitly probe ACP','','agent transport'),
+  update:spec('Install the latest stable GitHub Release'),
+  history:spec('Private evidence and audit history'),
+  ack:spec('Confirm event processing','ID'),
+  ask:spec('Wait for a decision','TEXT','human approval option key timeout'),
+  reply:spec('Answer a question','ID','message'),
+  wake:spec('Drain pending leader events'),
+  dispatch:spec('Launch a worker','TASK','wait verify-only timeout dispatch'),
+  init:spec('Pin a trusted plan','FILE','vendors'),
+  claim:spec('Reserve a worktree','TASK'),
+  brief:spec('Get native instructions','TASK|review'),
+  bind:spec('Record native session evidence','TASK','brief session tokens model effort ack'),
+  finish:spec('Accept a scoped commit','TASK',target+' timeout'),
+  recover:spec('Inspect abandoned work','TASK','attempt'),
+  cleanup:spec('Remove a clean integrated worktree','TASK'),
+  verify:spec('Verify changed paths and policy','','base head worktree protect'),
+  audit:spec('Run checks and peer review','','review timeout'),
+  gate:spec('Require current passing evidence'),
+  approve:spec('Approve a protected commit','','commit reason'),
+  repair:spec('Add scoped work','','plan commit reason')
 }
 const examples:Record<string,string[]>={
-  run:['fleet run "Fix login" --key login-1 --vendors openai,google','Optional --agent TOOL --provider ID --model MODEL --effort LEVEL --transport acp --timeout SEC'],
-  dispatch:['fleet dispatch api','fleet dispatch api --wait   Wait for this worker only'],
+  run:['fleet run "Fix login" --key login-1 --vendors openai,google'],
+  dispatch:['fleet dispatch api --wait'],
   resume:['fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
-  discover:['fleet discover --models','fleet discover --models --agent agy --transport acp'],
-  status:['fleet status --ready','fleet status api --json'],
+  doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
+  discover:['fleet discover --models --agent pi'],
+  status:['fleet status --ready','fleet status --watch','fleet status api --json'],
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
-  handoff:['fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"'],
-  list:['fleet list --json']
+  handoff:['fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }
-export function help(name?:string) {
-  const common='Global options  --repo PATH  --json  --run NAME (optional for a single run)'
-  if (name) {
-    if (!Object.hasOwn(commands,name)) throw Error('Unknown command')
-    const [args,description]=commands[name]
-    return [('fleet '+name+' '+args).trim(),description,'',...(examples[name]??[]),common].join('\n')
+const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
+const many=new Set(['option','protect','ack'])
+const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
+  transport:'acp',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+const globals=['repo','run','json','help','version']
+const flags=Object.values(commands).flatMap(c=>[c,...Object.values(c.children??{})].flatMap(x=>x.flags))
+const options=Object.fromEntries([...globals,...new Set(flags)].map(k=>[k,{
+  type:bool.has(k)||['json','help','version'].includes(k)?'boolean' as const:'string' as const,
+  multiple:many.has(k),...(k==='help'?{short:'h'}:k==='version'?{short:'V'}:k==='run'?{short:'f'}:{})
+}]))
+function lookup(name:string,sub?:string) {
+  need(Object.hasOwn(commands,name),'Unknown command. Use fleet --help')
+  const c=commands[name]
+  if (!sub) return c
+  need(c.children && Object.hasOwn(c.children,sub),'Unknown action. Use fleet '+name+' --help')
+  return c.children[sub]
+}
+export function help(name?:string,sub?:string) {
+  const common='Global options  --repo PATH  --run NAME (-f)  --json  --help (-h)'
+  if (!name) return ['Coding Fleet','fleet COMMAND [options]   ·   fleet --version (-V)',common,
+    ...Object.entries(commands).map(([key,c])=>(key==='history'?'\nAgent and governance commands\n':'')+'  '+(key+' '+c.arg).padEnd(24)+c.summary),
+    'Use fleet COMMAND --help for options and examples.'].join('\n')
+  const c=lookup(name,sub)
+  const path=[name,sub].filter(Boolean).join(' ')
+  return [('fleet '+path+' '+c.arg).trim(),c.summary,
+    ...c.flags.filter(k=>k!=='dispatch').map(k=>'  --'+k+(bool.has(k)?'':' '+(labels[k]??k.toUpperCase()))),
+    ...Object.entries(c.children??{}).map(([k,v])=>'  fleet '+name+' '+k+' '+v.arg+'  '+v.summary),
+    ...(examples[path]??[]),common].join('\n')
+}
+export function parseCommand(tty:boolean) {
+  const {values,positionals,tokens}=parseArgs({allowPositionals:true,options,tokens:true})
+  const a:Fields=values
+  const seen=new Set<string>()
+  for(const t of tokens) if(t.kind==='option') {
+    need(many.has(t.name)||!seen.has(t.name),'Duplicate --'+t.name)
+    seen.add(t.name)
+    need(t.value!=='' || t.name==='body','Empty --'+t.name)
   }
-  return ['Coding Fleet','fleet [command] [TASK] [options]',common,
-    ...Object.entries(groups).flatMap(([title,names])=>['',title,...names.split(' ').map(key=>{
-      const [args,description]=commands[key]
-      return '  '+(key+' '+args).padEnd(26)+description
-    })]),'','Use fleet COMMAND --help. Native controls stay in the host. ~ denotes requested settings.'].join('\n')
+  if (a.version) need(!positionals.length && seen.size===1,'Use fleet --version alone')
+  const [cmd=tty&&!a.json?'tui':'status',second,third]=positionals
+  need(positionals.every(x=>x.trim()),'Empty argument')
+  const sub=Object.hasOwn(commands,cmd) && commands[cmd].children?second:undefined
+  const c=lookup(cmd,sub)
+  for(const k of seen) need(globals.includes(k)||c.flags.includes(k),'Unsupported --'+k+' for '+cmd)
+  if (!a.help && !a.version) {
+    const count=positionals.length-(positionals.length?1:0)-(sub?1:0)
+    need(count===(c.arg?1:0) || (!count && c.arg.startsWith('[')),'Use fleet '+cmd+' --help')
+  }
+  a.fleet=a.run
+  a.tool=a.agent
+  return {a,cmd,sub,name:sub?third:second,usage:a.help?help(positionals[0],sub):undefined}
 }

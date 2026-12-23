@@ -7,14 +7,14 @@ import {repo,task,sid} from './helpers.ts'
 test('approval rejection blocks progress until human reopens and approves',t=>{
   const r=repo(t)
   r.init()
-  const open=()=>r.call('gate-create','api','--approval','--message','Proceed?')
+  const open=()=>r.call('gates','create','api','--approval','--message','Proceed?')
   const q=open()
-  r.fail('gate-resolve',q.id,'--message','maybe')
-  r.call('gate-resolve',q.id,'--message','reject')
+  r.fail('gates','resolve',q.id,'--message','maybe')
+  r.call('gates','resolve',q.id,'--message','reject')
   assert.equal(r.call('status').tasks[0].state,'rejected')
   r.fail('claim','api')
-  r.fail('gate-create','api','--message','replace')
-  r.call('gate-resolve',open().id,'--message','approve')
+  r.fail('gates','create','api','--message','replace')
+  r.call('gates','resolve',open().id,'--message','approve')
   r.call('claim','api')
 })
 
@@ -69,7 +69,7 @@ test('resume before reassignment, restore the pre-verification tree and swap rev
   r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'claude'},alternates:[{tool:'gemini'}]})
   const old=r.call('claim','api').worktree
   r.fail('dispatch','api','--wait')
-  const args=['handoff','api','--tool','claude','--summary','continue']
+  const args=['handoff','api','--agent','claude','--summary','continue']
   assert.match(r.fail(...args,'--reviewer','codex').message,/resume/)
   assert.equal(r.fail('resume','api','--verify-only').state,'modified')
   r.fail(...args)
@@ -81,11 +81,11 @@ test('resume before reassignment, restore the pre-verification tree and swap rev
   r.commit(next.worktree)
   const head=r.integrate()
   r.fail('audit')
-  r.call('handoff','review','--tool','gemini','--summary','quota')
+  r.call('handoff','review','--agent','gemini','--summary','quota')
   assert.equal(r.call('history').reviewer.tool,'gemini')
   r.call('audit')
   assert.equal(r.call('gate').commit,head)
-  r.call('handoff','review','--tool','codex','--summary','rotate')
+  r.call('handoff','review','--agent','codex','--summary','rotate')
   r.fail('gate')
 })
 

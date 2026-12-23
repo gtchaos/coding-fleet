@@ -20,7 +20,7 @@ test('a zero exit without a matching resume event cannot deliver work',t=>{
   r.fail('finish','api')
   r.fail('gate')
   r.fail('resume','api')
-  r.call('handoff','api','--tool','native','--provider','openai','--summary','inspect draft')
+  r.call('handoff','api','--agent','native','--provider','openai','--summary','inspect draft')
 })
 
 const review="const result=JSON.stringify({commit:require('child_process').execSync('git rev-parse HEAD').toString().trim(),verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},coverage:'api',findings:[]})"

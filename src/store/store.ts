@@ -221,11 +221,13 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
 
 export function view(dir:string,selected?:string) {
   const s=read(dir),head=s.ref?commit(s.root,s.ref):s.base
+  const summary=progress(s,head)
   const rows=s.tasks.map(t=>{
     const item=row(t)
     if (t.state==='pending') {
       item.blocked=blockers(s,t,head)
-      item.state=item.blocked.length?'blocked':'ready'
+      item.state=summary.blocked.includes(t.id)?'blocked':'ready'
+      if (item.state==='blocked' && !item.blocked.length) item.error='Concurrency limit reached'
     }
     if (t.rejected) Object.assign(item,{state:'rejected',resumable:false})
     if (t.gate) {
@@ -243,7 +245,7 @@ export function view(dir:string,selected?:string) {
   const tasks=rows.filter(r=>!selected||selected===r.task)
   need(tasks.length,'Unknown task')
   const pr=s.pr && {...s.pr,stale:s.pr.head!==head}
-  return {fleet:s.name,head,pr,progress:progress(s,head),slots:slots(s),audit:status,tasks}
+  return {fleet:s.name,head,pr,progress:summary,slots:slots(s),audit:status,tasks}
 }
 
 function tokenCounts(runs:Partial<Run>[]) {
@@ -269,5 +271,5 @@ export function summaries(home:string,list:string[]) {
 
 export function filtered(data:ReturnType<typeof view>,filter:'ready'|'blocked'|'running') {
   const ids=new Set(data.progress[filter])
-  return {...data,tasks:data.tasks.filter(t=>ids.has(t.task) || t.state===filter)}
+  return {...data,tasks:data.tasks.filter(t=>ids.has(t.task) || (!t.type && t.state===filter))}
 }
