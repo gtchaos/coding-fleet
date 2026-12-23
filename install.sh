@@ -29,6 +29,38 @@ const command=name=>execFileSync('sh',['-c','command -v "$1" || :','sh',name],{e
 function download(url,file) {
   execFileSync('curl',['-q','-fsSL','--proto','=https','--retry','2','--max-time','120','-o',file,url],{stdio:['ignore','ignore','inherit']})
 }
+function linkSkills() {
+  const source=path.join(current,'skills/fleet')
+  const hosts={codex:'.agents',claude:'.claude',gemini:'.gemini',agy:'.gemini/config',pi:'.pi/agent',opencode:'.config/opencode'}
+  for (const [tool,folder] of Object.entries(hosts)) {
+    if (!command(tool)) continue
+    const skill=path.join(home,folder,'skills/fleet')
+    if (linkIs(skill,source)) continue
+    try {
+      fs.mkdirSync(path.dirname(skill),{recursive:true})
+      fs.symlinkSync(source,skill)
+    } catch {console.warn('Skill link unavailable, existing files preserved: '+skill)}
+  }
+}
+
+// Publish a populated directory atomically. Only reap the exact dead owner's file.
+function acquire(stage) {
+  const dir=path.join(root,'.install-lock')
+  if (exists(dir)) {
+    requireThat(fs.lstatSync(dir).isDirectory(),'Unexpected install lock')
+    const files=fs.readdirSync(dir)
+    requireThat(files.length===1 && /^[1-9]\d*$/.test(files[0]),'Unknown install lock. Inspect '+dir)
+    try {process.kill(Number(files[0]),0);throw Error('Installation in progress')}
+    catch(e) {if (e.code!=='ESRCH') throw e}
+    fs.unlinkSync(path.join(dir,files[0]))
+    fs.rmdirSync(dir)
+  }
+  const candidate=path.join(stage,'lock'), owner=String(process.pid)
+  fs.mkdirSync(candidate)
+  fs.writeFileSync(path.join(candidate,owner),'')
+  fs.renameSync(candidate,dir)
+  return ()=>fs.renameSync(dir,candidate)
+}
 function install() {
   const update=process.argv[2]==='--update'
   let bin=process.env.FLEET_BIN_DIR
@@ -40,13 +72,15 @@ function install() {
   }
   const entry=path.join(current,'bin/fleet.ts')
   const target=path.join(bin,'fleet')
+  const pending=path.join(root,'.installing')
+  const retry=!update && fs.lstatSync(root,{throwIfNoEntry:false})?.isDirectory() && linkIs(pending,target) && !exists(current)
   if (update) {
     requireThat(exists(current) && fs.realpathSync(current)===process.cwd() && path.dirname(process.cwd())===fs.realpathSync(releases),
       'Run fleet update from the active release installation.')
   } else {
     requireThat(path.isAbsolute(bin),'FLEET_BIN_DIR must be absolute')
-    requireThat(!command('fleet') && !exists(target),'Existing fleet command left unchanged.')
-    requireThat(!exists(root),'Existing installation left unchanged. Use fleet update.')
+    requireThat((!command('fleet') && !exists(target)) || (retry && linkIs(target,entry)),'Existing fleet command left unchanged.')
+    requireThat(retry || !exists(root),'Existing installation left unchanged. Use fleet update.')
   }
   const tmp=fs.mkdtempSync(path.join(tmpdir(),'fleet-install-'))
   let stage,lock
@@ -59,7 +93,7 @@ function install() {
     if (update) {
       const old='v'+JSON.parse(fs.readFileSync('package.json','utf8')).version
       requireThat(old===path.basename(process.cwd()),'Unexpected installation version')
-      if (old===tag) return console.log('Already current: '+tag)
+      if (old===tag) {linkSkills();return console.log('Already current: '+tag)}
       const parts=v=>v.slice(1).split('.').map(BigInt)
       const before=parts(old)
       const delta=parts(tag).map((x,i)=>x-before[i]).find(x=>x!==0n)
@@ -77,18 +111,27 @@ function install() {
       requireThat(fs.lstatSync(file(name)).isFile(),'Incomplete release')
     fs.accessSync(file('bin/fleet.ts'),fs.constants.X_OK)
     requireThat(execFileSync(process.execPath,[file('bin/fleet.ts'),'--version'],{encoding:'utf8'}).trim()===tag,'Unexpected release version')
-    if (!update) fs.mkdirSync(root,{mode:0o700})
-    fs.mkdirSync(path.join(root,'.install-lock'))
-    lock=path.join(root,'.install-lock')
+    if (!update && !retry) {
+      const initial=path.join(stage,'initial')
+      fs.mkdirSync(initial,{mode:0o700})
+      fs.symlinkSync(target,path.join(initial,'.installing'))
+      fs.renameSync(initial,root)
+    }
+    lock=acquire(stage)
+    if (!update) requireThat(!exists(current) && linkIs(pending,target),'Installation changed')
     if (update) requireThat(exists(current) && fs.realpathSync(current)===process.cwd(),'Installation changed during update')
     fs.mkdirSync(releases,{recursive:true})
     const dest=path.join(releases,tag)
-    requireThat(!exists(dest),'Existing release left unchanged: '+dest)
+    // Preserve an orphan from a crash between the two renames. Never execute it.
+    if (exists(dest)) {
+      const saved=fs.mkdtempSync(path.join(releases,'.orphan-'))
+      fs.renameSync(dest,path.join(saved,tag))
+    }
     const next=path.join(stage,'current')
     fs.symlinkSync(dest,next)
     if (!update) {
       fs.mkdirSync(bin,{recursive:true})
-      fs.symlinkSync(entry,target)
+      if (!linkIs(target,entry)) fs.symlinkSync(entry,target)
     }
     try {
       fs.renameSync(payload,dest)
@@ -97,22 +140,13 @@ function install() {
       if(!update && linkIs(target,entry)) fs.unlinkSync(target)
       throw error
     }
+    if (!update) fs.unlinkSync(pending)
+    linkSkills()
     console.log((update?'Updated':'Installed')+' Coding Fleet '+tag)
     if (!update && command('fleet')!==target) console.log('Add '+bin+' to PATH to use fleet.')
-    const source=path.join(current,'skills/fleet')
-    const hosts={codex:'.agents',claude:'.claude',gemini:'.gemini',agy:'.gemini/config',pi:'.pi/agent',opencode:'.config/opencode'}
-    for (const [tool,folder] of Object.entries(hosts)) {
-      if (!command(tool)) continue
-      const skill=path.join(home,folder,'skills/fleet')
-      if (linkIs(skill,source)) continue
-      try {
-        fs.mkdirSync(path.dirname(skill),{recursive:true})
-        fs.symlinkSync(source,skill)
-      } catch {console.warn('Skill link unavailable, existing files preserved: '+skill)}
-    }
   } finally {
+    if(lock) lock()
     if(stage) fs.rmSync(stage,{recursive:true,force:true})
-    if(lock) fs.rmdirSync(lock)
     fs.rmSync(tmp,{recursive:true,force:true})
   }
 }

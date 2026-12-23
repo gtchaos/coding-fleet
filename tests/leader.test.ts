@@ -18,7 +18,7 @@ function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
     "const role=process.env.FLEET_ROLE==='leader'?'Leader':'Worker'",
     "if(!prompt.startsWith('Fleet role: '+role)||!prompt.includes('Prefer deletion, reuse')) process.exit(23)",
     "const events=()=>JSON.parse(prompt.split('Incoming events: ').at(-1))",
-    code
+    code,tool==='codex'?"emit({type:'turn.completed'})":''
   ].join('\n'))
 }
 async function until(fn:()=>unknown) {
@@ -296,7 +296,7 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
     "cp.execFileSync('git',['commit','-am','done'],{cwd:work})",
     "const task=call('finish','api');cp.execFileSync('git',['merge','--ff-only',task.branch]);call('audit');call('gate')",
     "}else process.exit(8)",
-    "call('ack',m.id)}"
+    "call('ack',m.id)}","emit({type:'turn.completed'})"
   ].join('\n'))
   r.call('start','complete API','-f','demo','--vendors','openai,google,deepseek')
   for(let i=0;i<240;i++){

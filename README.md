@@ -47,7 +47,7 @@ fleet update
 fleet --version
 ```
 
-Run from any directory. The command checks the latest stable release, skips an installed version and refuses downgrades. The CLI and linked skills follow `~/.coding-fleet/current`. An atomic symlink switch activates the new version after verification. Earlier releases stay in `~/.coding-fleet/releases/` so running workers can finish on the original version. A failed download or checksum leaves the active installation unchanged. Restart agent sessions to load new skill instructions. Source checkouts and earlier Git-based installations are outside this updater.
+Run from any directory. If interrupted, rerun the same operation. The installer can reclaim its own lock after confirming the recorded process no longer exists. It preserves incomplete release directories under `releases/.orphan-*` and installs a verified copy. Unknown locks require manual inspection. The command checks the latest stable release, repairs missing Skill links even on the current version and refuses downgrades. The CLI and linked skills follow `~/.coding-fleet/current`. An atomic symlink switch activates the new version after verification. Earlier releases stay in `~/.coding-fleet/releases/` so running workers can finish on the original version. A failed download or checksum leaves the active installation unchanged. Restart agent sessions to load new skill instructions. Source checkouts and earlier Git-based installations are outside this updater.
 
 After installation, restart your agent and invoke the `fleet` skill (for example, `/fleet` in Claude Code or `$fleet` in Codex), or run `fleet` directly. The CLI entry point lives in `bin/`. Runtime modules live in `src/`, and `skills/fleet/` contains the host instructions.
 
@@ -113,6 +113,8 @@ fleet start "Implement cursor pagination" --vendors openai,google,deepseek
 ```
 
 The list applies to the leader, workers, alternates and reviewer. With multiple authorized vendors a single-vendor plan must record a `singleVendorReason` such as an unavailable subscription. The leader chooses specific models and effort. Without a list, the host handles authorization. Discovery checks local executables only. It does not establish consent or quota.
+
+For Pi, Fleet checks every reported assistant provider and model against the pinned route, including the leader and reviewer. A later matching message cannot clear a mismatch. This detects reported drift after execution. It cannot prevent traffic inside a provider CLI. A verification task alone cannot establish reviewer independence from the implementation team.
 
 ### Automatic role instructions
 
@@ -215,6 +217,8 @@ fleet checks               # list the latest reported checks
 fleet fix                  # request one local repair for actionable feedback
 ```
 
+Refresh with `fleet pr` or press `u` in the TUI. For the current head, `fleet status` uses that snapshot to show draft, pending or failed checks, review requests, approval, closure or merge. A repository without checks can proceed to review. There is no background GitHub polling.
+
 **Publish yourself or delegate once.** Running `fleet pr create --draft` yourself authorizes that invocation. To let a managed leader publish instead, review the target and run `fleet pr allow --draft` after the gate passes. Add `--base BRANCH` for a different target. Fleet records one grant for this repository, base branch, integration branch, SHA, audit and draft mode. It notifies the leader and can wake an idle session within the turn budget. The matching create consumes the grant before writing to GitHub. After an uncertain result, inspect the remote and PR before granting again. A fresh audit needs fresh authorization.
 
 The local role checks assume trusted processes. An unmanaged host with the same account can run Git and gh directly. Use restricted credentials and GitHub branch protection for enforcement outside Fleet.
@@ -271,12 +275,14 @@ If only verification remains after a handoff, use `fleet dispatch api --verify-o
 
 **Failed checks.** A verify task never authorizes writes, including during repair. A verify-only fleet must keep the integration SHA at the base. A failed pinned check records `verification_failed`. Retry `fleet finish TASK` for transient failures within the four-check budget, including the original `--session` for native tasks. For a code fix, settle active work and run `fleet repair --plan FILE --commit SHA --reason TEXT` at the current integration SHA. Use new task IDs, authorized routes and paths covered by integrated implementation tasks. After integrating the fix, claim the requeued verification task on the new commit and repeat verification, audit and gate. Two repair rounds are available. A purely read-only plan needs a separate authorized implementation plan for code changes.
 
+**Pauses and limits.** A Codex thread ID without a completed turn cannot finish a task. Inspect the diff and resume the confirmed session. After `fleet stop api`, managed agents must wait for a human to resume or hand off the task. After four attempts, inspect `fleet status api`. A human can authorize one more attempt with `fleet resume api --once` or `fleet handoff api --tool claude --summary "Continue the saved draft" --once` followed by `fleet run api`. Route, snapshot, Resume First and handoff limits still apply. Managed roles cannot grant themselves an attempt.
+
 On an explicit login expiry (`login_required`), sign back into the original tool locally and use `fleet resume api` when session identity is confirmed. Fleet preserves the worktree and pauses automated retries and reassignment. Check `fleet status --json` for `progress.login`. Use `fleet resume leader` for the leader or rerun `fleet audit` for a fresh review. A human can explicitly override a worker handoff with `--reason`. Do not send tokens, cookies or login codes through messages.
 
 The replacement starts a fresh provider session on a new worktree containing the scoped snapshot, including non-ignored uncommitted work. The former checkout and session record remain available. Private model memory and ignored files stay behind. If the provider does not emit a recognized error, a human may record an explicit `--reason`. Fleet never grants a new provider access on its own.
 
 
-- `fleet dispatch api` records a launch ID and PID before returning. A failed preflight emits `dispatch_failed` with the reason. Inspect the checkout and CLI, then dispatch again. Use `fleet recover api` if the dispatcher died before startup. Each task allows four dispatches and up to four worker attempts. No timer retries a model call.
+- `fleet dispatch api` records a launch ID and PID before returning. A failed preflight emits `dispatch_failed` with the reason. Inspect the checkout and CLI, then dispatch again. Use `fleet recover api` if the dispatcher died before startup. The default limits are four dispatches and four worker attempts. No timer retries a model call.
 - For a confirmed stopped CLI session, try `fleet resume api` before switching. A human can supply a handoff `--reason` for an unavailable session. If verification modified the checkout, handoff restores the pre-verification tree and retains the original checkout for inspection.
 - To change the reviewer, run `fleet handoff review --tool gemini --summary "Quota exhausted"`. To move a Codex task to Claude and reserve Codex for independent review in one step, run `fleet handoff api --tool claude --reviewer codex --summary "Continue parser tests"`. Use pinned routes. The short reviewer selector must identify one route. A cross-vendor plan must retain an external reviewer and at least one different developer vendor. A reviewer change invalidates previous approval, audit and publication evidence. Run a new audit.
 

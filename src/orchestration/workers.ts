@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
-import {task,edit,slots,blockers,read} from '../store/store.ts'
+import {independent,runLimit,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.ts'
 import {identified,resumable,invocation,execute,observe,route} from '../agents/agents.ts'
 
@@ -58,7 +58,7 @@ export function bind(dir:string,name:string,a:Fields) {
     need(t.agent.tool==='native' && ['claimed','native','verification_failed'].includes(t.state) && text(a.session),'Bind an assigned native reference')
     need(a.brief===nativeBrief(s,t).id,'Require the native worker receipt from fleet brief TASK')
     if (t.state==='claimed') {
-      need(t.runs.length<4,'Task budget exhausted')
+      need(t.runs.length<runLimit(t),'Task budget exhausted')
       t.runs.push({id:randomUUID(),session:a.session,evidence:'host',agent:t.agent})
     }
     const run=t.runs.at(-1)!
@@ -86,9 +86,13 @@ function selected(t:Task,a:Fields) {
 }
 function collect(t:Task,run:Run,state:Phase,s:Fleet) {
   const answer=observe(t.agent.tool,run)
-  if (run.evidence==='mismatch') state='mismatch'
-  else if (state==='passed' && (run.failure || run.success===false ||
-    (t.agent.tool==='pi' && run.actual!==t.agent.provider+'/'+t.agent.model))) state='failed'
+  if (t.userStopped) state='interrupted'
+  else if (run.evidence==='mismatch') state='mismatch'
+  else if (state==='passed' && run.incomplete) {
+    state=identified(run)?'interrupted':'inspection_required'
+    run.error='Missing completion event. Inspect the diff and resume.'
+  }
+  else if (state==='passed' && (run.failure || run.success===false)) state='failed'
   if (state==='passed' && !identified(run)) {
     state='inspection_required'
     run.error='Worker session identity unconfirmed. Inspect the diff before handoff.'
@@ -110,7 +114,7 @@ function collect(t:Task,run:Run,state:Phase,s:Fleet) {
   if (state!=='failed' && run.failure!=='login_required') delete run.failure
   if (run.failure==='login_required') run.error=resumable(run) && ['failed','interrupted','timed_out'].includes(state)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally and inspect the retained checkout and session evidence.'
   if (run.failure==='quota_exhausted') run.error='Quota exhausted. Hand off the saved work to an authorized route.'
-  const report=!run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
+  const report=!run.unexpectedModel && !run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
   settle(s,run)
   post(s,t.id,s.leader?'leader':'user',state+' '+report,run.id,'worker_done',
     {outcome:state==='passed'?'succeeded':'failed',phase:state,failure:run.failure})
@@ -159,11 +163,21 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     if (command==='stop') {
       need(alive(run.owner),'Controller gone. Inspect the worker before recovery')
       fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
+      t.userStopped=true
       return 'Stop requested for '+name
     }
     need(!alive(run.owner) && run.pid && !alive(-run.pid),'Confirm the controller and worker group have exited')
     return collect(t,run,'interrupted',s)
   })
+}
+
+function authorizeAttempt(t:Task,a:Fields) {
+  if (t.userStopped) need(!process.env.FLEET_ROLE,'Stopped by user. Wait for a manual resume or handoff')
+  if (t.runs.length>=runLimit(t)) {
+    need(a.once && !process.env.FLEET_ROLE,'Task budget exhausted. A user may authorize --once')
+    t.runLimit=t.runs.length+1
+  }
+  delete t.userStopped
 }
 
 export async function launch(dir:string,name:string,a:Fields,command:string) {
@@ -172,10 +186,11 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     const t=ready(s,name)
     if (a.dispatch) need(t.dispatch?.id===a.dispatch && t.dispatch.pid===process.pid,'Stale dispatcher')
     need(t.agent.tool!=='native','Use the original native host')
-    need(t.runs.length<4,'Task budget exhausted')
+    authorizeAttempt(t,a)
     const resume=command==='resume'
     const last=resume?selected(t,a):undefined
     if (last) {
+      need(last.failure!=='quota_exhausted','Quota exhausted. Hand off the saved work')
       need(last.failure!=='login_required' || !process.env.FLEET_ROLE,'User must sign in locally and resume this task')
       need(['failed','timed_out','interrupted','no_output'].includes(t.state),'Task is not resumable')
       need(!a.session || last.session===a.session,'Session changed')
@@ -221,7 +236,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
 function changeReviewer(s:Fleet,agent:Route,summary:string) {
   need(!process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure!=='login_required','Wait for reviewer sign-in')
   need(!isDeepStrictEqual(agent,s.reviewer),'Reviewer unchanged')
-  if (s.cross) need(agent.tool!=='native' && s.tasks.some(t=>t.agent.vendor!==agent.vendor),
+  if (s.cross) need(agent.tool!=='native' && independent(s.tasks,agent),
     'Keep an independent CLI reviewer across vendors')
   ;(s.reviewerChanges??=[]).push({previous:s.reviewer,summary,at:new Date().toISOString()})
   s.reviewer=agent
@@ -243,8 +258,9 @@ export function handoff(dir:string,name:string,a:Fields) {
     if (!t) return changeReviewer(s,agent,a.summary)
     const last=t.runs.at(-1)
     const stopped=['failed','interrupted','no_output','timed_out'].includes(t.state)
-    need((stopped || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state))
-      && t.runs.length<4,'Require a stopped assignment within budget')
+    need(stopped || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state),
+      'Require a stopped assignment')
+    authorizeAttempt(t,a)
     if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
     const unavailable=!['claimed','dispatch_failed'].includes(t.state) && (last?.failure==='login_required' || (t.state==='failed' && last?.failure==='quota_exhausted'))
     if (unavailable && last.failure==='login_required')
@@ -264,7 +280,7 @@ export function handoff(dir:string,name:string,a:Fields) {
       need(matches.length && matches.every(r=>isDeepStrictEqual(r,matches[0])),'Select one pinned reviewer route')
       changeReviewer(s,matches[0],a.summary)
     }
-    need(!s.cross || s.tasks.some(x=>x.agent.vendor!==s.reviewer.vendor),
+    need(!s.cross || independent(s.tasks,s.reviewer),
       'Keep vendor diversity. Swap to a pinned CLI with --reviewer TOOL')
     delete t.dispatchError
     const rules=agent.tool==='native' && instructions('Worker')

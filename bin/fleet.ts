@@ -47,7 +47,7 @@ const commands:Record<string,string[]> = {
   logs:['TASK','Last 100 output lines (64 KiB)'],
   diff:['TASK','Patch and untracked names'],
   stop:['TASK','Request stop of one managed attempt'],
-  resume:['TASK','Resume worker or leader [--session ID] [--verify-only]'],
+  resume:['TASK','Resume worker or leader [--session ID] [--verify-only] [--once]'],
   history:['','Private evidence and audit history'],
   discover:['','Find local CLI paths'],
   init:['FILE','Pin a trusted plan'],
@@ -56,7 +56,7 @@ const commands:Record<string,string[]> = {
   brief:['TASK|review','Get instructions for a native session'],
   bind:['TASK','Record native --session REF --brief ID [--tokens N]'],
   finish:['TASK','Accept a scoped commit [--session REF]'],
-  handoff:['TASK|review','--tool TOOL --summary TEXT [--reviewer TOOL]'],
+  handoff:['TASK|review','--tool TOOL --summary TEXT [--reviewer TOOL] [--once]'],
   recover:['TASK','Inspect abandoned worker or review'],
   cleanup:['TASK','Remove a clean integrated worktree'],
   verify:['','--base SHA (--head SHA | --worktree)'],
@@ -100,7 +100,7 @@ async function main() {
   const string={type:'string'} as const, bool={type:'boolean'} as const
   const {values,positionals}=parseArgs({allowPositionals:true,options:{
     'require-ack':bool,ack:{...string,multiple:true},vendors:string,brief:string,draft:bool,title:string,body:string,option:{...string,multiple:true},take:bool,pending:bool,human:bool,key:string,dispatch:string,approval:bool,retry:bool,reviewer:string,agent:string,message:string,repo:string, fleet:{...string,short:'f'}, json:bool, version:{...bool,short:'V'},help:{...bool,short:'h'},
-    timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
+    once:bool,timeout:string, 'verify-only':bool, session:string, attempt:string, base:string,
     head:string,worktree:bool,protect:{...string,multiple:true},model:string,effort:string,
     provider:string,transport:string,tool:string,summary:string,'native-stopped':bool,tokens:string,
     review:string,plan:string,commit:string,reason:string
@@ -125,6 +125,7 @@ async function main() {
   need(!a.approval || ['ask','gate-create'].includes(cmd),'Use --approval with ask or gate-create')
   if (cmd==='ask' && a.approval) a.human=true
   need(!(a.title!==undefined || a.body!==undefined) || cmd==='pr' && name==='create','Use PR options with pr create')
+  need(!a.once || (['resume','handoff'].includes(cmd) && !process.env.FLEET_ROLE && !['leader','review'].includes(name)),'Only a user can authorize one extra task attempt')
   need(!a['verify-only'] || ['dispatch','run','resume'].includes(cmd),'Use --verify-only with dispatch, run or resume')
   need(!a.option || cmd==='gate-create' || (cmd==='ask' && a.human),'Options require a decision gate')
   need(!a.human || cmd==='ask','Use --human with ask')

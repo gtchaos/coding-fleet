@@ -52,7 +52,7 @@ test('failed verification retries pinned checks and runs again after scoped repa
 function setup(t:Pick<import('node:test').TestContext,'after'>,code:string,fields:Fields={}) {
   const r=repo(t)
   r.stub('agy',code)
-  r.stub('codex',emit)
+  r.stub('codex',emit+"console.log(JSON.stringify({type:'turn.completed'}))")
   r.stub('claude','')
   r.init({tasks:[{...task('api',agy),...fields}],reviewer:{tool:'claude'},alternates:[codex]})
   r.call('claim','api')
@@ -102,4 +102,50 @@ test('explicit Codex failure outweighs exit zero and partial output',t=>{
   r.fail('run','api','--verify-only')
   assert.equal(r.fail('run','api').state,'failed')
   r.fail('finish','api')
+})
+
+test('truncated Codex turn preserves progress but cannot finish until confirmed resume',t=>{
+  const r=repo(t)
+  r.stub('codex',emit+draft)
+  r.init({tasks:[task('api',codex)]})
+  const {worktree}=r.call('claim','api')
+  assert.equal(r.fail('run','api').state,'interrupted')
+  r.fail('finish','api')
+  r.stub('codex',emit+"require('fs').appendFileSync('api',' done');console.log(JSON.stringify({type:'turn.completed'}))")
+  assert.equal(r.call('resume','api').state,'passed')
+  assert.equal(fs.readFileSync(worktree+'/api','utf8'),'draft done')
+  r.commit(worktree)
+  r.integrate()
+})
+
+test('structured numeric code does not hide expired login',t=>{
+  const r=repo(t)
+  r.stub('codex',emit+"console.log(JSON.stringify({type:'turn.failed',error:{code:401,message:'session expired'}}))")
+  r.init({tasks:[task('api',codex)]})
+  r.call('claim','api')
+  assert.equal(r.fail('run','api').failure,'login_required')
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  assert.match(r.fail('resume','api').message,/sign in/)
+})
+
+for (const action of ['resume','handoff']) test('only user can authorize one more '+action,t=>{
+  const r=setup(t,draft+failure('network'))
+  r.fail('run','api')
+  for(let i=0;i<3;i++) assert.equal(r.fail('resume','api').state,'failed')
+  const state=r.call('status')
+  assert.equal(state.tasks[0].resumable,false)
+  assert.equal(state.progress.nextAction,'budget_exhausted')
+  const args=action==='resume'?['resume','api']:switchArgs
+  assert.match(r.fail(...args).message,/budget/)
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  assert.match(r.fail(...args,'--once').message,/user/)
+  delete r.env.FLEET_ROLE
+  if(action==='resume'){
+    assert.equal(r.fail(...args,'--once').state,'failed')
+    assert.match(r.fail(...args).message,/budget/)
+  }else{
+    const {worktree}=r.call(...args,'--once')
+    assert.equal(fs.readFileSync(worktree+'/api','utf8'),'draft')
+    assert.equal(r.call('run','api','--verify-only').state,'passed')
+  }
 })

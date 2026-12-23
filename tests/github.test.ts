@@ -70,6 +70,7 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   r.fail('fix')
   r.patch({statusCheckRollup:[{name:'unit',conclusion:'FAILURE'}]})
   assert.equal(r.fail('checks').ci,'failed')
+  assert.equal(r.call('status').progress.nextAction,'ci_failed')
   r.patch({statusCheckRollup:[{name:'unit',status:'QUEUED'}]})
   assert.equal(r.invoke('checks').status,8)
   r.patch({statusCheckRollup:null})
@@ -78,6 +79,7 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   assert.match(r.call('fix').action,/original host/)
   r.patch({statusCheckRollup:[],reviewDecision:'CHANGES_REQUESTED'})
   assert.match(r.call('fix').action,/repair/)
+  assert.equal(r.call('status').progress.nextAction,'changes_requested')
   assert.equal(r.call('status').pr.review,'CHANGES_REQUESTED')
   r.patch({headRefOid:r.base})
   assert.equal(r.call('pr').stale,true)
@@ -149,7 +151,7 @@ test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
 })
 
 function managed(r:ReturnType<typeof repo>,code='') {
-  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))\n"+code)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))\n"+code+"\nconsole.log(JSON.stringify({type:'turn.completed'}))")
   const state=r.call('history')
   state.leader={id:'leader',state:'idle',timeout:10,
     agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
@@ -241,4 +243,15 @@ test('a reverted out-of-scope file in a merged side branch blocks publication',t
   assert.match(r.fail('audit','--review',r.review(head)).error,/history/)
   r.fail('pr','create')
   assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
+})
+
+test('PR refresh distinguishes pending review, closed and merged on the same commit',t=>{
+  const r=fixture(t)
+  r.audit()
+  r.call('pr','create')
+  for(const [state,expected] of [['OPEN','awaiting_review'],['CLOSED','pr_closed'],['MERGED','merged']]){
+    r.patch({state,reviewDecision:'',statusCheckRollup:[]})
+    r.call('pr')
+    assert.equal(r.call('status').progress.nextAction,expected)
+  }
 })

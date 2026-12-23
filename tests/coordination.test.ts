@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,cli,task,native,sid} from './helpers.ts'
 
-const emit="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
+const emit="process.on('beforeExit',()=>console.log(JSON.stringify({type:'turn.completed'})));console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
 const codex={tool:'codex'}
 test('idle leader exposes missing plan, enforces vendor scope and cannot pass its own review',t=>{
   const r=repo(t)

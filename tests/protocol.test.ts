@@ -64,7 +64,7 @@ test('worker waits on human, resumes once and produces a typed, claimable result
     "call('ack',note.id)",
     "const result=call('ask','Which format?','--human','--key','format','--timeout','10')",
     "if(result.type!=='decision_resolved'||result.body!=='array')process.exit(5)",
-    "require('fs').writeFileSync('api','[]')"
+    "require('fs').writeFileSync('api','[]')","console.log(JSON.stringify({type:'turn.completed'}))"
   ].join('\n'))
   r.init({tasks:[task('api',{tool:'codex'})],reviewer:{tool:'codex'}})
   const note=r.call('send','api','--message','ask first')

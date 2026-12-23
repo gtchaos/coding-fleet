@@ -40,6 +40,12 @@ test('Pi ephemeral review requires the pinned backend and restricted invocation'
   r.init({reviewer:{tool:'pi',provider:'deepseek',model:'chat'}})
   r.develop()
   r.fail('audit')
+  r.stub('pi',review+`;
+    for(const model of ['other','chat'])
+      console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:'deepseek',model,stopReason:'stop',content:[{type:'text',text:result}]}}))
+  `)
+  assert.equal(r.fail('audit').run.unexpectedModel,'deepseek/other')
+  r.fail('gate')
   stub('chat')
   assert.equal(r.call('audit').run.evidence,'ephemeral')
   assert.equal(r.call('gate').state,'pass')
@@ -58,4 +64,31 @@ test('requested session IDs alone do not authorize retries',t=>{
   assert.equal(r.fail('run','api').evidence,'requested')
   assert.match(r.fail('resume','api').message,/session/)
   assert.equal(r.call('status','api').tasks[0].attempts,1)
+})
+
+for (const role of ['leader','worker']) test('Pi '+role+' rejects transient backend drift',t=>{
+  const r=repo(t)
+  r.stub('pi',`
+    const id=process.argv[process.argv.indexOf('--session-id')+1]
+    console.log(JSON.stringify({type:'session',id}))
+    for(const provider of ['anthropic','deepseek'])
+      console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider,model:'chat',stopReason:'stop'}}))
+    if(process.env.FLEET_ROLE==='api')require('fs').writeFileSync('api','draft')
+  `)
+  if(role==='leader'){
+    r.fail('start','build','--agent','pi','--provider','deepseek','--model','chat','--vendors','deepseek','-f','demo')
+    assert.equal(r.call('history').leader.runs[0].unexpectedModel,'anthropic/chat')
+  }else{
+    r.init({tasks:[task('api',{tool:'pi',provider:'deepseek',model:'chat'})],reviewer:{tool:'codex'}})
+    r.call('claim','api')
+    assert.equal(r.fail('run','api').unexpectedModel,'anthropic/chat')
+    r.fail('finish','api')
+  }
+})
+test('verification alone cannot establish cross-vendor author independence',t=>{
+  const r=repo(t)
+  r.stub('claude','')
+  const plan={name:'demo',base:r.base,branch:'integration',tasks:[task(),{...task('check',{tool:'claude'}),type:'verify'}],
+    checks:{unit:[process.execPath,'-v']},reviewer:{tool:'codex'}}
+  assert.match(r.fail('init',r.file(plan)).message,/independent/)
 })

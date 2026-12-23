@@ -84,7 +84,7 @@ export function init(repo:string,plan:Fields,vendors:string[]=[]) {
   const checks=pinnedChecks(root,sha,plan.checks)
   const routes=[...tasks.map(t=>t.agent),reviewer,...(plan.alternates??[]).map(route)]
   const cross=unique(routes.map(a=>a.vendor)).length>1
-  need(!cross || (reviewer.tool!=='native' && tasks.some(t=>t.agent.vendor!==reviewer.vendor)),
+  need(!cross || (reviewer.tool!=='native' && independent(tasks,reviewer)),
     'Reserve an independent CLI reviewer spanning vendors')
   need(unique(routes.filter(a=>a.tool==='native').map(a=>a.vendor)).length<=1,'Only one native host vendor')
   const state:Fields={name,root,ref,base:sha,limit,checks,tasks,reviewer,cross,routes,audits:[],
@@ -124,8 +124,18 @@ export function integrated(state:Fleet,t:Task,head:string) {
   return t.state==='done' && ancestor(state.root,t.commit,head)
 }
 export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
+export const runLimit=(t:Fields)=>t.runLimit??4
+export function independent(tasks:Task[],reviewer:{vendor:string}) {
+  const authors=tasks.filter(t=>t.type==='implement')
+  return (authors.length?authors:tasks).some(t=>t.agent.vendor!==reviewer.vendor)
+}
+
 export const slots=(s:Fleet)=>s.limit-s.tasks.filter(t=>t.worktree && t.state!=='done').length
 const icons:Record<string,string>={openai:'🟢',anthropic:'🟠',google:'✨',deepseek:'🐋',moonshotai:'🌙',zhipuai:'🔷',minimax:'🟣',bedrock:'☁'}
+function budgetExhausted(t:Fields) {
+  return !!t.type && t.runs.length>=runLimit(t) &&
+    ['failed','interrupted','timed_out','no_output','inspection_required','modified','mismatch'].includes(t.state)
+}
 function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const {tool,vendor,model,effort}=t.agent
   const last=t.runs.at(-1)
@@ -136,18 +146,21 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
   return {task:t.id,transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
-    model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
+    unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
-    failure:current.failure,resumable:current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
+    userStopped:t.userStopped,budgetExhausted:budgetExhausted(t),
+    failure:current.failure,resumable:!budgetExhausted(t) && current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:t.dispatchError??t.verification?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
-  const login=[], ready=[], running=[], blocked=[], inspect=[], integrate=[], input=[]
+  const stopped=[], exhausted=[], login=[], ready=[], running=[], blocked=[], inspect=[], integrate=[], input=[]
   for (const t of s.tasks) {
-    if (t.gate || t.rejected) input.push(t.id)
+    if (budgetExhausted(t)) exhausted.push(t.id)
+    if (t.userStopped) stopped.push(t.id)
+    else if (t.gate || t.rejected) input.push(t.id)
     else if (!['pending','claimed','dispatch_failed','dispatching'].includes(t.state) && t.runs.at(-1)?.failure==='login_required') login.push(t.id)
     else if (t.state==='done') {if (!integrated(s,t,head)) integrate.push(t.id)}
     else if (t.checking || ['running','dispatching','native'].includes(t.state)) running.push(t.id)
@@ -159,13 +172,17 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   const unacked=(s.mail??[]).filter(m=>m.required && !m.ack).length
   if (s.leader?.runs.at(-1)?.failure==='login_required') login.push('leader')
   if (audit?.state==='fail' && audit.run?.failure==='login_required') login.push('review')
-  const nextAction=login.length?'login_required':!s.ref?'planning_required':ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
+  const pr=s.pr
+  const delivery=pr?.state==='MERGED'?'merged':pr?.state==='CLOSED'?'pr_closed':
+    pr?.review==='CHANGES_REQUESTED'?'changes_requested':pr?.ci==='failed'?'ci_failed':
+    pr?.ci==='pending'?'ci_pending':pr?.draft?'draft':pr?.review==='APPROVED'?'approved':'awaiting_review'
+  const nextAction=stopped.length?'user_stopped':exhausted.length?'budget_exhausted':login.length?'login_required':!s.ref?'planning_required':ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
     integrate.length?'integration_required':input.length?'input_required':running.length?'running':
     unacked?'ack_required':blocked.length?'blocked':audit?.state==='running'?'reviewing':
     audit?.commit!==head?'review_required':audit.state==='fail'?'repair_required':
     audit.state!=='pass'?'review_required':audit.protected && s.owner?.commit!==head?'approval_required':
-    s.pr?.head===head?'published':s.gated===audit.id?'ready':'gate_required'
-  return {nextAction,login,ready,running,blocked,input,inspect,integrate,unacked,detected:s.detected,vendors:s.vendors,cross:s.cross,singleVendorReason:s.singleVendorReason}
+    pr?.head===head?delivery:s.gated===audit.id?'ready':'gate_required'
+  return {nextAction,stopped,exhausted,login,ready,running,blocked,input,inspect,integrate,unacked,detected:s.detected,vendors:s.vendors,cross:s.cross,singleVendorReason:s.singleVendorReason}
 }
 
 export function view(dir:string,selected?:string) {

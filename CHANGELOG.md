@@ -1,5 +1,12 @@
 # Coding Fleet changelog
 
+## Unreleased
+
+- Require Codex turn completion and reject Pi route drift across all roles.
+- Preserve manual stops and login pauses. Allow a human to extend a depleted task budget by one attempt.
+- Recover interrupted installs, reconcile Skill links and preserve orphaned releases.
+- Check reviewer independence against implementation tasks and surface refreshed PR outcomes in status.
+
 ## v0.2.0 — 2026-12-23
 
 - Distribute portable archives through manually triggered GitHub Releases. Verify SHA-256 before activating the CLI and linked skills. Run `fleet update` to install a newer stable version.
