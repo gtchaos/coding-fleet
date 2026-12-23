@@ -5,7 +5,7 @@ export const commands:Record<string,string[]> = {
   pr:['[allow|create|open]','View, authorize once, publish [--draft] or open the PR'],
   checks:['','Show GitHub checks for the PR'],
   fix:['','Request local PR repair [--retry]'],
-  doctor:['','Check Git and agent support [--tool agy for ACP handshake]'],
+  doctor:['','Check Git and agent support [--agent agy for ACP handshake]'],
   run:['GOAL','Start a leader [--key KEY] [--agent TOOL] [--vendors LIST]'],
   send:['TO','--message TEXT [--require-ack] [--key KEY] or leader --note TEXT'],
   inbox:['','Inspect events [--pending] or claim new mail [--take]'],
@@ -33,7 +33,7 @@ export const commands:Record<string,string[]> = {
   brief:['TASK|review','Get instructions for a native session'],
   bind:['TASK','Record native --session REF --brief ID [--tokens N]'],
   finish:['TASK','Accept a scoped commit [--session REF]'],
-  handoff:['TASK|review','--tool TOOL --summary TEXT [--reviewer TOOL] [--once]'],
+  handoff:['TASK|review','--agent TOOL --summary TEXT [--reviewer TOOL] [--once]'],
   recover:['TASK','Inspect abandoned worker or review'],
   cleanup:['TASK','Remove a clean integrated worktree'],
   verify:['','--base SHA (--head SHA | --worktree)'],
@@ -54,10 +54,10 @@ const examples:Record<string,string[]>={
   dispatch:['fleet dispatch api','fleet dispatch api --wait   Wait for this worker only'],
   resume:['fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
-  discover:['fleet discover --models','fleet discover --models --tool agy --transport acp'],
+  discover:['fleet discover --models','fleet discover --models --agent agy --transport acp'],
   status:['fleet status --ready','fleet status api --json'],
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
-  handoff:['fleet handoff api --tool pi --provider deepseek --model MODEL --summary "Continue draft"'],
+  handoff:['fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"'],
   list:['fleet list --json']
 }
 export function help(name?:string) {

@@ -114,3 +114,64 @@ test('active notes overwrite without mail, and follow drains only this attempt',
   Object.assign(r.env,{FLEET_ROLE:'api',FLEET_NAME:'demo',FLEET_TURN:'stale'})
   assert.match(r.fail('send','leader','--note','late').message,/Stale/)
 })
+
+test('agent selection narrows catalog calls and rejects misplaced flags',t=>{
+  const r=repo(t)
+  r.stub('agy',"console.log('Gemini High')")
+  r.stub('pi',"require('fs').writeFileSync('unexpected','x')")
+  const rows=r.call('discover','--models','--agent','agy')
+  assert.equal(rows.length,1)
+  assert.equal(rows[0].models[0].model,'Gemini High')
+  assert.ok(!fs.existsSync(r.cwd+'/unexpected'))
+  r.fail('discover','--agent','agy')
+  r.fail('discover','--models','--agent','agy','--tool','pi')
+  r.fail('discover','--models','--model','unknown')
+  r.fail('discover','--models','--timeout','7')
+})
+
+test('an unreadable run is isolated but its exact key cannot be reused',t=>{
+  const r=repo(t)
+  r.stub('codex',begin+end)
+  r.call('run','first','--key','one','--run','broken')
+  fs.writeFileSync(r.cwd+'/.git/fleet-node/broken/state.json','{')
+  assert.match(r.fail('run','first','--key','one','--run','broken').message,/receipt unavailable/)
+  const args=['run','second','--key','two','--run','healthy']
+  r.call(...args)
+  assert.equal(r.call(...args).duplicate,true)
+  const rows=r.call('list')
+  assert.equal(rows.length,2)
+  assert.equal(rows[1].state,'unavailable')
+  assert.equal(rows[0].fleet,'healthy')
+})
+
+test('follow binds to the dispatch immediately and consistently tails an unterminated final line',async t=>{
+  const r=repo(t)
+  r.stub('codex',begin+"require('fs').writeFileSync('api','draft');setTimeout(()=>{"+end+"},500)")
+  r.init({tasks:[task('api',codex)]})
+  r.call('claim','api')
+  const dispatch=r.call('dispatch','api')
+  const result=await asyncCli(r,'logs','api','--follow')
+  assert.match(result.stdout,/turn.completed/)
+  const run=r.call('history').tasks[0].runs[0]
+  assert.equal(dispatch.id,run.id)
+  fs.writeFileSync(run.log+'.err','one\ntwo\nthree')
+  const args=['logs','api','--tail','1','--stderr']
+  assert.equal(r.call(...args),'three')
+  assert.equal(r.invoke(...args,'--follow').stdout,'three\n')
+  fs.writeFileSync(run.log,JSON.stringify({type:'item.completed',item:{type:'command_execution',output:'x'.repeat(75000)+'private-output'}})+'\n')
+  assert.equal(r.call('logs','api','--follow'),'[truncated event omitted]')
+  assert.equal(r.call('logs','api'),'[truncated event omitted]')
+  assert.match(r.call('logs','api','--raw'),/private-output/)
+  fs.writeFileSync(run.log,'{"secret":"private-output"')
+  assert.doesNotMatch(r.call('logs','api'),/private-output/)
+})
+
+test('rebuild the key index once without replaying a previous request',t=>{
+  const r=repo(t)
+  r.stub('codex',begin+end)
+  const args=['run','first','--key','one','--run','original']
+  r.call(...args)
+  fs.rmSync(r.cwd+'/.git/fleet-node/.requests',{recursive:true})
+  assert.equal(r.call(...args).duplicate,true)
+  assert.equal(r.call('history').leader.runs.length,1)
+})

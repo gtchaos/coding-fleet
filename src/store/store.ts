@@ -1,7 +1,7 @@
 import type {Run,Fields,Task,Fleet} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHash} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
 import {route,observe,resumable,discover} from '../agents/agents.ts'
 
@@ -19,6 +19,36 @@ export function location(repo:string,name?:string) {
 export function read(dir:string):Fleet {
   return json(path.join(dir,'state.json'))
 }
+export function optionalRun(dir:string) {
+  try {
+    const s=read(dir)
+    if (s.name===path.basename(dir) && typeof s.updated==='string' &&
+      (!s.leader || (s.leader.agent && Array.isArray(s.leader.runs))) &&
+      Array.isArray(s.tasks) && s.tasks.every(t=>Array.isArray(t?.runs)) &&
+      Array.isArray(s.audits) && s.audits.every(a=>a?.id)) return s
+  } catch { /* A broken sibling must not hide the other runs. */ }
+}
+
+export const receipt=(index:string,key:string)=>path.join(index,createHash('sha256').update(key).digest('hex'))
+
+// Build once under the start lock. An unreadable legacy record may own the key.
+export function requestIndex(home:string) {
+  const index=path.join(home,'.requests')
+  if (fs.existsSync(index)) return index
+  const tmp=fs.mkdtempSync(path.join(home,'.index-'))
+  try {
+    for (const name of fs.readdirSync(home)) {
+      const dir=path.join(home,name)
+      if (!fs.existsSync(path.join(dir,'state.json'))) continue
+      const s=optionalRun(dir)
+      need(s,'Cannot verify old launch keys. Inspect run '+name)
+      if (s.startRequest) fs.writeFileSync(receipt(tmp,s.startRequest.key),name,{flag:'wx',mode:0o600})
+    }
+    fs.renameSync(tmp,index)
+    return index
+  } finally {fs.rmSync(tmp,{recursive:true,force:true})}
+}
+
 export function save(dir:string,state:Fields) {
   const tmp=path.join(dir,randomUUID()+'.tmp')
   state.updated=new Date().toISOString()
@@ -112,6 +142,7 @@ export function init(repo:string,plan:Fields,vendors:string[]=[]) {
     })
   } else {
     authorize(vendors)
+    if (!location(repo).list.length) requestIndex(path.dirname(dir))
     fs.mkdirSync(dir,{mode:0o700})
     save(dir,state)
   }
@@ -222,7 +253,8 @@ function tokenCounts(runs:Partial<Run>[]) {
 // A local overview uses persisted evidence only. Do not tail every live log or query GitHub.
 export function summaries(home:string,list:string[]) {
   return list.map(name=>{
-    const s=read(path.join(home,name))
+    const s=optionalRun(path.join(home,name))
+    if (!s) return {fleet:name,state:'unavailable',updated:'',tokens:null,partial:true,done:0,tasks:0,objective:'Unreadable run',pr:undefined}
     const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]
     const counts=tokenCounts(runs)
     let state=s.leader?.state

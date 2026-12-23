@@ -22,29 +22,56 @@ function describe(line:string,run:Run) {
     const label=e.type??e.event??(event?.ok===true?'completed':event?.ok===false?'failed':'update')
     const body=event?.answer??event?.delta??event?.error?.message??event?.error??e.item?.type??event?.sid
     return [label,typeof body==='string'?body:''].join(' ').trim()
-  } catch {return line}
+  } catch {return '[incomplete or invalid event omitted]'}
 }
 
-// Hold the original descriptor, even if the worker is replaced during a follow.
-function open(dir:string,name:string,a:Fields) {
-  const {run}=attempt(dir,name)
+// A background reservation precedes both the worker record and its output files.
+async function awaitSource(dir:string,name:string,a:Fields) {
+  const until=Date.now()+5000
+  let expected:string|undefined
+  for (;;) {
+    const s=read(dir)
+    const owner=name==='review'?s.audits.at(-1):name==='leader'?s.leader:task(s,name)
+    const run=name==='review'?owner?.run:owner?.runs.at(-1)
+    const id=owner?.dispatch?.id??(name==='review'?owner?.id:run?.id)
+    need(id && (!expected || id===expected),'No managed log or dispatch changed')
+    expected=id
+    if (!owner.dispatch && run?.log && fs.existsSync(run.log+(a.stderr?'.err':''))) return id
+    need(owner.dispatch || owner.state==='running','No managed log')
+    need(Date.now()<until,'Log not ready. Check fleet status before retrying.')
+    await wait(80)
+  }
+}
+
+function open(dir:string,name:string,a:Fields,expected?:string) {
+  const {run,running}=attempt(dir,name)
+  need(!expected || run.id===expected,'Dispatch changed')
   const file=run.log+(a.stderr?'.err':'')
   need(path.dirname(fs.realpathSync(file))===dir,'Invalid log path')
   const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW)
   const buf=Buffer.alloc(65536)
-  let offset=Math.max(0,fs.fstatSync(fd).size-buf.length), pending=Buffer.alloc(0)
-  function batch(final:boolean) {
+  let offset=Math.max(0,fs.fstatSync(fd).size-buf.length)
+  let pending=Buffer.alloc(0), truncated=false
+  if (offset) {
+    fs.readSync(fd,buf,0,1,offset-1)
+    truncated=buf[0]!==10
+  }
+  function batch(final:boolean,initial=false) {
     const n=fs.readSync(fd,buf,0,buf.length,offset)
     offset+=n
     const bytes=Buffer.concat([pending,buf.subarray(0,n)])
-    const end=final && !n?bytes.length:bytes.lastIndexOf(10)+1
-    pending=bytes.subarray(Math.max(end,bytes.length-buf.length))
+    const end=final && (initial || !n)?bytes.length:bytes.lastIndexOf(10)+1
     const lines=end?bytes.subarray(0,end).toString().replace(/\n$/,'').split('\n'):[]
-    return {n,lines:lines.map(line=>clean(a.stderr || a.raw?line:describe(line,run)))}
+    const clipped=truncated
+    truncated=(!end && truncated) || bytes.length-end>buf.length
+    pending=bytes.subarray(Math.max(end,bytes.length-buf.length))
+    return {n,lines:lines.map((line,i)=>{
+      if (a.raw || a.stderr) return clean(line)
+      return clipped && !i?'[truncated event omitted]':clean(describe(line,run))
+    })}
   }
   function initial() {
-    const {n,lines}=batch(false)
-    if (!a.follow && n && pending.length) lines.push(...batch(true).lines)
+    const {lines}=batch(!a.follow || !running,true)
     return lines.slice(-(a.tail??100))
   }
   return {fd,run,batch,initial}
@@ -56,7 +83,7 @@ export function recent(dir:string,name:string,a:Fields={}) {
 }
 
 export async function follow(dir:string,name:string,a:Fields,write:(line:string)=>void) {
-  const log=open(dir,name,a)
+  const log=open(dir,name,a,await awaitSource(dir,name,a))
   try {
     log.initial().forEach(write)
     for (;;) {
