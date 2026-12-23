@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,sid} from './helpers.ts'
+import {repo,cli,sid,waitForMail} from './helpers.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -81,13 +81,14 @@ test('busy leader batches messages and stale sessions fail closed',async t=>{
     "if(process.argv.includes('resume')) {",
     "if(events().length!==2)process.exit(3)",
     "emit({type:'thread.started',thread_id:'22345678-1234-1234-1234-123456789abc'})",
-    "} else {emit({type:'thread.started',thread_id:sid});setTimeout(()=>answer('hello'),1400)}"
+    "} else {emit({type:'thread.started',thread_id:sid});answer('hello');"+waitForMail+"}"
   ].join('\n'))
   const p=spawn(process.execPath,[cli,'-f','demo','run','do work'],{cwd:r.cwd,env:r.env})
   const done=new Promise(resolve=>p.once('exit',resolve))
   await until(()=>fs.existsSync(path.join(r.cwd,'.git/fleet-node/demo/state.json')) && state(r).leader.state==='running')
   r.call('send','leader','--message','one')
   r.call('send','leader','--message','two')
+  fs.writeFileSync(path.join(r.cwd,'sent'),'1')
   assert.equal(await done,1)
   assert.equal(state(r).leader.runs.length,2)
   assert.equal(state(r).leader.runs[1].evidence,'mismatch')

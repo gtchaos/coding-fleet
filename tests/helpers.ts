@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
 export const cli=path.join(root,'bin/fleet.ts')
+// A busy fake must stay active until the test has actually queued its messages.
+export const waitForMail="const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"
 export const native={tool:'native',provider:'openai'}
 export const sid='12345678-1234-1234-1234-123456789abc'
 export const task=(id='api',agent:Record<string,string>=native)=>({id,agent,goal:'Implement '+id,paths:[id]})

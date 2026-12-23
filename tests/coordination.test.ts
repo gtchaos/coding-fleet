@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,task,native,sid} from './helpers.ts'
+import {repo,cli,task,native,sid,waitForMail} from './helpers.ts'
 
 const emit="process.on('beforeExit',()=>console.log(JSON.stringify({type:'turn.completed'})));console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
 const codex={tool:'codex'}
@@ -120,7 +120,7 @@ test('resume drains new messages once without replaying an uncertain objective',
   r.stub('codex',emit+[
     "if(!process.argv.includes('resume')) process.exit(1)",
     "const events=JSON.parse(process.argv.at(-1).split('Incoming events: ').at(-1))",
-    "if(events[0].kind==='resume'){const fs=require('fs');fs.writeFileSync('signal','1');const timer=setInterval(()=>{if(fs.existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()}",
+    "if(events[0].kind==='resume'){require('fs').writeFileSync('signal','1');"+waitForMail+"}",
     "else if(events.length!==1 || events[0].body!=='follow up')process.exit(2)"
   ].join('\n'))
   r.fail('run','original','-f','demo')
