@@ -68,6 +68,7 @@ test('requested session IDs alone do not authorize retries',t=>{
 
 for (const role of ['leader','worker']) test('Pi '+role+' rejects transient backend drift',t=>{
   const r=repo(t)
+  r.stub('codex','')
   r.stub('pi',`
     const id=process.argv[process.argv.indexOf('--session-id')+1]
     console.log(JSON.stringify({type:'session',id}))
@@ -87,6 +88,7 @@ for (const role of ['leader','worker']) test('Pi '+role+' rejects transient back
 })
 test('verification alone cannot establish cross-vendor author independence',t=>{
   const r=repo(t)
+  r.stub('codex','')
   r.stub('claude','')
   const plan={name:'demo',base:r.base,branch:'integration',tasks:[task(),{...task('check',{tool:'claude'}),type:'verify'}],
     checks:{unit:[process.execPath,'-v']},reviewer:{tool:'codex'}}
