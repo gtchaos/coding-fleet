@@ -123,6 +123,11 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   r.fail('recover','api')
   r.call('stop','api')
   assert.equal((await done)[0],1)
+  assert.equal(r.call('status').progress.nextAction,'user_stopped')
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  assert.match(r.fail('resume','api').message,/Stopped by user/)
+  assert.match(r.fail('handoff','api','--tool','codex','--effort','high','--summary','retry').message,/Stopped by user/)
+  delete r.env.FLEET_ROLE
   assert.match(r.call('logs','api'),/thread.started/)
   assert.match(r.call('diff','api'),/api/)
   r.fail('resume','api','--session','wrong')
@@ -199,7 +204,7 @@ test('no fresh session on timeout without ID, no unapproved route',t=>{
 })
 test('external output cannot be replaced before finish',t=>{
   const r=repo(t)
-  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync('api','worker')")
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync('api','worker');console.log(JSON.stringify({type:'turn.completed'}))")
   r.init({tasks:[task('api',{tool:'codex'})]})
   const dir=r.call('claim','api').worktree
   r.call('run','api')

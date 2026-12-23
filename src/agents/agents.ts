@@ -80,12 +80,13 @@ export function invocation(agent:Route,previous?:Partial<Run>,review=false) {
   const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch({...agent,binary},old,session,review)
   const acp=transport ? {old,model:agent.model,effort:agent.effort}:undefined
   const evidence:Run["evidence"]=session?"requested":"unknown"
-  return {argv,transport,acp,session,requested:session,resuming:!!old,evidence}
+  return {agent,argv,transport,acp,session,requested:session,resuming:!!old,evidence}
 }
 
 // Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
 function accessFailure(error:unknown) {
-  const detail=typeof error==='string'?error:(error as Fields)?.code??(error as Fields)?.message??''
+  const e=error as Fields
+  const detail=typeof error==='string'?error:[e?.code,e?.type,e?.message].filter(x=>typeof x==='string').join(' ')
   if (/\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again)\b/i.test(detail)) return 'login_required'
   if (/\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(detail)) return 'quota_exhausted'
 }
@@ -93,8 +94,8 @@ function accessFailure(error:unknown) {
 export function observe(tool:string,run:Partial<Run>) {
   const seen=new Set<string>()
   const acp=run.transport==='acp', adapter=adapters[tool as Tool]
-  let total, answer='', success=acp || adapter.terminal?false:undefined, failed=false
-  if (!fs.existsSync(run.log)) return ''
+  let total, answer='', success:boolean|undefined, failed=false
+  if (!fs.existsSync(run.log)) {run.success=false;run.incomplete=true;return ''}
   for (const line of fs.readFileSync(run.log,'utf8').split('\n')) {
     let e
     try { e=JSON.parse(line) } catch { continue }
@@ -104,7 +105,11 @@ export function observe(tool:string,run:Partial<Run>) {
     const {sid,usage,ok,actual}=event
     if (event.answer!==undefined) answer=event.answer
     if (event.delta) answer+=event.delta
-    if (actual) run.actual=actual
+    if (actual) {
+      run.actual=actual
+      if (tool==='pi' && actual!==run.agent?.provider+'/'+run.agent?.model) run.unexpectedModel??=actual
+      if (ok===undefined) success=undefined
+    }
     if (ok===false) {
       failed=true
       const failure=accessFailure(event.error)
@@ -124,7 +129,12 @@ export function observe(tool:string,run:Partial<Run>) {
     run.session=[...seen][0]
     run.evidence=run.resuming?'confirmed':'observed'
   } else if (run.resuming) run.evidence='unverified'
-  if (failed || success!==undefined) run.success=failed?false:success
+  if (tool==='pi' && (!run.actual || run.unexpectedModel)) {
+    failed=true
+    run.error='Unconfirmed Pi route: '+(run.unexpectedModel??'unverified')
+  }
+  run.incomplete=(acp || !!adapter.terminal) && !failed && success===undefined
+  if (failed || run.incomplete || success!==undefined) run.success=!failed && success===true
   return answer
 }
 

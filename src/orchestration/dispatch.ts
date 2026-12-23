@@ -2,7 +2,7 @@
 import type {Fields} from '../types.ts'
 import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.ts'
-import {edit,task} from '../store/store.ts'
+import {runLimit,edit,task} from '../store/store.ts'
 import {background} from './leader.ts'
 import {failedDispatch} from './protocol.ts'
 import {available,ready,launch} from './workers.ts'
@@ -12,7 +12,7 @@ export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boole
     available(s)
     const t=ready(s,name)
     need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Claim an external task first')
-    need((t.dispatchCount??0)<4 && t.runs.length<4,'Dispatch budget exhausted')
+    need((t.dispatchCount??0)<runLimit(t) && t.runs.length<runLimit(t),'Dispatch budget exhausted')
     need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
     const id=randomUUID()
     const pid=background(dir,'run',name,'--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))

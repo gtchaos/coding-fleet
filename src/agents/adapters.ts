@@ -25,7 +25,7 @@ function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,ses
 
 export const adapters:Record<Tool,Adapter>={
   codex:{
-    vendor:'openai',resume:'exec resume',effort:true,
+    vendor:'openai',resume:'exec resume',terminal:true,effort:true,
     launch({binary,model,effort},old,session,review) {
       const args=[binary,'exec','--sandbox',review?'read-only':'workspace-write']
       if (old) args.push('resume')
@@ -38,7 +38,7 @@ export const adapters:Record<Tool,Adapter>={
     event(e) {
       if (e.type==='turn.failed') return {ok:false,error:e.error}
       if (e.type==='thread.started') return {sid:e.thread_id}
-      if (e.type==='turn.completed') return {usage:e.usage}
+      if (e.type==='turn.completed') return {ok:true,usage:e.usage}
       if (e.type==='item.completed' && e.item?.type==='agent_message') return {answer:e.item.text}
     }
   },
@@ -79,7 +79,7 @@ export const adapters:Record<Tool,Adapter>={
       if (e.type==='session') return {sid:e.id}
       if (e.type==='message_end' && e.message?.role==='assistant') {
         const m=e.message
-        return {usage:m.usage,actual:m.provider+'/'+m.model,ok:!['error','aborted'].includes(m.stopReason),
+        return {usage:m.usage,actual:m.provider+'/'+m.model,ok:m.stopReason==='toolUse'?undefined:m.stopReason==='stop',
           error:m.stopReason==='error'?m.errorMessage:undefined,
           answer:m.content?.filter((x:Fields)=>x.type==='text').map((x:Fields)=>x.text).join('')}
       }

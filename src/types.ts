@@ -42,6 +42,8 @@ export interface Run extends Fields {
   requested?:string|null
   evidence?:'unknown'|'requested'|'observed'|'confirmed'|'unverified'|'mismatch'|'host'|'ephemeral'
   failure?:'login_required'|'quota_exhausted'
+  unexpectedModel?:string
+  incomplete?:boolean
   success?:boolean
   tokens?:number
 }
