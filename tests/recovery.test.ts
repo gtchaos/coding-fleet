@@ -173,8 +173,42 @@ test('recovered quota failure retains handoff evidence and never resumes',t=>{
   worker.state='running'
   Object.assign(worker.runs[0],{state:'running',owner:99999999,pid:99999999,failure:undefined})
   fs.writeFileSync(r.cwd+'/.git/fleet-node/demo/state.json',JSON.stringify(state))
-  assert.equal(r.call('recover','api').failure,'quota_exhausted')
+  const recovered=r.call('recover','api')
+  assert.equal(recovered.failure,'quota_exhausted')
+  assert.match(recovered.next,/fleet handoff api/)
   assert.match(r.fail('resume','api').message,/Quota/)
   const next=r.call(...switchArgs)
   assert.equal(fs.readFileSync(next.worktree+'/api','utf8'),'draft')
+})
+
+test('abandoned dispatch, checks and audit return local guidance without messages',t=>{
+  const r=repo(t)
+  r.stub('codex','process.exit(7)')
+  r.init({tasks:[task('api',codex)]})
+  r.call('claim','api')
+  const s=r.call('history'), worker=s.tasks[0], dead=99999999
+  const save=()=>fs.writeFileSync(r.cwd+'/.git/fleet-node/demo/state.json',JSON.stringify(s))
+  worker.state='dispatching'
+  worker.dispatch={id:'lost',pid:dead}
+  save()
+  assert.match(r.call('recover','api').next,/fleet dispatch api/)
+  assert.deepEqual(r.call('history').mail,s.mail)
+  delete worker.dispatch
+  worker.state='passed'
+  worker.checking={owner:dead,pid:dead}
+  save()
+  assert.match(r.call('recover','api').next,/fleet finish api/)
+  assert.equal(r.call('history').tasks[0].checking,undefined)
+  delete worker.checking
+  s.audits.push({id:'review',state:'running',owner:dead,pid:dead})
+  save()
+  assert.match(r.fail('resume','review').message,/fleet recover review/)
+  r.fail('recover','review','--attempt','old')
+  assert.match(r.call('recover','review','--attempt','review').next,/fleet audit/)
+  const after=r.call('history')
+  assert.equal(after.audits.length,1)
+  assert.equal(after.audits[0].state,'fail')
+  assert.deepEqual(after.mail,s.mail)
+  assert.match(r.invoke('recover','--help').stdout,/No model calls or leader wake/)
+  assert.match(r.invoke('resume','--help').stdout,/may consume model quota/i)
 })

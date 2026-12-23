@@ -234,7 +234,30 @@ Add `--once` to a transfer only when the budget is exhausted. Pass `--attempt ID
 
 **After a host change**, external workers keep their CLI sessions. Native tasks pinned to the previous vendor show `host_change_required`. The new leader cannot bind its own sessions to an old assignment. For unstarted work, confirm the new host explicitly, then fetch a fresh brief. For example, after a move to Claude use `fleet handoff api --agent native --provider anthropic --summary "Continue API work"`. Use `review` instead of `api` for a native reviewer. Existing bound workers require confirmation that the original session stopped, with `--native-stopped --session ID`. Vendor independence rules still apply. If the new host conflicts with the reviewer, select a different authorized review route first.
 
-**After a crash**, recovery records evidence and pauses the leader. Messages cannot reactivate a stopped, signed-out or quota-blocked leader. After signing in, use `fleet resume leader` or `fleet resume TASK`. A confirmed session is resumed in place. A first attempt with no ID may start fresh only on a manual request after a single recognized authentication rejection, with no observed work and unchanged repository evidence. The leader requires a clean checkout, matching Git refs and only the original objective. Workers require an unchanged clean scoped checkout and no consumed instructions. Inspect history when evidence is incomplete. Git checks cannot prove the absence of external effects.
+#### Recover locally, then decide whether to resume
+
+**`fleet recover` makes no model calls and spends no tokens.** It checks that the recorded processes have exited, reconciles local evidence and returns a `next` suggestion. It never starts a worker, wakes the leader, queues a completion or dispatch failure for a later turn, or retries checks or audits. Existing processes and unrelated mail continue independently. Token counts can increase when Fleet reads usage already recorded by the interrupted process.
+
+**`fleet resume` can spend model quota.** Use it directly when Fleet has already recorded an interruption. If a dead process still appears to be running, reconcile it first.
+
+```sh
+fleet recover api
+fleet status api
+fleet diff api
+# Only after inspecting the changes and deciding to continue
+fleet resume api
+```
+
+| Abandoned operation | Local repair | Separate next action |
+| --- | --- | --- |
+| Leader turn | `fleet recover leader` leaves it paused | Inspect `fleet status leader` before `fleet resume leader` |
+| Worker turn | `fleet recover api` records the interruption | Inspect the diff and session before resuming or handing off |
+| Dispatcher or verification | `fleet recover api` records failed startup or clears the abandoned check | Inspect the cause and budget before retrying `dispatch` or `finish` |
+| Independent audit | `fleet recover review` marks the audit failed | Inspect retained worktrees before a fresh `fleet audit` |
+
+Use `--attempt ID` to guard against stale actions. A suggested command never runs automatically. Repeat the same `--run NAME` selector when several Runs exist.
+
+**After a crash**, recovering the leader leaves it paused. Messages cannot reactivate a stopped, signed-out or quota-blocked leader. After signing in, use `fleet resume leader` or `fleet resume TASK`. A confirmed session is resumed in place. A first attempt with no ID may start fresh only on a manual request after a single recognized authentication rejection, with no observed work and unchanged repository evidence. The leader requires a clean checkout, matching Git refs and only the original objective. Workers require an unchanged clean scoped checkout and no consumed instructions. Inspect history when evidence is incomplete. Git checks cannot prove the absence of external effects.
 
 Missing or contradictory session evidence blocks further automatic calls. Inspect `fleet history` privately. Use `fleet stop leader` to interrupt its current process group. Other workers remain independent. After a controller crash confirm both processes stopped, then use `fleet recover leader`. To continue a failed or interrupted turn with verified identity, run `fleet resume leader` or press **r** on its row. This consumes one available turn, asks the agent to reconcile history and the diff, and leaves uncertain events alone. New events that arrive during resume drain within the same turn budget. Use `fleet wake` for any remaining queued work. `fleet wake` drains pending events only. It cannot replay a consumed turn or bypass a block. A fleet started manually with `init` keeps its existing host and does not acquire a second leader.
 

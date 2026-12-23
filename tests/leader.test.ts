@@ -441,7 +441,10 @@ for(const failure of ['login_expired','quota_exhausted','stop']) test('crash rec
   if(failure==='stop') fs.writeFileSync(run.log+'.stop','')
   else fs.appendFileSync(run.log,JSON.stringify({type:'turn.failed',error:{code:failure}})+'\n')
   fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
-  assert.equal(r.call('recover','leader').state,'blocked')
+  const result=r.call('recover','leader')
+  assert.equal(result.state,'blocked')
+  assert.match(result.next,failure==='login_expired'?/Sign in/:failure==='quota_exhausted'?/fleet handoff leader/:/fleet resume leader/)
+  assert.deepEqual(state(r).leader.runs.map((x:Run)=>x.id),[run.id])
   r.fail('send','leader','--message','follow up')
   r.call('wake')
   assert.equal(state(r).leader.runs.length,1)
@@ -467,4 +470,43 @@ test('cross-host native work requires explicit reassignment and a fresh brief',t
   assert.equal(state(r).tasks[0].worktree,old.worktree)
   r.call('handoff','review',...target)
   assert.ok(r.call('brief','review').id)
+})
+
+test('recover keeps a managed fleet quiet until an explicit resume publishes completion',async t=>{
+  const r=repo(t)
+  mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
+    "fs.appendFileSync(process.env.HOME+'/calls',role+' ')",
+    "if(role==='Worker'){",
+    "  if(!process.argv.includes('resume') || !process.argv.includes(sid)) process.exit(4)",
+    "  fs.appendFileSync('api',' done')",
+    "}"
+  ].join('\n'))
+  r.call('run','implement api','-f','demo')
+  r.init({tasks:[{id:'api',goal:'build',paths:['api'],agent:{tool:'codex'}}]})
+  const {worktree}=r.call('claim','api')
+  const s=state(r),worker=s.tasks[0],log=path.join(r.tmp,'worker.log')
+  fs.writeFileSync(log,JSON.stringify({type:'thread.started',thread_id:sid})+'\n'+
+    JSON.stringify({type:'turn.completed',usage:{total_tokens:42}}))
+  fs.writeFileSync(path.join(worktree,'api'),'draft')
+  worker.state='running'
+  worker.runs.push({id:'lost',state:'running',agent:worker.agent,log,owner:99999999,pid:99999999})
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
+  assert.match(r.fail('resume','api').message,/fleet recover api/)
+  r.fail('recover','api','--attempt','wrong')
+  const result=r.call('recover','api','--attempt','lost')
+  assert.match(result.next,/fleet resume api --attempt lost/)
+  assert.equal(result.session,sid)
+  assert.equal(r.call('wake').turns,1)
+  const after=state(r)
+  assert.deepEqual(after.mail,s.mail)
+  assert.deepEqual(after.leader,s.leader)
+  assert.equal(after.tasks[0].runs.length,1)
+  assert.equal(after.tasks[0].runs[0].tokens,42)
+  assert.equal(fs.readFileSync(path.join(r.tmp,'calls'),'utf8'),'Leader ')
+  assert.equal(r.call('resume','api','--attempt','lost').evidence,'confirmed')
+  await until(()=>state(r).leader.runs.length===2 && state(r).leader.state==='idle')
+  assert.equal(fs.readFileSync(path.join(r.tmp,'calls'),'utf8'),'Leader Worker Leader ')
+  assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'draft done')
+  assert.equal(state(r).mail.filter((m:Message)=>m.kind==='worker_done').length,1)
 })

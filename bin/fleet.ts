@@ -216,6 +216,12 @@ async function main() {
       if (!message.duplicate && name==='leader') background(dir,'wake')
       return output(message)
     }
+    if (cmd==='resume') {
+      need(name!=='review','Review cannot resume. Use fleet recover review for an abandoned audit, then inspect before fleet audit.')
+      const s=read(dir), target=name==='leader'?s.leader:task(s,name)
+      need(!target?.checking && !target?.dispatch && target?.state!=='running',
+        'Check fleet status '+name+'. If the controller and process group exited, run fleet recover '+name+' first.')
+    }
     if (name==='leader' && (cmd==='resume'||cmd==='handoff')) {
       if (cmd==='handoff') need(a.agent && a.agent!=='auto' && a.agent!=='native' && !a.reviewer && !a['native-stopped'],'Select an explicit CLI leader')
       return runLeader(dir,a)
@@ -232,11 +238,7 @@ async function main() {
       return output(recent(dir,name,a))
     }
     if (cmd==='diff') return output(diff(dir,name))
-    if (cmd==='stop'||cmd==='recover') {
-      const result=control(dir,name,a,cmd)
-      if (cmd==='recover' && !['review','leader'].includes(name) && read(dir).leader) background(dir,'wake')
-      return output(result)
-    }
+    if (cmd==='stop'||cmd==='recover') return output(control(dir,name,a,cmd))
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
       return output(await ({claim,finish,cleanup,bind,handoff})[cmd as "claim"|"finish"|"cleanup"|"bind"|"handoff"](dir,name,a))

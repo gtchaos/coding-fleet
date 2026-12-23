@@ -19,7 +19,7 @@ export const commands:Record<string,CommandSpec>={
   send:spec('Send a message or passive note','TO','message note require-ack key'),
   inbox:spec('Inspect or claim events','','take pending'),
   stop:spec('Stop one managed attempt','TASK',target),
-  resume:spec('Resume a worker or leader','TASK',target+' once verify-only timeout'),
+  resume:spec('Continue a worker or leader. May consume model quota.','TASK|leader',target+' once verify-only timeout'),
   handoff:spec('Transfer scoped progress','TASK|review|leader',route+' summary reason native-stopped reviewer once '+target),
   pr:spec('Inspect the pull request','','',{
     allow:spec('Authorize publication once','','base draft'),
@@ -46,7 +46,7 @@ export const commands:Record<string,CommandSpec>={
   brief:spec('Get native instructions','TASK|review'),
   bind:spec('Record native session evidence','TASK','brief session tokens model effort ack'),
   finish:spec('Accept a scoped commit','TASK',target+' timeout'),
-  recover:spec('Inspect abandoned work','TASK','attempt'),
+  recover:spec('Repair stale state locally. No model calls.','TASK|leader|review','attempt'),
   cleanup:spec('Remove a clean integrated worktree','TASK'),
   verify:spec('Verify changed paths and policy','','base head worktree protect'),
   audit:spec('Run checks and peer review','','review timeout'),
@@ -57,7 +57,11 @@ export const commands:Record<string,CommandSpec>={
 const examples:Record<string,string[]>={
   run:['fleet run "Fix login" --key login-1 --vendors openai,google'],
   dispatch:['fleet dispatch api --wait'],
-  resume:['fleet resume leader --once','fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
+  recover:['fleet recover api --attempt ID','fleet recover leader','fleet recover review',
+    'Only after the controller and process group exit. Inspect the returned next step.',
+    'No model calls or leader wake. No retries of checks or audits. Other tasks continue.'],
+  resume:['After a controller crash, use fleet recover first. Check identity and changes before continuing.',
+    'fleet resume leader --once','fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
   doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
   discover:['fleet discover --models --agent pi'],
@@ -93,7 +97,7 @@ export function help(name?:string,sub?:string) {
   const common='Options  '+Object.entries({repo:'--repo PATH',run:'--run NAME (-f)',json:'--json',help:'--help (-h)'})
     .filter(([k])=>supported(name??'',k)).map(([,label])=>label).join('  ')
   if (!name) return ['Coding Fleet','fleet COMMAND [options]   ·   fleet --version (-V)',common,
-    ...Object.entries(commands).map(([key,c])=>(key==='history'?'\nAgent and governance commands\n':'')+'  '+(key+' '+c.arg).padEnd(24)+c.summary),
+    ...Object.entries(commands).map(([key,c])=>(key==='history'?'\nAgent and governance commands\n':'')+'  '+(key+' '+c.arg).padEnd(28)+c.summary),
     'Use fleet COMMAND --help for options and examples.'].join('\n')
   const c=lookup(name,sub)
   const path=[name,sub].filter(Boolean).join(' ')

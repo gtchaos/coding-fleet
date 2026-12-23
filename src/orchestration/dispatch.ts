@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.ts'
 import {runLimit,edit,task} from '../store/store.ts'
 import {background} from './leader.ts'
-import {failedDispatch} from './protocol.ts'
+import {failedDispatch,post} from './protocol.ts'
 import {available,ready,launch} from './workers.ts'
 
 export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean) {
@@ -31,7 +31,10 @@ export async function dispatchedRun(dir:string,name:string,a:Fields) {
     return edit(dir,s=>{
       const t=task(s,name)
       if (t.dispatch?.id!==a.dispatch || t.dispatch.pid!==process.pid) throw error
-      return failedDispatch(s,t,error.message)
+      const result=failedDispatch(t,error.message)
+      post(s,t.id,s.leader?'leader':'user',result.error,a.dispatch,'dispatch_failed',
+        {outcome:'failed',phase:t.state})
+      return result
     })
   }
 }
