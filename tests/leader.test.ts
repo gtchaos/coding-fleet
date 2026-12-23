@@ -343,12 +343,12 @@ test('registry picks an eligible agy leader and reuses its confirmed model',t=>{
 
 test('explicit leader transfer keeps work and starts a new vendor session after quota',t=>{
   const r=repo(t)
-  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});emit({type:'turn.failed',error:{code:'quota_exhausted'}})")
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});emit({type:'turn.completed',usage:{total_tokens:80}});emit({type:'turn.failed',error:{code:'quota_exhausted'}})")
   mock(r,'gemini',"process.exit(7)")
   mock(r,'claude',[
     "if(events()[0].goal!=='finish api'||prompt.includes('PRIVATE_SESSION')||process.argv.includes('--resume'))process.exit(7)",
-    "if(call('status','api').tasks[0].state!=='claimed')process.exit(8)",
-    "emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'continued'})"
+    "if(call('status','api').tasks[0].state!=='host_change_required')process.exit(8)",
+    "emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'continued',usage:{total_tokens:20}})"
   ].join('\n'))
   r.fail('run','finish api','--agent','codex','-f','demo','--vendors','openai,anthropic')
   r.init({reviewer:{tool:'claude'}})
@@ -361,6 +361,10 @@ test('explicit leader transfer keeps work and starts a new vendor session after 
   fs.unlinkSync(path.join(r.bin,'codex'))
   const result=r.call(...args,'--session',sid)
   assert.equal(result.answer,'continued')
+  const leader=r.call('status','leader').tasks[0]
+  assert.deepEqual(leader.tokensByVendor,{openai:80,anthropic:20})
+  assert.equal(leader.reportedTokens,100)
+  assert.match(r.fail('bind','api','--brief','old','--session','wrong').message,/original host/)
   const s=state(r)
   assert.equal(s.leader.runs.length,2)
   assert.notEqual(s.leader.runs[1].session,sid)
@@ -378,4 +382,89 @@ test('login expiry cannot be overridden by a leader transfer',t=>{
   r.fail('run','goal','-f','demo','--agent','codex')
   assert.match(r.fail('handoff','leader','--agent','claude','--reason','override').message,/Sign in/)
   assert.equal(state(r).leader.runs.length,1)
+})
+
+test('model hints precede history and ambiguous routes never launch',t=>{
+  const r=repo(t)
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid})")
+  mock(r,'gemini',"process.exit(7)")
+  mock(r,'agy',"emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'ok'}})")
+  r.call('run','initial','-f','first')
+  r.call('run','scoped','--model','Gemini Neon High','--vendors','google','-f','demo')
+  assert.equal(state(r).leader.agent.tool,'agy')
+  r.call('run','unscoped','--model','Gemini Neon High','-f','next')
+  assert.equal(state(r,'next').leader.agent.tool,'agy')
+  for (const model of ['custom-model','gemini-2.5-pro'])
+    assert.match(r.fail('run','ambiguous','--model',model).message,/--agent/)
+  assert.equal(r.call('list').length,3)
+})
+
+test('most recent access failure demotes a previously successful leader',t=>{
+  const r=repo(t)
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid})")
+  r.call('run','ok','-f','first')
+  mock(r,'codex',"emit({type:'turn.failed',error:{code:'quota_exhausted'}})")
+  r.fail('run','quota','-f','second')
+  mock(r,'claude',"emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'ok'})")
+  r.call('run','choose','-f','demo')
+  assert.equal(state(r).leader.agent.tool,'claude')
+})
+
+test('first login rejection retries the unchanged objective once without a phantom session',t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'turn.failed',error:{code:'login_expired'}}))")
+  r.fail('run','original objective','-f','demo')
+  const attempt=state(r).leader.runs[0].id
+  r.call('wake')
+  mock(r,'codex',"if(process.argv.includes('resume')||events()[0].body!=='original objective')process.exit(2);emit({type:'thread.started',thread_id:sid})")
+  r.call('resume','leader','--attempt',attempt)
+  r.fail('resume','leader','--attempt',attempt)
+  assert.equal(state(r).leader.runs.length,2)
+})
+
+for(const activity of ['edit','output']) test('first login rejection refuses replay after '+activity,t=>{
+  const r=repo(t)
+  r.stub('codex',(activity==='edit'?"require('fs').writeFileSync('draft','work');":"console.log('unrecognized output');")+
+    "console.log(JSON.stringify({type:'turn.failed',error:{code:'login_expired'}}))")
+  r.fail('run','goal','-f','demo')
+  r.fail('resume','leader')
+  assert.equal(state(r).leader.runs.length,1)
+})
+
+for(const failure of ['login_expired','quota_exhausted','stop']) test('crash recovery preserves pause for '+failure,t=>{
+  const r=repo(t)
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid})")
+  r.call('run','goal','-f','demo')
+  const s=state(r),run=s.leader.runs[0]
+  s.leader.state='running'
+  Object.assign(run,{state:'running',owner:99999999,pid:99999999})
+  if(failure==='stop') fs.writeFileSync(run.log+'.stop','')
+  else fs.appendFileSync(run.log,JSON.stringify({type:'turn.failed',error:{code:failure}})+'\n')
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
+  assert.equal(r.call('recover','leader').state,'blocked')
+  r.fail('send','leader','--message','follow up')
+  r.call('wake')
+  assert.equal(state(r).leader.runs.length,1)
+})
+
+test('cross-host native work requires explicit reassignment and a fresh brief',t=>{
+  const r=repo(t)
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});emit({type:'turn.failed',error:{code:'quota_exhausted'}})")
+  mock(r,'claude',"emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'ok'})")
+  r.fail('run','goal','-f','demo','--agent','codex')
+  r.init({singleVendorReason:'native host'})
+  const old=r.call('claim','api')
+  r.call('handoff','leader','--agent','claude')
+  r.fail('bind','api','--brief',old.brief.id,'--session','other')
+  r.fail('brief','review')
+  const target=['--agent','native','--provider','anthropic','--summary','authorize new host']
+  r.call('handoff','api',...target)
+  r.fail('bind','api','--brief',old.brief.id,'--session','other')
+  const fresh=r.call('brief','api')
+  assert.notEqual(fresh.id,old.brief.id)
+  const receipt=r.call('bind','api','--brief',fresh.id,'--session','other')
+  assert.equal(receipt.agent.vendor,'anthropic')
+  assert.equal(state(r).tasks[0].worktree,old.worktree)
+  r.call('handoff','review',...target)
+  assert.ok(r.call('brief','review').id)
 })

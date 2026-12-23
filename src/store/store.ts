@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
-import {route,observe,resumable,capabilities,discover} from '../agents/agents.ts'
+import {route,observe,originalHost,recovery,capabilities,discover} from '../agents/agents.ts'
 
 export const id = (value:unknown) => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')
@@ -177,7 +177,14 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const last=t.runs.at(-1)
   const run:Partial<Run>={...last}
   if (t.state==='running' && run.log) observe(tool,run)
-  const counts=tokenCounts([...t.runs.slice(0,-1),run])
+  const runs=last?[...t.runs.slice(0,-1),run]:[]
+  const counts=tokenCounts(runs)
+  const tokensByVendor:Record<string,number|null>=Object.create(null)
+  for (const attempt of runs) {
+    const key=attempt.agent?.vendor??'unknown'
+    if (Number.isSafeInteger(attempt.tokens)) tokensByVendor[key]=(tokensByVendor[key]??0)+attempt.tokens!
+    else tokensByVendor[key]??=null
+  }
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
@@ -187,9 +194,9 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
-    reportedTokens:counts.length?total:null,partial,session:current.session??null,evidence:current.evidence,
+    reportedTokens:counts.length?total:null,tokensByVendor,partial,session:current.session??null,evidence:current.evidence,
     note:current.note,userStopped:t.userStopped,budgetExhausted:exhausted,
-    failure:current.failure,resumable:!exhausted && current.failure!=='quota_exhausted' && resumable(current) && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
+    failure:current.failure,resumable:!exhausted && recovery(current).canResume && ['failed','timed_out','interrupted','no_output'].includes(current.state??""),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:t.dispatchError??t.verification?.error??current.error}
 }
@@ -199,7 +206,7 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   for (const t of s.tasks) {
     if (budgetExhausted(t)) exhausted.push(t.id)
     if (t.userStopped) stopped.push(t.id)
-    else if (t.gate || t.rejected) input.push(t.id)
+    else if (t.gate || t.rejected || (t.state!=='done' && originalHost(s,t.agent))) input.push(t.id)
     else if (!['pending','claimed','dispatch_failed','dispatching'].includes(t.state) && t.runs.at(-1)?.failure==='login_required') login.push(t.id)
     else if (t.state==='done') {if (!integrated(s,t,head)) integrate.push(t.id)}
     else if (t.checking || ['running','dispatching','native'].includes(t.state)) running.push(t.id)
@@ -209,6 +216,7 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   }
   const audit=s.audits.at(-1)
   const unacked=(s.mail??[]).filter(m=>m.required && !m.ack).length
+  if (s.leader?.userStopped) stopped.push('leader')
   if (s.leader?.runs.at(-1)?.failure==='login_required') login.push('leader')
   if (audit?.state==='fail' && audit.run?.failure==='login_required') login.push('review')
   const pr=s.pr
@@ -229,11 +237,13 @@ export function view(dir:string,selected?:string) {
   const summary=progress(s,head)
   const rows=s.tasks.map(t=>{
     const item=row(t)
+    if (t.state!=='done') item.originalHost=originalHost(s,t.agent)
     if (t.state==='pending') {
       item.blocked=blockers(s,t,head)
       item.state=summary.blocked.includes(t.id)?'blocked':'ready'
       if (item.state==='blocked' && !item.blocked.length) item.error='Concurrency limit reached'
     }
+    if (item.originalHost) item.state='host_change_required'
     if (t.rejected) Object.assign(item,{state:'rejected',resumable:false})
     if (t.gate) {
       const q=s.mail.find(m=>m.id===t.gate)

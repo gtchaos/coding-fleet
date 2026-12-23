@@ -25,7 +25,7 @@ function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,ses
 
 export const adapters:Record<Tool,Adapter>={
   codex:{
-    vendor:'openai',resume:'exec resume',terminal:true,effort:true,
+    vendor:'openai',modelHint:/^(gpt-|codex|o[134]\b)/i,resume:'exec resume',terminal:true,effort:true,
     launch({binary,model,effort},old,session,review) {
       const args=[binary,'exec','--sandbox',review?'read-only':'workspace-write']
       if (old) args.push('resume')
@@ -43,14 +43,14 @@ export const adapters:Record<Tool,Adapter>={
     }
   },
   claude:{
-    vendor:'anthropic',resume:'--resume',effort:true,assign:true,terminal:true,launch:printArgs,
+    vendor:'anthropic',modelHint:/^(claude|opus|sonnet|haiku)/i,resume:'--resume',effort:true,assign:true,terminal:true,launch:printArgs,
     event(e) {
       if (e.type==='result') return {sid:e.session_id,usage:e.usage,answer:e.result,
         ok:e.is_error===false || (!e.is_error && e.subtype==='success'),error:e.is_error?e.error:undefined}
     }
   },
   gemini:{
-    vendor:'google',resume:'--resume',terminal:true,launch:printArgs,
+    vendor:'google',modelHint:/^gemini-/i,resume:'--resume',terminal:true,launch:printArgs,
     event(e) {
       if (e.type==='init') return {sid:e.session_id}
       if (e.type==='message' && e.role==='assistant') return {delta:e.content}
@@ -59,7 +59,7 @@ export const adapters:Record<Tool,Adapter>={
   },
   agy:{
     catalog:['models'],
-    vendor:'google',modelPattern:/^gemini/i,resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
+    vendor:'google',modelHint:/^gemini[ -]/i,modelPattern:/^gemini/i,resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
     event(e) {
       if (e.event==='init') return {sid:e.conversation_id}
       if (e.event==='result') {

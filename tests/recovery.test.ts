@@ -149,3 +149,32 @@ for (const action of ['resume','handoff']) test('only user can authorize one mor
     assert.equal(r.call('dispatch','api','--wait','--verify-only').state,'passed')
   }
 })
+
+test('worker auth rejection requires manual retry on identical work',t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'turn.failed',error:{code:'login_expired'}}))")
+  r.init({tasks:[task('api',codex)]})
+  const w=r.call('claim','api')
+  r.fail('dispatch','api','--wait')
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  r.fail('resume','api')
+  delete r.env.FLEET_ROLE
+  r.stub('codex',emit+"if(process.argv.includes('resume'))process.exit(2);require('fs').writeFileSync('api','work');console.log(JSON.stringify({type:'turn.completed'}))")
+  fs.writeFileSync(w.worktree+'/api','other work')
+  r.fail('resume','api')
+  fs.unlinkSync(w.worktree+'/api')
+  assert.equal(r.call('resume','api').session,sid)
+})
+
+test('recovered quota failure retains handoff evidence and never resumes',t=>{
+  const r=setup(t,draft+failure('quota exhausted'))
+  r.fail('dispatch','api','--wait')
+  const state=r.call('history'), worker=state.tasks[0]
+  worker.state='running'
+  Object.assign(worker.runs[0],{state:'running',owner:99999999,pid:99999999,failure:undefined})
+  fs.writeFileSync(r.cwd+'/.git/fleet-node/demo/state.json',JSON.stringify(state))
+  assert.equal(r.call('recover','api').failure,'quota_exhausted')
+  assert.match(r.fail('resume','api').message,/Quota/)
+  const next=r.call(...switchArgs)
+  assert.equal(fs.readFileSync(next.worktree+'/api','utf8'),'draft')
+})

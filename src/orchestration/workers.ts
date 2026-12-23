@@ -8,7 +8,7 @@ import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
 import {independent,runLimit,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.ts'
-import {identified,resumable,invocation,execute,observe,route} from '../agents/agents.ts'
+import {identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
   const t=task(s,name)
@@ -35,6 +35,7 @@ export function claim(dir:string,name:string) {
     const t=ready(s,name), head=commit(s.root,s.ref)
     need(t.state==='pending' && slots(s)>0,'Already claimed or concurrency limit reached')
     need(ancestor(s.root,s.base,head) && !blockers(s,t,head).length,'Dependencies not integrated')
+    need(!originalHost(s,t.agent),'Confirm a native handoff before claiming')
     const rules=t.agent.tool==='native' && instructions('Worker')
     checkout(s,t,head,t.failedChecks?'-'+randomUUID().slice(0,8):'')
     t.state='claimed'
@@ -116,8 +117,8 @@ function collect(t:Task,run:Run,state:Phase,s:Fleet) {
     run.error='Unacknowledged instruction. Resume and reconcile before finishing.'
   }
   t.state=run.state=state
-  if (state!=='failed' && run.failure!=='login_required') delete run.failure
-  if (run.failure==='login_required') run.error=resumable(run) && ['failed','interrupted','timed_out'].includes(state)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally and inspect the retained checkout and session evidence.'
+  const policy=recovery(run,t.userStopped)
+  if (run.failure==='login_required') run.error=(policy.canResume || policy.rejectedBeforeStart) && ['failed','interrupted','timed_out'].includes(state)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally and inspect the retained checkout and session evidence.'
   if (run.failure==='quota_exhausted') run.error='Quota exhausted. Hand off the saved work to an authorized route.'
   const report=!run.unexpectedModel && !run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
   settle(s,run)
@@ -135,14 +136,17 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       if (command==='stop') {
         need(alive(run.owner),'Controller gone. Inspect before recovery')
         fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
+        c.userStopped=true
         return 'Leader stop requested. Workers are independent.'
       }
       need(!alive(run.owner) && run.pid && !alive(-run.pid),'Leader or process group still active')
       observe(c.agent.tool,run)
       run.state='interrupted'
       settle(s,run)
-      c.state=identified(run)?'idle':'blocked'
-      if (c.state==='blocked') c.error='Interrupted without confirmed session'
+      if (fs.existsSync(run.log+'.stop')) c.userStopped=true
+      const policy=recovery(run,c.userStopped)
+      c.state='blocked'
+      c.error=policy.pause??(policy.canResume?'Interrupted. Resume leader manually.':'Interrupted without confirmed session')
       return {state:c.state,session:run.session}
     }
     if (name==='review' && command==='recover') {
@@ -197,10 +201,15 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     authorizeAttempt(t,a)
     const resume=command==='resume'
     const last=resume?selected(t,a):undefined
+    let retryStart=false
     if (last) {
-      need(last.failure!=='quota_exhausted','Quota exhausted. Hand off the saved work')
+      const policy=recovery(last)
+      need(policy.pause!=='quota_exhausted','Quota exhausted. Hand off the saved work')
       need(last.failure!=='login_required' || !process.env.FLEET_ROLE,'User must sign in locally and resume this task')
       need(['failed','timed_out','interrupted','no_output'].includes(t.state),'Task is not resumable')
+      retryStart=policy.rejectedBeforeStart && t.runs.length===1 && last.before===last.tree &&
+        last.head===t.base && !last.dirty && !s.mail.some(m=>m.turn===last.id || m.from===t.id && m.kind!=='worker_done')
+      need(policy.canResume || retryStart,'Missing or mismatched session evidence')
     } else need(a.dispatch?t.state==='dispatching':['claimed','dispatch_failed'].includes(t.state),'Claim a new assignment first')
     const {tree,head,dirty}=snapshot(t)
     if (last) need(tree===last.tree && head===last.head,'Interrupted work changed. Inspect before handoff')
@@ -208,7 +217,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     else need(!dirty && head===t.base,'Unexpected changes before launch')
     const verifyOnly=!!(t.type==='verify' || a['verify-only'] || last?.verifyOnly)
     need(t.type==='verify' || !verifyOnly || resume || (t.transfer && tree!==git(s.root,'rev-parse',t.base+'^{tree}').trim()),'Verification requires a recorded attempt')
-    const run:Run={...invocation(t.agent,last),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,
+    const run:Run={...invocation(t.agent,retryStart?undefined:last),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,
       log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
     if (resume) transferMail(s,t)
     const messages=(s.mail??[]).filter(m=>m.to===t.id && (!m.attempt || m.attempt===last?.id) && !m.turn && !m.ack)
@@ -261,19 +270,31 @@ export function handoff(dir:string,name:string,a:Fields) {
     need(text(a.summary) && a.summary.length<=2000,'Supply a handoff summary')
     const t=name==='review'?undefined:ready(s,name)
     const agent=JSON.parse(JSON.stringify(route(a)))
-    need(s.routes.some(r=>isDeepStrictEqual(r,agent)),'Route not authorized in plan')
+    const old=t?.agent??s.reviewer
+    const foreign=originalHost(s,old)
+    const confirmHost=foreign && agent.tool==='native' && !process.env.FLEET_ROLE &&
+      agent.vendor===s.leader.agent.vendor && !agent.model && !agent.effort
+    need(confirmHost || s.routes.some(r=>isDeepStrictEqual(r,agent)),'Route not authorized in plan')
+    need(!originalHost(s,agent),'Wrong native host')
+    if (foreign) need(!process.env.FLEET_ROLE,'Only a user can transfer an original native assignment')
     if (a.session || a.attempt) {
       need(t && !['claimed','dispatch_failed'].includes(t.state),'No current worker attempt')
       selected(t,a)
     }
     if (!t) return changeReviewer(s,agent,a.summary)
+    if (foreign && !t.runs.length && ['pending','claimed'].includes(t.state)) {
+      t.agent=agent
+      need(!s.cross || independent(s.tasks,s.reviewer),'Keep vendor diversity')
+      t.hostChange={from:old.vendor,to:agent.vendor,summary:a.summary}
+      return {agent,state:t.state}
+    }
     const last=t.runs.at(-1)
     const stopped=['failed','interrupted','no_output','timed_out'].includes(t.state)
-    need(stopped || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state),
+    need(stopped || ['modified','dispatch_failed','mismatch','inspection_required','native','claimed'].includes(t.state) || (foreign && t.state==='verification_failed'),
       'Require a stopped assignment')
     authorizeAttempt(t,a)
-    if (t.state==='native') need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
-    const unavailable=!['claimed','dispatch_failed'].includes(t.state) && (last?.failure==='login_required' || (t.state==='failed' && last?.failure==='quota_exhausted'))
+    if (t.state==='native' || (foreign && t.state==='verification_failed')) need(a['native-stopped'] && a.session===selected(t,a).session,'Confirm the native session stopped')
+    const unavailable=last && !['claimed','dispatch_failed'].includes(t.state) && (last.failure==='login_required' || recovery(last).pause==='quota_exhausted')
     if (unavailable && last.failure==='login_required')
       need(!process.env.FLEET_ROLE && text(a.reason),'Sign in and resume. Only a human can override with --reason')
     if (stopped && last && identified(last) && !last.resuming && !unavailable)

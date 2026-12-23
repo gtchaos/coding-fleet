@@ -27,6 +27,7 @@ export interface Adapter {
   resume:string
   effort?:boolean
   assign?:boolean
+  modelHint?:RegExp
   modelPattern?:RegExp
   catalog?:string[]
   terminal?:boolean

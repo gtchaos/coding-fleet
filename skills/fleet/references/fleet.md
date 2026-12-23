@@ -84,6 +84,8 @@ For other hosts, verify repository, base and head before using native Git and ho
 
 ## Leader recovery
 
+Use an explicit `--agent` for ambiguous model names. Auto selection deprioritizes recent login and quota failures. Never switch a live session on that basis. After a crash, inspect the recovered state before acting. Only a user may retry a first rejected login with no session and no observed effects. Never replay uncertain instructions. When the vendor changes, leave native sessions with their original host. Ask the user to confirm unstarted work with `fleet handoff TASK --agent native --provider VENDOR --summary TEXT` and request a new brief. Bound sessions need stop confirmation and their original ID. Use `tokensByVendor` from task details to attribute reported usage.
+
 Read the leader row's remaining turns. Only the user can grant `fleet resume leader --once` at zero or explicitly transfer a blocked leader with `fleet handoff leader --agent TOOL`. Quota exhaustion permits transfer. Login expiry requires signing back in and resuming. Other failures require a human override reason for transfer. On takeover, inspect objective, plan, pending and uncertain events, worktrees, existing worker sessions, gates and current PR before acting. Do not replay work or reuse publication grants. Omit the Run selector on list, discover, doctor, update and verify.
 
 ## Optional live smoke

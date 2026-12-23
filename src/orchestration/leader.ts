@@ -3,14 +3,15 @@ import type {Run,Fields,Message,Fleet,Tool} from '../types.ts'
 import {instructions} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
-import {commit,need,text} from '../governance/git.ts'
+import {commit,need,text,git} from '../governance/git.ts'
 import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit} from '../store/store.ts'
+import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
-import {identified,resumable,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
+import {identified,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
 
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
@@ -21,23 +22,34 @@ export function choose(repo:string,a:Fields) {
   const found=discover()
   const tool=a.agent
   if (!tool || tool==='auto') {
-    // Only reuse a known direct tool name. Never execute a path taken from old records.
+    // Prior turns can inform the ranking, never the executable path.
     const allowed=vendorList(a.vendors)
     const candidates=capabilities(found).filter(c=>c.installed &&
       (!a.transport || c.transports.includes(a.transport)) && (!a.effort || c.effort) &&
       (c.vendor==='backend'?a.provider && a.model:!a.provider || a.provider===c.vendor) &&
       (!allowed.length || allowed.includes(c.vendor==='backend'?vendorList(a.provider)[0]:c.vendor)))
-    const prior=list.map(n=>optionalRun(path.join(home,n))).filter((s):s is Fleet=>s?.leader?.runs?.some((r:Run)=>r.state==='passed'))
-      .sort((a,b)=>b.updated.localeCompare(a.updated))
+    const prior=list.flatMap(n=>{
+      const s=optionalRun(path.join(home,n))
+      if (!s?.leader) return []
+      const runs:Run[]=s.leader.runs
+      return runs.flatMap(r=>r?.agent && (r.state==='passed'||r.failure)
+        ? [{agent:r.agent,state:r.state,failure:r.failure,at:typeof r.startedAt==='string'?r.startedAt:s.updated}] : [])
+    }).sort((a,b)=>b.at.localeCompare(a.at))
+    const hints=Object.entries(adapters).filter(([,adapter])=>a.model && adapter.modelHint?.test(a.model))
     const routes=candidates.flatMap(c=>{
-      const last=prior.find(s=>s.leader.agent.tool===c.tool && s.leader.runs.some((r:Run)=>r.state==='passed' && r.agent?.tool===c.tool))
-      const model=a.model??(c.requiresModel?last?.leader.agent.model:undefined)
+      const pattern=adapters[c.tool as Tool].modelPattern
+      if (a.model && pattern && !pattern.test(a.model)) return []
+      if (hints.length && c.vendor!=='backend' && !hints.some(([tool])=>tool===c.tool)) return []
+      const history=prior.filter(r=>r.agent.tool===c.tool &&
+        (c.vendor!=='backend'||r.agent.provider===a.provider))
+      const success=history.find(r=>r.state==='passed')
+      const model=a.model??(c.requiresModel?success?.agent.model:undefined)
       if (c.requiresModel && !model) return []
-      try {
-        return [{agent:route({...a,tool:c.tool,model}),rank:last?prior.indexOf(last):Infinity}]
-      } catch {return []}
+      return [{agent:route({...a,tool:c.tool,model}),failed:!!history[0]?.failure,
+        rank:success?prior.indexOf(success):Infinity}]
     })
-    const best=routes.sort((a,b)=>a.rank-b.rank)[0]
+    need(!a.model || routes.length<=1,'Ambiguous model. Specify --agent TOOL')
+    const best=routes.sort((a,b)=>Number(a.failed)-Number(b.failed)||a.rank-b.rank)[0]
     if (!best && candidates.length===1 && !a.model && allowed.includes(candidates[0].vendor)) {
       const only=candidates[0].tool as Tool
       const models=nativeModels(repo,only,found[only])
@@ -186,6 +198,7 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     'Use only providers explicitly authorized for this code. Ask the user before sharing with another provider if uncertain.',
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',
     'Claim ready work and use dispatch TASK for asynchronous CLI workers. Do not wait or poll. Return a short progress report.',
+    'For host_change_required wait for a user to confirm the new native assignment. Never bind a session from another host.',
     'Use native delegation only when the host supports it. No recursive leaders. Do not publish or merge without explicit authorization.',
     'After gate, ask the human for fleet pr allow before fleet pr create. Stop without a grant. Never bypass via Git or gh. Use --draft for human review when requested. End your report with the verified clickable PR URL. Never auto-merge.',
     'Use reply QUESTION_ID --message TEXT for questions, send TASK --message TEXT for workers.',
@@ -197,6 +210,13 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     'Prefer a reviewer outside the implementation vendors. Act on ready work or explain the blocker. When several vendors are installed or authorized, use independent authorized vendors or record singleVendorReason in the plan.',
     'Incoming events: '+JSON.stringify(batch)
   ].join('\n')
+}
+
+// No inferred replay after any observed work. Store a digest, never file contents.
+function cleanStart(root:string) {
+  if (git(root,'status','--porcelain','--untracked-files=all')) return
+  return createHash('sha256').update(commit(root,'HEAD')).update(git(root,'branch','--show-current'))
+    .update(git(root,'for-each-ref','--format=%(refname) %(objectname)')).digest('hex')
 }
 
 export async function wake(dir:string,resume?:Fields,transfer=false) {
@@ -223,7 +243,9 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       const c=s.leader
       need(c,'No managed leader')
       const last=c.runs.at(-1)
+      let retryStart=false
       if (resume) {
+        const policy=recovery(last??{},c.userStopped)
         const exhausted=c.runs.length>=turnLimit(c)
         need(last && ['blocked','idle'].includes(c.state) &&
           (!resume.session || last.session===resume.session) && (!resume.attempt || last.id===resume.attempt),
@@ -232,19 +254,29 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         if (replacement) {
           need(c.state==='blocked' && last.failure!=='login_required','Sign in and resume, or wait for a blocked leader')
           need(replacement.vendor!==c.agent.vendor,'Select another vendor')
-          need(last.failure==='quota_exhausted'||text(resume.reason),'Resume first or supply --reason for a human override')
-        } else need((['failed','interrupted'].includes(last.state)||exhausted && last.state==='passed') &&
-          resumable(last) && last.failure!=='quota_exhausted','No matching interrupted leader session')
+          need(policy.pause==='quota_exhausted'||text(resume.reason),'Resume first or supply --reason for a human override')
+        } else {
+          retryStart=!!(policy.rejectedBeforeStart && c.runs.length===1 &&
+            last.startDigest && last.startDigest===cleanStart(s.root) &&
+            !s.ref && !s.tasks.length && s.mail.length===1 && s.mail[0].kind==='objective' &&
+            !s.mail[0].ack && s.mail[0].turn===last.id)
+          need(retryStart || ((['failed','interrupted'].includes(last.state)||exhausted && last.state==='passed') &&
+            policy.canResume),'No matching interrupted leader session. Inspect history before retrying.')
+        }
         if (exhausted) c.turnLimit=c.runs.length+1
       } else if (c.state==='running'||c.state==='blocked') return
       const pending=s.mail.filter(m=>m.to==='leader'&&!m.turn&&!m.ack)
       if (!resume && !pending.length) return
       if (c.runs.length>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
-        const run:Run={...invocation(replacement??c.agent,replacement?undefined:last),id:randomUUID(),owner:process.pid,
+        const run:Run={...invocation(replacement??c.agent,replacement||retryStart?undefined:last),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
+        if (!last || retryStart) run.startDigest=cleanStart(s.root)
+        delete c.userStopped
         const batch=pending.slice(0,resume?7:8)
-        if (resume && replacement) {
+        if (retryStart) {
+          batch.unshift(post(s,'user','leader',c.goal,last.id,'objective'))
+        } else if (resume && replacement) {
           batch.unshift(post(s,'user','leader','Continue the existing objective. Inspect status, history, gates and diffs. Preserve worker sessions and reconcile uncertain effects before acting.',
             last.id,'handoff',{goal:c.goal,fromVendor:c.agent.vendor,toVendor:replacement.vendor,reason:resume.reason??last.failure,summary:resume.summary}))
           c.agent=replacement
@@ -265,7 +297,9 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         pid=>{edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
         {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp))
       const answer=observe(c.agent.tool,run)
-      need(run.failure!=='login_required','Sign in locally, then run fleet resume leader if the session is confirmed')
+      const {pause}=recovery(run)
+      need(pause!=='login_required','Sign in locally, then run fleet resume leader if the session or initial rejection is confirmed')
+      need(pause!=='quota_exhausted','Quota exhausted. Hand off the leader to another authorized vendor.')
       need(run.state==='passed' && run.success!==false && identified(run),run.error || 'Leader failed or session identity unconfirmed')
       if (typeof answer==='string') run.answer=answer.slice(-8000)
     } catch(e) {if (!(e instanceof Error)) throw e;run.state='failed';run.error=e.message}
@@ -274,7 +308,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       need(current.runs.at(-1).id===run.id,'Leader changed')
       current.runs[current.runs.length-1]=run
       settle(state,run)
-      current.state=run.state==='passed'?'idle':'blocked'
+      current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
       current.error=run.error
       if (run.state==='passed' && current.runs.length>=turnLimit(current)) {
         current.state='blocked'
