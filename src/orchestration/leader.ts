@@ -337,6 +337,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
     edit(dir,state=>{
       const current=state.leader
       need(current.runs.at(-1).id===run.id,'Leader changed')
+      run.autoApproved=current.runs.at(-1).autoApproved
       current.runs[current.runs.length-1]=run
       settle(state,run)
       current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'

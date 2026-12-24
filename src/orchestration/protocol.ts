@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {need,text} from '../governance/git.ts'
 import {edit,read,task} from '../store/store.ts'
+import {ownCommand} from '../governance/approval.ts'
 
 export function actor(s:Fleet) {
   const who=process.env.FLEET_ROLE
@@ -182,6 +183,18 @@ export function guidance(s:Fleet,t:Task) {
 
 // An agent asked before acting. Only a human may answer, and only with a choice the agent offered.
 export async function permission(dir:string,name:string,attempt:string,request:Fields,signal:AbortSignal) {
+  const s=read(dir)
+  const own=name==='leader'?ownCommand(request,s.name,s.root):undefined
+  if (own) {
+    // Keep a count beside the attempt so history shows how much ran without a human answer.
+    const current=edit(dir,state=>{
+      const run=state.leader?.runs.at(-1)
+      if (run?.id!==attempt) return false
+      run.autoApproved=(run.autoApproved??0)+1
+      return true
+    })
+    return current?own:undefined
+  }
   const offered:Fields[]=(Array.isArray(request?.options)?request.options:[]).filter((o:Fields)=>text(o?.optionId))
   let labels:string[]=offered.map(o=>(text(o.name)?o.name:o.optionId).slice(0,128))
   if (new Set(labels).size!==labels.length) labels=offered.map(o=>o.optionId.slice(0,128))
