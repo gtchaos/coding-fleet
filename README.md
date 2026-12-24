@@ -144,7 +144,7 @@ Under `auto`, an ACP request to run Fleet inside a shell, behind `env` or chaine
 
 Use `--permissions ask` to answer prompts yourself. Then only a leader's own Fleet commands from a [closed list](src/governance/approval.ts) are allowed without you, and headless Claude follows your own Claude settings. Reviewers stay read-only under both. Codex keeps its workspace-write sandbox, and Gemini, Antigravity, Pi and OpenCode in CLI mode keep their own settings.
 
-**Publication can be authorized at startup.** `fleet run "Fix login" --publish draft` lets the leader open a draft PR once the gate passes. `--publish ready` also covers a PR that is ready for review. Without the flag the leader waits for `fleet pr allow`. Fleet never merges a PR.
+**Publication can be authorized at startup.** `fleet run "Fix login" --publish draft` lets the leader open a draft PR once the gate passes. `--publish ready` also covers a PR that is ready for review. This authorization belongs to the Run: it stays in place after a human-initiated `fleet handoff leader`, while the delivery gate and independent review still apply to the exact commit. A single-use `fleet pr allow` grant (scoped to one audit) and any pending ACP permission prompts are revoked on leader handoff. Without `--publish` the leader waits for `fleet pr allow`. Fleet never merges a PR.
 
 ### How the leader keeps work moving
 

@@ -379,6 +379,21 @@ test('explicit leader transfer keeps work and starts a new vendor session after 
   r.fail(...args)
 })
 
+test('leader handoff preserves Run-level --publish while clearing single-audit pr allow grants',t=>{
+  const r=repo(t)
+  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});emit({type:'turn.failed',error:{code:'quota_exhausted'}})")
+  mock(r,'claude',"emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'handed off'})")
+  r.fail('run','finish api','--agent','codex','-f','demo','--vendors','openai,anthropic','--publish','ready')
+  const file=path.join(r.cwd,'.git/fleet-node','demo','state.json')
+  const before=JSON.parse(fs.readFileSync(file,'utf8'))
+  before.publication={repo:'o/r',branch:'integration',base:'main',head:r.base,draft:false,audit:'a1'}
+  fs.writeFileSync(file,JSON.stringify(before))
+  assert.equal(r.call('handoff','leader','--agent','claude').answer,'handed off')
+  const after=state(r)
+  assert.equal(after.autoPublish,'ready')
+  assert.equal(after.publication,undefined)
+})
+
 test('login expiry cannot be overridden by a leader transfer',t=>{
   const r=repo(t)
   mock(r,'claude','process.exit(7)')

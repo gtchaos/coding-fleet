@@ -173,7 +173,7 @@ function parse(tool:string,run:Partial<Run>) {
     if (ok!==undefined) success=ok
     if (typeof sid==='string' && (acp?/^[^\s\x00-\x1f]{1,256}$/:tool==='opencode'? /^ses_[\w-]+$/ : /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i).test(sid)) seen.add(sid)
     if (usage) {
-      const input=usage.input_tokens??usage.input, output=usage.output_tokens??usage.output
+      const input=usage.input_tokens??usage.inputTokens??usage.input, output=usage.output_tokens??usage.outputTokens??usage.output
       const count=usage.totalTokens??usage.total_tokens??usage.total??(input+output)
       if (Number.isSafeInteger(count) && count>=0) total=(total??0)+count
     }
