@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In the dashboard, answer a decision by typing the number shown beside an option. Move through a long roster with PgUp, PgDn, Home and End, and see the selected row's position.
+- Keep the roster still while the selection moves inside it. Give a compact roster's spare width to the task name.
+- Measure text by what a terminal draws. A joined or skin-toned emoji is one wide glyph, and a symbol such as ☁ is narrow without its emoji selector.
 - Keep read positions in one `read.json` per Run instead of one empty file for every message read.
 - Reuse the last parse of a running agent's log while the log has not grown, so a status refresh does not read it again.
 - Let `fleet cleanup TASK` also remove the worktrees that earlier handoffs and repairs left behind. One that holds uncommitted or ignored files stays until a user runs `fleet cleanup TASK --retained`.

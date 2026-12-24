@@ -16,24 +16,13 @@ import {discover,vendorList} from '../src/agents/agents.ts'
 import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
 import {delivery} from '../src/orchestration/delivery.ts'
-import {prLink,prSummary,clean} from '../src/tui/format.ts'
+import {prLink,prSummary,clean,fit} from '../src/tui/format.ts'
 import {audit,gate,amend} from '../src/governance/audit.ts'
 
 import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/tui/help.ts'
 import {recent,follow} from '../src/orchestration/logs.ts'
 
-function fit(value:unknown, width:number) {
-  let text = '', n = 0
-  for (const ch of clean(value)) {
-    const size = /[\p{Extended_Pictographic}\p{Script=Han}\u3000-\u9fff\uac00-\ud7af\uff01-\uff60]/u.test(ch)
-      ? 2 : /\p{Mark}/u.test(ch) ? 0 : 1
-    if (n + size > width) break
-    text += ch
-    n += size
-  }
-  return text + ' '.repeat(width - n)
-}
 function format(data:unknown) {
   if (typeof data === 'string') return data.split('\n').map(clean).join('\n')
   if (Array.isArray(data)) return data.map(clean).join('\n')
@@ -47,7 +36,7 @@ function roster(view:Fields, width:number, style?:(key:string,value:string,row:F
   fields.push(['effort',8],['session',36])
   if (notes && style) fields.push(['note',24])
   if (style && width<67) {
-    fields.splice(0,fields.length,['task',Math.max(8,Math.min(16,width-(width>=41?31:28)))],['state',16],['tokens',10])
+    fields.splice(0,fields.length,['task',Math.max(8,Math.min(30,width-(width>=41?31:28)))],['state',16],['tokens',10])
     if (width>=41) fields.unshift(['icon',2])
   }
   let remaining=width
