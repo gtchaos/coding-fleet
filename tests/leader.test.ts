@@ -206,12 +206,17 @@ test('doctor runs the local probe without a model and denies a blocked leader be
   r.stub('gh','process.exit(1)')
   assert.match(r.call('doctor').github,/auth status/)
   r.stub('codex',unexpected,"process.stdout.write('Git refs: write denied');process.exit(0)")
-  assert.match(r.fail('doctor').codex,/Git refs/)
-  assert.match(r.fail('run','add feature','--agent','codex').message,/fleet doctor/)
+  assert.match(r.call('doctor').codex,/Git refs/)
+  assert.match(r.fail('run','add feature','--agent','codex','--permissions','ask').message,/fleet doctor/)
   r.stub('codex',unexpected,"process.exit(1)")
-  assert.match(r.fail('run','add feature','--agent','codex').message,/unavailable/)
+  assert.match(r.fail('run','add feature','--agent','codex','--permissions','ask').message,/unavailable/)
   assert.deepEqual(r.call('list'),[])
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
+  // Default --permissions auto uses danger-full-access and does not require a workspace-write probe.
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));console.log(JSON.stringify({type:'turn.completed'}))","process.stdout.write('Git refs: write denied');process.exit(0)")
+  assert.equal(r.call('run','add feature','--agent','codex','-f','demo').lastTurn,'passed')
+  const argv:string[]=state(r).leader.runs[0].argv
+  assert.equal(argv[argv.indexOf('--sandbox')+1],'danger-full-access')
 })
 
 test('user resumes a failed leader once without replaying the original event',t=>{

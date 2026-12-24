@@ -84,7 +84,7 @@ export function start(repo:string,a:Fields,goal:string) {
   const prior=locked(home,lookup,'.starting')
   if (prior) return prior
   const agent=choose(repo,a)
-  checkStart(root,agent)
+  checkStart(root,agent,a.permissions!=='ask')
   return locked(home,()=>lookup()??{dir:bootstrap(repo,a,goal,agent,{key:a.key,request}),duplicate:false},'.starting')
 }
 
@@ -95,7 +95,7 @@ export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),
   need(dir,"Missing fleet directory")
   const vendors=vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor),'Leader outside authorized vendors')
-  if (!startRequest) checkStart(root,agent)
+  if (!startRequest) checkStart(root,agent,a.permissions!=='ask')
   const leader={id:'leader',agent,goal,runs:[],state:'queued',timeout:a.timeout}
   const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader,
     permissions:a.permissions??'auto',autoPublish:a.publish}
@@ -245,7 +245,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
     const s=read(dir)
     need(!process.env.FLEET_ROLE && s.leader && !resume['verify-only'],'Only a user can resume a managed leader')
     resume={...resume,attempt:resume.attempt??s.leader.runs.at(-1)?.id}
-    if (!transfer) checkStart(s.root,s.leader.agent)
+    if (!transfer) checkStart(s.root,s.leader.agent,s.permissions!=='ask')
   }
   const result=()=>{
     const s=read(dir), c=s.leader
@@ -256,7 +256,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
   if (replacement) {
     const s=read(dir)
     need(!s.vendors?.length || s.vendors.includes(replacement.vendor),'Leader outside authorized vendors')
-    checkStart(s.root,replacement)
+    checkStart(s.root,replacement,s.permissions!=='ask')
   }
   const rules=instructions('Leader')
   for (;;) {
