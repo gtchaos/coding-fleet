@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
-import type {Fields,Run,Tool} from '../types.ts'
+import type {Fields,Fleet,Run,Tool} from '../types.ts'
 import {adapters} from '../agents/adapters.ts'
 import {need} from '../governance/git.ts'
 import {read,task} from '../store/store.ts'
@@ -46,6 +46,35 @@ export function progressLine(line:string,run:Run):{icon:string,tone:number,text:
     }
     if (run.acp && typeof e.sid==='string') return {icon:'·',tone:2,text:'session '+e.sid}
   } catch {}
+}
+
+const activityCache=new Map<string,{size:number,mtimeMs:number,lines:string[]}>()
+export function liveActivity(s:Fleet,name:string,limit=8):string[] {
+  const owner=name==='review'?s.audits.at(-1):name==='leader'?s.leader:s.tasks.find(t=>t.id===name)
+  const run:Run|undefined=name==='review'?owner?.run:owner?.runs?.at(-1)
+  if (!run?.log || !fs.existsSync(run.log)) return []
+  try {
+    const {size,mtimeMs}=fs.statSync(run.log)
+    const hit=activityCache.get(run.log)
+    if (hit && hit.size===size && hit.mtimeMs===mtimeMs) return hit.lines.slice(-limit)
+    const fd=fs.openSync(run.log,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW)
+    try {
+      const start=Math.max(0,size-65536)
+      const buf=Buffer.alloc(size-start)
+      fs.readSync(fd,buf,0,buf.length,start)
+      const text=buf.toString('utf8')
+      const raw=(start?text.slice(text.indexOf('\n')+1):text).split('\n')
+      const lines:string[]=[]
+      for (const line of raw) {
+        const step=progressLine(line,run)
+        if (step) lines.push(step.icon+' '+clean(step.text))
+      }
+      activityCache.delete(run.log)
+      activityCache.set(run.log,{size,mtimeMs,lines:lines.slice(-40)})
+      if (activityCache.size>32) activityCache.delete(activityCache.keys().next().value!)
+      return lines.slice(-limit)
+    } finally {fs.closeSync(fd)}
+  } catch { return [] }
 }
 
 // A background reservation precedes both the worker record and its output files.

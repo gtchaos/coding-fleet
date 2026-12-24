@@ -17,6 +17,7 @@ export const commands:Record<string,CommandSpec>={
   list:spec('List local runs'),
   status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
   tui:spec('Interactive dashboard (default in a terminal)','',launch),
+  attach:spec('Open a confirmed session in its native interactive CLI','[TASK]'),
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),
   send:spec('Send a message or passive note','TO','message note require-ack key'),
@@ -72,6 +73,7 @@ const examples:Record<string,string[]>={
   doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
   discover:['fleet discover --models --agent pi'],
   status:['fleet status --ready','fleet status --watch','fleet status api --json'],
+  attach:['fleet attach','fleet attach api   Open the worker session directly in its native CLI'],
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
   handoff:['fleet handoff leader --agent claude','fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }
@@ -84,7 +86,7 @@ export const fileText=new Set(['message','note','summary','reason','body'])
 const base=(k:string)=>k.endsWith('-file') && fileText.has(k.slice(0,-5))?k.slice(0,-5):k
 // Display order only. Every command stays at the top level.
 const groups:[string,string[]][]=[
-  ['Run',['run','list','status','tui','history','update']],
+  ['Run',['run','list','status','tui','attach','history','update']],
   ['Worker',['dispatch','logs','diff','stop','resume','handoff','recover','claim','brief','bind','finish','cleanup','repair']],
   ['Message and decision',['send','inbox','ack','ask','reply','gates','wake']],
   ['Review and delivery',['verify','audit','gate','approve','pr']],

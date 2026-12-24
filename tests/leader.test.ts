@@ -233,6 +233,26 @@ test('codex runs pass FLEET_* via shell_environment_policy so subcommands keep t
   assert.equal(r.call('run','verify env','--agent','codex','-f','demo').lastTurn,'passed')
 })
 
+test('leader initial prompt includes installed agents and fleet attach resolves native resume argv',t=>{
+  const r=repo(t)
+  r.stub('claude','')
+  r.stub('codex',[
+    "const prompt=process.argv.at(-1)",
+    "if(!prompt.includes('Installed local agents:')||!prompt.includes('codex')||!prompt.includes('claude')) process.exit(21)",
+    "if(!prompt.includes('Do not run fleet doctor or fleet discover')) process.exit(22)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  assert.equal(r.call('run','review repo','--agent','codex','-f','demo').lastTurn,'passed')
+  const spec=r.call('attach')
+  assert.equal(spec.task,'leader')
+  assert.equal(spec.tool,'codex')
+  assert.deepEqual(spec.argv.slice(-2),['resume',sid])
+  r.env.FLEET_ROLE='leader'
+  assert.match(r.invoke('attach').stderr,/Only a user/)
+  delete r.env.FLEET_ROLE
+})
+
 test('user resumes a failed leader once without replaying the original event',t=>{
   const r=repo(t)
   mock(r,'codex',[
