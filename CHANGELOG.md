@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Turn a leader's ACP permission request into a human decision on the leader row. Permission answers no longer queue an event for the leader.
 - Run agy over ACP by default. Set `--transport cli` or `"transport":"cli"` for its native CLI path. Existing plans that pin agy without a transport now use ACP.
 - Treat agy's one-line quota and provider failure notices over ACP as failures instead of a completed turn, and recognize its `Authentication required` reply as a login pause.
 - Turn a worker's ACP permission request into a human decision with the agent's own choices. The attempt timeout pauses while it waits.

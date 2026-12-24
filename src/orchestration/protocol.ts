@@ -118,8 +118,9 @@ export function openGate(dir:string,name:string,body:string,{key,option:options=
 
 export function gates(dir:string) {
   const s=read(dir), who=actor(s)
-  return s.tasks.filter(t=>t.gate && ['user','leader',t.id].includes(who))
-    .map(t=>s.mail.find(m=>m.id===t.gate))
+  const owners:Fields[]=[...(s.leader?.gate && who==='user'?[s.leader]:[]),
+    ...s.tasks.filter(t=>t.gate && ['user','leader',t.id].includes(who))]
+  return owners.map(t=>s.mail.find(m=>m.id===t.gate))
 }
 
 export function resolveGate(dir:string,id:string,body:string) {
@@ -127,7 +128,8 @@ export function resolveGate(dir:string,id:string,body:string) {
     need(actor(s)==='user','Human decision required')
     const q=s.mail?.find(m=>m.id===id && m.kind==='decision_gate')
     need(q,'Unknown decision')
-    const t=task(s,q.task)
+    const t:Fields=q.task==='leader'?s.leader:task(s,q.task)
+    need(t,'Unknown decision')
     if (q.ack) {
       const prior=s.mail.find(m=>m.reply===id)
       need(prior?.body===body,'Decision already recorded')
@@ -143,7 +145,11 @@ export function resolveGate(dir:string,id:string,body:string) {
     confirm(q,'user')
     const fields={task:t.id,gateId:id,question:q.body}
     const m=post(s,'user',t.id,body,q.attempt,'decision_resolved',{...fields,reply:id})
-    if (s.leader) post(s,'user','leader',body,q.attempt,'decision_resolved',fields)
+    // The waiting process applies a permission answer itself. It is not a new event for any agent.
+    if (q.permission) {
+      m.turn=q.attempt
+      confirm(m,t.id)
+    } else if (s.leader) post(s,'user','leader',body,q.attempt,'decision_resolved',fields)
     return m
   })
 }
@@ -183,8 +189,8 @@ export async function permission(dir:string,name:string,attempt:string,request:F
   const call=request.toolCall
   const title=String(call?.title??call?.kind??'tool call').replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,3000)||'tool call'
   const gate=edit(dir,s=>{
-    const t=task(s,name)
-    if (t.state!=='running' || t.runs.at(-1)?.id!==attempt || t.gate || t.userStopped) return
+    const t:Fields=name==='leader'?s.leader:task(s,name)
+    if (t?.state!=='running' || t.runs.at(-1)?.id!==attempt || t.gate || t.userStopped) return
     const m=post(s,name,'user','Permission requested: '+title,attempt,'decision_gate',{task:name,options:labels,permission:true})
     t.gate=m.id
     return m.id
