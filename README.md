@@ -314,6 +314,12 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 
 The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Only status labels use semantic colors. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
 
+At 110 columns and 12 rows the roster and live preview sit side by side. Smaller panes keep one list with a summary below it. Move with **j/k** to see the leader’s report, changed files, recorded check counts and failures, or the reviewer’s verdict and findings. **Enter** opens the full evidence. A different HEAD marks older results. Managed runs group workers and review under the leader. Host-managed runs keep a flat list.
+
+**Needs You** appears for a human decision, login, native host change, exhausted attempt budget or required owner approval. Press **!** to cycle through flagged rows and **g** to answer a decision. The leader handles routine coordination within the existing plan and limits. A failed test or review alone does not page you.
+
+A **•** marks new direct messages received while this dashboard is open. Visit the latest message in **m** to clear it locally. Selecting a row leaves the mark in place. This never acknowledges protocol events or starts an agent.
+
 Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
 
 Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. Use **Tab** or **Shift+Tab** to switch participants, **↑↓** to scroll and **Esc** to return to the roster. Drafts stay in memory for the current assignment until sent or the dashboard closes. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
@@ -327,6 +333,7 @@ Press **Enter** on a roster row or run `fleet status review` or `fleet status te
 | Key | Action |
 | --- | --- |
 | ↑ ↓ or j k | Select a task or scroll |
+| ! | Jump to the next flagged task |
 | n | Start a new objective |
 | m | Open the selected conversation. Use Tab to switch and Esc to leave. |
 | i | Read event history and receipt status |

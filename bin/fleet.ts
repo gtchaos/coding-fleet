@@ -53,10 +53,14 @@ function roster(view:Fields, width:number, style?:(key:string,value:string,row:F
   }
   let remaining=width
   const visible=fields.filter(([,w])=>{remaining-=w+1;return remaining>=-1})
-  const line = (row?:Fields) => visible.map(([key, size]) =>{
-    const cell=fit(row ? row[key] : key.toUpperCase(),size)
-    return row && style ? style(key,cell,row) : cell
-  }).join(' ').trimEnd()
+  const padding=style?' '.repeat(width-Math.max(0,visible.reduce((n,[,size])=>n+size+1,-1))):''
+  const line = (row?:Fields) => {
+    const cells=visible.map(([key, size]) =>{
+      const cell=fit(row ? row[key] : key.toUpperCase(),size)
+      return row && style ? style(key,cell,row) : cell
+    }).join(' ')
+    return style ? cells+padding : cells.trimEnd()
+  }
   const title=`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`
   return [Number.isFinite(width)?fit(title,width).trimEnd():title,
           line(), ...view.tasks.map((r:Fields) => line(r))]

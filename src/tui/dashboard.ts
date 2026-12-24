@@ -15,7 +15,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let refreshing=false
   let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
   const drafts=new Map<string,{body:string,question?:string}>()
-  let chat='', scroll=0
+  let chat='', scroll=0, cursor=snapshot.mail?.length??0
+  const unread=new Set<string>()
+  function attention(t:Fields) {
+    if (t.gate) return t.question
+    if (data.progress.login.includes(t.task)) return 'Sign in locally · login required'
+    if (t.originalHost) return 'Confirm native host change'
+    if (data.progress.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
+      return 'Attempt limit reached · inspect before authorizing more work'
+    if (t.task==='review' && data.progress.nextAction==='approval_required') return 'Owner approval required'
+  }
   function openChat(next:number) {
     index=next
     chat=channel(data.tasks[index])
@@ -35,7 +44,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     verification_failed:31,interrupted:33,blocked:33,input_required:33,timed_out:33}
   const help=[
     'Navigation','↑↓ or j k   Select a task or scroll','Enter       Results and session','l / d       Logs / diff',
-    'i           Inbox','Esc         Return to roster','q           Quit the dashboard',
+    'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
     ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
       'n           New objective','g           Decide','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
@@ -43,6 +52,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function draw() {
     const w=Math.max(1,stdout.columns-1), rows=Math.max(1,stdout.rows)
     const row=data.tasks[index]
+    const pending=data.tasks.filter(attention)
     const bodyOnly=!!(chat || page)
     const spacious=rows>=12 && !bodyOnly
     const title='CODING FLEET  /  '+data.fleet+(w>=64?'   '+data.head.slice(0,8):'')
@@ -52,7 +62,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const counts=data.tasks.filter(t=>t.reportedTokens!=null)
       const sum=counts.reduce((n,t)=>n+t.reportedTokens,0)
       const tokens=counts.length?sum.toLocaleString('en-US')+(data.tasks.some(t=>t.partial)?'+':''):'?'
-      const stats=[tasks.filter(t=>t.state==='done').length+'/'+tasks.length+' done',
+      const stats=[...(pending.length?['Needs You '+pending.length+' (!)']:[]),tasks.filter(t=>t.state==='done').length+'/'+tasks.length+' done',
         data.progress.running.length+' active',tokens+' tokens','audit '+data.audit,data.slots+' free']
       while (stats.length>1 && stats.join('  ·  ').length>w) stats.pop()
       screen.push(fit(stats.join('  ·  '),w))
@@ -79,6 +89,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       })
       if (chat) {
         const changed=chat!==channel(row)
+        if (!changed && !scroll) unread.delete(row.task)
         const disabled=changed || readOnly(row)
         const mode=changed?'Target changed · Esc to reopen':disabled?'Read only':
           row.task==='leader'?'Send may wake leader':questionFor(row)?'Reply to question':'Async · worker reads inbox'
@@ -95,23 +106,36 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         screen.push(...content.slice(offset,offset+h).map(s=>fit(s,w)))
       }
     } else {
-      const [,header,...lines]=roster(data,w-2,(key,cell,t)=>{
+      const split=spacious && w>=109
+      const tree=data.tasks[0].task==='leader'
+      const prefix=tree?6:4
+      const left=split?Math.min(72,Math.floor(w*0.54)):w
+      const [,header,...lines]=roster(data,Math.max(0,left-prefix),(key,cell,t)=>{
         const code=key==='task' && t===row?7:key==='state'?colors[t.state]:undefined
         const value=cell.trimEnd()
         return code?paint(value,code)+cell.slice(value.length):cell
       })
       const start=Math.max(0,index-h+1)
       if (spacious) screen.push(rule())
-      screen.push(paint(fit('  '+header,w),1))
-      lines.slice(start,start+h).forEach((line,i)=>screen.push(((i+start===index?'› ':'  ')+line)+'\x1b[K'))
-      pad(spacious?4:3)
-      if (spacious) screen.push(rule())
       const last=thread(snapshot.mail??[],row.task).at(-1)
-      const latest=row.gate?row.question:row.error||row.note||(last && describe(last))||row.goal
-      const session=row.session??'?'
-      const detail=row.model+' / '+row.effort
-      const info=w<72?row.vendor+'  '+detail:detail+'   Session '+session
-      screen.push(fit(row.task+'  ·  '+latest,w),fit(info,w))
+      const hint=attention(row)||row.error
+      const result=outcome(snapshot,row.task,data.head,true)
+      const info=row.vendor+'  '+row.model+' / '+row.effort
+      const summary=hint||result.join(' · ')||row.note||(last && describe(last))||row.goal
+      const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal]
+      if (row.commit) detail.push('Commit · '+row.commit)
+      const side=(i:number)=>split?paint(' │ ',2)+fit(detail[i]??'',w-left-3):''
+      screen.push(paint(' '.repeat(prefix)+header,1)+side(0))
+      for(let i=0;i<h;i++) {
+        const n=start+i,t=data.tasks[n]
+        const marker=(t && attention(t)?'!':' ')+(t && unread.has(t.task)?'•':' ')
+        const branch=!tree?'':n===0?'  ':n===lines.length-1?'└─':'├─'
+        const line=t?(n===index?'› ':'  ')+marker+branch+lines[n]:' '.repeat(left)
+        screen.push(line+side(i+1)+'\x1b[K')
+      }
+      if (spacious) screen.push(rule())
+      screen.push(fit(row.task+'  ·  '+(split?row.note||last?.body||row.commit||row.goal:summary),w),
+        fit(info+(w>=72?'   Session '+(row.session??'?'):''),w))
     }
     const keys=page?'Esc back   ↑↓ scroll   q quit':
       w<49?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
@@ -119,7 +143,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
     if (!chat) {
       pad(1)
-      screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),notice||confirm?33:1))
+      screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys),w),notice||confirm?33:1))
     }
     stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
   }
@@ -127,6 +151,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (page || confirm || input) return
     try {
       const state=read(dir), next=view(dir,undefined,state)
+      const mail=state.mail??[]
+      for (const m of mail.slice(cursor))
+        if (m.to==='user' && m.kind==='message') unread.add(m.from)
+      cursor=mail.length
       snapshot=state
       index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index].task))
       data = next
@@ -189,6 +217,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (body.trim() && agent) {
             const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
             drafts.clear()
+            unread.clear()
+            cursor=0
             dir=nextDir
             index=0
             background(dir,'wake')
@@ -222,6 +252,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         input={label:'Decide '+row.task,to:row.task,gate:row.gate,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
+      } else if (!confirm && !page && ch==='!') {
+        const next=data.tasks.findIndex((t,i)=>i>index && attention(t))
+        const target=next<0?data.tasks.findIndex(attention):next
+        if (target>=0) index=target
+        else notice='No pending decisions'
       } else if (!confirm && !page && ch==='?') {
         page=help
       } else if (!confirm && !page && k==='i') {

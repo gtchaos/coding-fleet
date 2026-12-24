@@ -17,7 +17,7 @@ export function transcript(mail:Message[],name:string) {
 }
 
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.
-export function outcome(s:Fleet,name:string,head:string):string[] {
+export function outcome(s:Fleet,name:string,head:string,compact=false):string[] {
   const audit=s.audits.at(-1)
   const t=s.tasks.find(t=>t.id===name)
   const record=name==='review'?audit:t?.verification
@@ -25,11 +25,15 @@ export function outcome(s:Fleet,name:string,head:string):string[] {
   if (record) {
     const review=record.review
     lines.push('Checks · '+record.commit?.slice(0,8)+(head!==record.commit?' (different HEAD)':''))
-    for (const c of record.checks) lines.push('  '+c.name+'  '+c.state+'  exit '+(c.code??'?'))
+    const checks=record.checks.filter((c:Fields)=>!compact || c.state!=='passed')
+    if (compact && !review && record.checks.length)
+      lines.push((record.checks.length-checks.length)+'/'+record.checks.length+' checks passed')
+    for (const c of checks) lines.push('  '+c.name+'  '+c.state+'  exit '+(c.code??'?'))
     if (review) {
-      lines.push('Review · '+review.verdict,'Coverage · '+review.coverage)
+      lines.push('Review · '+review.verdict)
       for (const finding of review.findings) lines.push('Finding · '+finding)
-      for (const [key,value] of Object.entries(review.simplicity)) lines.push(key+' · '+value)
+      lines.push('Coverage · '+review.coverage)
+      if (!compact) for (const [key,value] of Object.entries(review.simplicity)) lines.push(key+' · '+value)
     }
     if (record.error) lines.push('Error · '+record.error)
   }
@@ -37,8 +41,8 @@ export function outcome(s:Fleet,name:string,head:string):string[] {
   const report=name==='leader'?s.leader?.runs.at(-1)?.answer:
     t && last && !['claimed','dispatching','dispatch_failed','pending'].includes(t.state)
       ? s.mail?.findLast(m=>m.kind==='worker_done' && m.from===name && m.attempt===last.id)?.body:undefined
-  if (report) lines.push('Agent report · '+report)
   if (t?.changed?.length) lines.push('Changed · '+t.changed.join(', '))
+  if (report) lines.push('Agent report · '+report)
   return lines.map(clean)
 }
 

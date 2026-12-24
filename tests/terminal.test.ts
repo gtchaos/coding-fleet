@@ -4,13 +4,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid} from './helpers.ts'
+import {outcome} from '../src/tui/thread.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',
   {skip:process.platform!=='linux',timeout:12000},async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
-  r.call('gates','create','api','--message','Select shape','--option','array','--option','object')
+  r.call('gates','create','manager','--message','Select shape','--option','array','--option','object')
   const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
@@ -18,8 +19,8 @@ test('real terminal renders, navigates and restores cursor without launching wor
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if (step===0 && out.includes('Select shape')) {step++;child.stdin.write('garray\r')}
-      if (step===1 && out.includes('Decision recorded')) {step++;child.stdin.write('\x1b[B\r')}
+      if (step===0 && out.includes('Needs You 1')) {step++;child.stdin.write('!garray\r')}
+      if (step===1 && out.includes('Decision recorded')) {step++;child.stdin.write('\r')}
       if (step===2 && out.includes('Implement manager') && out.includes('reportedTokens')) {
         step++
         child.stdin.write('q')
@@ -28,6 +29,8 @@ test('real terminal renders, navigates and restores cursor without launching wor
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
   assert.equal(step,3)
+  assert.match(out,/Select shape/)
+  assert.doesNotMatch(out.slice(out.lastIndexOf('CODING FLEET',out.indexOf('Decision recorded'))),/Needs You/)
   assert.deepEqual(r.call('gates'),[])
   assert.match(out,/\x1b\[\?25h/)
   assert.equal(r.call('history').tasks[1].runs.length,0)
@@ -115,7 +118,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   t.after(()=>{if(child.exitCode===null) child.kill()})
   const flow=[
     ['running','mfirst\t'],['manager  🟢','unused\t'],['Read only','\t'],
-    ['> first','\r'],['answer first','\x1b'],['m chat','msecond\r'],
+    ['> first','\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
     ['answer second','\x1b'],['m chat','q']
   ]
   let out=''
@@ -144,7 +147,14 @@ test('status shows the recorded check, reviewer verdict and findings without ano
   assert.match(text,/unit  passed  exit 0/)
   assert.match(text,/Review · fail/)
   assert.match(text,/Finding · Preserve validation/)
-  assert.equal(r.call('history').audits.length,1)
+  const history=r.call('history')
+  assert.equal(history.audits.length,1)
+  const preview=outcome(history,'review','another-head',true)
+  assert.match(preview[0],/different HEAD/)
+  assert.deepEqual(preview.slice(1,3),['Review · fail','Finding · Preserve validation'])
+  assert.deepEqual(outcome(history,'api',head,true),['Changed · api'])
+  history.tasks[0].verification={commit:head,checks:[{name:'unit',state:'passed',code:0},{name:'integration',state:'failed',code:1}]}
+  assert.deepEqual(outcome(history,'api',head,true).slice(1,3),['1/2 checks passed','  integration  failed  exit 1'])
 })
 
 for (const width of [50,80,120]) test('terminal theme and roster at '+width+' columns',
@@ -168,6 +178,8 @@ for (const width of [50,80,120]) test('terminal theme and roster at '+width+' co
   })
   assert.match(first,/0\/2 done/)
   assert.match(first,/TOKENS/)
+  assert.equal(first.includes(' │ '),width===120)
+  assert.doesNotMatch(first,/Needs You/)
   assert.match(first,/Implement api/)
   assert.doesNotMatch(first,/manager only/)
   assert.match(first,/\? help/)
