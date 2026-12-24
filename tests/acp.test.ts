@@ -377,3 +377,31 @@ for (const mode of ['wrong-session','missing-session','human','automatic']) test
     assert.equal(result.state,'timed_out')
   }
 })
+
+test('a permission request whose controller was killed shows stale and cannot be answered',async t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt') return emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Write api'},
+        options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+  const done=once(proc,'exit')
+  let gates:{id:string}[]=[]
+  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  assert.equal(gates.length,1)
+  const run=r.call('history').tasks[0].runs[0]
+  proc.kill('SIGKILL')
+  await done
+  try {process.kill(-run.pid,'SIGKILL')} catch {}
+  for(let i=0;i<60;i++) {try {process.kill(-run.pid,0);await wait(50)} catch {break}}
+  const row=r.call('status','api').tasks[0]
+  assert.equal(row.state,'stale')
+  assert.match(r.fail('gates','resolve',gates[0].id,'--message','Allow once').message,/Expired permission/)
+  assert.equal(r.call('recover','api').state,'interrupted')
+})

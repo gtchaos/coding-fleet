@@ -66,8 +66,10 @@ export function alive(pid:number,at?:string) {
   if (rebooted(at)) return false
   try {process.kill(pid,0);return true} catch(e) {if (!(e instanceof Error)) throw e;return (e as NodeJS.ErrnoException).code!=='ESRCH'}
 }
+// A controller that died before it recorded the child's PID leaves nothing to wait for.
+// Requiring that PID would keep the attempt running until the next reboot.
 export function exited(run:Partial<Run>) {
-  return rebooted(run.startedAt) || !alive(run.owner) && !!run.pid && !alive(-run.pid)
+  return rebooted(run.startedAt) || !alive(run.owner,run.startedAt) && (!run.pid || !alive(-run.pid,run.startedAt))
 }
 
 export function identified(run:Partial<Run>|undefined) {

@@ -21,6 +21,9 @@ test('own commands from the closed list are allowed once',()=>{
     `-f demo send api --message 'Run the checks; then report'`,'-f demo gates create api --message "Pick one" --option a --option b',
     '-f demo pr checks','-f demo finish api','--run demo audit','discover --models --agent pi'])
     assert.equal(ask(prefix+' '+tail),'once',tail)
+  // A plan names the check commands that audit runs, so pinning or amending one needs a person.
+  for (const tail of ['-f demo init /tmp/plan.json','-f demo repair --plan /tmp/plan.json --commit abc --reason fix'])
+    assert.equal(ask(prefix+' '+tail),undefined,tail)
 })
 
 test('authority, publication, other targets and unclear requests go to a human',()=>{

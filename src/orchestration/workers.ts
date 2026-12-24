@@ -360,9 +360,12 @@ export async function finish(dir:string,name:string,a:Fields) {
     need(!s.mail?.some(m=>m.to===name && m.required && !m.ack),'Unacknowledged task instruction')
     // Commit exactly what the worker left, so no agent runs Git for it. A native worker commits its own work.
     if (dirty && t.type!=='verify' && t.agent.tool!=='native' && run.dirty && tree===run.tree && head===run.head && report.changed_paths.length) {
-      git(t.worktree,'add','-A','--','.')
-      const made=gitResult(t.worktree,['commit','-q','-m',(name+': '+t.goal).replace(/\s+/g,' ').slice(0,72)])
+      // Seal the recorded tree itself. A commit hook could rewrite files or stall under the write lock,
+      // and the pinned checks, not hooks, are what govern this change.
+      const made=gitResult(t.worktree,['commit-tree',run.tree,'-p',run.head,'-m',(name+': '+t.goal).replace(/\s+/g,' ').slice(0,72)])
       need(!made.status,'Cannot commit the worker output. Set git user.name and user.email, or commit the scoped change in '+t.worktree)
+      git(t.worktree,'update-ref','refs/heads/'+t.branch,made.stdout.toString().trim(),run.head)
+      git(t.worktree,'reset','-q')
       ;({tree,head,dirty,report}=snapshot(t))
     }
     if (t.type==='verify') {

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Treat an attempt whose controller died before recording the child PID as exited. It stayed `running` and refused stop, recover and resume until a reboot.
+- Reclaim a write lock whose marker predates this boot, whoever holds that PID now. Drop the old PID symlink lock format.
+- Show `stale` instead of `input_required` for a permission request whose process has exited, and refuse to record an answer for it.
+- Stop automatic approval of `fleet init` and `fleet repair`. A plan names the check commands that audit later runs, so a person must see it.
+- Seal an external worker's output with `git commit-tree` instead of `git commit`. A commit hook that rewrote files left the task unable to finish.
 - Let `fleet finish` commit what an external worker left and bring the accepted commit into the integration branch, so the leader no longer runs `git commit` or `git merge`. A conflict changes nothing and is reported with `integrated: false`.
 - Count only leader turns that change nothing toward the 8-turn limit. A turn that moves the integration head, a task, a review or the PR clears the count. A failed turn counts as idle.
 - Let `fleet stop` settle an attempt whose controller and process group have already exited, instead of refusing and pointing to `fleet recover`. The attempt is recorded as a user stop.
