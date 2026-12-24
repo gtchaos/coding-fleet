@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.0 — 2026-12-24
+
 - Include `--permissions` and `--publish` in `fleet run --key` request matching. Fail an ACP turn that replies while an unwithdrawn permission request is still pending (after cleaning up its gate), never count `usage_update` context occupancy as cumulative turn tokens, exclude `fleet send user` from leader progress, check `base` ancestry before caching integration reachability, and point a quota-blocked leader to `fleet handoff leader`.
 - Show in `fleet status --json` why a task needs a person, as `attention`. The dashboard reads the same field. A Run started with `--publish` no longer hints at `fleet pr allow`.
 - Split the store into persistence, plan, rules and view modules, and move the command contract from `src/tui` to `src/cli`. No behaviour changes.
