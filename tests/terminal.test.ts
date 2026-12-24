@@ -244,3 +244,21 @@ test('chat leaves leader questions untouched and restores the reading position',
   assert.equal(mail.at(-2).ack,undefined)
   assert.equal(unreadMail(dir,mail).size,0)
 })
+
+test('a blocked leader is flagged under Needs You',{skip:process.platform!=='linux',timeout:15000},async t=>{
+  const r=repo(t)
+  r.stub('claude','process.exit(1)')
+  r.fail('run','do work','--agent','claude','-f','demo')
+  assert.equal(r.call('history').leader.state,'blocked')
+  const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out=''
+  await new Promise<void>((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('No Needs You: '+out.slice(-400))),10000)
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if (out.includes('Needs You 1') && out.includes('fleet resume leader')) {clearTimeout(timer);child.stdin.write('q');resolve()}
+    })
+  })
+})

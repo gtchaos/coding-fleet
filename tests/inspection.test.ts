@@ -265,3 +265,19 @@ test('text flags read a file and refuse a second source, an empty file or a miss
   assert.match(r.invoke('send','--help').stdout,/--message-file PATH/)
   assert.match(r.invoke('--help').stdout,/\nWorker\n  dispatch TASK/)
 })
+
+test('status asks Git a fixed number of questions however many tasks depend on each other',t=>{
+  const r=repo(t)
+  const done=Array.from({length:8},(_,i)=>'d'+i)
+  r.init({limit:30,tasks:[...done.map(id=>task(id)),...Array.from({length:12},(_,i)=>({...task('p'+i),after:done}))]})
+  for (const id of done) r.develop(id)
+  const real=r.git(r.cwd,'--exec-path')+'/git', count=path.join(r.tmp,'git-calls')
+  fs.writeFileSync(path.join(r.bin,'git'),'#!/bin/sh\necho x >> "'+count+'"\nexec "'+real+'" "$@"\n',{mode:0o755})
+  const view=r.call('status')
+  const calls=fs.readFileSync(count,'utf8').length/2
+  fs.rmSync(path.join(r.bin,'git'))
+  assert.equal(view.progress.ready.length,12)
+  assert.deepEqual(view.progress.integrate,[])
+  // Per task and per edge this was 8 + 2 x 12 x 8 questions.
+  assert.ok(calls>0 && calls<=12,calls+' git calls')
+})

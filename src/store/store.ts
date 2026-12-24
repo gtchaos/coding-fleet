@@ -179,8 +179,18 @@ export function task(state:Fleet,name:string) {
   need(t,'Unknown task: '+name)
   return t
 }
+// One listing answers every task and dependency edge of a status. Asking Git per task and per edge
+// cost 128 processes for 50 tasks. A SHA names its history, so the cached listing cannot go stale.
+let reach:{key:string,commits:Set<string>}|undefined
+function reachable(root:string,base:string,head:string) {
+  const key=root+'\0'+base+'\0'+head
+  if (reach?.key!==key) reach={key,commits:new Set([base,...git(root,'rev-list','--end-of-options',base+'..'+head).split('\n').filter(Boolean)])}
+  return reach.commits
+}
 export function integrated(state:Fleet,t:Task,head:string) {
-  return t.state==='done' && ancestor(state.root,t.commit,head)
+  if (t.state!=='done') return false
+  // Everything a Run accepts descends from its pinned base, so the listing is exact. A name instead of a SHA is asked directly.
+  return /^[0-9a-f]{40,64}$/.test(head)?reachable(state.root,state.base,head).has(t.commit):ancestor(state.root,t.commit,head)
 }
 export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
 export const turnLimit=(leader:Fields):number=>leader.turnLimit??8

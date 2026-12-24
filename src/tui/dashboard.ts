@@ -26,6 +26,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (t.originalHost) return 'Confirm native host change'
     if (data.progress.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
       return 'Attempt limit reached · inspect before authorizing more work'
+    // A blocked leader moves nothing until a person resumes or hands it off.
+    if (t.task==='leader' && (t.phase??t.state)==='blocked') return (t.error||'Leader blocked')+' · fleet resume leader'
     if (t.task==='leader' && data.progress.nextAction==='ready') return publicationHint(snapshot,data.head)
     if (t.task==='review' && data.progress.nextAction==='approval_required') return 'Owner approval required'
   }
@@ -303,7 +305,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
       else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
         if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
-        else if (k==='s' && (row.phase??row.state)!=='running') notice='No running attempt'
+        else if (k==='s' && (row.phase??row.state)!=='running' && !row.stale) notice='No running attempt'
         else if (k==='r' && (!row.resumable || row.gate)) notice='No stopped session to resume'
         else confirm = k==='r'?'resume':'stop'
       }
