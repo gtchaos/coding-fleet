@@ -66,6 +66,8 @@ export const adapters:Record<Tool,Adapter>={
   },
   gemini:{
     vendor:'google',modelHint:/^gemini-/i,resume:'--resume',terminal:true,launch:printArgs,
+    // Orca's launch: no browser sign-in from a headless child, and prompts instead of a bypass mode.
+    acp:['--acp','--approval-mode','default'],env:{NO_BROWSER:'true'},
     event(e) {
       if (e.type==='init') return {sid:e.session_id}
       if (e.type==='message' && e.role==='assistant') return {delta:e.content}
