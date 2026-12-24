@@ -299,6 +299,7 @@ test('doctor and startup name a Git that is too old to integrate',t=>{
   assert.match(ok.stdout,/Environment\n  ✓ Git      ok\n/)
   assert.match(ok.stdout,/Agents \(1\)\n  claude     cli       effort: yes\n/)
   assert.match(ok.stdout,/Login and quota are not checked/)
+  assert.doesNotMatch(ok.stdout,/ \[\d+m/)
   assert.equal(r.call('doctor').git,'ok')
 })
 

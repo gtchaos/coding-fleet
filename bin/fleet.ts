@@ -127,12 +127,12 @@ async function main() {
     const gitOk=d.git==='ok' && d.local==='ok'
     const envLines=[
       paint('Environment',1),
-      row(gitOk?'✓':'✗',gitOk?32:31,'Git',d.git==='ok'?d.local:d.git),
-      row(d.github==='ok'?'✓':'·',d.github==='ok'?32:2,'GitHub',d.github??'unknown'),
+      row(gitOk?'✓':'✗',gitOk?32:31,'Git',clean(d.git==='ok'?d.local:d.git)),
+      row(d.github==='ok'?'✓':'·',d.github==='ok'?32:2,'GitHub',clean(d.github??'unknown')),
       ...(a.agent && a.agent!=='codex'?[]:[d.codex==='ok'?row('✓',32,'Codex','ok'):
         !d.codex?row('·',2,'Codex',paint('not installed',2)):
-        row('!',33,'Codex',d.codex+paint(' (worker/review ok; use another --agent for leader)',2))]),
-      ...(d.acp?[row('✓',32,'ACP v1',a.tool+' · '+(d.acp.resume??'no resume'))]:[])
+        row('!',33,'Codex',clean(d.codex)+paint(' (worker/review ok; use another --agent for leader)',2))]),
+      ...(d.acp?[row('✓',32,'ACP v1',clean(a.tool)+' · '+clean(d.acp.resume??'no resume'))]:[])
     ]
     const installed=d.agents.filter(x=>x.installed)
     const agentLines=[
@@ -145,7 +145,7 @@ async function main() {
       }):['  '+paint('✗',31)+' none found'])
     ]
     const footer=installed.length?['',paint('Login and quota are not checked (no model calls).',2)]:[]
-    return output([...envLines,'',...agentLines,...footer].join('\n'))
+    return console.log([...envLines,'',...agentLines,...footer].join('\n'))
   }
   if (cmd==='discover') {
     if (!a.models) return output(discover())
