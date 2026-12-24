@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,task,native,cli,sid} from './helpers.ts'
-import {planTasks} from '../src/store/store.ts'
+import {planTasks} from '../src/store/plan.ts'
 import {verify} from '../src/governance/git.ts'
 
 for (const scope of ['../escape','.git/config','/etc','./foo','a//b','*.ts','a\\b','a/..','a/','']) {
@@ -366,4 +366,17 @@ test('read positions live in one file and repeated status reads reuse an unchang
   assert.deepEqual(read(),first)
   fs.appendFileSync(log,line(7))
   assert.equal(read().tokens,12)
+})
+
+test('status says why a task needs a person, and a Run that may publish does not ask for a grant',async t=>{
+  const r=repo(t)
+  r.init()
+  r.call('gates','create','api','--message','Select shape','--option','array','--option','object')
+  const row=r.call('status','api').tasks[0]
+  assert.equal(row.attention,'Select shape [array / object]')
+  assert.equal(r.call('status','review').tasks[0].attention,undefined)
+  const {publicationHint}=await import('../src/store/view.ts')
+  const s={leader:{},audits:[{id:'a1',commit:'h',state:'pass'}],gated:'a1'} as never as Parameters<typeof publicationHint>[0]
+  assert.equal(publicationHint(s,'h'),'PR ready · fleet pr allow if publishing')
+  assert.equal(publicationHint({...s,autoPublish:'draft'},'h'),undefined)
 })

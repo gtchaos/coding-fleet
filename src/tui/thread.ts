@@ -1,7 +1,7 @@
 import type {Fields,Fleet,Message} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
-import {verification} from '../store/store.ts'
+import {verification} from '../store/view.ts'
 import {clean} from './format.ts'
 
 // A worker thread includes its coordination with the leader. The leader view
@@ -77,12 +77,4 @@ export function markRead(dir:string,name:string,id:string) {
   const tmp=cursors(dir)+'.'+process.pid+'.tmp'
   fs.writeFileSync(tmp,JSON.stringify({...positions(dir),[name]:id}),{mode:0o600})
   fs.renameSync(tmp,cursors(dir))
-}
-
-export function publicationHint(s:Fleet,head:string) {
-  const audit=s.audits.at(-1)
-  if (!s.leader || !audit || audit.commit!==head || audit.state!=='pass' || s.gated!==audit.id ||
-      s.pr?.head===head || s.pr && s.pr.state!=='OPEN' ||
-      s.publication?.audit===audit.id && s.publication.head===head) return
-  return 'PR ready · fleet pr allow if publishing'
 }
