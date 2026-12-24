@@ -7,13 +7,15 @@ export function piArgs({binary,provider,model,effort}:Installed,review:boolean) 
   return args
 }
 
-function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,session:string|null,review:boolean) {
+function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,session:string|null,review:boolean,auto?:boolean) {
   const args=[binary]
   if (model) args.push('--model',model)
   if (effort) args.push('--effort',effort)
   if (tool==='claude') {
     if (review) args.push('--tools','Read,Grep,Glob')
     else args.push(old?'--resume':'--session-id',session!)
+    // Headless Claude has nobody to ask, so a prompt is a refusal. Under the automatic policy it does not prompt.
+    if (auto && !review) args.push('--permission-mode','bypassPermissions')
     // The init event confirms the session at startup. A final-only result loses it on a timeout or stop.
     args.push('--output-format','stream-json','--verbose')
   } else {

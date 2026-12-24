@@ -286,3 +286,35 @@ test('advisory paths, hidden index and custom policy are distinct',t=>{
   assert.equal(verify(r.cwd,r.base).code,3)
   assert.equal(verify(r.cwd,r.base,'HEAD').code,0)
 })
+
+test('init creates a missing integration branch at the base and records the startup policy',t=>{
+  const r=repo(t)
+  const base=r.git(r.cwd,'rev-parse','HEAD')
+  r.init({branch:'fresh'},'--permissions','ask','--publish','draft')
+  assert.equal(r.git(r.cwd,'rev-parse','refs/heads/fresh'),base)
+  const s=r.call('history')
+  assert.equal(s.permissions,'ask')
+  assert.equal(s.autoPublish,'draft')
+  assert.match(r.invoke('init','x','--permissions','always').stderr,/auto or ask/)
+})
+
+test('an agent cannot set the startup policy and the default is automatic',t=>{
+  const r=repo(t)
+  r.env.FLEET_ROLE='leader'
+  assert.match(r.invoke('init','x','--publish','ready').stderr,/Only a user/)
+  delete r.env.FLEET_ROLE
+  r.init()
+  const s=r.call('history')
+  assert.equal(s.permissions,'auto')
+  assert.equal(s.autoPublish,undefined)
+})
+
+for (const mode of ['auto','ask']) test('headless Claude runs without prompts only under the automatic policy · '+mode,t=>{
+  const r=repo(t)
+  r.stub('claude',"console.log(JSON.stringify({type:'result',is_error:false,result:'ok',session_id:process.argv[process.argv.indexOf('--session-id')+1]}))")
+  r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'native',provider:'anthropic'}},'--permissions',mode)
+  r.invoke('dispatch','api','--wait','--json')
+  const argv:string[]=r.call('history').tasks[0].runs[0].argv
+  assert.equal(argv.includes('bypassPermissions'),mode==='auto')
+  assert.equal(argv.includes('--permission-mode'),mode==='auto')
+})

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `--permissions auto|ask` at startup, default `auto`. Under `auto` Fleet answers an agent's ACP permission request with its allow-once option for leaders and workers, and headless Claude runs with `--permission-mode bypassPermissions`. A command that runs Fleet inside a shell, behind `env` or chained with another command still goes to a person. `ask` keeps the earlier behaviour.
+- Add `--publish draft|ready` at startup. It authorizes the leader to run `fleet pr create` once the gate passes, without a separate `fleet pr allow`.
+- Let `fleet init` create the integration branch at the base when it is missing.
 - Skip lines on an ACP agent's stdout that are not protocol frames instead of failing the turn. Classify an ACP error with code 401, or a login or quota message in its data, as `login_required` or `quota_exhausted`.
 - Show the command in an ACP permission request when the agent puts only the tool name in the title. Poll for the answer every second in case the file watcher misses it.
 - Answer every integration question of one `status` from a single Git listing. Many finished prerequisites cost one Git process per task and per dependency edge, enough to stall the dashboard's two-second refresh.

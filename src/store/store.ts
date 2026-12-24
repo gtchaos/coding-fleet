@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
-import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
+import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks,gitResult} from '../governance/git.ts'
 import {route,observe,originalHost,recovery,capabilities,discover,exited} from '../agents/agents.ts'
 
 export const id = (value:unknown) => {
@@ -127,7 +127,7 @@ export function planTasks(list:PlannedTask[]) {
   return tasks
 }
 
-export function init(repo:string,plan:Fields,vendors:string[]=[]) {
+export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permissions?:string,autoPublish?:string}={}) {
   const {name,base,branch,limit=3}=plan
   const {root,dir}=location(repo,id(name))
   need(dir,"Missing fleet directory")
@@ -135,6 +135,8 @@ export function init(repo:string,plan:Fields,vendors:string[]=[]) {
   git(root,'check-ref-format','--branch',branch)
   const ref='refs/heads/'+branch
   const sha=commit(root,base)
+  // Create the dedicated branch when it is missing, so no agent has to run Git for it. An existing one must sit at the base.
+  if (gitResult(root,['rev-parse','--verify','--quiet','--end-of-options',ref]).status) git(root,'update-ref',ref,sha,'')
   need(commit(root,ref)===sha,'Start with a dedicated integration branch at the base commit')
   const tasks=planTasks(plan.tasks), reviewer=route(plan.reviewer)
   need(Number.isInteger(limit)&&limit>0&&limit<=100,'Invalid concurrency limit')
@@ -163,10 +165,13 @@ export function init(repo:string,plan:Fields,vendors:string[]=[]) {
         routes.every(r=>r.tool!=='native'||r.vendor===waiting.leader.agent.vendor),
         'Fleet already initialized or bootstrap base changed')
       authorize(waiting.vendors)
+      // Startup policy belongs to the user who launched the Run. A plan pinned later cannot change it.
+      need(policy.permissions===undefined && policy.autoPublish===undefined,'Permissions and publication were set when this Run started')
       Object.assign(waiting,state)
     })
   } else {
     authorize(vendors)
+    Object.assign(state,{permissions:policy.permissions??'auto',autoPublish:policy.autoPublish})
     if (!location(repo).list.length) requestIndex(path.dirname(dir))
     fs.mkdirSync(dir,{mode:0o700})
     save(dir,state)

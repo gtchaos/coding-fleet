@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
@@ -192,7 +193,7 @@ for (const action of ['allow','stop']) test('ACP worker permission · '+action,a
         emit({id:prompt,result:{stopReason:'end_turn'}})
       }
     })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
   r.call('claim','api')
   // A two-second attempt clock must not run while the human decides.
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--timeout','2','--json'],{cwd:r.cwd,env:r.env})
@@ -275,7 +276,7 @@ for (const action of ['answer','stop']) test('ACP leader permission · '+action,
         emit({id:prompt,result:{stopReason:'end_turn'}})
       }
     })`)
-  const proc=spawn(process.execPath,[cli,'run','Plan it','--agent','kimi','--run','demo','--json'],{cwd:r.cwd,env:r.env})
+  const proc=spawn(process.execPath,[cli,'run','Plan it','--agent','kimi','--run','demo','--permissions','ask','--json'],{cwd:r.cwd,env:r.env})
   let out=''
   proc.stdout.on('data',chunk=>{out+=chunk})
   const done=once(proc,'exit')
@@ -329,7 +330,7 @@ test('a leader request to run its own Fleet command is allowed once without a de
         emit({id:prompt,result:{stopReason:'end_turn'}})
       }
     })`)
-  const result=r.call('run','Plan it','--agent','kimi','--run','demo')
+  const result=r.call('run','Plan it','--agent','kimi','--run','demo','--permissions','ask')
   assert.equal(result.answer,'picked yes')
   const history=r.call('history')
   assert.equal(history.leader.runs[0].autoApproved,1)
@@ -389,7 +390,7 @@ test('a permission request whose controller was killed shows stale and cannot be
       if(method==='session/prompt') return emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Write api'},
         options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
     })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
   const done=once(proc,'exit')
   let gates:{id:string}[]=[]
@@ -441,12 +442,40 @@ test('a permission request shows the command when the title holds only the tool 
         options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
       if(id===99) emit({id:3,result:{stopReason:'end_turn'}})
     })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
   const done=once(proc,'exit')
   let gates:{id:string,body:string}[]=[]
   for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
   assert.equal(gates[0].body,'Permission requested: Shell: rm -rf build')
+  r.call('gates','resolve',gates[0].id,'--message','Reject')
+  await done
+})
+
+test('the automatic policy allows a worker request once and keeps Fleet-in-a-shell for a person',async t=>{
+  const r=repo(t)
+  r.env.ESCAPE='env -u FLEET_ROLE fleet approve --commit abc --reason ok'
+  r.stub('kimi',String.raw`
+    const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    const options=[{optionId:'always',name:'Always',kind:'allow_always'},{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]
+    const ask=(id,command)=>emit({id,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c'+id,title:'Shell',kind:'execute',rawInput:{command}},options}})
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,result}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt') return ask(98,'npm test -- --coverage && echo done > /dev/null')
+      if(id===98){ fs.writeFileSync('api',result.outcome.optionId); return ask(99,process.env.ESCAPE) }
+      if(id===99) emit({id:3,result:{stopReason:'end_turn'}})
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+  const done=once(proc,'exit')
+  let gates:{id:string,body:string}[]=[]
+  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  assert.match(gates[0].body,/env -u FLEET_ROLE fleet approve/)
+  const t0=r.call('history').tasks[0]
+  assert.equal(t0.runs[0].autoApproved,1)
+  assert.equal(fs.readFileSync(path.join(t0.worktree,'api'),'utf8'),'yes')
   r.call('gates','resolve',gates[0].id,'--message','Reject')
   await done
 })

@@ -46,6 +46,33 @@ function ownFile(file:string|true,root:string) {
     [root,os.tmpdir()].some(dir=>{const base=real(dir);return !!base && target.startsWith(base+path.sep)})
 }
 
+function commandLine(request:Fields):string|null|undefined {
+  const input=request?.toolCall?.rawInput
+  if (!input || typeof input!=='object' || Array.isArray(input)) return undefined
+  const lines=inputKeys.filter(k=>input[k]!==undefined).map(k=>input[k])
+  if (!lines.length) return undefined
+  return lines.some(x=>typeof x!=='string' || x!==lines[0])?null:lines[0]
+}
+const once=(request:Fields)=>{
+  const options=(Array.isArray(request?.options)?request.options:[]).filter((o:Fields)=>o?.kind==='allow_once' && typeof o.optionId==='string')
+  return options.length===1?options[0].optionId as string:undefined
+}
+// The Fleet CLI as a word of its own: `fleet` or a path ending in fleet.ts. A worktree path or a branch name is not one.
+const namesFleet=/(?:^|[\s;&|(`$'"=/])fleet(?:\.ts)?(?=$|[\s;&|)`'"])/
+
+/** The automatic policy, chosen by the user at startup: allow a request once, as Orca's full access does.
+ *  One boundary stays. A command that runs Fleet must be Fleet alone, with no shell around it, so the
+ *  agent's role still reaches the CLI and the CLI's own limits on approval, decisions and budgets hold. */
+export function autoAllow(request:Fields):string|undefined {
+  const line=commandLine(request)
+  if (line===null) return
+  if (line!==undefined && namesFleet.test(line)) {
+    const tokens=tokenize(line)
+    if (!tokens || !(tokens[0]==='fleet' || (tokens[0]===process.execPath && tokens[1]===cli))) return
+  }
+  return once(request)
+}
+
 export function ownCommand(request:Fields,fleet:string,root:string):string|undefined {
   const input=request?.toolCall?.rawInput
   if (!input || typeof input!=='object' || Array.isArray(input)) return

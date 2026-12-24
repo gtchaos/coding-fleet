@@ -21,8 +21,11 @@ function authorize(dir:string,grant:Fields,allow:boolean) {
       s.publication=grant
       return s.leader.state==='idle'
     }
-    if (actor(s)==='leader') need(matches,
-      'Ask the user to run fleet pr allow for this audit, target and draft mode')
+    // --publish at startup authorizes the leader for the Run: draft covers draft PRs only, ready covers both.
+    const standing=s.autoPublish==='ready' || (s.autoPublish==='draft' && grant.draft)
+    if (actor(s)==='leader') need(matches || standing,s.autoPublish==='draft'
+      ?'This Run may publish draft PRs only. Use fleet pr create --draft, or ask the user to run fleet pr allow'
+      :'Ask the user to run fleet pr allow for this audit, target and draft mode')
     delete s.publication
   })
 }
