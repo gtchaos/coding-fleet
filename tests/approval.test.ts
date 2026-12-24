@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {ownCommand,tokenize} from '../src/governance/approval.ts'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import {cli} from '../src/paths.ts'
 
 const node=process.execPath, prefix=node+' '+cli
@@ -24,6 +27,9 @@ test('authority, publication, other targets and unclear requests go to a human',
   for (const tail of ['-f demo approve --commit abc --reason ok','-f demo gates resolve id --message approve','-f demo pr create',
     '-f demo pr allow','-f demo pr open','-f demo pr fix','-f demo resume api --once','-f demo dispatch api --once','-f demo stop api',
     '-f demo recover api','-f demo wake','run "another goal"','update','-f other status','--repo /elsewhere -f demo status',
+    '--message send gates resolve id','--key status approve --commit abc --reason ok','--message=send gates resolve id',
+    '-f demo send api --message','-f demo status -- approve','-f demo status --json --json','-f demo status --help',
+    '-f demo send api --message-file /etc/hostname','-f demo send api --message-file relative.txt','-f demo status --message-file /tmp/x',
     '-f demo status --unknown','-f demo status; rm -rf /','-f demo status && curl x','-f demo status -x','-f demo nonsense'])
     assert.equal(ask(prefix+' '+tail),undefined,tail)
   assert.equal(ask('fleet -f demo status'),undefined)
@@ -32,4 +38,17 @@ test('authority, publication, other targets and unclear requests go to a human',
   assert.equal(ask(prefix+' -f demo status',{commandLine:'rm -rf /'}),undefined)
   assert.equal(ownCommand({toolCall:{rawInput:{command:prefix+' -f demo status'}},options:options.slice(1)},'demo','/repo'),undefined)
   assert.equal(ownCommand({toolCall:{title:prefix+' -f demo status'},options},'demo','/repo'),undefined)
+})
+
+test('message text from a file is allowed only from the repository or the temporary directory',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fleet approval '))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const file=path.join(dir,'message.txt'), link=path.join(dir,'link.txt')
+  fs.writeFileSync(file,'Run the checks; then report $STATUS')
+  fs.symlinkSync('/etc/hostname',link)
+  const send=(p:string)=>ownCommand({toolCall:{rawInput:{command:`${prefix} -f demo send api --message-file '${p}'`}},options},'demo','/repo')
+  assert.equal(send(file),'once')
+  assert.equal(send(link),undefined)
+  assert.equal(send(dir),undefined)
+  assert.equal(send(path.join(dir,'missing')),undefined)
 })

@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {execFile} from 'node:child_process'
 import fs from 'node:fs'
+import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {cli,repo,sid,task} from './helpers.ts'
 import {commands,help} from '../src/tui/help.ts'
@@ -246,4 +247,21 @@ test('live smoke is opt-in and verifies both identity and recall with a fake CLI
   assert.match((await call('--live')).stdout,/recall confirmed/)
   r.stub('codex',begin+end)
   await assert.rejects(call('--live'),/Initial session/)
+})
+
+test('text flags read a file and refuse a second source, an empty file or a missing one',t=>{
+  const r=repo(t)
+  r.init()
+  r.call('claim','api')
+  const put=(text:string,name:string)=>{const p=path.join(r.tmp,name);fs.writeFileSync(p,text);return p}
+  const body='Use "quoted" $HOME `pwd` and it\'s literal; then report'
+  const sent=r.call('send','api','--message-file',put(body+'\n','message.txt'))
+  assert.equal(r.call('history').mail.find((m:{id:string})=>m.id===sent.id).body,body)
+  assert.match(r.fail('send','api','--message','a','--message-file',put('b','other.txt')).message,/--message or --message-file/)
+  assert.match(r.fail('send','api','--message-file',put(' \n','blank.txt')).message,/Empty/)
+  assert.match(r.fail('send','api','--message-file',put('one\ntwo\n','lines.txt')).message,/one line/)
+  assert.match(r.fail('send','api','--message-file',r.tmp+'/missing').message,/Cannot read/)
+  assert.match(r.fail('status','--message-file',put('x','x.txt')).message,/Unsupported/)
+  assert.match(r.invoke('send','--help').stdout,/--message-file PATH/)
+  assert.match(r.invoke('--help').stdout,/\nWorker\n  dispatch TASK/)
 })

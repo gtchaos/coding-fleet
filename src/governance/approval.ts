@@ -1,8 +1,11 @@
 /** Security boundary: answer an agent's permission request without a human only for one
  *  shell-safe invocation of this Fleet's own CLI, from a closed list, for the leader.
  *  Anything else, and any doubt, goes to the human. Never selects a standing grant. */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type {Fields} from '../types.ts'
-import {commands} from '../tui/help.ts'
+import {commands,bool,many,fileText} from '../tui/help.ts'
 import {cli} from '../paths.ts'
 
 // Excludes user authority (approve, resolve, allow, resume, stop, recover, --once), publication
@@ -33,6 +36,15 @@ export function tokenize(line:string) {
   return tokens
 }
 
+// Text for a message may come only from a regular file in the repository or the temporary directory.
+function ownFile(file:string|true,root:string) {
+  if (typeof file!=='string' || !path.isAbsolute(file)) return false
+  const real=(p:string)=>{try {return fs.realpathSync(p)} catch {return}}
+  const target=real(file)
+  return !!target && fs.statSync(target).isFile() &&
+    [root,os.tmpdir()].some(dir=>{const base=real(dir);return !!base && target.startsWith(base+path.sep)})
+}
+
 export function ownCommand(request:Fields,fleet:string,root:string):string|undefined {
   const input=request?.toolCall?.rawInput
   if (!input || typeof input!=='object' || Array.isArray(input)) return
@@ -40,13 +52,21 @@ export function ownCommand(request:Fields,fleet:string,root:string):string|undef
   if (!lines.length || lines.some(x=>typeof x!=='string' || x!==lines[0])) return
   const tokens=tokenize(lines[0])
   if (!tokens || tokens[0]!==process.execPath || tokens[1]!==cli) return
-  const words:string[]=[], flags:string[]=[]
+  // Read flags as the CLI does: a flag that takes a value owns the next word, so a value can never pose as the command.
+  const words:string[]=[], flags=new Map<string,string|true>()
   for (let i=2;i<tokens.length;i++) {
     const t=tokens[i]
-    if (t==='-f' || t==='--run') {if (tokens[++i]!==fleet) return}
-    else if (t==='--repo') {if (tokens[++i]!==root) return}
-    else if (t.startsWith('--')) flags.push(t.slice(2).split('=')[0])
-    else if (t.startsWith('-') && t.length>1 && !/^-\d/.test(t)) return
+    if (t==='-f') {if (tokens[++i]!==fleet) return}
+    else if (t.startsWith('--')) {
+      const at=t.indexOf('='), key=t.slice(2,at<0?undefined:at)
+      if ((flags.has(key) && !many.has(key)) || key==='help' || key==='version') return
+      const value=bool.has(key) || key==='json'?(at<0?true:undefined):at<0?tokens[++i]:t.slice(at+1)
+      if (value===undefined || value==='') return
+      if (key==='run') {if (value!==fleet) return}
+      else if (key==='repo') {if (value!==root) return}
+      else flags.set(key,value)
+    }
+    else if (t.startsWith('-') && t.length>1) return
     else words.push(t)
   }
   const [name,second]=words, rule=Object.hasOwn(allowed,name)?allowed[name]:undefined
@@ -54,7 +74,11 @@ export function ownCommand(request:Fields,fleet:string,root:string):string|undef
   const spec=commands[name], sub=spec.children?(Object.hasOwn(spec.children,second??'')?second:''):undefined
   if (rule!==true && !rule.includes(sub??'')) return
   const known=new Set(['json',...(sub?spec.children![sub].flags:spec.flags)])
-  if (flags.some(f=>f==='once' || !known.has(f))) return
+  for (const [key,value] of flags) {
+    const text=key.endsWith('-file')?key.slice(0,-5):undefined
+    if (key==='once' || !known.has(text??key)) return
+    if (text!==undefined && (!fileText.has(text) || !ownFile(value,root))) return
+  }
   const once=(Array.isArray(request.options)?request.options:[]).filter((o:Fields)=>o?.kind==='allow_once' && typeof o.optionId==='string')
   return once.length===1?once[0].optionId:undefined
 }
