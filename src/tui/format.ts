@@ -4,6 +4,21 @@ import {stdout} from 'node:process'
 export function clean(value:unknown) {
   return String(value ?? '—').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, ' ')
 }
+// Measure by what the terminal draws as one glyph. An emoji joined by ZWJ or carrying a skin tone
+// is one wide cell pair. A symbol such as ☁ is narrow unless U+FE0F asks for its emoji form.
+const graphemes=new Intl.Segmenter(undefined,{granularity:'grapheme'})
+const wide=/[\p{Emoji_Presentation}\p{Script=Han}\u3000-\u9fff\uac00-\ud7af\uff01-\uff60]/u
+/** The text cut to a number of terminal columns and padded to exactly that many. */
+export function fit(value:unknown, width:number) {
+  let text = '', n = 0
+  for (const {segment} of graphemes.segment(clean(value))) {
+    const size = wide.test(segment) || segment.includes('\ufe0f') ? 2 : /^[\p{Mark}\p{Cf}]+$/u.test(segment) ? 0 : 1
+    if (n + size > width) break
+    text += segment
+    n += size
+  }
+  return text + ' '.repeat(width - n)
+}
 export function prSummary(pr:Fields) {
   return 'PR #'+pr.number+' '+pr.state+(pr.draft?' DRAFT':'')+(pr.stale?' STALE':'')+' · Review '+pr.review+' · CI '+pr.ci+' · '+pr.updated
 }

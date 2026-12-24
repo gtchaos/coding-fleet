@@ -121,12 +121,27 @@ function accessFailure(error:unknown) {
   if (/\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(detail)) return 'quota_exhausted'
 }
 
+// The dashboard reads every running log again on each refresh. While a log has not grown and the
+// attempt's inputs are the same, the last result still holds.
+const derived=['tokens','evidence','session','actual','unexpectedModel','failure','authRejected','error','incomplete','success'] as const
+const observed=new Map<string,{key:string,answer:string,fields:Partial<Run>}>()
 export function observe(tool:string,run:Partial<Run>) {
+  if (!run.log || !fs.existsSync(run.log)) {run.success=false;run.incomplete=true;return ''}
+  const {size,mtimeMs}=fs.statSync(run.log)
+  const key=JSON.stringify([tool,size,mtimeMs,run.transport,run.agent?.provider,run.agent?.model,run.resuming,run.requested,derived.map(k=>run[k]??null)])
+  const hit=observed.get(run.log)
+  if (hit?.key===key) {Object.assign(run,hit.fields);return hit.answer}
+  const answer=parse(tool,run)
+  observed.delete(run.log)
+  observed.set(run.log,{key,answer,fields:Object.fromEntries(derived.filter(k=>k in run).map(k=>[k,run[k]]))})
+  if (observed.size>64) observed.delete(observed.keys().next().value!)
+  return answer
+}
+function parse(tool:string,run:Partial<Run>) {
   const seen=new Set<string>()
   const acp=run.transport==='acp', adapter=adapters[tool as Tool]
   let total, answer='', success:boolean|undefined, failed=false
-  if (!fs.existsSync(run.log)) {run.success=false;run.incomplete=true;return ''}
-  const lines=fs.readFileSync(run.log,'utf8').split('\n').filter(line=>line.trim())
+  const lines=fs.readFileSync(run.log!,'utf8').split('\n').filter(line=>line.trim())
   for (const line of lines) {
     let e
     try { e=JSON.parse(line) } catch { continue }

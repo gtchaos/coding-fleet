@@ -423,14 +423,32 @@ export async function finish(dir:string,name:string,a:Fields) {
   need(receipt.state==='pass',receipt.error)
   return receipt
 }
-export function cleanup(dir:string,name:string) {
+/** Remove an integrated task's worktree, and the worktrees its earlier handoffs and repairs left behind.
+ *  A retained worktree with uncommitted or ignored files stays unless a user passes --retained. */
+export function cleanup(dir:string,name:string,a:Fields={}) {
+  need(!a.retained || !process.env.FLEET_ROLE,'Only a user can discard retained worktrees')
   return edit(dir,s=>{
     const t=task(s,name)
-    need(t.state==='done' && !t.cleaned && ancestor(s.root,t.commit,commit(s.root,s.ref)),'Integrate first')
-    need(snapshot(t).head===t.commit && !git(t.worktree,'status','--porcelain','--ignored','-z'),'Preserve dirty or ignored files')
-    git(s.root,'worktree','remove',t.worktree)
-    t.cleaned=true
-    return t.worktree
+    need(t.state==='done' && ancestor(s.root,t.commit,commit(s.root,s.ref)),'Integrate first')
+    need(!t.cleaned || t.retained?.length,'Already cleaned')
+    const removed:string[]=[], kept:string[]=[]
+    if (!t.cleaned) {
+      need(snapshot(t).head===t.commit && !git(t.worktree,'status','--porcelain','--ignored','-z'),'Preserve dirty or ignored files')
+      git(s.root,'worktree','remove',t.worktree)
+      t.cleaned=true
+      removed.push(t.worktree)
+    }
+    for (const old of t.retained??[]) {
+      if (!fs.existsSync(old)) continue
+      const status=gitResult(old,['status','--porcelain','--ignored','-z']), clean=status.status===0 && !status.stdout.length
+      if (clean || a.retained) {
+        git(s.root,'worktree','remove',...(clean?[]:['--force']),old)
+        removed.push(old)
+      } else kept.push(old)
+    }
+    if (kept.length) t.retained=kept
+    else delete t.retained
+    return {removed,kept,next:kept.length?'These hold uncommitted or ignored files from an earlier attempt. A user can discard them with fleet cleanup '+name+' --retained':undefined}
   })
 }
 export function diff(dir:string,name:string) {
