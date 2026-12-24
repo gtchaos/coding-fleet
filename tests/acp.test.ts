@@ -528,7 +528,7 @@ test('two permission requests sent together are answered in order, and a withdra
   assert.ok(!r.call('history').mail.some((m:{body:string})=>/Write three/.test(m.body)))
 })
 
-test('ACP usage_update reports tokens when prompt omits usage, and early prompt reply settles open permissions',async t=>{
+test('ACP usage_update context snapshots are not summed as turn tokens, while prompt usage is reported',t=>{
   const r=repo(t)
   r.stub('kimi',String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
@@ -537,17 +537,47 @@ test('ACP usage_update reports tokens when prompt omits usage, and early prompt 
       if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
       if(method==='session/new') return emit({id,result:{sessionId}})
       if(method==='session/prompt'){
-        fs.writeFileSync('api','done')
+        fs.writeFileSync(process.env.OUT||'api','done')
         emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:400,size:100000}}})
         emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:1234,size:100000}}})
-        emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Abandoned'},
+        const usage=process.env.PROMPT_USAGE?JSON.parse(process.env.PROMPT_USAGE):undefined
+        emit({id,result:{stopReason:'end_turn',...(usage?{usage}:{})}})
+      }
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'}),task('web',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  const first=r.call('dispatch','api','--wait')
+  assert.equal(first.state,'passed')
+  assert.equal(first.tokens,undefined)
+  assert.equal(r.call('status','api').tasks[0].tokens,'?')
+  r.env.OUT='web'
+  r.env.PROMPT_USAGE=JSON.stringify({inputTokens:120,outputTokens:30})
+  const second=r.call('dispatch','web','--wait')
+  assert.equal(second.state,'passed')
+  assert.equal(second.tokens,150)
+})
+
+for (const cancelled of [false,true]) test('ACP early prompt reply with pending permission · cancelled='+cancelled,t=>{
+  const r=repo(t)
+  r.env.CANCELLED=cancelled?'1':''
+  r.stub('kimi',String.raw`
+    const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt'){
+        fs.writeFileSync('api','done')
+        emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Early'},
           options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
-        setTimeout(()=>emit({id,result:{stopReason:'end_turn'}}),50)
+        setTimeout(()=>{
+          if(process.env.CANCELLED) emit({method:'$/cancel_request',params:{requestId:99}})
+          emit({id,result:{stopReason:'end_turn'}})
+        },50)
       }
     })`)
   r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
-  const run=r.call('dispatch','api','--wait')
-  assert.equal(run.state,'passed')
-  assert.equal(run.tokens,1234)
+  const run=cancelled?r.call('dispatch','api','--wait'):r.fail('dispatch','api','--wait')
+  assert.equal(run.state,cancelled?'passed':'failed')
+  if (!cancelled) assert.match(run.error,/pending permission requests/)
   assert.deepEqual(r.call('gates'),[])
 })
