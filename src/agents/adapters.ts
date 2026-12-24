@@ -42,8 +42,8 @@ function agyNotice(text:string) {
 export const adapters:Record<Tool,Adapter>={
   codex:{
     vendor:'openai',modelHint:/^(gpt-|codex|o[134]\b)/i,resume:'exec resume',terminal:true,effort:true,
-    launch({binary,model,effort},old,session,review) {
-      const args=[binary,'exec','--sandbox',review?'read-only':'workspace-write']
+    launch({binary,model,effort},old,session,review,auto) {
+      const args=[binary,'exec','--sandbox',review?'read-only':auto?'danger-full-access':'workspace-write']
       if (old) args.push('resume')
       if (effort) args.push('-c','model_reasoning_effort='+JSON.stringify(effort))
       if (model) args.push('--model',model)

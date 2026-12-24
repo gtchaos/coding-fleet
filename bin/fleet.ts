@@ -119,7 +119,7 @@ async function main() {
     }
     if (a.transport) d.acp=await probeAcp(d,a.tool)
     d.github=githubStatus(d.root)
-    if (d.git!=='ok'||d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
+    if (d.git!=='ok'||d.local!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
     if (a.json) return output(d)
     const color=process.stdout.isTTY && !('NO_COLOR' in process.env) && process.env.TERM!=='dumb'
     const paint=(s:string,code:number)=>color?'\x1b['+code+'m'+s+'\x1b[0m':s
@@ -131,7 +131,7 @@ async function main() {
       row(d.github==='ok'?'✓':'·',d.github==='ok'?32:2,'GitHub',clean(d.github??'unknown')),
       ...(a.agent && a.agent!=='codex'?[]:[d.codex==='ok'?row('✓',32,'Codex','ok'):
         !d.codex?row('·',2,'Codex',paint('not installed',2)):
-        row('!',33,'Codex',clean(d.codex)+paint(' (worker/review ok; use another --agent for leader)',2))]),
+        row('✓',32,'Codex','auto ok'+paint(' (ask sandbox: '+clean(d.codex)+')',2))]),
       ...(d.acp?[row('✓',32,'ACP v1',clean(a.tool)+' · '+clean(d.acp.resume??'no resume'))]:[])
     ]
     const installed=d.agents.filter(x=>x.installed)

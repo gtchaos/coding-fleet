@@ -309,14 +309,17 @@ test('an agent cannot set the startup policy and the default is automatic',t=>{
   assert.equal(s.autoPublish,undefined)
 })
 
-for (const mode of ['auto','ask']) test('headless Claude runs without prompts only under the automatic policy · '+mode,t=>{
+for (const mode of ['auto','ask']) test('headless Claude and Codex follow the startup permission policy while reviewers stay read-only · '+mode,t=>{
   const r=repo(t)
   r.stub('claude',"console.log(JSON.stringify({type:'result',is_error:false,result:'ok',session_id:process.argv[process.argv.indexOf('--session-id')+1]}))")
-  r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'native',provider:'anthropic'}},'--permissions',mode)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'12345678-1234-1234-1234-123456789abc'}));console.log(JSON.stringify({type:'turn.completed'}))")
+  r.init({tasks:[task('api',{tool:'claude'}),task('web',{tool:'codex'})],reviewer:{tool:'codex'}},'--permissions',mode)
   r.invoke('dispatch','api','--wait','--json')
-  const argv:string[]=r.call('history').tasks[0].runs[0].argv
-  assert.equal(argv.includes('bypassPermissions'),mode==='auto')
-  assert.equal(argv.includes('--permission-mode'),mode==='auto')
+  r.invoke('dispatch','web','--wait','--json')
+  const [api,web]=r.call('history').tasks
+  assert.equal(api.runs[0].argv.includes('bypassPermissions'),mode==='auto')
+  assert.equal(api.runs[0].argv.includes('--permission-mode'),mode==='auto')
+  assert.equal(web.runs[0].argv[web.runs[0].argv.indexOf('--sandbox')+1],mode==='auto'?'danger-full-access':'workspace-write')
 })
 
 test('cleanup removes retained worktrees and keeps a dirty one until a user discards it',t=>{

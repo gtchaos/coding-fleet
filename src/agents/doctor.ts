@@ -22,7 +22,7 @@ function probe(paths:Record<string,string>,fs:typeof import('node:fs'),path:type
   return 'ok'
 }
 
-export function doctor(repo:string,tool?:string) {
+export function doctor(repo:string,tool?:string,probeCodex=true) {
   const {root,home}=location(repo)
   commit(root,'HEAD')
   const tools=discover(), common=path.dirname(home)
@@ -30,7 +30,7 @@ export function doctor(repo:string,tool?:string) {
     'Git worktrees':path.join(common,'worktrees'),'Worktree parent':root+'-fleet'}
   const local=probe(paths,fs,path)
   let codex
-  if (tools.codex && (!tool || tool==='codex')) {
+  if (probeCodex && tools.codex && (!tool || tool==='codex')) {
     const script='process.stdout.write(('+probe.toString()+')(JSON.parse(process.argv[1]),require("node:fs"),require("node:path")))'
     const r=spawnSync(tools.codex,['sandbox','-c','sandbox_mode="workspace-write"','--',
       process.execPath,'-e',script,JSON.stringify(paths)],{cwd:root,encoding:'utf8',timeout:6000,maxBuffer:65536})
@@ -43,11 +43,11 @@ export function doctor(repo:string,tool?:string) {
   return {root,tools,local,codex,git:recent?'ok':'Git 2.38 or newer required. Found '+(found?.[0]??'an unknown version'),agents:capabilities(tools)}
 }
 
-export function checkStart(repo:string,agent:Route) {
-  const {local,codex,git:version}=doctor(repo,agent.tool)
+export function checkStart(repo:string,agent:Route,auto=true) {
+  const {local,codex,git:version}=doctor(repo,agent.tool,!auto)
   need(version==='ok',version)
   need(local==='ok',local+'. Run fleet doctor.')
-  if (agent.tool==='codex') need(codex==='ok','Codex: '+(codex??'unavailable')+
+  if (agent.tool==='codex' && !auto) need(codex==='ok','Codex: '+(codex??'unavailable')+
     '. Run fleet doctor. Use the fleet skill in an authorized host or choose another approved agent.')
 }
 
