@@ -82,6 +82,10 @@ For an authorized same-repository GitHub.com PR with `gh`, use `fleet pr create`
 
 For other hosts, verify repository, base and head before using native Git and hosting tools. Reuse one PR. Confirm the remote SHA and any configured checks. Distinguish absent CI from pending or failed CI. For failures or external feedback use `fleet repair --plan FILE --commit SHA --reason TEXT` with a JSON tasks array of new IDs inside the original scopes and approved routes. Up to two repair rounds. Run the new tasks and repeat audit and gate. Never auto-merge. Clean only integrated, clean tasks via `fleet cleanup TASK` when authorized.
 
+## Task conversations and results
+
+Use `m` in the roster to open a conversation, Tab to switch and Esc to return. At meaningful checkpoints read `fleet inbox --take`, answer user questions with `fleet send user --message TEXT` and acknowledge processed messages. Relay native worker replies through the host. Never poll, restart a worker for chat or treat chat as approval. Inspect `fleet status TASK` and `fleet status review` for recorded results. Distinguish worker claims from check exit codes and independent review findings.
+
 ## Recover and resume
 
 Manual Worker stop publishes no completion and schedules no wake. Leave that task paused. For abandoned work, use `fleet recover TASK|leader|review` after confirming process exit. It only repairs local state. It never invokes a model, wakes the leader, sends a completion event or retries work. Existing usage may be reconstructed from logs. Read `next` as guidance. On a recovery-only request report the result and stop. Never chain wake, resume, dispatch, finish, audit or handoff automatically.

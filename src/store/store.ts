@@ -233,8 +233,8 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   return {nextAction,stopped,exhausted,login,ready,running,blocked,input,inspect,integrate,unacked,detected:s.detected,vendors:s.vendors,cross:s.cross,singleVendorReason:s.singleVendorReason}
 }
 
-export function view(dir:string,selected?:string) {
-  const s=read(dir),head=s.ref?commit(s.root,s.ref):s.base
+export function view(dir:string,selected?:string,s=read(dir)) {
+  const head=s.ref?commit(s.root,s.ref):s.base
   const summary=progress(s,head)
   const rows=s.tasks.map(t=>{
     const item=row(t)
@@ -255,7 +255,7 @@ export function view(dir:string,selected?:string) {
   })
   const audit=s.audits.at(-1)
   const status=audit?(audit.commit===head?audit.state:'stale'):'reserved'
-  if (s.leader) rows.unshift({...row(s.leader),error:s.leader.error})
+  if (s.leader) rows.unshift({...row(s.leader),transferId:s.leader.runs.findLast((r:Run)=>r.handoff)?.id,error:s.leader.error})
   if (s.reviewer) rows.push(row({id:'review',goal:'Independent review',state:status,agent:s.reviewer,
     runs:s.audits.flatMap(a=>a.run?[a.run]:[]),commit:audit?.commit}))
   const tasks=rows.filter(r=>!selected||selected===r.task)

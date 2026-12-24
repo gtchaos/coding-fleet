@@ -19,6 +19,7 @@ import {delivery} from '../src/orchestration/delivery.ts'
 import {prLink,prSummary,clean} from '../src/tui/format.ts'
 import {audit,gate,amend} from '../src/governance/audit.ts'
 
+import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/tui/help.ts'
 import {recent,follow} from '../src/orchestration/logs.ts'
 
@@ -39,14 +40,27 @@ function format(data:unknown) {
   return Object.entries(data??{}).map(([k,v]) =>
     k.padEnd(16) + clean(v && typeof v==='object' ? JSON.stringify(v) : v)).join('\n')
 }
-function roster(view:Fields, width:number) {
+function roster(view:Fields, width:number, style?:(key:string,value:string,row:Fields)=>string) {
   const fields:[string,number][]=[['task',16],['vendor',14],['state',18],['tokens',16],['left',7],['model',20]]
-  if (view.tasks.some((t:Fields)=>t.note)) fields.push(['note',24])
+  const notes=view.tasks.some((t:Fields)=>t.note)
+  if (notes && !style) fields.push(['note',24])
   fields.push(['effort',8],['session',36])
+  if (notes && style) fields.push(['note',24])
+  if (style && width<67) {
+    fields.splice(0,fields.length,['task',Math.max(8,Math.min(14,width-32))],['state',16])
+    fields.push(['tokens',Math.min(16,Math.max(8,width-32))])
+    if (width>=61) fields.push(['vendor',13])
+  }
   let remaining=width
   const visible=fields.filter(([,w])=>{remaining-=w+1;return remaining>=-1})
-  const line = (row?:Fields) => visible.map(([key, size]) =>
-    fit(row ? row[key] : key.toUpperCase(), size)).join(' ').trimEnd()
+  const padding=style?' '.repeat(width-Math.max(0,visible.reduce((n,[,size])=>n+size+1,-1))):''
+  const line = (row?:Fields) => {
+    const cells=visible.map(([key, size]) =>{
+      const cell=fit(row ? row[key] : key.toUpperCase(),size)
+      return row && style ? style(key,cell,row) : cell
+    }).join(' ')
+    return style ? cells+padding : cells.trimEnd()
+  }
   const title=`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`
   return [Number.isFinite(width)?fit(title,width).trimEnd():title,
           line(), ...view.tasks.map((r:Fields) => line(r))]
@@ -191,10 +205,14 @@ async function main() {
       return console.log(prLink(pr))
     }
     if (cmd==='status') {
-      const full=view(dir,name)
+      const snapshot=read(dir), full=view(dir,name,snapshot)
       const data=filters.length?filtered(full,filters[0]):full
+      if (name) {
+        const result=outcome(snapshot,name,full.head)
+        if (a.json) return output({...data,result})
+        return console.log([...result,format(data.tasks[0])].join('\n'))
+      }
       if (a.json) return output(data)
-      if (name) return console.log(format(data.tasks[0]))
       console.log(roster(data,stdout.columns||Infinity).join('\n'))
       if (data.pr) console.log(clean(prSummary(data.pr))+'\n'+prLink(data.pr))
       return

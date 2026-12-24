@@ -1,0 +1,51 @@
+import type {Fields,Fleet,Message} from '../types.ts'
+import {clean} from './format.ts'
+
+// A worker thread includes its coordination with the leader. The leader view
+// keeps direct user mail separate from unrelated worker traffic.
+export function thread(mail:Message[],name:string) {
+  return mail.filter(m=>name==='leader'
+    ? m.from==='user' && m.to==='leader' || m.from==='leader' && m.to==='user'
+    : m.from===name || m.to===name)
+}
+
+export function transcript(mail:Message[],name:string) {
+  return thread(mail,name).map(m=>{
+    const status=m.from==='user'?' ['+m.status+']':''
+    return clean(m.from+' → '+m.to+status+'  '+m.body)
+  }).join('\n')||'No messages yet.'
+}
+
+// Show only evidence for this attempt. An older verdict can be stale on a new HEAD.
+export function outcome(s:Fleet,name:string,head:string,compact=false):string[] {
+  const audit=s.audits.at(-1)
+  const t=s.tasks.find(t=>t.id===name)
+  const record=name==='review'?audit:t?.verification
+  const lines:string[]=[]
+  if (record) {
+    const review=record.review
+    lines.push('Checks · '+record.commit?.slice(0,8)+(head!==record.commit?' (different HEAD)':''))
+    const checks=record.checks.filter((c:Fields)=>!compact || c.state!=='passed')
+    if (compact && !review && record.checks.length)
+      lines.push((record.checks.length-checks.length)+'/'+record.checks.length+' checks passed')
+    for (const c of checks) lines.push('  '+c.name+'  '+c.state+'  exit '+(c.code??'?'))
+    if (review) {
+      lines.push('Review · '+review.verdict)
+      for (const finding of review.findings) lines.push('Finding · '+finding)
+      lines.push('Coverage · '+review.coverage)
+      if (!compact) for (const [key,value] of Object.entries(review.simplicity)) lines.push(key+' · '+value)
+    }
+    if (record.error) lines.push('Error · '+record.error)
+  }
+  const last=t?.runs.at(-1)
+  const report=name==='leader'?s.leader?.runs.at(-1)?.answer:
+    t && last && !['claimed','dispatching','dispatch_failed','pending'].includes(t.state)
+      ? s.mail?.findLast(m=>m.kind==='worker_done' && m.from===name && m.attempt===last.id)?.body:undefined
+  if (t?.changed?.length) lines.push('Changed · '+t.changed.join(', '))
+  if (report) lines.push('Agent report · '+report)
+  return lines.map(clean)
+}
+
+export function channel(row:Fields) {
+  return JSON.stringify([row.task,row.tool,row.vendor,row.task==='leader'?row.transferId:row.attempt])
+}
