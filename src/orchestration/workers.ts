@@ -5,7 +5,7 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
-import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
+import {git,gitResult,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected,integrate} from '../governance/git.ts'
 import {independent,runLimit,strikes,turnLimit,idleTurns,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
 import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
@@ -356,8 +356,15 @@ export async function finish(dir:string,name:string,a:Fields) {
       need(run.brief===nativeBrief(s,t).id,'Refresh the native brief and bind the same session before finishing')
       nativeSettings(run,a)
     } else need((retry || t.state==='passed') && run.code===0 && identified(run),'Require a successful CLI attempt')
-    const {tree,head,dirty,report}=snapshot(t)
+    let {tree,head,dirty,report}=snapshot(t)
     need(!s.mail?.some(m=>m.to===name && m.required && !m.ack),'Unacknowledged task instruction')
+    // Commit exactly what the worker left, so no agent runs Git for it. A native worker commits its own work.
+    if (dirty && t.type!=='verify' && t.agent.tool!=='native' && run.dirty && tree===run.tree && head===run.head && report.changed_paths.length) {
+      git(t.worktree,'add','-A','--','.')
+      const made=gitResult(t.worktree,['commit','-q','-m',(name+': '+t.goal).replace(/\s+/g,' ').slice(0,72)])
+      need(!made.status,'Cannot commit the worker output. Set git user.name and user.email, or commit the scoped change in '+t.worktree)
+      ;({tree,head,dirty,report}=snapshot(t))
+    }
     if (t.type==='verify') {
       need(!dirty && head===t.base && !report.changed_paths.length,'Verification must leave the checkout unchanged')
       need(!t.checking && (t.checkCount??0)<4,'Verification busy or budget exhausted')
@@ -372,7 +379,9 @@ export async function finish(dir:string,name:string,a:Fields) {
       need(tree===run.tree && origin===run.head,'Commit differs from worker output')
     }
     Object.assign(t,{commit:head,state:'done',changed:report.changed_paths,protected:report.protected_paths})
-    return {branch:t.branch,commit:head,protected:t.protected}
+    const merged=integrate(s.root,s.ref,head,name)
+    return {branch:t.branch,commit:head,protected:t.protected,integrated:merged.integrated,head:merged.head,
+      ...(merged.integrated?{}:{reason:merged.reason,next:'Merge '+t.branch+' into the integration branch with Git and resolve the conflict. Then continue.'})}
   })
   if (!result.s) return result
   const {s,record}=result

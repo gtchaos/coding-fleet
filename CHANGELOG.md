@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Let `fleet finish` commit what an external worker left and bring the accepted commit into the integration branch, so the leader no longer runs `git commit` or `git merge`. A conflict changes nothing and is reported with `integrated: false`.
 - Count only leader turns that change nothing toward the 8-turn limit. A turn that moves the integration head, a task, a review or the PR clears the count. A failed turn counts as idle.
 - Let `fleet stop` settle an attempt whose controller and process group have already exited, instead of refusing and pointing to `fleet recover`. The attempt is recorded as a user stop.
 - Send a leader the full rules once per session. A resumed session gets a short brief with the CLI prefix, progress and new events, and a pointer to the workflow file.

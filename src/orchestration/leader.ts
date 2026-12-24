@@ -211,6 +211,7 @@ function prompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',
     'Use dispatch TASK to start ready CLI workers. It reserves the worktree. Claim only native tasks. Do not wait or poll. Return a short progress report.',
     'For host_change_required wait for a user to confirm the new native assignment. Never bind a session from another host.',
+    'Do not run git commit or git merge for worker output. fleet finish TASK commits what an external worker left and brings the accepted commit into the integration branch. Use Git yourself only when finish returns integrated false, to resolve that conflict.',
     'Use native delegation only when the host supports it. No recursive leaders. Do not publish or merge without explicit authorization.',
     'After gate, ask the human for fleet pr allow before fleet pr create. Stop without a grant. Never bypass via Git or gh. Use --draft for human review when requested. End your report with the verified clickable PR URL. Never auto-merge.',
     'Use reply QUESTION_ID --message TEXT for questions, send TASK --message TEXT for workers.',
