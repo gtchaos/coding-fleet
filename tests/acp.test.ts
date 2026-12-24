@@ -209,3 +209,29 @@ test('an ACP permission request waits for a human choice and applies it',async t
   assert.equal(JSON.parse(out).state,'passed')
   assert.equal(r.call('gates').length,0)
 })
+
+for (const [name,chunk,state,failure] of [
+  ['quota','\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h30m0s.\n','failed','quota_exhausted'],
+  ['executor error','\u26a0 agent executor error: generating and executing: Error 400, Message: bad request, Status: INVALID_ARGUMENT','failed',undefined],
+  ['model prose','\u26a0 Individual quota reached is what the log said.\n\nI fixed the handler.','passed',undefined]
+] as const) test('agy ACP notice: '+name+' ends the attempt as '+state,t=>{
+  const r=repo(t)
+  r.env.CHUNK=chunk
+  r.stub('agy',String.raw`
+    const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='agy-9'
+    const option={id:'model',category:'model',options:[{name:'Gemini High',value:'high'}],currentValue:'high'}
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}})
+      if(method==='session/new') return emit({id,result:{sessionId,configOptions:[option]}})
+      fs.writeFileSync('api','partial')
+      emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:process.env.CHUNK}}}})
+      emit({id,result:{stopReason:'end_turn'}})
+    })`)
+  r.init({tasks:[task('api',agent)],reviewer:{tool:'native',provider:'google'}})
+  r.call('claim','api')
+  const run=state==='passed'?r.call('dispatch','api','--wait'):r.fail('dispatch','api','--wait')
+  assert.equal(run.state,state)
+  assert.equal(run.failure,failure)
+  if (state==='failed') assert.match(run.error,failure?/Quota exhausted/:/agent executor error/)
+})

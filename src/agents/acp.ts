@@ -40,7 +40,7 @@ export async function converse(child:import('node:child_process').ChildProcess,c
       }
       need(msg.id===id,'Unexpected ACP response')
       if (msg.error) {
-        const error=msg.error.code===-32000?'unauthenticated':msg.error.message
+        const error=msg.error.code===-32000 || /^Authentication required\b/.test(msg.error.message??'')?'unauthenticated':msg.error.message
         emit({ok:false,error})
         throw Error('ACP request failed: '+method)
       }
