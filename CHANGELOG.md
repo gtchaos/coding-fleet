@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop a task after three failures in a row instead of after four attempts in total. Failed starts and failed, timed-out or empty attempts count. A completed attempt clears the count. `--once` from a user still grants one more.
 - Stop `status` from briefly reporting `stale` for a worker that has just recorded its result and exited.
 - Let `fleet dispatch TASK` reserve the worktree of a ready external task itself. `fleet claim` is now needed only for native tasks.
 - Add an opt-in ACP channel for Gemini CLI with `--transport acp`. The CLI path stays the default.

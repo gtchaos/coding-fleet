@@ -116,3 +116,17 @@ test('dispatch reserves the worktree of a ready external task and leaves native 
   r.fail('dispatch','docs')
   assert.equal(r.call('history').tasks[2].state,'pending')
 })
+
+test('a completed attempt clears the failure count and a failed start adds to it',t=>{
+  const r=repo(t)
+  const pass="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync('api','worker');console.log(JSON.stringify({type:'turn.completed'}))"
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));process.exit(1)")
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.fail('dispatch','api','--wait')
+  r.fail('resume','api')
+  assert.equal(r.call('status','api').tasks[0].remaining,1)
+  r.stub('codex',pass)
+  r.call('resume','api')
+  assert.equal(r.call('status','api').tasks[0].remaining,3)
+  assert.equal(r.call('status','api').tasks[0].attempts,3)
+})

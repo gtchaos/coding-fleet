@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
-import {independent,runLimit,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
+import {independent,runLimit,strikes,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
 import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
@@ -59,7 +59,7 @@ export function bind(dir:string,name:string,a:Fields) {
     need(t.agent.tool==='native' && ['claimed','native','verification_failed'].includes(t.state) && text(a.session),'Bind an assigned native reference')
     need(a.brief===nativeBrief(s,t).id,'Require the native worker receipt from fleet brief TASK')
     if (t.state==='claimed') {
-      need(t.runs.length<runLimit(t),'Task budget exhausted')
+      need(strikes(t)<runLimit(t),'Task budget exhausted')
       t.runs.push({id:randomUUID(),session:a.session,evidence:'host',agent:t.agent})
     }
     const run=t.runs.at(-1)!
@@ -125,7 +125,7 @@ function collect(t:Task,run:Run,state:Phase,s:Fleet) {
 function recovered(t:Fields,run:Run) {
   const name=t.id, leader=name==='leader'
   const {canResume}=recovery(run,t.userStopped)
-  const once=t.runs.length>=(leader?turnLimit(t):runLimit(t))?' --once':''
+  const once=(leader?t.runs.length>=turnLimit(t):strikes(t)>=runLimit(t))?' --once':''
   const check=leader?'fleet status leader':'fleet diff '+name
   const next=t.gate || t.rejected?'Inspect fleet gates before continuing.':
     run.failure==='quota_exhausted'?'Inspect '+check+' and use fleet handoff '+name+' --help to choose an authorized route.':
@@ -178,7 +178,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       need(!a.attempt || a.attempt===t.dispatch.id,'Attempt changed. Refresh first')
       need(!alive(t.dispatch.pid,t.dispatch.startedAt),'Dispatch still active')
       return {...failedDispatch(t,'Dispatcher exited before startup'),
-        next:(t.dispatchCount??0)>=runLimit(t)?'Dispatch budget exhausted. Inspect fleet history.':
+        next:strikes(t)>=runLimit(t)?'Task budget exhausted. Inspect fleet history.':
           'Inspect fleet status '+name+' and the CLI before fleet dispatch '+name+'.'}
     }
     const run=selected(t,a)
@@ -197,9 +197,9 @@ export function control(dir:string,name:string,a:Fields,command:string) {
 
 function authorizeAttempt(t:Task,a:Fields) {
   if (t.userStopped) need(!process.env.FLEET_ROLE,'Stopped by user. Wait for a manual resume or handoff')
-  if (t.runs.length>=runLimit(t)) {
+  if (strikes(t)>=runLimit(t)) {
     need(a.once && !process.env.FLEET_ROLE,'Task budget exhausted. A user may authorize --once')
-    t.runLimit=t.runs.length+1
+    t.runLimit=strikes(t)+1
   }
   delete t.userStopped
 }
@@ -243,6 +243,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
       t.transfer?.summary??'',verifyOnly?'Only verify. Make no changes.':'Run relevant checks. Report evidence.'].join('\n')
     delete t.dispatch
     delete t.dispatchError
+    delete t.dispatchFailures
     t.runs.push(run)
     t.state='running'
     return {run,t,prompt,fleet:s.name}

@@ -83,7 +83,7 @@ test('status fits the terminal and keeps tokens visible at 80 columns',
     const out=execFileSync('script',['-qec','stty rows 24 cols '+width+'; node "'+cli+'" status','/dev/null'],
       {cwd:r.cwd,env:r.env,encoding:'utf8'})
     assert.match(out,/TOKENS +LEFT/)
-    assert.match(out,/4\/4/)
+    assert.match(out,/3\/3/)
     assert.equal(out.includes('MODEL'),width>=120)
     assert.equal(out.includes('SESSION'),width>=180)
     for(const line of out.trim().split(/\r?\n/)) assert.ok(line.length<=width,line)

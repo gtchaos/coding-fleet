@@ -373,7 +373,7 @@ test('explicit leader transfer keeps work and starts a new vendor session after 
   assert.equal(s.leader.runs[0].session,sid)
   assert.equal(s.tasks[0].worktree,worktree)
   assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'draft')
-  assert.equal(r.call('status','api').tasks[0].remaining,4)
+  assert.equal(r.call('status','api').tasks[0].remaining,3)
   r.fail(...args)
 })
 
