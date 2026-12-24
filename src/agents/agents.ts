@@ -232,9 +232,9 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
       let error:string|undefined
       try {
         await Promise.race([done.then(()=>{throw Error('ACP process exited')}),
-          converse(child,cwd,acp,argv.at(-1)!,e=>fs.writeSync(out,JSON.stringify(e)+'\n'),permit && (async request=>{
+          converse(child,cwd,acp,argv.at(-1)!,e=>fs.writeSync(out,JSON.stringify(e)+'\n'),permit && (async (request,withdrawn)=>{
             // A human answers in their own time. The attempt clock covers agent work only.
-            try {return await permit(request,waiting.signal,pause)}
+            try {return await permit(request,AbortSignal.any([waiting.signal,withdrawn]),pause)}
             finally {if (!timer && !reason && !waiting.signal.aborted) arm()}
           }))])
       } catch(e) {if (!(e instanceof Error)) throw e;error=e.message}
