@@ -131,7 +131,7 @@ test('structured numeric code does not hide expired login',t=>{
 for (const action of ['resume','handoff']) test('only user can authorize one more '+action,t=>{
   const r=setup(t,draft+failure('network'))
   r.fail('dispatch','api','--wait')
-  for(let i=0;i<3;i++) assert.equal(r.fail('resume','api').state,'failed')
+  for(let i=0;i<2;i++) assert.equal(r.fail('resume','api').state,'failed')
   const state=r.call('status')
   assert.equal(state.tasks[0].resumable,false)
   assert.equal(state.progress.nextAction,'budget_exhausted')

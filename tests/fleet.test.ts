@@ -166,15 +166,15 @@ test('controlled vendor handoff keeps the previous checkout and rejects unexpect
   assert.ok(fs.existsSync(old))
 })
 
-test('four attempts include the original run and every exact retry',t=>{
+test('three failures in a row stop the task, counting the original run and every exact retry',t=>{
   const r=repo(t)
   r.stub('claude',"console.log(JSON.stringify({type:'result',is_error:true,session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1]}));process.exit(1)")
   r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'claude'}})
   r.call('claim','api')
   const first=r.fail('dispatch','api','--wait')
-  for(let i=0;i<3;i++) assert.equal(r.fail('resume','api').session,first.session)
+  for(let i=0;i<2;i++) assert.equal(r.fail('resume','api').session,first.session)
   assert.match(r.fail('resume','api').message,/budget/)
-  assert.equal(r.call('status','api').tasks[0].attempts,4)
+  assert.equal(r.call('status','api').tasks[0].attempts,3)
 })
 test('controller loss keeps worker evidence and never relaunches on recover',t=>{
   const r=repo(t)

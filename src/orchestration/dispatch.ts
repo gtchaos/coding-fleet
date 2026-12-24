@@ -2,7 +2,7 @@
 import type {Fields} from '../types.ts'
 import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.ts'
-import {runLimit,edit,read,task} from '../store/store.ts'
+import {runLimit,strikes,edit,read,task} from '../store/store.ts'
 import {background} from './leader.ts'
 import {failedDispatch,post} from './protocol.ts'
 import {available,ready,launch,claim} from './workers.ts'
@@ -19,12 +19,11 @@ export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boole
     available(s)
     const t=ready(s,name)
     need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Dispatch needs a ready external task')
-    need((t.dispatchCount??0)<runLimit(t) && t.runs.length<runLimit(t),'Dispatch budget exhausted')
+    need(strikes(t)<runLimit(t),'Task stopped after '+strikes(t)+' failures in a row. A user may authorize fleet resume or handoff with --once')
     need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
     const id=randomUUID()
     const pid=background(dir,'dispatch',name,'--wait','--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
     need(pid,'Cannot start dispatcher')
-    t.dispatchCount=(t.dispatchCount??0)+1
     t.dispatch={id,pid,startedAt:new Date().toISOString()}
     delete t.dispatchError
     t.state='dispatching'
