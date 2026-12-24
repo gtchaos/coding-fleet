@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Count only leader turns that change nothing toward the 8-turn limit. A turn that moves the integration head, a task, a review or the PR clears the count. A failed turn counts as idle.
 - Let `fleet stop` settle an attempt whose controller and process group have already exited, instead of refusing and pointing to `fleet recover`. The attempt is recorded as a user stop.
 - Send a leader the full rules once per session. A resumed session gets a short brief with the CLI prefix, progress and new events, and a pointer to the workflow file.
 - Tell the leader to do only what a failed command prints and never to retry it on its own.

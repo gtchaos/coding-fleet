@@ -182,6 +182,18 @@ export function integrated(state:Fleet,t:Task,head:string) {
 }
 export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
 export const turnLimit=(leader:Fields):number=>leader.turnLimit??8
+// The leader's limit counts turns in a row that changed nothing. Any change to the work clears it.
+export function idleTurns(leader:Fields):number {
+  let n=0
+  for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed;i--) n++
+  return n
+}
+// What a turn can move: the integration head, each task's state, attempts and commit, reviews and the PR.
+export function workMark(s:Fleet) {
+  let head:string|undefined
+  try {head=s.ref?commit(s.root,s.ref):undefined} catch {head=undefined}
+  return JSON.stringify([head,s.tasks.map(t=>[t.id,t.state,t.runs.length,t.commit,t.gate]),s.audits?.length,s.pr?.head,s.pr?.number])
+}
 export const runLimit=(t:Fields)=>t.runLimit??3
 // The breaker counts failures in a row: failed starts since the last attempt began, then attempts that
 // ended without a result. A completed attempt clears it. A user stop is not a failure.
@@ -226,7 +238,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   // Status never repairs state. It only says that nothing is running any more.
   const stale=t.state==='running' && !t.checking && !!last?.owner && exited(last)
   const limit=t.id==='leader'?turnLimit(t):t.type?runLimit(t):undefined
-  const remaining=limit===undefined?undefined:Math.max(0,limit-(t.id==='leader'?t.runs.length:strikes(t)))
+  const remaining=limit===undefined?undefined:Math.max(0,limit-(t.id==='leader'?idleTurns(t):strikes(t)))
   const exhausted=t.id==='leader'?remaining===0:budgetExhausted(t)
   return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':stale?'stale':t.state,stale,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
