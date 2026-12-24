@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import {repo,task} from './helpers.ts'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {setTimeout as wait} from 'node:timers/promises'
+import {repo,task,cli} from './helpers.ts'
 
 const agent={tool:'agy',model:'Gemini High',transport:'acp'}
 function server(t:Pick<import('node:test').TestContext,'after'>,mode:string) {
@@ -166,4 +169,43 @@ for (const [tool,binary,argv,vendor,guard] of [
   assert.equal(first.tokens,5)
   const trace=fs.readFileSync(r.tmp+'/trace','utf8').trim().split('\n')
   assert.deepEqual(trace.slice(-3),['initialize','session/new','session/prompt'])
+})
+
+test('an ACP permission request waits for a human choice and applies it',async t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    let prompt
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,result}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt'){
+        prompt=id
+        return emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Write api'},
+          options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
+      }
+      if(id===99){
+        if(result.outcome.outcome==='selected' && result.outcome.optionId==='yes') fs.writeFileSync('api','written')
+        emit({id:prompt,result:{stopReason:'end_turn'}})
+      }
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  r.call('claim','api')
+  // A two-second attempt clock must not run while the human decides.
+  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--timeout','2','--json'],{cwd:r.cwd,env:r.env})
+  let out=''
+  proc.stdout.on('data',chunk=>{out+=chunk})
+  const done=once(proc,'exit')
+  let gates:{id:string,body:string,options:string[]}[]=[]
+  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  assert.equal(gates[0].body,'Permission requested: Write api')
+  assert.deepEqual(gates[0].options,['Allow once','Reject'])
+  assert.equal(r.call('status','api').tasks[0].state,'input_required')
+  await wait(2500)
+  r.fail('gates','resolve',gates[0].id,'--message','Anything')
+  r.call('gates','resolve',gates[0].id,'--message','Allow once')
+  await done
+  assert.equal(JSON.parse(out).state,'passed')
+  assert.equal(r.call('gates').length,0)
 })

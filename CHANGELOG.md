@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Turn a worker's ACP permission request into a human decision with the agent's own choices. The attempt timeout pauses while it waits.
 - Add Kimi, Qwen Code and Cursor as ACP-only agents and let any adapter declare an ACP entry point, executable name and environment. Protocol fixtures only. Not yet verified against the real CLIs.
 - Keep vendor, attempts, model and session columns in the wide split dashboard instead of falling back to the compact roster.
 - Show a running row whose controller and process group have exited as `stale` with the recover command. Status still never changes state.

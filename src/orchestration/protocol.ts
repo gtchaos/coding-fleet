@@ -1,5 +1,6 @@
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
 import type {Fields,Run,Task,Message,Fleet} from '../types.ts'
+import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {need,text} from '../governance/git.ts'
 import {edit,read,task} from '../store/store.ts'
@@ -171,4 +172,37 @@ export function guidance(s:Fleet,t:Task) {
   const prior=t.transfer && t.runs.find(r=>r.id===t.transfer.from)
   const previous=prior && {vendor:prior.agent.vendor,failure:prior.failure,changed:prior.changed}
   return {type:t.type,previous,findings:t.findings,decisions:decisions.length?decisions:undefined}
+}
+
+// An agent asked before acting. Only a human may answer, and only with a choice the agent offered.
+export async function permission(dir:string,name:string,attempt:string,request:Fields,signal:AbortSignal) {
+  const offered:Fields[]=(Array.isArray(request?.options)?request.options:[]).filter((o:Fields)=>text(o?.optionId))
+  let labels:string[]=offered.map(o=>(text(o.name)?o.name:o.optionId).slice(0,128))
+  if (new Set(labels).size!==labels.length) labels=offered.map(o=>o.optionId.slice(0,128))
+  if (!offered.length || offered.length>12 || new Set(labels).size!==labels.length) return
+  const call=request.toolCall
+  const title=String(call?.title??call?.kind??'tool call').replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,3000)||'tool call'
+  const gate=edit(dir,s=>{
+    const t=task(s,name)
+    if (t.state!=='running' || t.runs.at(-1)?.id!==attempt || t.gate || t.userStopped) return
+    const m=post(s,name,'user','Permission requested: '+title,attempt,'decision_gate',{task:name,options:labels,permission:true})
+    t.gate=m.id
+    return m.id
+  })
+  if (!gate) return
+  const watcher=fs.watch(dir)
+  try {
+    return await new Promise<string|undefined>(resolve=>{
+      const check=()=>{
+        try {
+          const answer=read(dir).mail.find(m=>m.reply===gate && m.kind==='decision_resolved')
+          if (answer) resolve(offered[labels.indexOf(answer.body)]?.optionId)
+        } catch { /* A later change retries. */ }
+      }
+      watcher.on('change',check)
+      watcher.on('error',()=>resolve(undefined))
+      signal.addEventListener('abort',()=>resolve(undefined))
+      check()
+    })
+  } finally {watcher.close()}
 }

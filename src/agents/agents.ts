@@ -169,15 +169,18 @@ export function observe(tool:string,run:Partial<Run>) {
 }
 
 // Only the process that spawned a group can stop it. Never kill a PID read from disk.
-export async function execute(argv:string[],cwd:string,log:string,seconds:number,onStart:(pid:number)=>void=()=>{},env:NodeJS.ProcessEnv=process.env,acp?:AcpOptions) {
+export async function execute(argv:string[],cwd:string,log:string,seconds:number,onStart:(pid:number)=>void=()=>{},env:NodeJS.ProcessEnv=process.env,acp?:AcpOptions,
+  permit?:(request:Fields,signal:AbortSignal)=>Promise<string|undefined>) {
   const out=fs.openSync(log,'wx',0o600)
-  let err,child:ReturnType<typeof spawn>,timer,watch,reason:Phase|undefined,shutdown
+  let err,child:ReturnType<typeof spawn>,timer:NodeJS.Timeout|undefined,watch,reason:Phase|undefined,shutdown
   function stop(why:Phase) {
     if (reason || !child?.pid) return
     reason=why
     try { process.kill(-child.pid,'SIGKILL') } catch(e) {if (!(e instanceof Error)) throw e; if((e as NodeJS.ErrnoException).code!=='ESRCH') throw e }
   }
   const interrupt=()=>stop('interrupted')
+  const waiting=new AbortController()
+  const arm=()=>setTimeout(()=>stop('timed_out'),seconds*1000)
   try {
     err=fs.openSync(log+'.err','wx',0o600)
     child=spawn(argv[0],argv.slice(1,acp?-1:undefined),{cwd,env:acp?.env?{...env,...acp.env}:env,detached:true,
@@ -188,13 +191,17 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
     })
     if (child.pid) onStart(child.pid)
     for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,interrupt)
-    timer=setTimeout(()=>stop('timed_out'),seconds*1000)
+    timer=arm()
     watch=setInterval(()=>{ if(fs.existsSync(log+'.stop')) interrupt() },300)
     if (acp) {
       let error:string|undefined
       try {
         await Promise.race([done.then(()=>{throw Error('ACP process exited')}),
-          converse(child,cwd,acp,argv.at(-1)!,e=>fs.writeSync(out,JSON.stringify(e)+'\n'))])
+          converse(child,cwd,acp,argv.at(-1)!,e=>fs.writeSync(out,JSON.stringify(e)+'\n'),permit && (async request=>{
+            // A human answers in their own time. The attempt clock covers agent work only.
+            clearTimeout(timer)
+            try {return await permit(request,waiting.signal)} finally {if (!reason) timer=arm()}
+          }))])
       } catch(e) {if (!(e instanceof Error)) throw e;error=e.message}
       if (child.pid && !reason) {
         child.stdin!.end()
@@ -209,6 +216,7 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
     interrupt()
     throw e
   } finally {
+    waiting.abort()
     clearTimeout(shutdown)
     clearTimeout(timer)
     clearInterval(watch)

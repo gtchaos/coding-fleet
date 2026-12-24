@@ -7,7 +7,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
 import {independent,runLimit,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
-import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.ts'
+import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
 import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
@@ -251,7 +251,8 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
   try {
     result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
       edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
-    },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet},run.acp)
+    },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet},run.acp,
+      (request,signal)=>permission(dir,name,run.id,request,signal))
   } catch(e) {if (!(e instanceof Error)) throw e; result={state:'failed' as const,error:e.message} }
   return edit(dir,s=>{
     const current=task(s,name)
