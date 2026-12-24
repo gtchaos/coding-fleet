@@ -42,7 +42,7 @@ export const commands:Record<string,CommandSpec>={
   wake:spec('Drain pending leader events'),
   dispatch:spec('Launch a worker','TASK','wait verify-only timeout dispatch'),
   init:spec('Pin a trusted plan','FILE','vendors'),
-  claim:spec('Reserve a worktree','TASK'),
+  claim:spec('Reserve a worktree for a native task','TASK'),
   brief:spec('Get native instructions','TASK|review'),
   bind:spec('Record native session evidence','TASK','brief session tokens model effort ack'),
   finish:spec('Accept a scoped commit','TASK',target+' timeout'),

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop `status` from briefly reporting `stale` for a worker that has just recorded its result and exited.
+- Let `fleet dispatch TASK` reserve the worktree of a ready external task itself. `fleet claim` is now needed only for native tasks.
 - Add an opt-in ACP channel for Gemini CLI with `--transport acp`. The CLI path stays the default.
 - Allow once, without a human answer, a leader's ACP permission request that runs this Fleet's own CLI with a command from a closed list. Approval, resolution, publication, resume and any shell syntax still need a person.
 - Turn a leader's ACP permission request into a human decision on the leader row. Permission answers no longer queue an event for the leader.

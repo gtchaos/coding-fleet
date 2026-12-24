@@ -8,7 +8,7 @@ import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.ts'
 import {nativeBrief} from '../src/governance/brief.ts'
 import {location,init,view,read,task,summaries,filtered} from '../src/store/store.ts'
-import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
+import {dispatch,dispatchedRun,reserveWorktree} from '../src/orchestration/dispatch.ts'
 import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orchestration/workers.ts'
 import {githubStatus} from '../src/integrations/github.ts'
 import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
@@ -261,6 +261,7 @@ async function main() {
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
       return output(await ({claim,finish,cleanup,bind,handoff})[cmd as "claim"|"finish"|"cleanup"|"bind"|"handoff"](dir,name,a))
+    if (cmd==='dispatch' && !a.dispatch) reserveWorktree(dir,name)
     const result:Fields=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):a.dispatch?await dispatchedRun(dir,name,a):await launch(dir,name,a,cmd)
     if (['dispatch','resume'].includes(cmd) && !result.userStopped && read(dir).leader) background(dir,'wake')
     if (!['pass','passed'].includes(result.state??"")) process.exitCode=result.state==='review_required'?3:1

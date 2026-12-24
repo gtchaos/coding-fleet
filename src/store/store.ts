@@ -263,6 +263,8 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
 }
 
 export function view(dir:string,selected?:string,s=read(dir)) {
+  // A controller records its result and then exits. A snapshot taken just before can look stale, so read once more.
+  if ([s.leader,...s.tasks].some(t=>t?.state==='running' && !t.checking && t.runs.at(-1)?.owner && exited(t.runs.at(-1)))) s=read(dir)
   const head=s.ref?commit(s.root,s.ref):s.base
   const summary=progress(s,head)
   const rows=s.tasks.map(t=>{
@@ -305,12 +307,14 @@ function tokenCounts(runs:Partial<Run>[]) {
 // A local overview uses persisted evidence only. Do not tail every live log or query GitHub.
 export function summaries(home:string,list:string[]) {
   return list.map(name=>{
-    const s=optionalRun(path.join(home,name))
+    let s=optionalRun(path.join(home,name))
+    const gone=(x:typeof s)=>x?.leader?.state==='running' && x.leader.runs.at(-1)?.owner && exited(x.leader.runs.at(-1))
+    if (gone(s)) s=optionalRun(path.join(home,name))
     if (!s) return {fleet:name,state:'unavailable',updated:'',tokens:null,partial:true,done:0,tasks:0,objective:'Unreadable run',pr:undefined}
     const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]
     const counts=tokenCounts(runs)
     let state=s.leader?.state
-    if (state==='running' && s.leader.runs.at(-1)?.owner && exited(s.leader.runs.at(-1))) state='stale'
+    if (gone(s)) state='stale'
     if (!['running','blocked','queued'].includes(state)) {
       try {state=progress(s).nextAction} catch {state='unavailable'}
     }

@@ -103,3 +103,16 @@ test('a reverted protected path still needs sign-off',t=>{
   r.call('approve','--commit',head,'--reason','checked history')
   r.call('gate')
 })
+
+test('dispatch reserves the worktree of a ready external task and leaves native tasks to claim',async t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync(require('path').basename(process.cwd()),'worker');console.log(JSON.stringify({type:'turn.completed'}))")
+  r.init({tasks:[task('api',{tool:'codex'}),task('web',{tool:'codex'}),task('docs',{tool:'native',provider:'openai'})]})
+  r.call('dispatch','api','--wait')
+  assert.equal(r.call('history').tasks[0].runs.length,1)
+  r.call('dispatch','web')
+  for(let i=0;i<60 && !r.call('history').tasks[1].runs.length;i++) await new Promise(f=>setTimeout(f,80))
+  assert.equal(r.call('history').tasks[1].runs.length,1)
+  r.fail('dispatch','docs')
+  assert.equal(r.call('history').tasks[2].state,'pending')
+})
