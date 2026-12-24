@@ -120,10 +120,32 @@ async function main() {
     if (a.transport) d.acp=await probeAcp(d,a.tool)
     d.github=githubStatus(d.root)
     if (d.git!=='ok'||d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
-    return output(a.json?d:['Agents   '+(Object.keys(d.tools).join(', ')||'none'),
-      'Git      '+(d.git==='ok'?d.local:d.git),'GitHub   '+d.github,...(a.agent && a.agent!=='codex'?[]:['Codex    '+(d.codex??'not installed')]),
-      ...d.agents.filter(x=>x.installed).map(x=>x.tool+'   '+x.transports.join('/')+' · effort '+(x.effort?'supported':'n/a')+' · login unknown'),
-      ...(d.acp?['ACP v1   '+a.tool+' · '+(d.acp.resume??'no resume')]:[])].join('\n'))
+    if (a.json) return output(d)
+    const color=process.stdout.isTTY && !('NO_COLOR' in process.env) && process.env.TERM!=='dumb'
+    const paint=(s:string,code:number)=>color?'\x1b['+code+'m'+s+'\x1b[0m':s
+    const row=(icon:string,tone:number,label:string,detail:string)=>'  '+paint(icon,tone)+' '+fit(label,9)+detail
+    const gitOk=d.git==='ok' && d.local==='ok'
+    const envLines=[
+      paint('Environment',1),
+      row(gitOk?'✓':'✗',gitOk?32:31,'Git',d.git==='ok'?d.local:d.git),
+      row(d.github==='ok'?'✓':'·',d.github==='ok'?32:2,'GitHub',d.github??'unknown'),
+      ...(a.agent && a.agent!=='codex'?[]:[d.codex==='ok'?row('✓',32,'Codex','ok'):
+        !d.codex?row('·',2,'Codex',paint('not installed',2)):
+        row('!',33,'Codex',d.codex+paint(' (worker/review ok; use another --agent for leader)',2))]),
+      ...(d.acp?[row('✓',32,'ACP v1',a.tool+' · '+(d.acp.resume??'no resume'))]:[])
+    ]
+    const installed=d.agents.filter(x=>x.installed)
+    const agentLines=[
+      paint('Agents ('+installed.length+')',1),
+      ...(installed.length?installed.map(x=>{
+        const req=x.vendor==='backend'?'requires --provider/--model':x.requiresModel?'requires --model':''
+        const effortText=x.effort?'effort: yes':'effort: —'
+        const effort=req?fit(effortText,14):effortText
+        return ('  '+fit(x.tool,11)+fit(x.transports.join('/'),10)+(x.effort?effort:paint(effort,2))+(req?paint(req,2):'')).trimEnd()
+      }):['  '+paint('✗',31)+' none found'])
+    ]
+    const footer=installed.length?['',paint('Login and quota are not checked (no model calls).',2)]:[]
+    return output([...envLines,'',...agentLines,...footer].join('\n'))
   }
   if (cmd==='discover') {
     if (!a.models) return output(discover())
