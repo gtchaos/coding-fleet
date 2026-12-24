@@ -7,14 +7,28 @@ import {stdin,stdout} from 'node:process'
 import {recent} from '../orchestration/logs.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,reply} from '../orchestration/leader.ts'
-import {inbox,resolveGate} from '../orchestration/protocol.ts'
-import {view} from '../store/store.ts'
+import {resolveGate} from '../orchestration/protocol.ts'
+import {channel,outcome,transcript} from './thread.ts'
+import {read,view} from '../store/store.ts'
 
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
   let refreshing=false
-  let data=view(dir), input:Fields|null=null
+  let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
+  const drafts=new Map<string,{body:string,question?:string}>()
+  let chat='', scroll=0
+  function openChat(next:number) {
+    index=next
+    chat=channel(data.tasks[index])
+    scroll=0
+  }
+  function questionFor(row:Fields) {
+    const mail=snapshot.mail??[]
+    return mail.find(m=>m.from===row.task && m.attempt===row.attempt && m.kind==='question' &&
+      !mail.some(r=>r.reply===m.id))
+  }
+  const readOnly=(row:Fields)=>row.task==='review' || ['done','passed','superseded','host_change_required'].includes(row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
-  const messages=()=>inbox(dir).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
+  const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', notice='', confirm=''
   const paint = (text:string, code:string|number) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   function draw() {
@@ -26,8 +40,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const label=prSummary(data.pr)+(cmd==='tui'?' · p open · u refresh':'')+'  '+data.pr.url
       screen.push(prLink(data.pr,fit(label,w).trimEnd()))
     }
-    if (page) {
-      const content = page.split('\n').flatMap(line=>{
+    if (chat || page) {
+      const body=page || (row.task==='review'
+        ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
+        : transcript(snapshot.mail??[],row.task))
+      const content = body.split('\n').flatMap(line=>{
         const parts=[]
         while (line) {
           const part=fit(line,w).trimEnd()||Array.from(line)[0]
@@ -36,8 +53,21 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         }
         return parts.length?parts:['']
       })
-      offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h-2))
-      screen.push(...content.slice(offset,offset+h+2).map(s=>fit(s,w)))
+      if (chat) {
+        const changed=chat!==channel(row)
+        const disabled=changed || readOnly(row)
+        const mode=changed?'Target changed · Esc to reopen':disabled?'Read only':
+          row.task==='leader'?'Send may wake leader':questionFor(row)?'Reply to question':'Async · worker reads inbox'
+        screen.push(paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,w),'1'))
+        scroll=Math.min(scroll,Math.max(0,content.length-h))
+        screen.push(...content.slice(Math.max(0,content.length-scroll-h),content.length-scroll).map(s=>fit(s,w)))
+        const draft=drafts.get(chat)?.body??''
+        screen.push(paint(fit(notice||((disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),w),'33'))
+        screen.push(fit(disabled?'':'> '+Array.from(draft).slice(-Math.max(1,Math.floor((w-3)/2))).join('')+'▏',w))
+      } else {
+        offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h-2))
+        screen.push(...content.slice(offset,offset+h+2).map(s=>fit(s,w)))
+      }
     } else {
       const start = Math.max(0,index-h+1)
       screen.push(paint(fit('  '+header,w),'1'))
@@ -51,15 +81,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const latest=row.gate?row.question:row.error||row.note||messages().at(-1)
       screen.push(fit(latest||row.goal,w), fit(`${row.model} / ${row.effort}   Session ${row.session ?? '?'}   ~ requested`,w))
     }
-    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m send  i inbox  g decide  l log  d diff  r resume  s stop  q quit'
+    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m chat  i inbox  g decide  l log  d diff  r resume  s stop  q quit'
     const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
-    screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),'33'))
+    if (!chat) screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),'33'))
     stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
   }
   function refresh() {
     if (page || confirm || input) return
     try {
-      const next = view(dir)
+      const state=read(dir), next=view(dir,undefined,state)
+      snapshot=state
       index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index].task))
       data = next
       if (notice.startsWith('Stale:')) notice = ''
@@ -85,33 +116,51 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   stdout.on('resize',draw)
   stdin.on('keypress', (ch,key)=>{
     const k = key.name
-    if ((!input && k==='q') || (key.ctrl && k==='c')) return quit()
+    if ((!input && !chat && k==='q') || (key.ctrl && k==='c')) return quit()
     notice = ''
     const row = data.tasks[index]
     try {
-      if (input) {
+      if (chat) {
+        const draft=drafts.get(chat)?.body??''
+        if (k==='escape') { chat=''; return refresh() }
+        if (k==='tab') openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)
+        else if (k==='up'||k==='down') scroll=Math.max(0,scroll+(k==='up'?1:-1))
+        else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
+        else if (readOnly(row)) notice='Read only · Esc back'
+        else if (k==='backspace') {
+          const body=Array.from(draft).slice(0,-1).join('')
+          if (body) drafts.get(chat)!.body=body
+          else drafts.delete(chat)
+        }
+        else if (k==='return' && draft.trim()) {
+          const question=questionFor(row)
+          if (drafts.get(chat)?.question!==question?.id) throw Error('Question changed. Clear the draft and check the thread.')
+          if (question) reply(dir,question.id,draft)
+          else send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
+          drafts.delete(chat)
+          scroll=0
+          if (row.task==='leader') background(dir,'wake')
+          return refresh()
+        } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && draft.length+ch.length<=4000)
+          drafts.set(chat,{body:draft+ch,question:draft?drafts.get(chat)?.question:questionFor(row)?.id})
+      } else if (input) {
         if (k==='escape') input=null
         else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
         else if (k==='return') {
-          const {body,agent,to,attempt,question,gate}=input
+          const {body,agent,to,gate}=input
           input=null
           if (body.trim() && agent) {
             const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
+            drafts.clear()
             dir=nextDir
             index=0
             background(dir,'wake')
             return refresh()
-          } else if (body.trim()) {
-            if (gate) {
-              const result=resolveGate(dir,gate,body)
-              if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
-              notice='Decision recorded for '+to
-              return refresh()
-            }
-            if (question) reply(dir,question.id,body)
-            else send(dir,to,body,{expected:attempt??null})
-            if (to==='leader') background(dir,'wake')
-            notice='Queued for '+to
+          } else if (body.trim() && gate) {
+            const result=resolveGate(dir,gate,body)
+            if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
+            notice='Decision recorded for '+to
+            return refresh()
           }
         } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && input.body.length<4000) input.body+=ch
       } else if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
@@ -135,11 +184,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         if (!row.gate) throw Error('No decision pending')
         input={label:'Decide '+row.task,to:row.task,gate:row.gate,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
-        if (row.task==='review') throw Error('Independent review is read-only')
-        const mail=inbox(dir)
-        const question=mail.find(m=>m.from===row.task && m.attempt===row.attempt && m.kind==='question' &&
-          !mail.some(r=>r.reply===m.id))
-        input={label:(question?'Reply to ':'To ')+row.task,to:row.task,attempt:row.attempt,body:'',question}
+        openChat(index)
       } else if (!confirm && !page && k==='i') {
         page=messages().reverse().join('\n')||'(no messages)'
       } else if (confirm) {
@@ -162,7 +207,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const delta = k==='down'||k==='j'?1:-1
         if (page) offset += delta
         else index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
-      } else if (!page && k==='return') page = format(row)
+      } else if (!page && k==='return') page = [...outcome(snapshot,row.task,data.head),format(row)].join('\n')
       else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
       else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
         if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'

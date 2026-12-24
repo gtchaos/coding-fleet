@@ -19,6 +19,7 @@ import {delivery} from '../src/orchestration/delivery.ts'
 import {prLink,prSummary,clean} from '../src/tui/format.ts'
 import {audit,gate,amend} from '../src/governance/audit.ts'
 
+import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/tui/help.ts'
 import {recent,follow} from '../src/orchestration/logs.ts'
 
@@ -191,10 +192,14 @@ async function main() {
       return console.log(prLink(pr))
     }
     if (cmd==='status') {
-      const full=view(dir,name)
+      const snapshot=read(dir), full=view(dir,name,snapshot)
       const data=filters.length?filtered(full,filters[0]):full
+      if (name) {
+        const result=outcome(snapshot,name,full.head)
+        if (a.json) return output({...data,result})
+        return console.log([...result,format(data.tasks[0])].join('\n'))
+      }
       if (a.json) return output(data)
-      if (name) return console.log(format(data.tasks[0]))
       console.log(roster(data,stdout.columns||Infinity).join('\n'))
       if (data.pr) console.log(clean(prSummary(data.pr))+'\n'+prLink(data.pr))
       return

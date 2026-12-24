@@ -108,7 +108,7 @@ test('agent override and missing ID never trigger fallback or replay',t=>{
 })
 
 test('TUI starts on an empty repo and sends text in the same conversation',
-  {skip:process.platform!=='linux',timeout:16000},async t=>{
+  {skip:process.platform!=='linux',timeout:35000},async t=>{
   const r=repo(t)
   mock(r,'codex',"emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)")
   const child=spawn('script',['-qec','stty rows 26 cols 124; node "'+cli+'"','/dev/null'],
@@ -120,12 +120,14 @@ test('TUI starts on an empty repo and sends text in the same conversation',
       out+=chunk
       if(step===0 && out.includes('enter objective')) {step++;child.stdin.write('make queue\r')}
       if(step===1 && out.includes('echo make queue')) {step++;child.stdin.write('mquestion 2\r')}
-      if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('q')}
+      if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('question 3\r')}
+      if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x1b')}
+      if(step===4 && out.slice(out.lastIndexOf('CODING FLEET')).includes('m chat')) {step++;child.stdin.write('q')}
     })
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
-  assert.equal(step,3)
-  assert.equal(r.call('history').leader.runs.length,2)
+  assert.equal(step,5)
+  assert.equal(r.call('history').leader.runs.length,3)
 })
 
 

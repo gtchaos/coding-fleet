@@ -312,16 +312,24 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 
 ## Terminal controls
 
+Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. Use **Tab** or **Shift+Tab** to switch participants, **↑↓** to scroll and **Esc** to return to the roster. Drafts stay in memory for the current assignment until sent or the dashboard closes. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
+
+- Sending to a managed leader can spend a turn. Switching views, reading history and typing are local. An open chat never starts another worker.
+- Worker messages are asynchronous. The worker reads its inbox at checkpoints and can answer with `fleet send user --message TEXT`. A queued message has no guarantee of a reply before exit. An open question takes priority. Use **g** for human decisions. Native subagents rely on the host to relay messages.
+- The review and completed workers are read-only. Ask the leader about the result or inspect the recorded evidence. After a change of assignment reopen the thread before sending.
+
+Press **Enter** on a roster row or run `fleet status review` or `fleet status tests` (replace `tests` with your task ID). The result appears above session metadata. Recorded checks show exit codes. Reviews show coverage, findings and simplicity assessments when supplied. Worker reports are agent statements. Missing evidence stays absent. No model summarizes the logs.
+
 | Key | Action |
 | --- | --- |
 | ↑ ↓ or j k | Select a task or scroll |
 | n | Start a new objective |
-| m | Message the selected task or leader. For a waiting worker, answer its oldest open question. |
+| m | Open the selected conversation. Use Tab to switch and Esc to leave. |
 | i | Read event history and receipt status |
 | u | Refresh GitHub status once |
 | p | Open the linked GitHub PR |
 | g | Answer the selected task’s pending human decision |
-| Enter | Inspect the selected task |
+| Enter | Inspect results and session details, or send inside a chat |
 | l / d | Read recent output or inspect changes |
 | Esc | Return to the roster |
 | r / s | Request resume or stop for this managed CLI attempt |

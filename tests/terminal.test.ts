@@ -86,3 +86,63 @@ test('status fits the terminal and keeps tokens visible at 80 columns',
     for(const line of out.trim().split(/\r?\n/)) assert.ok(line.length<=width,line)
   }
 })
+
+test('worker chat switches drafts, returns to the roster and receives two replies in one attempt',
+  {skip:process.platform!=='linux',timeout:45000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    const fs=require('fs'),cp=require('child_process')
+    const call=(...args)=>JSON.parse(cp.execFileSync(process.execPath,[${JSON.stringify(cli)},...args,'--json'],{encoding:'utf8'}))
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    let count=0
+    const timer=setInterval(()=>{
+      for(const m of call('inbox','--take')){
+        call('send','user','--message','answer '+m.body)
+        call('ack',m.id)
+        if(++count===2){
+          clearInterval(timer)
+          fs.writeFileSync('api','updated')
+          console.log(JSON.stringify({type:'turn.completed'}))
+        }
+      }
+    },500)
+  `)
+  r.init({tasks:[task('api',{tool:'codex'}),task('manager')]})
+  r.call('claim','api')
+  r.call('dispatch','api','--timeout','35')
+  const child=spawn('script',['-qec','stty rows 20 cols 100; node "'+cli+'" tui','/dev/null'],
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  const flow=[
+    ['running','mfirst\t'],['manager  🟢','unused\t'],['Read only','\t'],
+    ['> first','\r'],['answer first','\x1b'],['m chat','msecond\r'],
+    ['answer second','\x1b'],['m chat','q']
+  ]
+  let out=''
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if(flow.length && out.includes(flow[0][0])) {
+        child.stdin.write(flow.shift()![1])
+        out=''
+      }
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out.slice(-500))))
+  })
+  assert.equal(flow.length,0)
+  const s=r.call('history')
+  assert.equal(s.tasks[0].runs.length,1)
+  assert.deepEqual(s.mail.filter((m:{from:string})=>m.from==='user').map((m:{body:string})=>m.body),['first','second'])
+})
+
+test('status shows the recorded check, reviewer verdict and findings without another review',t=>{
+  const r=repo(t)
+  r.init()
+  const head=r.develop()
+  r.fail('audit','--review',r.review(head,{verdict:'fail',findings:['Preserve validation']}))
+  const text=r.invoke('status','review').stdout
+  assert.match(text,/unit  passed  exit 0/)
+  assert.match(text,/Review · fail/)
+  assert.match(text,/Finding · Preserve validation/)
+  assert.equal(r.call('history').audits.length,1)
+})

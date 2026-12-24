@@ -113,7 +113,7 @@ export function background(dir:string,cmd:string,...args:string[]) {
   return child.pid
 }
 
-export function send(dir:string,to:string,body:string,{asking,expected,replyId,key,required=false}:Fields={}) {
+export function send(dir:string,to:string,body:string,{asking,expected,transferId,replyId,key,required=false}:Fields={}) {
   return edit(dir,s=>{
     const from=actor(s)
     const kind=asking?'question':replyId?'reply':'message'
@@ -137,6 +137,8 @@ export function send(dir:string,to:string,body:string,{asking,expected,replyId,k
     let attempt=asking?process.env.FLEET_TURN:undefined
     if (to==='leader') {
       need(s.leader,'No managed leader. Use the original host.')
+      if (transferId!==undefined) need(transferId===(s.leader.runs.findLast((r:Run)=>r.handoff)?.id??null),
+        'Leader changed. Reopen the conversation.')
       need(s.leader.state!=='blocked' && s.leader.runs.length<turnLimit(s.leader),'Leader paused or turn budget exhausted. Inspect fleet history.')
     }
     else if (to!=='user') {
