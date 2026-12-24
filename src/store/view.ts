@@ -96,7 +96,10 @@ function attention(s:Fleet,summary:ReturnType<typeof progress>,head:string,t:Fie
   if (summary.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
     return 'Attempt limit reached · inspect before authorizing more work'
   // A blocked leader moves nothing until a person resumes or hands it off.
-  if (t.task==='leader' && (t.phase??t.state)==='blocked') return (t.error||'Leader blocked')+' · fleet resume leader'
+  if (t.task==='leader' && (t.phase??t.state)==='blocked') {
+    const action=t.failure==='quota_exhausted'?'fleet handoff leader':'fleet resume leader'
+    return (t.error||'Leader blocked')+' · '+action
+  }
   if (t.task==='leader' && summary.nextAction==='ready') return publicationHint(s,head)
   if (t.task==='review' && summary.nextAction==='approval_required') return 'Owner approval required'
 }

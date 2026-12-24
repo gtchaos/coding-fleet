@@ -60,9 +60,10 @@ const once=(request:Fields)=>{
 // The Fleet CLI as a word of its own: `fleet` or a path ending in fleet.ts. A worktree path or a branch name is not one.
 const namesFleet=/(?:^|[\s;&|(`$'"=/])fleet(?:\.ts)?(?=$|[\s;&|)`'"])/
 
-/** The automatic policy, chosen by the user at startup: allow a request once, as Orca's full access does.
- *  One boundary stays. A command that runs Fleet must be Fleet alone, with no shell around it, so the
- *  agent's role still reaches the CLI and the CLI's own limits on approval, decisions and budgets hold. */
+/** The automatic policy, default at startup: allow a request once, like Orca's full access.
+ *  This trusts the local agent inside the user's account and relies on delivery gates (audit, gate, pr)
+ *  rather than shell parsing as an adversarial sandbox. As a guardrail against accidental shell-wrapped
+ *  Fleet calls, a command naming Fleet directly must invoke Fleet alone so FLEET_ROLE stays intact. */
 export function autoAllow(request:Fields):string|undefined {
   const line=commandLine(request)
   if (line===null) return

@@ -8,7 +8,12 @@ import {task} from './store.ts'
 let reach:{key:string,commits:Set<string>}|undefined
 function reachable(root:string,base:string,head:string) {
   const key=root+'\0'+base+'\0'+head
-  if (reach?.key!==key) reach={key,commits:new Set([base,...git(root,'rev-list','--end-of-options',base+'..'+head).split('\n').filter(Boolean)])}
+  if (reach?.key!==key) {
+    const commits=ancestor(root,base,head)
+      ? new Set([base,...git(root,'rev-list','--end-of-options',base+'..'+head).split('\n').filter(Boolean)])
+      : new Set<string>()
+    reach={key,commits}
+  }
   return reach.commits
 }
 export function integrated(state:Fleet,t:Task,head:string) {
@@ -24,10 +29,10 @@ export function idleTurns(leader:Fields):number {
   for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed;i--) n++
   return n
 }
-// Commands by which a leader moves the work. Reading, acknowledging and asking are not among them.
-export const leaderWork=(cmd:string,sub?:string)=>
-  ['init','repair','claim','dispatch','finish','cleanup','bind','handoff','audit','gate','reply','send'].includes(cmd) ||
-  (cmd==='gates' && sub==='create') || (cmd==='pr' && sub==='create')
+// Commands by which a leader moves the work. Reading, acknowledging, asking and chatting with the user are not among them.
+export const leaderWork=(cmd:string,sub?:string,target?:string)=>
+  ['init','repair','claim','dispatch','finish','cleanup','bind','handoff','audit','gate','reply'].includes(cmd) ||
+  (cmd==='send' && target!=='user') || (cmd==='gates' && sub==='create') || (cmd==='pr' && sub==='create')
 export const runLimit=(t:Fields)=>t.runLimit??3
 // The breaker counts failures in a row: failed starts since the last attempt began, then attempts that
 // ended without a usable result. A completed attempt clears it. A user stop is not a failure.

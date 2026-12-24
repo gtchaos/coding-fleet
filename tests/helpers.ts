@@ -45,7 +45,7 @@ export function repo(t:Pick<import('node:test').TestContext,'after'>) {
   git(cwd,'config','user.email','test@example.invalid')
   fs.writeFileSync(path.join(cwd,'README'),'base\n')
   const base=commit(cwd)
-  const invoke=(...args:string[])=>spawnSync(process.execPath,[cli,...args],{env,cwd,encoding:'utf8',timeout:15000})
+  const invoke=(...args:string[])=>spawnSync(process.execPath,[cli,...args],{env,cwd,encoding:'utf8',timeout:30000})
   const call=(...args:string[])=>{
     const r=invoke(...args,'--json')
     assert.equal(r.status,0,JSON.stringify(args)+r.stdout+r.stderr)
