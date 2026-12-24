@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read `--message`, `--note`, `--summary`, `--reason` and `--body` from a file with `--message-file PATH` and its siblings, up to 64 KiB.
+- Group `fleet --help` by run, worker, message, review and setup. No command is renamed.
+- Fix automatic approval reading a flag's value as the command. `--message send gates resolve ID` was allowed as `send` while the CLI ran `gates resolve`. Flags are now read as the CLI reads them, and a repeated or valueless flag goes to a person.
 - Stop a task after three failures in a row instead of after four attempts in total. Failed starts and failed, timed-out or empty attempts count. A completed attempt clears the count. `--once` from a user still grants one more.
 - Stop `status` from briefly reporting `stale` for a worker that has just recorded its result and exited.
 - Let `fleet dispatch TASK` reserve the worktree of a ready external task itself. `fleet claim` is now needed only for native tasks.

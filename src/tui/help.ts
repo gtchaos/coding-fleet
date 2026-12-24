@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import {parseArgs} from 'node:util'
 import {need} from '../governance/git.ts'
 import type {Fields} from '../types.ts'
@@ -70,10 +71,21 @@ const examples:Record<string,string[]>={
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
   handoff:['fleet handoff leader --agent claude','fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }
-const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
-const many=new Set(['option','protect','ack'])
+export const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
+export const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
   transport:'acp|cli',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+// Like Orca's --body-file: text comes from a file, so no shell quoting can change it.
+export const fileText=new Set(['message','note','summary','reason','body'])
+const base=(k:string)=>k.endsWith('-file') && fileText.has(k.slice(0,-5))?k.slice(0,-5):k
+// Display order only. Every command stays at the top level.
+const groups:[string,string[]][]=[
+  ['Run',['run','list','status','tui','history','update']],
+  ['Worker',['dispatch','logs','diff','stop','resume','handoff','recover','claim','brief','bind','finish','cleanup','repair']],
+  ['Message and decision',['send','inbox','ack','ask','reply','gates','wake']],
+  ['Review and delivery',['verify','audit','gate','approve','pr']],
+  ['Setup',['init','discover','doctor']]
+]
 const unscoped=new Set(['list','doctor','discover','update','verify'])
 const globals=['repo','run','json','help','version']
 function supported(name:string,key:string) {
@@ -83,7 +95,7 @@ function supported(name:string,key:string) {
   return key!=='json'||name!=='tui'
 }
 const flags=Object.values(commands).flatMap(c=>[c,...Object.values(c.children??{})].flatMap(x=>x.flags))
-const options=Object.fromEntries([...globals,...new Set(flags)].map(k=>[k,{
+const options=Object.fromEntries([...globals,...new Set(flags),...[...fileText].map(k=>k+'-file')].map(k=>[k,{
   type:bool.has(k)||['json','help','version'].includes(k)?'boolean' as const:'string' as const,
   multiple:many.has(k),...(k==='help'?{short:'h'}:k==='version'?{short:'V'}:k==='run'?{short:'f'}:{})
 }]))
@@ -98,12 +110,12 @@ export function help(name?:string,sub?:string) {
   const common='Options  '+Object.entries({repo:'--repo PATH',run:'--run NAME (-f)',json:'--json',help:'--help (-h)'})
     .filter(([k])=>supported(name??'',k)).map(([,label])=>label).join('  ')
   if (!name) return ['Coding Fleet','fleet COMMAND [options]   ·   fleet --version (-V)',common,
-    ...Object.entries(commands).map(([key,c])=>(key==='history'?'\nAgent and governance commands\n':'')+'  '+(key+' '+c.arg).padEnd(28)+c.summary),
-    'Use fleet COMMAND --help for options and examples.'].join('\n')
+    ...groups.flatMap(([title,keys])=>['',title,...keys.map(key=>'  '+(key+' '+commands[key].arg).padEnd(28)+commands[key].summary)]),
+    '','Use fleet COMMAND --help for options and examples.'].join('\n')
   const c=lookup(name,sub)
   const path=[name,sub].filter(Boolean).join(' ')
   return [('fleet '+path+' '+c.arg).trim(),c.summary,
-    ...c.flags.filter(k=>k!=='dispatch').map(k=>'  --'+k+(bool.has(k)?'':' '+(labels[k]??k.toUpperCase()))),
+    ...c.flags.filter(k=>k!=='dispatch').map(k=>'  --'+k+(bool.has(k)?'':' '+(labels[k]??k.toUpperCase()))+(fileText.has(k)?'   or --'+k+'-file PATH':'')),
     ...Object.entries(c.children??{}).map(([k,v])=>'  fleet '+name+' '+k+' '+v.arg+'  '+v.summary),
     ...(examples[path]??[]),common].join('\n')
 }
@@ -121,7 +133,18 @@ export function parseCommand(tty:boolean) {
   need(positionals.every(x=>x.trim()),'Empty argument')
   const sub=Object.hasOwn(commands,cmd) && commands[cmd].children?second:undefined
   const c=lookup(cmd,sub)
-  for(const k of seen) need(globals.includes(k)?supported(cmd,k):c.flags.includes(k),'Unsupported --'+k+' for '+cmd)
+  for(const k of seen) need(globals.includes(k)?supported(cmd,k):c.flags.includes(base(k)),'Unsupported --'+k+' for '+cmd)
+  for(const k of seen) if (base(k)!==k) {
+    need(a[base(k)]===undefined,'Use --'+base(k)+' or --'+k)
+    let text:string
+    try {
+      need(fs.statSync(a[k]).size<=65536,'File for --'+k+' exceeds 64 KiB')
+      text=fs.readFileSync(a[k],'utf8')
+    } catch(e) {need(e instanceof Error && !('code' in e),'Cannot read the file for --'+k);throw e}
+    need(text.trim(),'Empty --'+k)
+    a[base(k)]=text.replace(/\n$/,'')
+    delete a[k]
+  }
   if (!a.help && !a.version) {
     const count=positionals.length-(positionals.length?1:0)-(sub?1:0)
     need(count===(c.arg?1:0) || (!count && c.arg.startsWith('[')),'Use fleet '+cmd+' --help')
