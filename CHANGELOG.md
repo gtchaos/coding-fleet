@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Inject `FLEET_ROLE`, `FLEET_TURN` and `FLEET_NAME` into Codex subprocesses via `shell_environment_policy.set` so Codex shell commands retain their Fleet role and `fleet ack` succeeds. Stream live leader progress to stderr on TTY runs and format non-JSON `fleet run` output cleanly.
 - Align Codex with `--permissions auto` (use `--sandbox danger-full-access` for non-review runs under `auto`, keep `--sandbox workspace-write` and its leader sandbox probe under `--permissions ask`, and keep reviewers `--sandbox read-only`).
 - Run PR CI on `ubuntu-latest` only and move the macOS + Ubuntu matrix check to the `Publish Fleet` release workflow.
 - Group and align `fleet doctor` output into Environment and Agents sections with terminal-native status styling, inline Codex leader-sandbox guidance, required flag hints and a single login/quota note.

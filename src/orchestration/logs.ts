@@ -20,9 +20,32 @@ function describe(line:string,run:Run) {
     const e=JSON.parse(line)
     const event=run.acp?e:adapters[run.agent?.tool as Tool]?.event?.(e)
     const label=e.type??e.event??(event?.ok===true?'completed':event?.ok===false?'failed':'update')
-    const body=event?.answer??event?.delta??event?.error?.message??event?.error??e.item?.type??event?.sid
+    const cmd=e.item?.type==='command_execution' && typeof e.item.command==='string'?'$ '+e.item.command:undefined
+    const body=event?.answer??event?.delta??event?.error?.message??event?.error??cmd??e.item?.type??event?.sid
     return [label,typeof body==='string'?body:''].join(' ').trim()
   } catch {return '[incomplete or invalid event omitted]'}
+}
+
+function unwrapShell(cmd:string) {
+  const m=/^\/(?:usr\/)?bin\/(?:z|ba)?sh\s+-[a-z]*c\s+(['"])([\s\S]*)\1$/.exec(cmd.trim())
+  return m?m[2]:cmd.trim()
+}
+
+export function progressLine(line:string,run:Run):{icon:string,tone:number,text:string}|undefined {
+  try {
+    const e=JSON.parse(line)
+    if (e.type==='item.started' && e.item?.type==='command_execution' && typeof e.item.command==='string')
+      return {icon:'$',tone:36,text:unwrapShell(e.item.command)}
+    if (e.type==='item.completed' && e.item?.type==='agent_message' && typeof e.item.text==='string' && e.item.phase!=='final_answer')
+      return {icon:'·',tone:2,text:e.item.text}
+    if (e.type==='assistant' && Array.isArray(e.message?.content)) {
+      const tool=e.message.content.find((b:Fields)=>b?.type==='tool_use')
+      if (tool?.name) return {icon:'$',tone:36,text:tool.name+(typeof tool.input?.command==='string'?' '+tool.input.command:'')}
+      const text=e.message.content.find((b:Fields)=>b?.type==='text' && typeof b.text==='string')
+      if (text) return {icon:'·',tone:2,text:text.text}
+    }
+    if (run.acp && typeof e.sid==='string') return {icon:'·',tone:2,text:'session '+e.sid}
+  } catch {}
 }
 
 // A background reservation precedes both the worker record and its output files.

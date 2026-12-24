@@ -208,7 +208,8 @@ function prompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
     s.ref?'Continue the existing plan. Check status before acting.':
       'Plan the objective now. Name a dedicated integration branch in the plan with base '+s.base+
       '. fleet init creates that branch when it is missing, so do not run git branch or switch the checkout. Use fleet init FILE with name '+s.name+' exactly.',
-    'Omit the Run selector for discover, doctor, list and verify. Authorized vendor scope: '+JSON.stringify(s.vendors??[]),
+    'Omit the Run selector for discover, doctor, list and verify. Authorized vendor scope: '+
+      (s.vendors?.length?JSON.stringify(s.vendors):'not restricted by --vendors (leader vendor '+s.leader.agent.vendor+' is authorized; record singleVendorReason if staying single-vendor, or ask before sharing with another vendor)'),
     'For model IDs when needed use fleet discover --models --agent TOOL. A listing does not prove authorization or quota.',
     'Use only providers explicitly authorized for this code. Ask the user before sharing with another provider if uncertain.',
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',

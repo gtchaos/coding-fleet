@@ -218,7 +218,12 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
   }
   try {
     err=fs.openSync(log+'.err','wx',0o600)
-    child=spawn(argv[0],argv.slice(1,acp?-1:undefined),{cwd,env:acp?.env?{...env,...acp.env}:env,detached:true,
+    // Codex strips custom env vars from shell subprocesses unless explicitly set via shell_environment_policy.
+    const fleetEnv=!acp && argv[1]==='exec' && argv[2]==='--sandbox'
+      ? (['FLEET_ROLE','FLEET_TURN','FLEET_NAME'] as const).flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[])
+      : []
+    const args=fleetEnv.length?[...argv.slice(1,4),...fleetEnv,...argv.slice(4)]:argv.slice(1,acp?-1:undefined)
+    child=spawn(argv[0],args,{cwd,env:acp?.env?{...env,...acp.env}:env,detached:true,
       stdio:acp?['pipe','pipe',err]:['ignore',out,err]})
     const done=new Promise<{code:number|null,state:Phase}>((resolve,reject)=>{
       child.once('error',reject)
