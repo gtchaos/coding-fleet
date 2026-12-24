@@ -98,6 +98,9 @@ async function main() {
   a.timeout=Number(a.timeout??900)
   need(Number.isInteger(a.timeout) && a.timeout>0 && a.timeout<=3600,'Timeout must be 1–3600 seconds')
   if (a.vendors!==undefined) need(!process.env.FLEET_ROLE && ['run','init','tui'].includes(cmd),'Set --vendors at user startup')
+  if (a.permissions!==undefined || a.publish!==undefined) need(!process.env.FLEET_ROLE,'Only a user can set permissions or publication at startup')
+  need(a.permissions===undefined || ['auto','ask'].includes(a.permissions),'Use --permissions auto or ask')
+  need(a.publish===undefined || ['draft','ready'].includes(a.publish),'Use --publish draft or ready')
   if (process.env.FLEET_ROLE) {
     need(!a.fleet || a.fleet===process.env.FLEET_NAME,'Wrong fleet')
     a.fleet=process.env.FLEET_NAME
@@ -150,7 +153,7 @@ async function main() {
     need(name,'Supply a plan file')
     const plan=json(name)
     need(!a.fleet || a.fleet===plan.name,'Fleet name mismatch')
-    const pinned=init(repo,plan,vendorList(a.vendors))
+    const pinned=init(repo,plan,vendorList(a.vendors),{permissions:a.permissions,autoPublish:a.publish})
     acted={dir:location(repo,plan.name).dir!,cmd}
     return output(pinned)
   }

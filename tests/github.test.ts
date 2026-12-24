@@ -256,3 +256,19 @@ test('PR refresh distinguishes pending review, closed and merged on the same com
     assert.equal(r.call('status').progress.nextAction,expected)
   }
 })
+
+for (const [mode,ready] of [['draft',false],['ready',true]] as const) test('--publish '+mode+' at startup lets the leader publish without a separate grant',t=>{
+  const r=fixture(t)
+  r.audit()
+  const s=r.call('history')
+  s.leader={state:'running',id:'leader',agent:{tool:'codex',vendor:'openai'},runs:[{id:'turn'}]}
+  s.autoPublish=mode
+  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_TURN:'turn',FLEET_NAME:'demo'})
+  if (ready) assert.equal(r.call('pr','create').url,url)
+  else {
+    assert.match(r.invoke('pr','create').stderr,/draft PRs only/)
+    assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
+    assert.equal(r.call('pr','create','--draft').url,url)
+  }
+})

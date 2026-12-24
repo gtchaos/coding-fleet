@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {ownCommand,tokenize} from '../src/governance/approval.ts'
+import {ownCommand,autoAllow,tokenize} from '../src/governance/approval.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -54,4 +54,18 @@ test('message text from a file is allowed only from the repository or the tempor
   assert.equal(send(link),undefined)
   assert.equal(send(dir),undefined)
   assert.equal(send(path.join(dir,'missing')),undefined)
+})
+
+test('the automatic policy allows once unless Fleet runs inside a shell or behind another command',()=>{
+  const auto=(command?:string,extra={})=>autoAllow({toolCall:{rawInput:command===undefined?extra:{command,...extra}},options})
+  for (const line of ['npm test && echo ok','cd /work/repo-fleet/demo/api && make','git checkout fleet/demo/api','cat .git/fleet-node/demo/state.json | head',
+    'fleet inbox --take','fleet send user --message "done; next"',prefix+' -f demo init /tmp/plan.json',prefix+' -f demo approve --commit abc --reason ok'])
+    assert.equal(auto(line),'once',line)
+  assert.equal(auto(),'once')
+  assert.equal(autoAllow({toolCall:{title:'Write file'},options}),'once')
+  for (const line of ['env -u FLEET_ROLE fleet approve --commit abc --reason ok','cd /tmp && fleet gates resolve id --message yes','FLEET_ROLE= fleet approve',
+    'sh -c "fleet approve"','node '+cli+' approve','/usr/local/bin/fleet approve','fleet status; fleet approve','echo $(fleet approve)'])
+    assert.equal(auto(line),undefined,line)
+  assert.equal(auto('npm test',{commandLine:'fleet approve'}),undefined)
+  assert.equal(autoAllow({toolCall:{rawInput:{command:'npm test'}},options:options.slice(1)}),undefined)
 })

@@ -47,8 +47,8 @@ export function repo(t:Pick<import('node:test').TestContext,'after'>) {
     fs.writeFileSync(f,JSON.stringify(data))
     return f
   }
-  const init=(fields={})=>call('init',file({name:'demo',base,branch:'integration',tasks:[task()],
-    checks:{unit:[process.execPath,'-e','process.exit(0)']},reviewer:native,...fields}))
+  const init=(fields={},...args:string[])=>call('init',file({name:'demo',base,branch:'integration',tasks:[task()],
+    checks:{unit:[process.execPath,'-e','process.exit(0)']},reviewer:native,...fields}),...args)
   const stub=(tool:string,code:string,sandbox="process.stdout.write('ok');process.exit(0)")=>{
     const prelude=tool==='codex'?"if(process.argv[2]==='sandbox'){"+sandbox+"}\n":''
     fs.writeFileSync(path.join(bin,tool),'#!/usr/bin/env node\n'+prelude+code,{mode:0o755})

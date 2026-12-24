@@ -8,7 +8,9 @@ type CommandSpec={summary:string,arg:string,flags:string[],children?:Record<stri
 const spec=(summary:string,arg='',flags='',children?:CommandSpec['children']):CommandSpec=>
   ({summary,arg,flags:flags.split(' ').filter(Boolean),children})
 const route='agent provider model effort transport'
-const launch=route+' vendors timeout'
+// Chosen by the user at startup and kept for the Run: who answers permission prompts, and whether a PR may be published.
+const policy='permissions publish'
+const launch=route+' vendors timeout '+policy
 const target='attempt session'
 export const commands:Record<string,CommandSpec>={
   run:spec('Start a team','GOAL',launch+' key'),
@@ -42,7 +44,7 @@ export const commands:Record<string,CommandSpec>={
   reply:spec('Answer a question','ID','message'),
   wake:spec('Drain pending leader events'),
   dispatch:spec('Launch a worker','TASK','wait verify-only timeout once dispatch'),
-  init:spec('Pin a trusted plan','FILE','vendors'),
+  init:spec('Pin a trusted plan','FILE','vendors '+policy),
   claim:spec('Reserve a worktree for a native task','TASK'),
   brief:spec('Get native instructions','TASK|review'),
   bind:spec('Record native session evidence','TASK','brief session tokens model effort ack'),
@@ -56,7 +58,9 @@ export const commands:Record<string,CommandSpec>={
   repair:spec('Add scoped work','','plan commit reason')
 }
 const examples:Record<string,string[]>={
-  run:['fleet run "Fix login" --key login-1 --vendors openai,google'],
+  run:['fleet run "Fix login" --key login-1 --vendors openai,google',
+    'fleet run "Fix login" --publish draft   Let the leader open a draft PR once the gate passes',
+    '--permissions auto (default) answers agent permission prompts once each. ask sends them to you.'],
   dispatch:['fleet dispatch api --wait'],
   audit:['Two external reviews per commit. Only a user may grant one extra call with fleet audit --once.'],
   recover:['fleet recover api --attempt ID','fleet recover leader','fleet recover review',
@@ -74,7 +78,7 @@ const examples:Record<string,string[]>={
 export const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
-  transport:'acp|cli',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+  transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
 // Like Orca's --body-file: text comes from a file, so no shell quoting can change it.
 export const fileText=new Set(['message','note','summary','reason','body'])
 const base=(k:string)=>k.endsWith('-file') && fileText.has(k.slice(0,-5))?k.slice(0,-5):k

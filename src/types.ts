@@ -38,7 +38,7 @@ export interface Adapter {
   command?:string
   env?:Record<string,string>
   // Omitted by agents that Fleet drives over ACP alone.
-  launch?(agent:Installed,old:string|undefined,session:string|null,review:boolean):string[]
+  launch?(agent:Installed,old:string|undefined,session:string|null,review:boolean,auto?:boolean):string[]
   event?(e:Fields):AgentEvent|undefined
   // A reply chunk that is the agent's own failure notice, not model prose.
   notice?(text:string):unknown

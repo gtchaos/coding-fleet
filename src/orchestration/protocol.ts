@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {need,text} from '../governance/git.ts'
 import {edit,read,task} from '../store/store.ts'
-import {ownCommand} from '../governance/approval.ts'
+import {ownCommand,autoAllow} from '../governance/approval.ts'
 import {exited} from '../agents/agents.ts'
 
 export function actor(s:Fleet) {
@@ -198,12 +198,14 @@ export function guidance(s:Fleet,t:Task) {
 export async function permission(dir:string,name:string,attempt:string,request:Fields,signal:AbortSignal,pause:()=>void) {
   if (signal.aborted) return
   const s=read(dir)
-  const own=name==='leader'?ownCommand(request,s.name,s.root):undefined
+  // The user picks the policy at startup. Under ask, only a leader's own Fleet commands need no answer.
+  const own=s.permissions!=='ask'?autoAllow(request):name==='leader'?ownCommand(request,s.name,s.root):undefined
   if (own) {
     // Keep a count beside the attempt so history shows how much ran without a human answer.
     const current=edit(dir,state=>{
-      const run=state.leader?.runs.at(-1)
-      if (run?.id!==attempt || state.leader.state!=='running' || state.leader.userStopped) return false
+      const t:Fields=name==='leader'?state.leader:task(state,name)
+      const run=t?.runs.at(-1)
+      if (run?.id!==attempt || t.state!=='running' || t.userStopped) return false
       run.autoApproved=(run.autoApproved??0)+1
       return true
     })
