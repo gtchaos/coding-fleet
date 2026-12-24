@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,task,sid,native} from './helpers.ts'
 
-const codex={tool:'codex'}, agy={tool:'agy',model:'Gemini High'}
+const codex={tool:'codex'}, agy={tool:'agy',model:'Gemini High',transport:'cli'}
 const verify={...task('check'),type:'verify'}
 const emit="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
 function bind(r:ReturnType<typeof repo>) {

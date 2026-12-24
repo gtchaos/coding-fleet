@@ -284,7 +284,7 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
   const r=repo(t)
   const plan=r.file({name:'demo',base:r.base,branch:'integration',checks:{unit:['node','-e',
     "if(require('fs').readFileSync('api','utf8')!=='partial complete')process.exit(1)"]},
-    tasks:[{id:'api',paths:['api'],goal:'implement API',agent:{tool:'agy',model:'Gemini High'}}],
+    tasks:[{id:'api',paths:['api'],goal:'implement API',agent:{tool:'agy',model:'Gemini High',transport:'cli'}}],
     reviewer:{tool:'codex'},alternates:[{tool:'pi',provider:'deepseek',model:'chat'}]})
   r.stub('agy',[
     "require('fs').writeFileSync('api','partial')",
@@ -335,11 +335,11 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
 test('registry picks an eligible agy leader and reuses its confirmed model',t=>{
   const r=repo(t)
   mock(r,'agy',"if(!process.argv.includes('Gemini High'))process.exit(7);emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'ok'}})")
-  r.fail('run','first','--vendors','google','--effort','high')
+  r.fail('run','first','--vendors','google','--effort','high','--transport','cli')
   r.stub('agy',"if(process.argv[2]==='models'){console.log('Gemini High');process.exit(0)};if(!process.argv.includes('Gemini High'))process.exit(5);console.log(JSON.stringify({event:'result',result:{conversation_id:'"+sid+"',status:'SUCCESS',response:'ok'}}))")
-  r.call('run','first','--vendors','google','--effort','high','-f','demo')
+  r.call('run','first','--vendors','google','--effort','high','--transport','cli','-f','demo')
   assert.equal(state(r).leader.agent.tool,'agy')
-  r.call('run','second','--effort','high','-f','next')
+  r.call('run','second','--effort','high','--transport','cli','-f','next')
   assert.equal(state(r,'next').leader.agent.model,'Gemini High')
 })
 
@@ -392,9 +392,9 @@ test('model hints precede history and ambiguous routes never launch',t=>{
   mock(r,'gemini',"process.exit(7)")
   mock(r,'agy',"emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'ok'}})")
   r.call('run','initial','-f','first')
-  r.call('run','scoped','--model','Gemini Neon High','--vendors','google','-f','demo')
+  r.call('run','scoped','--model','Gemini Neon High','--vendors','google','--transport','cli','-f','demo')
   assert.equal(state(r).leader.agent.tool,'agy')
-  r.call('run','unscoped','--model','Gemini Neon High','-f','next')
+  r.call('run','unscoped','--model','Gemini Neon High','--transport','cli','-f','next')
   assert.equal(state(r,'next').leader.agent.tool,'agy')
   for (const model of ['custom-model','gemini-2.5-pro'])
     assert.match(r.fail('run','ambiguous','--model',model).message,/--agent/)

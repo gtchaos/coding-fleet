@@ -111,7 +111,7 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
     "const response=JSON.stringify({commit,verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},findings:[],coverage:'checked'})",
     "console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response,conversation_id:'22345678-1234-1234-1234-123456789abc',usage:{total_tokens:90}}}))"
   ].join('\n'))
-  r.init({tasks:[task('api',{tool:'codex',effort:'high'})],reviewer:{tool:'agy',model:'Gemini Neon High'}})
+  r.init({tasks:[task('api',{tool:'codex',effort:'high'})],reviewer:{tool:'agy',model:'Gemini Neon High',transport:'cli'}})
   const {worktree}=r.call('claim','api')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait'],{cwd:r.cwd,env:r.env})
   const done=once(proc,'exit')
@@ -220,7 +220,7 @@ test('same vendor aliases cannot provide cross-vendor evidence',t=>{
   r.stub('agy','')
   r.stub('gemini','')
   r.stub('codex','')
-  assert.throws(()=>r.init({tasks:[task('api',{tool:'gemini'})],reviewer:{tool:'agy',model:'Gemini Flash'},
+  assert.throws(()=>r.init({tasks:[task('api',{tool:'gemini'})],reviewer:{tool:'agy',model:'Gemini Flash',transport:'cli'},
     alternates:[{tool:'codex'}]}),/independent/)
 })
 test('repair keeps scope, audit history and original trust root',t=>{

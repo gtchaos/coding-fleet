@@ -6,7 +6,8 @@ import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,task,cli} from './helpers.ts'
 
-const agent={tool:'agy',model:'Gemini High',transport:'acp'}
+// No transport: ACP is agy's default.
+const agent={tool:'agy',model:'Gemini High'}
 function server(t:Pick<import('node:test').TestContext,'after'>,mode:string) {
   const r=repo(t)
   r.env.TRACE=r.tmp+'/trace'
@@ -234,4 +235,13 @@ for (const [name,chunk,state,failure] of [
   assert.equal(run.state,state)
   assert.equal(run.failure,failure)
   if (state==='failed') assert.match(run.error,failure?/Quota exhausted/:/agent executor error/)
+})
+
+test('agy routes default to ACP and keep an explicit CLI choice',t=>{
+  const r=repo(t)
+  r.stub('agy','process.exit(1)')
+  r.init({tasks:[task('api',agent),{...task('web',{...agent,transport:'cli'}),after:['api']}],reviewer:{tool:'native',provider:'google'}})
+  const [api,web]=r.call('history').tasks
+  assert.equal(api.agent.transport,'acp')
+  assert.equal(web.agent.transport,'cli')
 })

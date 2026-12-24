@@ -73,7 +73,7 @@ const examples:Record<string,string[]>={
 const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
-  transport:'acp',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+  transport:'acp|cli',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
 const unscoped=new Set(['list','doctor','discover','update','verify'])
 const globals=['repo','run','json','help','version']
 function supported(name:string,key:string) {

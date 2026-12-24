@@ -83,14 +83,14 @@ Use `--agent` consistently for discovery, ACP diagnostics, launches and handoffs
 
 **Kimi, Qwen Code and Cursor run over ACP only.** Fleet starts `kimi acp`, `qwen --acp` and `cursor-agent --disable-auto-update acp`, so `--agent kimi`, `--agent qwen` or `--agent cursor` needs no transport flag. These three follow the published protocol and are covered by local protocol fixtures. They have not yet been verified against the real CLIs. Run `fleet doctor --agent kimi --transport acp` for a live handshake first. When a worker asks for permission over ACP, Fleet opens a decision with the choices the agent offered. Answer it with `fleet gates resolve ID --message CHOICE` or **g** in the TUI. The attempt clock pauses while the worker waits. Leaders and reviewers still decline permission prompts.
 
-**Antigravity was the first ACP adapter.** After the handshake, use an exact Gemini model listed by the local agent. Set the transport explicitly when creating a route. Omitting it keeps the native CLI path.
+**Antigravity uses ACP by default.** After the handshake, use an exact Gemini model listed by the local agent. A route without a transport runs `agy acp`. Use `--transport cli` or `"transport":"cli"` to keep the native CLI path.
 
 ```sh
 fleet doctor --agent agy --transport acp
-fleet run "Plan the API change" --agent agy --transport acp --model "$GEMINI_MODEL"
+fleet run "Plan the API change" --agent agy --model "$GEMINI_MODEL"
 ```
 
-For a worker or reviewer use `{"tool":"agy","transport":"acp","model":"Gemini High"}` in the plan, replacing the example label with a confirmed local choice. Include `--transport acp` when handing off to that pinned route. Each turn negotiates capabilities over stdio, checks the requested model and optional effort against the session options, streams text to the private log and requires an end-of-turn result. Resume prefers `session/resume`, then `session/load` when only loading is advertised. Replayed history is excluded. A missing capability, rejected setting or permission request stops the attempt. Fleet declines interactive ACP permission prompts and exposes no client file or terminal tools. Native agent permissions still apply. No automatic replay through a different transport.
+For a worker or reviewer use `{"tool":"agy","model":"Gemini High"}` in the plan, replacing the example label with a confirmed local choice. A handoff to a route pinned with `"transport":"cli"` needs `--transport cli`. Each turn negotiates capabilities over stdio, checks the requested model and optional effort against the session options, streams text to the private log and requires an end-of-turn result. Resume prefers `session/resume`, then `session/load` when only loading is advertised. Replayed history is excluded. A missing capability, rejected setting or permission request stops the attempt. Fleet declines interactive ACP permission prompts and exposes no client file or terminal tools. Native agent permissions still apply. No automatic replay through a different transport.
 
 The default suite uses local protocol fixtures. To include a real handshake in a trusted checkout with agy installed, run `FLEET_SMOKE_AGY=1 node --test tests/acp.test.ts`. This checks negotiation only. Real tasks use your account and can consume quota.
 
