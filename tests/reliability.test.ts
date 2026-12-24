@@ -183,3 +183,55 @@ test('finish seals worker output although a commit hook rewrites files',t=>{
   const {worktree}=r.call('history').tasks[0]
   assert.equal(r.git(worktree,'status','--porcelain'),'')
 })
+
+test('three failed starts exhaust the budget and a user may dispatch once more',async t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync('api','worker');console.log(JSON.stringify({type:'turn.completed'}))")
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  const {worktree}=r.call('claim','api')
+  fs.writeFileSync(path.join(worktree,'api'),'unexpected')
+  for (let i=1;i<=3;i++) {
+    r.call('dispatch','api')
+    for(let n=0;n<60 && (r.call('history').tasks[0].dispatchFailures??0)<i;n++) await new Promise(f=>setTimeout(f,80))
+    assert.equal(r.call('history').tasks[0].dispatchFailures,i)
+  }
+  assert.equal(r.call('status').progress.nextAction,'budget_exhausted')
+  fs.unlinkSync(path.join(worktree,'api'))
+  assert.match(r.fail('dispatch','api').message,/dispatch api --once/)
+  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_NAME:'demo'})
+  assert.match(r.fail('dispatch','api','--once').message,/Only a user/)
+  delete r.env.FLEET_ROLE
+  assert.equal(r.call('dispatch','api','--wait','--once').state,'passed')
+})
+
+test('an attempt cut short counts toward the breaker and a user stop does not',t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))")
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.fail('dispatch','api','--wait')
+  assert.equal(r.call('history').tasks[0].runs[0].state,'interrupted')
+  assert.equal(r.call('status','api').tasks[0].remaining,2)
+  r.fail('resume','api')
+  r.fail('resume','api')
+  assert.equal(r.call('status').progress.nextAction,'budget_exhausted')
+  const file=path.join(r.cwd,'.git','fleet-node','demo','state.json')
+  const s=JSON.parse(fs.readFileSync(file,'utf8'))
+  for (const run of s.tasks[0].runs) run.userStopped=true
+  fs.writeFileSync(file,JSON.stringify(s))
+  assert.equal(r.call('status','api').tasks[0].remaining,3)
+})
+
+test('a refused dispatch reserves no worktree or slot',t=>{
+  const r=repo(t)
+  r.stub('codex','')
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  const before=r.call('status').slots
+  for (const args of [['dispatch','api','--verify-only'],['dispatch','api','--verify-only','--wait']]) {
+    assert.match(r.fail(...args).message,/recorded attempt/)
+    const s=r.call('history').tasks[0]
+    assert.equal(s.state,'pending')
+    assert.equal(s.worktree,undefined)
+    assert.equal(r.call('status').slots,before)
+  }
+  assert.equal(r.git(r.cwd,'worktree','list').split('\n').length,1)
+})

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Apply the three-in-a-row breaker consistently. Failed starts now report `budget_exhausted` and a user can continue with `fleet dispatch TASK --once`. An attempt that ends interrupted, unconfirmed, modified or mismatched counts, unless a user stopped it. `fleet repair` uses the same count.
+- Reserve a worktree for `fleet dispatch` only after every check has passed. A refused dispatch no longer leaves a worktree and a used slot.
+- Credit a leader turn as progress when one of its own work commands succeeds, such as dispatch, finish, reply, send or gate. Worker activity alone no longer clears the idle count.
 - Treat an attempt whose controller died before recording the child PID as exited. It stayed `running` and refused stop, recover and resume until a reboot.
 - Reclaim a write lock whose marker predates this boot, whoever holds that PID now. Drop the old PID symlink lock format.
 - Show `stale` instead of `input_required` for a permission request whose process has exited, and refuse to record an answer for it.

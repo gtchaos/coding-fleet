@@ -2,25 +2,23 @@
 import type {Fields} from '../types.ts'
 import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.ts'
-import {runLimit,strikes,edit,read,task} from '../store/store.ts'
+import {runLimit,strikes,edit,task} from '../store/store.ts'
 import {background} from './leader.ts'
 import {failedDispatch,post} from './protocol.ts'
-import {available,ready,launch,claim} from './workers.ts'
+import {available,ready,launch,reserveWorktree} from './workers.ts'
 
-// One command starts ready external work. A native task still needs its claim brief.
-export function reserveWorktree(dir:string,name:string) {
-  const pending=read(dir).tasks.find(t=>t.id===name)
-  if (pending?.state==='pending' && pending.agent.tool!=='native') claim(dir,name)
-}
-
-export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean) {
-  reserveWorktree(dir,name)
+export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean,once?:boolean) {
   return edit(dir,s=>{
     available(s)
     const t=ready(s,name)
-    need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Dispatch needs a ready external task')
-    need(strikes(t)<runLimit(t),'Task stopped after '+strikes(t)+' failures in a row. A user may authorize fleet resume or handoff with --once')
+    need(['pending','claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Dispatch needs a ready external task')
+    if (strikes(t)>=runLimit(t)) {
+      need(once && !process.env.FLEET_ROLE,'Task stopped after '+strikes(t)+' failures in a row. A user may authorize fleet dispatch '+name+' --once')
+      t.runLimit=strikes(t)+1
+    }
     need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
+    // One command starts ready external work. Reserve only after every check above has passed.
+    if (t.state==='pending') reserveWorktree(s,t)
     const id=randomUUID()
     const pid=background(dir,'dispatch',name,'--wait','--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
     need(pid,'Cannot start dispatcher')

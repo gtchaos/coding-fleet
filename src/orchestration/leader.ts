@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
 import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle,permission} from './protocol.ts'
-import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit,idleTurns,workMark} from '../store/store.ts'
+import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit,idleTurns} from '../store/store.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
 import {identified,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
@@ -320,7 +320,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         // Only a turn that completed is known to have taken the full brief in.
         const briefed=!!run.resuming && c.runs.some((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
         run.briefed=!briefed || undefined
-        run.mark=workMark(s)
+        run.mark=c.actions??0
         c.runs.push(run)
         return {run,c,s,input:prompt(s,batch,rules,briefed)}
       } catch(e) {
@@ -354,7 +354,8 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       const current=state.leader
       need(current.runs.at(-1).id===run.id,'Leader changed')
       run.autoApproved=current.runs.at(-1).autoApproved
-      run.progressed=workMark(state)!==run.mark
+      // Counted by the CLI each time the leader's own work command succeeds, so worker activity earns it nothing.
+      run.progressed=(current.actions??0)!==run.mark
       delete run.mark
       current.runs[current.runs.length-1]=run
       settle(state,run)

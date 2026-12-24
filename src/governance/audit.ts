@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {safeWorkspace,git,gitResult,commit,ancestor,inside,need,text,json,verify,pinnedChecks,historyProtected} from './git.ts'
-import {runLimit,independent,edit,read,integrated,planTasks} from '../store/store.ts'
+import {runLimit,strikes,independent,edit,read,integrated,planTasks} from '../store/store.ts'
 import {piArgs,identified,invocation,execute,observe} from '../agents/agents.ts'
 
 const writeScopes=(tasks:Task[])=>tasks.filter(t=>t.type==='implement').flatMap(t=>t.paths)
@@ -197,7 +197,7 @@ export function amend(dir:string,command:string,options:Fields) {
     const scopes=writeScopes(completed)
     const prior=completed.map(t=>t.id)
     if (retry) {
-      need(failed.every(t=>!t.checking && !t.gate && !t.rejected && ancestor(s.root,t.base,head) && t.runs.length<runLimit(t)) &&
+      need(failed.every(t=>!t.checking && !t.gate && !t.rejected && ancestor(s.root,t.base,head) && strikes(t)<runLimit(t)) &&
         s.tasks.every(t=>prior.includes(t.id) || failed.includes(t) || t.state==='pending'),
         'Settle active work before verification repair')
       need(added.some(t=>t.type==='implement'),'Repair needs an implementation task')
