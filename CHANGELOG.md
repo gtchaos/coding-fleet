@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run PR CI on `ubuntu-latest` only and move the macOS + Ubuntu matrix check to the `Publish Fleet` release workflow.
 - Group and align `fleet doctor` output into Environment and Agents sections with terminal-native status styling, inline Codex leader-sandbox guidance, required flag hints and a single login/quota note.
 
 - Include `--permissions` and `--publish` in `fleet run --key` request matching. Fail an ACP turn that replies while an unwithdrawn permission request is still pending (after cleaning up its gate), never count `usage_update` context occupancy as cumulative turn tokens, exclude `fleet send user` from leader progress, check `base` ancestry before caching integration reachability, and point a quota-blocked leader to `fleet handoff leader`.
