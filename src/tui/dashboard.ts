@@ -1,10 +1,10 @@
 import type {Fields} from '../types.ts'
 import {clean,prLink,prSummary} from './format.ts'
-import {spawn} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
-import {recent} from '../orchestration/logs.ts'
+import {recent,liveActivity} from '../orchestration/logs.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
@@ -12,10 +12,11 @@ import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
 
-export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
+export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,resolveAttach?:(dir:string,target:string)=>{task:string,tool:string,cwd:string,argv:string[]}) {
   let refreshing=false
   let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
   const drafts=new Map<string,string>()
+  const cursors=new Map<string,number>()
   const positions=new Map<string,number>()
   let chat='', detailKey='', folded=false
   let unread=unreadMail(dir,snapshot.mail??[])
@@ -37,7 +38,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
     ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
-      'n           New objective','g           Decide · type the option or its number','r / s       Resume / stop with confirmation',
+      'n           New objective','g           Decide · type the option or its number','a           Attach native interactive CLI session','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
   ].join('\n')
   function wrap(line:string,width:number) {
@@ -76,10 +77,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const rule=()=>paint('─'.repeat(w),2)
     const h=Math.max(1,rows-screen.length-(chat?3:page?1:spacious?6:4))
     if (chat || page) {
-      const body=page || (row.task==='review'
+      const splitChat=!!chat && w>=110
+      const sideW=splitChat?26:0
+      const bodyW=splitChat?Math.max(20,w-sideW-3):w
+      const activity=chat && row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      const rawBody=page || (row.task==='review'
         ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
-        : transcript(snapshot.mail??[],row.task))
-      const content=body.split('\n').flatMap(line=>wrap(line,w))
+        : [transcript(snapshot.mail??[],row.task),...(activity.length?['','Live · '+row.state,...activity]:[])].join('\n'))
+      const content=rawBody.split('\n').flatMap(line=>wrap(line,bodyW))
       if (chat) {
         const changed=chat!==channel(row)
         bottom=Math.max(0,content.length-h)
@@ -95,13 +100,38 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const disabled=changed || readOnly(row)
         const mode=changed?'Target changed · Esc to reopen':disabled?'Read only':
           row.task==='leader'?'Send may wake leader':'Async · worker reads inbox'
-        screen.push(paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,w),'1'))
         const history=content.slice(top,top+h)
-        pad(history.length+2)
-        screen.push(...history.map(s=>fit(s,w)))
         const draft=drafts.get(chat)??''
-        screen.push(paint(fit(notice||(w<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),w),notice?33:2))
-        screen.push(fit(disabled?'':'> '+Array.from(draft).slice(-Math.max(1,Math.floor((w-3)/2))).join('')+'▏',w))
+        const chars=Array.from(draft)
+        const cur=Math.max(0,Math.min(chars.length,cursors.get(chat)??chars.length))
+        const maxVis=Math.max(4,Math.floor((bodyW-4)/2))
+        const sliceStart=Math.max(0,cur-maxVis)
+        const shownDraft=chars.slice(sliceStart,cur).join('')+'▏'+chars.slice(cur,sliceStart+maxVis+4).join('')
+        const hintLine=paint(fit(notice||(bodyW<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),bodyW),notice?33:2)
+        const inputLine=fit(disabled?'':'> '+shownDraft,bodyW)
+        if (splitChat) {
+          const tree=data.tasks[0]?.task==='leader'
+          const sideRows=[paint(fit('TEAM (Tab switch)',sideW),1),...data.tasks.map((t,i)=>{
+            const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
+            const dot=t.state==='running'||t.state==='checking'?paint('●',36):t.state==='done'||t.state==='passed'||t.state==='pass'?paint('✓',32):
+              attention(t)?paint('!',33):paint('○',2)
+            const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
+            const name=fit(t.task,Math.max(4,sideW-(tree?6:5)))
+            const label=i===index?paint(name.trimEnd(),7)+name.slice(name.trimEnd().length):name
+            return (i===index?'›':' ')+badge+branch+dot+' '+label
+          })]
+          const rightRows=[paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,bodyW),'1'),
+            ...Array.from({length:Math.max(0,h-history.length)},()=>' '.repeat(bodyW)),
+            ...history.map(s=>fit(s,bodyW)),hintLine,inputLine]
+          const totalRows=rightRows.length
+          for (let i=0;i<totalRows;i++)
+            screen.push((sideRows[i]??' '.repeat(sideW))+paint(' │ ',2)+rightRows[i]+'\x1b[K')
+        } else {
+          screen.push(paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,w),'1'))
+          pad(history.length+2)
+          screen.push(...history.map(s=>fit(s,w)))
+          screen.push(hintLine,inputLine)
+        }
       } else {
         shown=h
         offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
@@ -130,7 +160,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const result=outcome(snapshot,row.task,data.head,true)
       const info=row.vendor+'  '+row.model+' / '+row.effort
       const summary=hint||result.join(' · ')||row.note||(last && describe(last))||row.goal
-      const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal]
+      const activity=split?liveActivity(snapshot,row.task,row.state==='running'?6:3):[]
+      const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal,...activity]
       if (row.commit) detail.push('Commit · '+row.commit)
       const preview=split?detail.flatMap(line=>wrap(clean(line),w-left-3)):[]
       const side=(i:number)=>split?paint(' │ ',2)+fit(preview[i]??'',w-left-3):''
@@ -160,6 +191,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
   }
+  let timer:NodeJS.Timeout|undefined
+  function scheduleRefresh() {
+    clearTimeout(timer)
+    const active=data.tasks.some(t=>t.state==='running'||t.state==='checking')
+    timer=setTimeout(()=>{refresh();scheduleRefresh()},active?400:2000)
+  }
   function refresh() {
     if (page || confirm || input) return
     try {
@@ -172,9 +209,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } catch(e) {if (!(e instanceof Error)) throw e; notice = 'Stale: '+clean(e) }
     draw()
   }
-  const timer = setInterval(refresh,2000)
+  scheduleRefresh()
   function restore() {
-    clearInterval(timer)
+    clearTimeout(timer)
     stdin.setRawMode(false)
     stdin.pause()
     stdout.write('\x1b[?25h\x1b[?1049l')
@@ -197,24 +234,50 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     try {
       if (chat) {
         const draft=drafts.get(chat)??''
+        const chars=Array.from(draft)
+        const cur=Math.max(0,Math.min(chars.length,cursors.get(chat)??chars.length))
+        const setDraft=(nextChars:string[],nextCur:number)=>{
+          const body=nextChars.join('')
+          if (body) {drafts.set(chat,body);cursors.set(chat,Math.max(0,Math.min(nextChars.length,nextCur)))}
+          else {drafts.delete(chat);cursors.delete(chat)}
+        }
         if (k==='escape') { chat=''; return refresh() }
         if (k==='tab') {folded=false; openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)}
         else if (k==='up'||k==='down') positions.set(chat,Math.max(0,(positions.get(chat)??bottom)+(k==='up'?-1:1)))
         else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
         else if (readOnly(row)) notice='Read only · Esc back'
+        else if (k==='left') cursors.set(chat,Math.max(0,cur-1))
+        else if (k==='right') cursors.set(chat,Math.min(chars.length,cur+1))
+        else if (k==='home' || (key.ctrl && k==='a')) cursors.set(chat,0)
+        else if (k==='end' || (key.ctrl && k==='e')) cursors.set(chat,chars.length)
+        else if (key.ctrl && k==='u') setDraft(chars.slice(cur),0)
+        else if (key.ctrl && k==='w') {
+          let i=cur
+          while (i>0 && chars[i-1]===' ') i--
+          while (i>0 && chars[i-1]!==' ') i--
+          setDraft([...chars.slice(0,i),...chars.slice(cur)],i)
+        }
         else if (k==='backspace') {
-          const body=Array.from(draft).slice(0,-1).join('')
-          if (body) drafts.set(chat,body)
-          else drafts.delete(chat)
+          if (cur>0) setDraft([...chars.slice(0,cur-1),...chars.slice(cur)],cur-1)
+        }
+        else if (k==='delete') {
+          if (cur<chars.length) setDraft([...chars.slice(0,cur),...chars.slice(cur+1)],cur)
         }
         else if (k==='return' && draft.trim()) {
           send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
           drafts.delete(chat)
+          cursors.delete(chat)
           positions.delete(chat)
           if (row.task==='leader') background(dir,'wake')
+          scheduleRefresh()
           return refresh()
-        } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && draft.length+ch.length<=4000)
-          drafts.set(chat,draft+ch)
+        } else if (ch && !key.ctrl && !key.meta) {
+          const text=ch.replace(/\r?\n/g,' ')
+          if (clean(text)===text && draft.length+text.length<=4000) {
+            const add=Array.from(text)
+            setDraft([...chars.slice(0,cur),...add,...chars.slice(cur)],cur+add.length)
+          }
+        }
       } else if (input) {
         if (k==='escape') input=null
         else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
@@ -224,6 +287,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (body.trim() && agent) {
             const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
             drafts.clear()
+            cursors.clear()
             positions.clear()
             folded=false
             dir=nextDir
@@ -264,6 +328,22 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           to:row.task,gate:row.gate,options:choices,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
+      } else if (!confirm && !page && cmd==='tui' && k==='a' && resolveAttach) {
+        const target=resolveAttach(dir,row.task)
+        clearTimeout(timer)
+        stdin.setRawMode(false)
+        stdin.pause()
+        stdout.write('\x1b[?25h\x1b[?1049l')
+        try {
+          spawnSync(target.argv[0],target.argv.slice(1),{cwd:target.cwd,stdio:'inherit'})
+        } finally {
+          stdout.write('\x1b[?1049h\x1b[?25l')
+          stdin.setRawMode(true)
+          stdin.resume()
+          notice='Returned from '+target.tool
+          scheduleRefresh()
+        }
+        return refresh()
       } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
         folded=!folded
         index=0

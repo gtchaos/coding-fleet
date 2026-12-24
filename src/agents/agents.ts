@@ -113,6 +113,22 @@ export function invocation(agent:Route,previous?:Partial<Run>,review=false,auto=
   return {agent,argv,transport,acp,session,requested:session,resuming:!!old,evidence}
 }
 
+export function attachArgs(agent:Route,session:string) {
+  const {tool}=agent, binary=discover()[tool]
+  need(binary && (!agent.binary || binary===agent.binary),'CLI unavailable or changed')
+  const map:Partial<Record<Tool,string[]>>={
+    codex:[binary,'resume',session],
+    claude:[binary,'--resume',session],
+    gemini:[binary,'--resume',session],
+    agy:[binary,'--conversation',session],
+    pi:[binary,'--session',session],
+    opencode:[binary,'--session',session]
+  }
+  const argv=map[tool as Tool]
+  need(argv,'Interactive attach is not supported for '+tool)
+  return argv
+}
+
 // Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
 function accessFailure(error:unknown) {
   const e=error as Fields

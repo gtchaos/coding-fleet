@@ -320,3 +320,18 @@ test('a decision takes the number of an option and a long roster pages without l
   const answer=r.call('history').mail.find((m:{kind:string})=>m.kind==='decision_resolved')
   assert.equal(answer.body,'object')
 })
+
+test('liveActivity extracts sanitized progress steps from active logs without leaking output',async t=>{
+  const {liveActivity}=await import('../src/orchestration/logs.ts')
+  const r=repo(t)
+  const log=path.join(r.tmp,'live.log')
+  fs.writeFileSync(log,[
+    JSON.stringify({type:'item.completed',item:{type:'agent_message',phase:'commentary',text:'Checking lock recovery'}}),
+    JSON.stringify({type:'item.started',item:{type:'command_execution',command:"/bin/zsh -lc 'git status'",aggregated_output:'SECRET_OUT'}}),
+    JSON.stringify({type:'item.completed',item:{type:'agent_message',phase:'final_answer',text:'Final answer'}})
+  ].join('\n'))
+  const lines=liveActivity({name:'demo',root:r.cwd,base:r.base,limit:1,tasks:[],routes:[],reviewer:{tool:'native',provider:'openai',vendor:'openai'},checks:{},audits:[],mail:[],
+    leader:{id:'leader',agent:{tool:'codex',provider:'openai',vendor:'openai'},runs:[{id:'r1',log}]}} as any,'leader',5)
+  assert.deepEqual(lines,['· Checking lock recovery','$ git status'])
+  assert.ok(lines.every(l=>!l.includes('SECRET_OUT')))
+})
