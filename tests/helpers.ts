@@ -2,13 +2,27 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {spawnSync,execFileSync} from 'node:child_process'
+import {spawn,spawnSync,execFileSync,type SpawnOptionsWithoutStdio} from 'node:child_process'
 import assert from 'node:assert/strict'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
 export const cli=path.join(root,'bin/fleet.ts')
 // A busy fake must stay active until the test has actually queued its messages.
 export const waitForMail="const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"
+// A real terminal for the dashboard tests. Linux and macOS ship different script(1) commands.
+// The macOS one rejects the socket Node gives a child as stdin, so cat turns it into a pipe.
+const mac=process.platform==='darwin'
+export const hasTerminal=process.platform==='linux' || mac
+// Keys written through macOS script(1) do not reach the dashboard, so tests that type stay on Linux.
+export const typesKeys=process.platform==='linux'
+export const pty=(command:string):[string,string[]]=>mac
+  ?['sh',['-c','cat | script -q /dev/null sh -c "$0"',command]]:['script',['-qec',command,'/dev/null']]
+export function openTerminal(command:string,options:SpawnOptionsWithoutStdio={}) {
+  const child=spawn(...pty(command),{...options,detached:mac})
+  // On macOS the child is a shell with a pipeline behind it. End the whole group.
+  if (mac) child.kill=()=>{try {return process.kill(-child.pid!)} catch {return false}}
+  return child
+}
 export const native={tool:'native',provider:'openai'}
 export const sid='12345678-1234-1234-1234-123456789abc'
 export const task=(id='api',agent:Record<string,string>=native)=>({id,agent,goal:'Implement '+id,paths:[id]})

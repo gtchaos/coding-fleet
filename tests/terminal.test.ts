@@ -4,17 +4,17 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
-import {repo,cli,task,sid} from './helpers.ts'
+import {repo,cli,task,sid,pty,openTerminal,hasTerminal,typesKeys} from './helpers.ts'
 import {outcome,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',
-  {skip:process.platform!=='linux',timeout:12000},async t=>{
+  {skip:!typesKeys,timeout:12000},async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
   r.call('gates','create','manager','--message','Select shape','--option','array','--option','object')
-  const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0
@@ -78,11 +78,11 @@ test('read-only CLI lists fleets, requires explicit selection and escapes termin
 })
 
 test('status fits the terminal and keeps tokens visible at 80 columns',
-  {skip:process.platform!=='linux'},t=>{
+  {skip:!hasTerminal},t=>{
   const r=repo(t)
   r.init()
   for(const width of [80,120,180]){
-    const out=execFileSync('script',['-qec','stty rows 24 cols '+width+'; node "'+cli+'" status','/dev/null'],
+    const out=execFileSync(...pty('stty rows 24 cols '+width+'; node "'+cli+'" status'),
       {cwd:r.cwd,env:r.env,encoding:'utf8'})
     assert.match(out,/TOKENS +LEFT/)
     assert.match(out,/3\/3/)
@@ -93,7 +93,7 @@ test('status fits the terminal and keeps tokens visible at 80 columns',
 })
 
 test('worker chat switches drafts, returns to the roster and receives two replies in one attempt',
-  {skip:process.platform!=='linux',timeout:45000},async t=>{
+  {skip:!typesKeys,timeout:45000},async t=>{
   const r=repo(t)
   r.stub('codex',`
     const fs=require('fs'),cp=require('child_process')
@@ -115,7 +115,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   r.init({tasks:[task('api',{tool:'codex'}),task('manager')]})
   r.call('claim','api')
   r.call('dispatch','api','--timeout','35')
-  const child=spawn('script',['-qec','stty rows 20 cols 100; node "'+cli+'" tui','/dev/null'],
+  const child=openTerminal('stty rows 20 cols 100; node "'+cli+'" tui',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   const flow=[
@@ -174,14 +174,14 @@ test('status shows the recorded check, reviewer verdict and findings without ano
 })
 
 for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at '+width+' columns',
-  {skip:process.platform!=='linux',timeout:20000},async t=>{
+  {skip:!typesKeys,timeout:20000},async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
   r.call('send','manager','--message','manager only')
   const env={...r.env,TERM:'xterm-256color'}
   if (width===50) Object.assign(env,{NO_COLOR:'1'})
   else Reflect.deleteProperty(env,'NO_COLOR')
-  const child=spawn('script',['-qec','stty rows 14 cols '+width+'; node "'+cli+'" tui','/dev/null'],{cwd:r.cwd,env})
+  const child=openTerminal('stty rows 14 cols '+width+'; node "'+cli+'" tui',{cwd:r.cwd,env})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='',first='',closing=false
   await new Promise<void>((resolve,reject)=>{
@@ -213,7 +213,7 @@ for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at 
 })
 
 test('chat leaves leader questions untouched and restores the reading position',
-  {skip:process.platform!=='linux',timeout:45000},async t=>{
+  {skip:!typesKeys,timeout:45000},async t=>{
   const r=repo(t)
   r.init()
   const {brief}=r.call('claim','api')
@@ -225,7 +225,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   state.mail.push({id:'ask',kind:'question',from:'api',to:'leader',body:'Which schema?',attempt:state.tasks[0].runs.at(-1).id})
   fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify(state))
   assert.ok(unreadMail(dir,state.mail).has('api'))
-  const child=spawn('script',['-qec','stty rows 12 cols 120; node "'+cli+'" tui','/dev/null'],{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const child=openTerminal('stty rows 12 cols 120; node "'+cli+'" tui',{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
   const flow=[['├─',' '],['▸ ',' '],['├─','jm'],['Which schema?','\x1b[A'],['line 12','\t'],['Read only','\t'],['Send may wake','\t'],['line 12','progress?\r'],['user → api','\x03']]
   let out=''
@@ -247,12 +247,12 @@ test('chat leaves leader questions untouched and restores the reading position',
   assert.equal(unreadMail(dir,mail).size,0)
 })
 
-test('a blocked leader is flagged under Needs You',{skip:process.platform!=='linux',timeout:15000},async t=>{
+test('a blocked leader is flagged under Needs You',{skip:!hasTerminal,timeout:15000},async t=>{
   const r=repo(t)
   r.stub('claude','process.exit(1)')
   r.fail('run','do work','--agent','claude','-f','demo')
   assert.equal(r.call('history').leader.state,'blocked')
-  const child=spawn('script',['-qec','stty rows 24 cols 120; node "'+cli+'"','/dev/null'],
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out=''
@@ -284,12 +284,12 @@ test('fit measures what a terminal draws, not code points',async()=>{
 })
 
 test('a decision takes the number of an option and a long roster pages without losing its place',
-  {skip:process.platform!=='linux',timeout:20000},async t=>{
+  {skip:!typesKeys,timeout:20000},async t=>{
   const r=repo(t)
   const names=Array.from({length:30},(_,i)=>'t'+String(i+1).padStart(2,'0'))
   r.init({tasks:names.map(name=>task(name))})
   r.call('gates','create','t01','--message','Select shape','--option','array','--option','object')
-  const child=spawn('script',['-qec','stty rows 16 cols 120; node "'+cli+'"','/dev/null'],
+  const child=openTerminal('stty rows 16 cols 120; node "'+cli+'"',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0, mark=0

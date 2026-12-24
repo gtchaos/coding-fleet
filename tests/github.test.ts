@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
-import {repo,cli,sid} from './helpers.ts'
+import {repo,cli,sid,openTerminal,typesKeys} from './helpers.ts'
 import {checks} from '../src/integrations/github.ts'
 
 const url='https://github.com/Acme/Example/pull/42'
@@ -126,12 +126,12 @@ test('CI distinguishes absent, unknown, pending and failing contexts',()=>{
 })
 
 test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
-  {skip:process.platform!=='linux',timeout:60000},async t=>{
+  {skip:!typesKeys,timeout:60000},async t=>{
   const r=fixture(t)
   r.audit()
   r.call('pr','create')
   r.patch({reviewDecision:'APPROVED'})
-  const child=spawn('script',['-qec','stty rows 26 cols 120; node "'+cli+'"','/dev/null'],
+  const child=openTerminal('stty rows 26 cols 120; node "'+cli+'"',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
   let out='',step=0
