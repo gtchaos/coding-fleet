@@ -1,4 +1,6 @@
 import type {Fields,Fleet,Message} from '../types.ts'
+import fs from 'node:fs'
+import {receipt,verification} from '../store/store.ts'
 import {clean} from './format.ts'
 
 // A worker thread includes its coordination with the leader. The leader view
@@ -20,9 +22,11 @@ export function transcript(mail:Message[],name:string) {
 export function outcome(s:Fleet,name:string,head:string,compact=false):string[] {
   const audit=s.audits.at(-1)
   const t=s.tasks.find(t=>t.id===name)
-  const record=name==='review'?audit:t?.verification
+  const record=name==='review'?audit:t && verification(t)
   const lines:string[]=[]
   if (record) {
+    if (compact && name==='review' && (record.commit!==head || record.state==='superseded'))
+      return ['Previous review · '+record.commit.slice(0,8)+' · '+(record.commit!==head?'different HEAD':'superseded')]
     const review=record.review
     lines.push('Checks · '+record.commit?.slice(0,8)+(head!==record.commit?' (different HEAD)':''))
     const checks=record.checks.filter((c:Fields)=>!compact || c.state!=='passed')
@@ -41,11 +45,28 @@ export function outcome(s:Fleet,name:string,head:string,compact=false):string[] 
   const report=name==='leader'?s.leader?.runs.at(-1)?.answer:
     t && last && !['claimed','dispatching','dispatch_failed','pending'].includes(t.state)
       ? s.mail?.findLast(m=>m.kind==='worker_done' && m.from===name && m.attempt===last.id)?.body:undefined
-  if (t?.changed?.length) lines.push('Changed · '+t.changed.join(', '))
+  if (t?.state==='done' && t.changed?.length) lines.push('Changed · '+t.changed.join(', '))
   if (report) lines.push('Agent report · '+report)
   return lines.map(clean)
 }
 
 export function channel(row:Fields) {
   return JSON.stringify([row.task,row.tool,row.vendor,row.task==='leader'?row.transferId:row.attempt])
+}
+
+// Local read markers are independent of protocol ACKs and the run's state lock.
+export function unreadMail(dir:string,mail:Message[]) {
+  const latest=new Map<string,string>()
+  for (const m of mail) if (m.to==='user' && m.kind==='message')
+    latest.set(m.from,receipt(dir,'read:'+m.id)+'.seen')
+  for (const [name,file] of latest) if (fs.existsSync(file)) latest.delete(name)
+  return latest
+}
+
+export function publicationHint(s:Fleet,head:string) {
+  const audit=s.audits.at(-1)
+  if (!s.leader || !audit || audit.commit!==head || audit.state!=='pass' || s.gated!==audit.id ||
+      s.pr?.head===head || s.pr && s.pr.state!=='OPEN' ||
+      s.publication?.audit===audit.id && s.publication.head===head) return
+  return 'PR ready · fleet pr allow if publishing'
 }

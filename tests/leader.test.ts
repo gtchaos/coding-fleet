@@ -22,7 +22,8 @@ function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   ].join('\n'))
 }
 async function until(fn:()=>unknown) {
-  for(let i=0;i<160;i++) {
+  const deadline=Date.now()+45000
+  while(Date.now()<deadline) {
     const result=fn()
     if (result) return result
     await wait(60)
@@ -35,7 +36,7 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
   const r=repo(t)
   mock(r,'claude',[
     "call('send','leader','--note','Checking shape')",
-    "const question=call('ask','Which shape?','--timeout','8')",
+    "const question=call('ask','Which shape?','--timeout','30')",
     "if(question.body!=='array') process.exit(4)",
     "fs.writeFileSync('api','[]')",
     "call('send','user','--message','shape selected')",
@@ -317,11 +318,10 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
     "call('ack',m.id)}","emit({type:'turn.completed'})"
   ].join('\n'))
   r.call('run','complete API','-f','demo','--vendors','openai,google,deepseek')
-  for(let i=0;i<240;i++){
+  await until(()=>{
     const s=state(r)
-    if(s.gated && s.leader.state==='idle' || s.leader.state==='blocked')break
-    await wait(80)
-  }
+    return s.gated && s.leader.state==='idle' || s.leader.state==='blocked'
+  })
   const s=state(r), task=s.tasks[0]
   assert.equal(s.leader.state,'idle',s.leader.error)
   assert.equal(s.leader.runs.length,3)

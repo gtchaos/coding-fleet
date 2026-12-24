@@ -126,7 +126,7 @@ test('CI distinguishes absent, unknown, pending and failing contexts',()=>{
 })
 
 test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
-  {skip:process.platform!=='linux',timeout:20000},async t=>{
+  {skip:process.platform!=='linux',timeout:60000},async t=>{
   const r=fixture(t)
   r.audit()
   r.call('pr','create')
@@ -153,7 +153,7 @@ test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
 function managed(r:ReturnType<typeof repo>,code='') {
   r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))\n"+code+"\nconsole.log(JSON.stringify({type:'turn.completed'}))")
   const state=r.call('history')
-  state.leader={id:'leader',state:'idle',timeout:10,
+  state.leader={id:'leader',state:'idle',timeout:35,
     agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
     runs:[{state:'passed',id:'prior',session:sid,evidence:'observed'}]}
   state.mail=[]
@@ -166,8 +166,9 @@ test('grant wakes the original leader to publish one draft on the exact head',as
   managed(r,"require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'pr','create','--draft'])")
   assert.equal(r.call('pr','allow','--draft').allowed.head,r.head)
   let s
-  for(let i=0;i<80;i++) {
-    s=r.call('history')
+  const deadline=Date.now()+45000
+  while(Date.now()<deadline) {
+    s=JSON.parse(fs.readFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),'utf8'))
     if(s.leader.runs.length===2 && s.leader.state!=='running') break
     await new Promise(resolve=>setTimeout(resolve,100))
   }

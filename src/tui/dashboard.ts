@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import type {Fields} from '../types.ts'
 import {clean,prLink,prSummary} from './format.ts'
 import {spawn} from 'node:child_process'
@@ -6,36 +7,34 @@ import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
 import {recent} from '../orchestration/logs.ts'
 import {control,diff} from '../orchestration/workers.ts'
-import {choose,bootstrap,background,send,reply} from '../orchestration/leader.ts'
+import {choose,bootstrap,background,send} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
-import {channel,outcome,thread,transcript} from './thread.ts'
+import {channel,outcome,thread,transcript,unreadMail,publicationHint} from './thread.ts'
 import {read,view} from '../store/store.ts'
 
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
   let refreshing=false
   let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
-  const drafts=new Map<string,{body:string,question?:string}>()
-  let chat='', scroll=0, cursor=snapshot.mail?.length??0
-  const unread=new Set<string>()
+  const drafts=new Map<string,string>()
+  const positions=new Map<string,number>()
+  let chat='', detailKey='', folded=false
+  let unread=unreadMail(dir,snapshot.mail??[])
   function attention(t:Fields) {
     if (t.gate) return t.question
     if (data.progress.login.includes(t.task)) return 'Sign in locally · login required'
     if (t.originalHost) return 'Confirm native host change'
     if (data.progress.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
       return 'Attempt limit reached · inspect before authorizing more work'
+    if (t.task==='leader' && data.progress.nextAction==='ready') return publicationHint(snapshot,data.head)
     if (t.task==='review' && data.progress.nextAction==='approval_required') return 'Owner approval required'
   }
   function openChat(next:number) {
     index=next
     chat=channel(data.tasks[index])
-    scroll=0
   }
-  function questionFor(row:Fields) {
-    const mail=snapshot.mail??[]
-    return mail.find(m=>m.from===row.task && m.attempt===row.attempt && m.kind==='question' &&
-      !mail.some(r=>r.reply===m.id))
-  }
-  const readOnly=(row:Fields)=>row.task==='review' || ['done','passed','superseded','host_change_required'].includes(row.state)
+  const readOnly=(row:Fields)=>row.task==='review' || row.task==='leader' && row.state==='blocked' ||
+    ['done','passed','superseded','host_change_required','checking','verification_failed',
+      'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', notice='', confirm=''
@@ -43,12 +42,22 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
     verification_failed:31,interrupted:33,blocked:33,input_required:33,timed_out:33}
   const help=[
-    'Navigation','↑↓ or j k   Select a task or scroll','Enter       Results and session','l / d       Logs / diff',
+    'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
     ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
       'n           New objective','g           Decide','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
   ].join('\n')
+  function wrap(line:string,width:number) {
+    const parts=[]
+    while (line) {
+      const part=fit(line,width).trimEnd()||Array.from(line)[0]
+      parts.push(part)
+      line=line.slice(part.length)
+    }
+    return parts.length?parts:['']
+  }
+  let bottom=0
   function draw() {
     const w=Math.max(1,stdout.columns-1), rows=Math.max(1,stdout.rows)
     const row=data.tasks[index]
@@ -78,27 +87,27 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const body=page || (row.task==='review'
         ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
         : transcript(snapshot.mail??[],row.task))
-      const content = body.split('\n').flatMap(line=>{
-        const parts=[]
-        while (line) {
-          const part=fit(line,w).trimEnd()||Array.from(line)[0]
-          parts.push(part)
-          line=line.slice(part.length)
-        }
-        return parts.length?parts:['']
-      })
+      const content=body.split('\n').flatMap(line=>wrap(line,w))
       if (chat) {
         const changed=chat!==channel(row)
-        if (!changed && !scroll) unread.delete(row.task)
+        bottom=Math.max(0,content.length-h)
+        const top=Math.min(bottom,positions.get(chat)??bottom)
+        if (top===bottom) positions.delete(chat)
+        const marker=unread.get(row.task)
+        if (!changed && top===bottom && marker) {
+          try {
+            fs.writeFileSync(marker,'',{flag:'a',mode:0o600})
+            unread.delete(row.task)
+          } catch { notice='Could not save read marker' }
+        }
         const disabled=changed || readOnly(row)
         const mode=changed?'Target changed · Esc to reopen':disabled?'Read only':
-          row.task==='leader'?'Send may wake leader':questionFor(row)?'Reply to question':'Async · worker reads inbox'
+          row.task==='leader'?'Send may wake leader':'Async · worker reads inbox'
         screen.push(paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,w),'1'))
-        scroll=Math.min(scroll,Math.max(0,content.length-h))
-        const history=content.slice(Math.max(0,content.length-scroll-h),content.length-scroll)
+        const history=content.slice(top,top+h)
         pad(history.length+2)
         screen.push(...history.map(s=>fit(s,w)))
-        const draft=drafts.get(chat)?.body??''
+        const draft=drafts.get(chat)??''
         screen.push(paint(fit(notice||(w<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),w),notice?33:2))
         screen.push(fit(disabled?'':'> '+Array.from(draft).slice(-Math.max(1,Math.floor((w-3)/2))).join('')+'▏',w))
       } else {
@@ -109,8 +118,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const split=spacious && w>=109
       const tree=data.tasks[0].task==='leader'
       const prefix=tree?6:4
-      const left=split?Math.min(72,Math.floor(w*0.54)):w
-      const [,header,...lines]=roster(data,Math.max(0,left-prefix),(key,cell,t)=>{
+      const left=split?Math.max(47,Math.min(68,Math.floor(w*0.42))):w
+      const list=folded?{...data,tasks:data.tasks.slice(0,1)}:data
+      const [,header,...lines]=roster(list,Math.max(0,left-prefix),(key,cell,t)=>{
         const code=key==='task' && t===row?7:key==='state'?colors[t.state]:undefined
         const value=cell.trimEnd()
         return code?paint(value,code)+cell.slice(value.length):cell
@@ -124,22 +134,23 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const summary=hint||result.join(' · ')||row.note||(last && describe(last))||row.goal
       const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal]
       if (row.commit) detail.push('Commit · '+row.commit)
-      const side=(i:number)=>split?paint(' │ ',2)+fit(detail[i]??'',w-left-3):''
+      const preview=split?detail.flatMap(line=>wrap(clean(line),w-left-3)):[]
+      const side=(i:number)=>split?paint(' │ ',2)+fit(preview[i]??'',w-left-3):''
       screen.push(paint(' '.repeat(prefix)+header,1)+side(0))
       for(let i=0;i<h;i++) {
-        const n=start+i,t=data.tasks[n]
+        const n=start+i,t=list.tasks[n]
         const marker=(t && attention(t)?'!':' ')+(t && unread.has(t.task)?'•':' ')
-        const branch=!tree?'':n===0?'  ':n===lines.length-1?'└─':'├─'
+        const branch=!tree?'':folded?'▸ ':n===0?'  ':n===lines.length-1?'└─':'├─'
         const line=t?(n===index?'› ':'  ')+marker+branch+lines[n]:' '.repeat(left)
         screen.push(line+side(i+1)+'\x1b[K')
       }
       if (spacious) screen.push(rule())
-      screen.push(fit(row.task+'  ·  '+(split?row.note||last?.body||row.commit||row.goal:summary),w),
+      screen.push(fit(row.task+'  ·  '+(split?row.note||last?.body||row.state:summary),w),
         fit(info+(w>=72?'   Session '+(row.session??'?'):''),w))
     }
     const keys=page?'Esc back   ↑↓ scroll   q quit':
-      w<49?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
-      '↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=70?'l log  d diff  ':'')+'? help  q quit'
+      w<(row.gate?60:49)?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
+      '↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=(row.gate?80:70)?'l log  d diff  ':'')+'? help  q quit'
     const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
     if (!chat) {
       pad(1)
@@ -151,10 +162,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (page || confirm || input) return
     try {
       const state=read(dir), next=view(dir,undefined,state)
-      const mail=state.mail??[]
-      for (const m of mail.slice(cursor))
-        if (m.to==='user' && m.kind==='message') unread.add(m.from)
-      cursor=mail.length
+      unread=unreadMail(dir,state.mail??[])
       snapshot=state
       index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index].task))
       data = next
@@ -186,28 +194,25 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row = data.tasks[index]
     try {
       if (chat) {
-        const draft=drafts.get(chat)?.body??''
+        const draft=drafts.get(chat)??''
         if (k==='escape') { chat=''; return refresh() }
-        if (k==='tab') openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)
-        else if (k==='up'||k==='down') scroll=Math.max(0,scroll+(k==='up'?1:-1))
+        if (k==='tab') {folded=false; openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)}
+        else if (k==='up'||k==='down') positions.set(chat,Math.max(0,(positions.get(chat)??bottom)+(k==='up'?-1:1)))
         else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
         else if (readOnly(row)) notice='Read only · Esc back'
         else if (k==='backspace') {
           const body=Array.from(draft).slice(0,-1).join('')
-          if (body) drafts.get(chat)!.body=body
+          if (body) drafts.set(chat,body)
           else drafts.delete(chat)
         }
         else if (k==='return' && draft.trim()) {
-          const question=questionFor(row)
-          if (drafts.get(chat)?.question!==question?.id) throw Error('Question changed. Clear the draft and check the thread.')
-          if (question) reply(dir,question.id,draft)
-          else send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
+          send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
           drafts.delete(chat)
-          scroll=0
+          positions.delete(chat)
           if (row.task==='leader') background(dir,'wake')
           return refresh()
         } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && draft.length+ch.length<=4000)
-          drafts.set(chat,{body:draft+ch,question:draft?drafts.get(chat)?.question:questionFor(row)?.id})
+          drafts.set(chat,draft+ch)
       } else if (input) {
         if (k==='escape') input=null
         else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
@@ -217,8 +222,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (body.trim() && agent) {
             const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
             drafts.clear()
-            unread.clear()
-            cursor=0
+            positions.clear()
+            folded=false
             dir=nextDir
             index=0
             background(dir,'wake')
@@ -252,10 +257,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         input={label:'Decide '+row.task,to:row.task,gate:row.gate,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
+      } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
+        folded=!folded
+        index=0
       } else if (!confirm && !page && ch==='!') {
         const next=data.tasks.findIndex((t,i)=>i>index && attention(t))
         const target=next<0?data.tasks.findIndex(attention):next
-        if (target>=0) index=target
+        if (target>=0) {folded=false; index=target}
         else notice='No pending decisions'
       } else if (!confirm && !page && ch==='?') {
         page=help
@@ -276,12 +284,21 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
             notice = 'Requested one resume for '+row.task
           }
         }
-      } else if (k==='escape') { page = ''; offset = 0; return refresh() }
+      } else if (k==='escape') {
+        if (detailKey) positions.set(detailKey,offset)
+        detailKey=page=''
+        offset=0
+        return refresh()
+      }
       else if (k==='down' || k==='j' || k==='up' || k==='k') {
         const delta = k==='down'||k==='j'?1:-1
         if (page) offset += delta
-        else index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
-      } else if (!page && k==='return') page = [...outcome(snapshot,row.task,data.head),format(row)].join('\n')
+        else if (!folded) index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
+      } else if (!page && k==='return') {
+        detailKey='detail:'+channel(row)+':'+(row.task==='review'?snapshot.audits.at(-1)?.id:row.attempt)
+        offset=positions.get(detailKey)??0
+        page=[...outcome(snapshot,row.task,data.head),format(row)].join('\n')
+      }
       else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
       else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
         if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'

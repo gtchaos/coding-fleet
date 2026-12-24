@@ -362,7 +362,7 @@ export async function finish(dir:string,name:string,a:Fields) {
       need(!dirty && head===t.base && !report.changed_paths.length,'Verification must leave the checkout unchanged')
       need(!t.checking && (t.checkCount??0)<4,'Verification busy or budget exhausted')
       t.checkCount=(t.checkCount??0)+1
-      t.checking={id:randomUUID(),owner:process.pid,commit:head,checks:[]}
+      t.checking={id:randomUUID(),owner:process.pid,commit:head,attempt:run.id,checks:[]}
       return {s,record:t.checking}
     }
     historyProtected(s.root,t.base,head,t.paths)
