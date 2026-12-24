@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip lines on an ACP agent's stdout that are not protocol frames instead of failing the turn. Classify an ACP error with code 401, or a login or quota message in its data, as `login_required` or `quota_exhausted`.
+- Show the command in an ACP permission request when the agent puts only the tool name in the title. Poll for the answer every second in case the file watcher misses it.
 - Answer every integration question of one `status` from a single Git listing. Many finished prerequisites cost one Git process per task and per dependency edge, enough to stall the dashboard's two-second refresh.
 - Flag a blocked leader under Needs You in the dashboard, and let **s** settle a stale row as `fleet stop` does.
 - Apply the three-in-a-row breaker consistently. Failed starts now report `budget_exhausted` and a user can continue with `fleet dispatch TASK --once`. An attempt that ends interrupted, unconfirmed, modified or mismatched counts, unless a user stopped it. `fleet repair` uses the same count.

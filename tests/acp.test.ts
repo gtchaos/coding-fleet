@@ -405,3 +405,48 @@ test('a permission request whose controller was killed shows stale and cannot be
   assert.match(r.fail('gates','resolve',gates[0].id,'--message','Allow once').message,/Expired permission/)
   assert.equal(r.call('recover','api').state,'interrupted')
 })
+
+for (const [label,error,failure] of [
+  ['HTTP 401',{code:401,message:'Unauthorized'},'login_required'],
+  ['a login hint only in the data',{code:-32603,message:'Internal error',data:{details:'UNAUTHENTICATED: token expired'}},'login_required'],
+  ['HTTP 429 quota',{code:429,message:'RESOURCE_EXHAUSTED: quota exceeded'},'quota_exhausted']
+] as const) test('an ACP agent that prints a banner and fails with '+label+' is classified',t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    console.log('Kimi Code 9.9.9 - checking for updates...')
+    console.log('{"level":"warn","msg":"not a protocol frame"}')
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId:'session_1'}})
+      if(method==='session/prompt') return emit({id,error:${JSON.stringify(error)}})
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  const run=r.fail('dispatch','api','--wait')
+  assert.equal(run.session,'session_1')
+  assert.equal(run.failure,failure)
+})
+
+test('a permission request shows the command when the title holds only the tool name',async t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt') return emit({id:99,method:'session/request_permission',params:{sessionId,
+        toolCall:{toolCallId:'c1',title:'Shell',content:[{type:'content',content:{type:'text',text:'rm -rf build'}}]},
+        options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
+      if(id===99) emit({id:3,result:{stopReason:'end_turn'}})
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
+  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+  const done=once(proc,'exit')
+  let gates:{id:string,body:string}[]=[]
+  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  assert.equal(gates[0].body,'Permission requested: Shell: rm -rf build')
+  r.call('gates','resolve',gates[0].id,'--message','Reject')
+  await done
+})
