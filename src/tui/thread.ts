@@ -29,7 +29,7 @@ export function outcome(s:Fleet,name:string,head:string,compact=false):string[] 
     if (compact && name==='review' && (record.commit!==head || record.state==='superseded'))
       return ['Previous review · '+record.commit.slice(0,8)+' · '+(record.commit!==head?'different HEAD':'superseded')]
     const review=record.review
-    lines.push('Checks · '+record.commit?.slice(0,8)+(head!==record.commit?' (different HEAD)':''))
+    lines.push((record.plan?'Design review · ':'Checks · ')+record.commit?.slice(0,8)+(head!==record.commit?' (different HEAD)':''))
     const checks=record.checks.filter((c:Fields)=>!compact || c.state!=='passed')
     if (compact && !review && record.checks.length)
       lines.push((record.checks.length-checks.length)+'/'+record.checks.length+' checks passed')

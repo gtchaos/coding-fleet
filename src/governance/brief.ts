@@ -1,3 +1,4 @@
+import {needsDesign} from '../store/rules.ts'
 import {originalHost} from '../agents/agents.ts'
 import {references} from '../paths.ts'
 import type {Task,Fleet} from '../types.ts'
@@ -19,6 +20,11 @@ export function instructions(role:string) {
   return ['Fleet role: '+role,section('Shared'),section(role)].join('\n')
 }
 
+export function designInput(s:Fleet) {
+  return {objective:s.leader?.goal,design:s.design,base:s.base,checks:s.checks,
+    tasks:s.tasks.map(({id,type,goal,paths,after,contracts,agent})=>({id,type,goal,paths,after,contracts,agent}))}
+}
+
 export function nativeBrief(s:Fleet,t?:Task,rules?:string) {
   const review=!t
   const agent=review?s.reviewer:t.agent
@@ -30,7 +36,7 @@ export function nativeBrief(s:Fleet,t?:Task,rules?:string) {
     (!m.ack || (t.state!=='claimed' && m.turn===t.runs.at(-1)?.id)) && (!m.turn || m.required || m.ack))
     .map(({id,body,required})=>({id,body,required}))
   const context=review
-    ? {commit:commit(s.root,s.ref),base:s.base,goals:s.tasks.map(x=>x.goal)}
+    ? needsDesign(s)?{phase:'design',commit:s.base,plan:designInput(s)}:{commit:commit(s.root,s.ref),base:s.base,goals:s.tasks.map(x=>x.goal)}
     : {task:t.id,goal:t.goal,paths:t.paths,contracts:t.contracts,worktree:t.worktree,summary:t.transfer?.summary,...guidance(s,t),messages:messages.length?messages:undefined}
   const body=(rules??instructions(review?'Reviewer':'Worker'))+'\nAssignment data: '+JSON.stringify(context)
   const id=createHash('sha256').update(JSON.stringify([s.root,s.name,agent.vendor,body])).digest('hex').slice(0,20)

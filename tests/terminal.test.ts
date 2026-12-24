@@ -14,7 +14,7 @@ test('real terminal renders, navigates and restores cursor without launching wor
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
   r.call('gates','create','manager','--message','Select shape','--option','array','--option','object')
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" tui',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0
@@ -252,7 +252,7 @@ test('a blocked leader is flagged under Needs You',{skip:!hasTerminal,timeout:15
   r.stub('claude','process.exit(1)')
   r.fail('run','do work','--agent','claude','-f','demo')
   assert.equal(r.call('history').leader.state,'blocked')
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" tui',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out=''
@@ -298,7 +298,7 @@ test('a decision takes the number of an option and a long roster pages without l
   const names=Array.from({length:30},(_,i)=>'t'+String(i+1).padStart(2,'0'))
   r.init({tasks:names.map(name=>task(name))})
   r.call('gates','create','t01','--message','Select shape','--option','array','--option','object')
-  const child=openTerminal('stty rows 16 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 16 cols 120; node "'+cli+'" tui',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0, mark=0

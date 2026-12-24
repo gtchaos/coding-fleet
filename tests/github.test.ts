@@ -131,7 +131,7 @@ test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
   r.audit()
   r.call('pr','create')
   r.patch({reviewDecision:'APPROVED'})
-  const child=openTerminal('stty rows 26 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 26 cols 120; node "'+cli+'" tui',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
   let out='',step=0

@@ -70,7 +70,7 @@ function overview(rows:ReturnType<typeof summaries>) {
 let acted:{dir:string,cmd:string,sub?:string,name?:string}|undefined
 async function main() {
   const tty=!!(stdin.isTTY && stdout.isTTY && process.env.TERM!=='dumb')
-  const {a,cmd,name,sub,usage}=parseCommand(tty)
+  const {a,cmd,name,sub,usage,chatFirst}=parseCommand(tty)
   if (usage) return console.log(usage)
   const panel=cmd==='tui'||a.watch
   need(!panel || (tty && !a.json && !name),'Interactive display requires a terminal and no task filter')
@@ -235,6 +235,10 @@ async function main() {
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
   }
   const {home,list}=location(repo)
+  if (chatFirst && !a.fleet) {
+    const {dashboard}=await import('../src/tui/dashboard.ts')
+    return dashboard('',repo,'tui',roster,format,fit,a,true)
+  }
   if (cmd==='tui' && (!list.length || (!a.fleet && (list.length>1 || a.agent)))) {
     const {createInterface}=await import('node:readline/promises')
     const rl=createInterface({input:stdin,output:stdout})
@@ -343,7 +347,7 @@ async function main() {
   }
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
-  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a)
+  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,chatFirst && !!read(dir).leader)
 }
 
 main().then(()=>{

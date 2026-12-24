@@ -88,6 +88,13 @@ export function start(repo:string,a:Fields,goal:string) {
   return locked(home,()=>lookup()??{dir:bootstrap(repo,a,goal,agent,{key:a.key,request}),duplicate:false},'.starting')
 }
 
+// A blank composer has no directory, events or running process.
+export function draftRun(root:string,agent:ReturnType<typeof choose>,timeout:number) {
+  const draft:Fields={name:'New chat',root,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],mail:[],
+    leader:{id:'leader',agent,goal:'',runs:[],state:'idle',timeout}}
+  return draft as Fleet
+}
+
 export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),startRequest?:{key:string,request:string}) {
   need(!process.env.FLEET_ROLE,'Agents cannot recursively start leaders')
   const name=id(a.fleet??'run-'+randomUUID().slice(0,8))
@@ -96,10 +103,10 @@ export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),
   const vendors=vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor),'Leader outside authorized vendors')
   if (!startRequest) checkStart(root,agent,a.permissions!=='ask')
-  const leader={id:'leader',agent,goal,runs:[],state:'queued',timeout:a.timeout}
-  const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader,
-    permissions:a.permissions??'auto',autoPublish:a.publish}
-  post(state as Fleet,'user','leader',goal,undefined,'objective')
+  const state=draftRun(root,agent,a.timeout)
+  Object.assign(state,{name,startRequest,vendors,permissions:a.permissions??'auto',autoPublish:a.publish})
+  Object.assign(state.leader,{goal,state:'queued'})
+  post(state,'user','leader',goal,undefined,'objective')
   fs.mkdirSync(home,{recursive:true,mode:0o700})
   if (!startRequest && !location(repo).list.length) requestIndex(home)
   fs.mkdirSync(dir,{mode:0o700})
@@ -195,10 +202,13 @@ export function reply(dir:string,question:string,body:string) {
 function prompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
   const prefix='Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name])
   const failure='If a fleet command fails, do only what its message or next field says. Never retry it unchanged, with another ID or key, or by another route. If it names no step, report it and stop.'
+  const conversation='Decide from context whether to assemble a team. For ordinary chat and simple questions reply directly, without init, branches or workers. On follow-up use the same conversation. If delegating, briefly explain the roles and why.'
+  const planning='For a managed change set complexity in fleet init. Choose small for focused fixes (developer and independent review), standard for features (Fleet adds verification after implementation), or complex for risky changes. As planner include a one-line design for complex work covering approach, risks and tests. Only for complex work, run fleet audit --design before dispatch (native reviewers require fleet brief review then --review FILE). On findings revise with fleet init FILE and review once more. Stop on repeated failure. Finish ready tasks and verification, then run a separate fleet audit and fleet gate.'
   if (briefed) return [
     'You coordinate Fleet '+s.name+'. Your first turn in this session holds the full rules and they still apply. Reread '+workflow+' when unsure.',
     prefix,failure,
-    'Check status before acting. Do not wait or poll. After processing each event use fleet ack ID. Return a short progress report.',
+    s.ref?'Check status before acting.':conversation,
+    'Continue the existing objective if work was requested. Do not wait or poll. After processing each event use fleet ack ID. Return a short progress report.',
     'Progress: '+JSON.stringify(progress(s)),
     'Incoming events: '+JSON.stringify(batch)
   ].join('\n')
@@ -207,7 +217,7 @@ function prompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
     'You coordinate Fleet '+s.name+'. Reference workflow (read only if unsure): '+workflow+'.',
     prefix,failure,
     s.ref?'Continue the existing plan. Check status before acting.':
-      'For a read-only question or code review with no requested edits, inspect the repo directly and reply concisely without running fleet init or creating a branch. '+
+      conversation+' '+planning+' '+
       'For code changes, plan now with a dedicated integration branch at base '+s.base+
       ' (fleet init creates it if missing; do not run git branch or switch checkouts) using fleet init FILE with name '+s.name+' exactly.',
     'Installed local agents: '+(installed.join(', ')||'none')+'. Do not run fleet doctor or fleet discover unless you need model IDs.',

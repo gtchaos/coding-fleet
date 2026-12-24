@@ -24,7 +24,7 @@ These projects inform the design. None is a runtime dependency.
 
 For example, a reviewer approves commit `A`. A worker then adds a one-line fix in commit `B`. Even if the agent reports success, `fleet gate` blocks delivery until the checks and review cover `B`. The local gate works without a remote or CI. Publishing through Fleet is a separate decision.
 
-Start from your existing agent or type an objective directly in `fleet`. Open a second terminal or tmux pane to inspect tasks, send guidance or resume one interrupted worker.
+Run `fleet` to open a fresh chat. Ask a question, then ask for changes in the same conversation. The leader decides when to bring in workers. Use `fleet tui` to inspect existing work.
 
 ## Install
 
@@ -125,7 +125,7 @@ Repeat a launch with the same `--key`, objective and startup options to inspect 
 
 These conventions draw on Orca's [Run and passive note commands](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration.ts), [bounded worker reads](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration-worker-specs.ts) and [agent model discovery](https://github.com/stablyai/orca/blob/main/src/cli/specs/agent-launch.ts).
 
-In a trusted Git repository with a commit, run `fleet`. Enter a one-line objective at the prompt. If a dashboard is already open, press **n**. With multiple fleets, choose one by name or press Enter to start another. Review the selected tool before submitting. The CLI can also start a leader directly.
+In a trusted Git repository with a commit, type `fleet`. Check the selected CLI and type your first message. **Esc** closes an empty chat. The first nonblank message starts a local Run with the leader. After that, **Esc** opens the roster, **m** returns to chat and **Tab** switches participants. Bare `fleet` always starts fresh, even with older Runs. Use `fleet --run NAME` for an existing managed conversation, or `fleet tui` for the roster and Run picker. Noninteractive `fleet` still prints status.
 
 ```sh
 fleet
@@ -136,7 +136,24 @@ fleet --run cursors
 
 No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto filters the installed adapter registry by vendor scope, transport, effort and model requirements. An explicit `--model` narrows eligible clients before Fleet consults history. For example, `--model "Gemini Neon High"` selects agy. When a model matches several installed clients, specify `--agent` before Fleet sends a prompt. Auto selection ranks clients with a recent login or quota failure below other eligible routes, then prefers previous success in this repository and registry order. An explicit agent still takes precedence. For agy, provide a Gemini model or reuse a previous successful selection. If agy is the only eligible client and Google was explicitly authorized via `--vendors`, Fleet can use the sole Gemini entry from `agy models`. Multiple entries require a choice. Pi and OpenCode require both an explicit provider and model. An ambiguous or unavailable route stops before sending a prompt. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
 
-The **leader** is the main agent that coordinates the workers and reviewer. A new fleet begins with a `leader` row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and leader logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Fleet never disables a sandbox.
+The **leader** is the main agent that coordinates the workers and reviewer. A new fleet begins with a `leader` row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and leader logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Review the permission policy below before launching it.
+
+### How the leader chooses a team
+
+The leader uses the conversation and repository context. No keyword filter or task count chooses a team. For example, ask “Why is login slow?” and follow up with “Implement the fix we discussed.” The first answer can stay in chat. The follow-up can start workers without a new objective. A local Run records the conversation even when no workers start.
+
+| Leader decision | Execution |
+| --- | --- |
+| Answer directly | Leader only. No implementation plan, branch or worker checkout is needed. |
+| `small` | A focused change with a developer and independent code review. |
+| `standard` | Development and a read-only verification task, then independent code review. |
+| `complex` | The leader drafts a design. An independent reviewer must accept it before development. Verification and code review follow. |
+
+For delegated work the leader sets `complexity` in the existing init plan. Omitting it keeps the supplied team. Standard and complex plans reuse a verify task depending on all developers or add one using the first developer’s route in a fresh session. The leader dispatches tasks as dependencies land. Provider authorization and publication grants still apply.
+
+For complex work include a one-line `design` describing the approach, risks and tests. Supplying a design also opts into this gate. `fleet audit --design` reviews the plan at the pinned base before any worker can claim a checkout. For native review, use `fleet brief review` and `fleet audit --design --review FILE`. After findings, revise with `fleet init FILE` within the original branch, checks and routes. After two attempts only a user can grant another with `--once`. A design pass cannot satisfy `fleet gate`. Run the usual `fleet audit` on the integrated commit.
+
+This separates plan review from execution as in [Orca’s plan review interaction](https://github.com/stablyai/orca/blob/main/src/shared/native-chat/input/questions/omp-plan-review-prompt.ts). Fleet reuses its existing independent reviewer and checkout isolation.
 
 **Permission prompts follow the policy you choose at startup.** `--permissions auto` is the default, so a Run can finish while you are away. Fleet then answers an agent's ACP permission request with its allow-once option, for the leader and for workers, starts headless Claude with `--permission-mode bypassPermissions`, and starts Codex with `--sandbox danger-full-access`. This is the same trade Orca's full access makes: the agent can run any command without asking, so use it on code and machines where that is acceptable. Claude refuses this mode when it runs as root.
 

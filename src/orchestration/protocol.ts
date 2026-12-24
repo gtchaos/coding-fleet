@@ -191,7 +191,7 @@ export function guidance(s:Fleet,t:Task) {
     .map(m=>({question:m.question,answer:m.body}))
   const prior=t.transfer && t.runs.find(r=>r.id===t.transfer.from)
   const previous=prior && {vendor:prior.agent.vendor,failure:prior.failure,changed:prior.changed}
-  return {type:t.type,previous,findings:t.findings,decisions:decisions.length?decisions:undefined}
+  return {type:t.type,design:s.design,previous,findings:t.findings,decisions:decisions.length?decisions:undefined}
 }
 
 // An agent asked before acting. Only a human may answer, and only with a choice the agent offered.

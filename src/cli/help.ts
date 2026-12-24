@@ -16,7 +16,7 @@ export const commands:Record<string,CommandSpec>={
   run:spec('Start a team','GOAL',launch+' key'),
   list:spec('List local runs'),
   status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
-  tui:spec('Interactive dashboard (default in a terminal)','',launch),
+  tui:spec('Open the roster (bare fleet opens chat)','',launch),
   attach:spec('Open a confirmed session in its native interactive CLI','[TASK]'),
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),
@@ -53,7 +53,7 @@ export const commands:Record<string,CommandSpec>={
   recover:spec('Repair stale state locally. No model calls.','TASK|leader|review','attempt'),
   cleanup:spec('Remove an integrated task worktree and the ones its handoffs left','TASK','retained'),
   verify:spec('Verify changed paths and policy','','base head worktree protect'),
-  audit:spec('Run checks and peer review','','review timeout once'),
+  audit:spec('Run checks and peer review','','review timeout once design'),
   gate:spec('Require current passing evidence'),
   approve:spec('Approve a protected commit','','commit reason'),
   repair:spec('Add scoped work','','plan commit reason')
@@ -63,7 +63,7 @@ const examples:Record<string,string[]>={
     'fleet run "Fix login" --publish draft   Let the leader open a draft PR once the gate passes',
     '--permissions auto (default) answers agent permission prompts once each. ask sends them to you.'],
   dispatch:['fleet dispatch api --wait'],
-  audit:['Two external reviews per commit. Only a user may grant one extra call with fleet audit --once.'],
+  audit:['fleet audit --design   Review a complex plan before claiming work','Two external reviews per commit. Only a user may grant one extra call with fleet audit --once.'],
   recover:['fleet recover api --attempt ID','fleet recover leader','fleet recover review',
     'Only after the controller and process group exit. Inspect the returned next step.',
     'No model calls or leader wake. No retries of checks or audits. Other tasks continue.'],
@@ -77,7 +77,7 @@ const examples:Record<string,string[]>={
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
   handoff:['fleet handoff leader --agent claude','fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }
-export const bool=new Set('retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
+export const bool=new Set('design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
   transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
@@ -157,5 +157,5 @@ export function parseCommand(tty:boolean) {
   }
   a.fleet=a.run
   a.tool=a.agent
-  return {a,cmd,sub,name:sub?third:second,usage:a.help?help(positionals[0],sub):undefined}
+  return {a,cmd,sub,chatFirst:!positionals.length && cmd==='tui',name:sub?third:second,usage:a.help?help(positionals[0],sub):undefined}
 }

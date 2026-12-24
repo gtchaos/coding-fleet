@@ -110,10 +110,11 @@ test('agent override and missing ID never trigger fallback or replay',t=>{
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
 
-test('TUI starts on an empty repo and sends text in the same conversation',
+test('bare fleet keeps multi-turn questions in leader chat without workers, branches or worktrees',
   {skip:!typesKeys,timeout:35000},async t=>{
   const r=repo(t)
-  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)")
+  const branches=r.git(r.cwd,'branch','--list')
+  mock(r,'codex',"if(!prompt.includes('reply directly') || process.env.FLEET_ROLE!=='leader')process.exit(12);emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)")
   const child=openTerminal('stty rows 26 cols 124; node "'+cli+'"',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
@@ -121,8 +122,8 @@ test('TUI starts on an empty repo and sends text in the same conversation',
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if(step===0 && out.includes('enter objective')) {step++;child.stdin.write('make queue\r')}
-      if(step===1 && out.includes('echo make queue')) {step++;child.stdin.write('mquestion 2\r')}
+      if(step===0 && out.includes('Esc quit')) {step++;child.stdin.write('what is a queue?\r')}
+      if(step===1 && out.includes('echo what is a queue?')) {step++;child.stdin.write('question 2\r')}
       if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('question 3\r')}
       if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x1b')}
       if(step===4 && out.slice(out.lastIndexOf('CODING FLEET')).includes('m chat')) {step++;child.stdin.write('q')}
@@ -130,7 +131,15 @@ test('TUI starts on an empty repo and sends text in the same conversation',
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
   assert.equal(step,5)
-  assert.equal(r.call('history').leader.runs.length,3)
+  assert.doesNotMatch(out,/TEAM \(Tab switch/)
+  assert.deepEqual(r.call('history').mail.filter((m:Message)=>m.from==='user').map((m:Message)=>m.body),['what is a queue?','question 2','question 3'])
+  const history=r.call('history')
+  assert.equal(history.leader.runs.length,3)
+  assert.deepEqual(history.tasks,[])
+  assert.deepEqual(history.audits,[])
+  assert.equal(history.ref,undefined)
+  assert.equal(r.git(r.cwd,'branch','--list'),branches)
+  assert.equal(r.git(r.cwd,'worktree','list','--porcelain').split('worktree ').length,2)
 })
 
 
@@ -711,7 +720,7 @@ test('interactive run starts in chat and a new objective drops publication permi
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='',i=0
-  const flow=[['Tab switch','\x1b'],['m chat','n'],['New ·','second\r'],['CODING FLEET  /  run-','q']]
+  const flow=[['Esc roster','\x1b'],['m chat','n'],['New ·','second\r'],['CODING FLEET  /  run-','q']]
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',c=>{
       out+=c
@@ -757,4 +766,55 @@ test('worker attach rejects stale routes and missing worktrees and flags interac
   fs.renameSync(worker.worktree+'-moved',worker.worktree)
   r.call('handoff','api','--agent','codex','--summary','inspect changes')
   assert.match(r.fail('attach','api').message,/Assignment changed/)
+})
+
+test('leader-selected complex development requires an independent design review before dispatch',t=>{
+  const r=repo(t)
+  r.stub('codex',completed)
+  r.call('run','migrate API and UI','-f','demo')
+  const tasks=['api','ui'].map(id=>task(id,{tool:'codex'}))
+  const plan={tasks,reviewer:{tool:'codex'},complexity:'complex'}
+  assert.throws(()=>r.init(plan),/one-line design/)
+  assert.deepEqual(r.init({...plan,design:'Migrate API and UI together'}).tasks,['api','ui','tests'])
+  assert.match(r.fail('dispatch','api').message,/audit --design/)
+  assert.match(r.fail('dispatch','ui','--wait').message,/audit --design/)
+  const peer=(session:string)=>r.stub('codex',[
+    "const fs=require('fs'), prompt=process.argv.at(-1)",
+    "const input=JSON.parse(fs.readFileSync(fs.readdirSync('.').find(n=>n.startsWith('.review-'))))",
+    "if(!prompt.includes('proposed design')||input.tasks.length!==3||input.design!=='Migrate API and UI together')process.exit(4)",
+    "const emit=e=>console.log(JSON.stringify(e))",
+    "emit({type:'thread.started',thread_id:'"+session+"'})",
+    "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({commit:input.base,coverage:'design',verdict:'pass',findings:[],simplicity:{reuse:'existing',dependencies:'none',complexity:'direct'}})}})",
+    "emit({type:'turn.completed'})"
+  ].join('\n'))
+  peer(sid)
+  assert.match(r.fail('audit','--design').error,/Leader session/)
+  peer('32345678-1234-1234-1234-123456789abc')
+  assert.equal(r.call('audit','--design').state,'pass')
+  assert.deepEqual(r.call('status').progress.ready,['api','ui'])
+  assert.equal(r.call('claim','api').state,'claimed')
+  assert.match(r.fail('claim','tests').message,/Dependencies/)
+})
+
+test('bare fleet opens a fresh draft without resuming or creating a Run on empty input',
+  {skip:!typesKeys,timeout:20000},async t=>{
+  const r=repo(t)
+  r.stub('codex',completed)
+  r.call('run','previous','-f','demo')
+  r.stub('codex',"require('fs').writeFileSync('unexpected','called')")
+  const child=openTerminal('stty rows 16 cols 80; node "'+cli+'"',
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>{if(child.exitCode===null)child.kill()})
+  let out='',typed=false
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if(!typed && out.includes('Esc quit')) {typed=true;child.stdin.write('   \r\x1b')}
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.ok(typed)
+  assert.equal(r.call('list').length,1)
+  assert.equal(state(r).leader.runs.length,1)
+  assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })

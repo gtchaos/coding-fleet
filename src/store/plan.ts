@@ -1,4 +1,5 @@
 import type {Fields,Task} from '../types.ts'
+import {isDeepStrictEqual} from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import {git,commit,inside,text,need,unique,pinnedChecks,gitResult} from '../governance/git.ts'
@@ -42,16 +43,35 @@ export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permiss
   // Create the dedicated branch when it is missing, so no agent has to run Git for it. An existing one must sit at the base.
   if (gitResult(root,['rev-parse','--verify','--quiet','--end-of-options',ref]).status) git(root,'update-ref',ref,sha,'')
   need(commit(root,ref)===sha,'Start with a dedicated integration branch at the base commit')
-  const tasks=planTasks(plan.tasks), reviewer=route(plan.reviewer)
+  const tasks=planTasks(plan.tasks)
+  const reviewer=route(plan.reviewer)
+  const authors=tasks.filter(t=>t.type==='implement')
+  const complex=plan.design!==undefined || plan.complexity==='complex'
+  const complexity=complex?'complex':plan.complexity??'small'
+  need(plan.complexity===undefined || ['small','standard','complex'].includes(plan.complexity),'Invalid complexity')
+  if (complex) need(text(plan.design) && plan.design.length<=4000 && authors.length,
+    'Complex work needs a one-line design and implementation tasks. Include approach, risks and tests.')
+  // Reuse a pinned route in a fresh verification session. Cover all implementation branches.
+  if (complexity!=='small' && authors.length) {
+    const after=authors.map(t=>t.id)
+    if (!tasks.some(t=>t.type==='verify' && after.every(id=>t.after.includes(id)))) {
+      const id=['tests','verification','integration-tests'].find(id=>!tasks.some(t=>t.id===id))
+      need(id,'Supply a verify task after all implementation tasks')
+      need(tasks.length<100,'Leave room for verification or provide an integrated verifier')
+      tasks.push({id,type:'verify',goal:'Verify integrated behavior and report regressions without editing files',
+        after,agent:authors[0].agent,paths:[],contracts:[],state:'pending',runs:[]})
+    }
+  }
   need(Number.isInteger(limit)&&limit>0&&limit<=100,'Invalid concurrency limit')
   const checks=pinnedChecks(root,sha,plan.checks)
   const routes=[...tasks.map(t=>t.agent),reviewer,...(plan.alternates??[]).map(route)]
+    .map(r=>JSON.parse(JSON.stringify(r)))
   const cross=unique(routes.map(a=>a.vendor)).length>1
   need(!cross || (reviewer.tool!=='native' && independent(tasks,reviewer)),
     'Reserve an independent CLI reviewer spanning vendors')
   need(unique(routes.filter(a=>a.tool==='native').map(a=>a.vendor)).length<=1,'Only one native host vendor')
   const found=discover()
-  const state:Fields={name,root,ref,base:sha,limit,checks,tasks,reviewer,cross,routes,audits:[],
+  const state:Fields={name,root,ref,complexity,design:plan.design,base:sha,limit,checks,tasks,reviewer,cross,routes,audits:[],
     detected:Object.keys(found),workspace:path.join(path.dirname(root),path.basename(root)+'-fleet',name)}
   function authorize(allowed:string[]=[]) {
     const detected=capabilities(found).filter(a=>a.installed && a.vendor!=='backend').map(a=>a.vendor)
@@ -65,7 +85,13 @@ export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permiss
   fs.mkdirSync(path.dirname(dir),{recursive:true,mode:0o700})
   if (fs.existsSync(dir)) {
     edit(dir,waiting=>{
-      need(waiting.leader && !waiting.ref && waiting.root===root && waiting.base===sha &&
+      const last=waiting.audits.at(-1)
+      if (waiting.ref && waiting.design && !waiting.designApproval && last?.plan && last.state==='fail') {
+        need(complex && waiting.ref===ref && waiting.base===sha && waiting.tasks.every(t=>t.state==='pending') &&
+          isDeepStrictEqual(waiting.checks,checks) && routes.every(r=>waiting.routes.some(old=>isDeepStrictEqual(old,r))) &&
+          !policy.permissions && !policy.autoPublish,'Revise the design within the original branch, checks and routes')
+        state.audits=waiting.audits
+      } else need(waiting.leader && !waiting.ref && waiting.root===root && waiting.base===sha &&
         routes.every(r=>r.tool!=='native'||r.vendor===waiting.leader.agent.vendor),
         'Fleet already initialized or bootstrap base changed')
       authorize(waiting.vendors)
@@ -80,5 +106,5 @@ export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permiss
     fs.mkdirSync(dir,{mode:0o700})
     save(dir,state)
   }
-  return {fleet:name,base:sha,tasks:tasks.map(t=>t.id)}
+  return {fleet:name,base:sha,tasks:tasks.map(t=>t.id),...(complex?{next:'fleet audit --design'}:{})}
 }
