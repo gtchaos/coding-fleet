@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {cli,repo,sid,task} from './helpers.ts'
-import {commands,help} from '../src/tui/help.ts'
+import {commands,help} from '../src/cli/help.ts'
 
 const codex={tool:'codex'}
 const begin="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"

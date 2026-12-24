@@ -5,7 +5,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid,pty,openTerminal,hasTerminal,typesKeys} from './helpers.ts'
-import {outcome,publicationHint,unreadMail} from '../src/tui/thread.ts'
+import {outcome,unreadMail} from '../src/tui/thread.ts'
+import {publicationHint} from '../src/store/view.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',

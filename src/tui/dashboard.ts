@@ -8,8 +8,9 @@ import {recent} from '../orchestration/logs.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
-import {channel,outcome,thread,transcript,unreadMail,markRead,publicationHint} from './thread.ts'
-import {read,view} from '../store/store.ts'
+import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
+import {read} from '../store/store.ts'
+import {view} from '../store/view.ts'
 
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
   let refreshing=false
@@ -18,18 +19,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const positions=new Map<string,number>()
   let chat='', detailKey='', folded=false
   let unread=unreadMail(dir,snapshot.mail??[])
-  function attention(t:Fields) {
-    if (t.gate) return t.question
-    if (t.stale) return 'Process exited · fleet recover '+t.task
-    if (data.progress.login.includes(t.task)) return 'Sign in locally · login required'
-    if (t.originalHost) return 'Confirm native host change'
-    if (data.progress.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
-      return 'Attempt limit reached · inspect before authorizing more work'
-    // A blocked leader moves nothing until a person resumes or hands it off.
-    if (t.task==='leader' && (t.phase??t.state)==='blocked') return (t.error||'Leader blocked')+' · fleet resume leader'
-    if (t.task==='leader' && data.progress.nextAction==='ready') return publicationHint(snapshot,data.head)
-    if (t.task==='review' && data.progress.nextAction==='approval_required') return 'Owner approval required'
-  }
+  const attention=(t:Fields):string|undefined=>t.attention
   function openChat(next:number) {
     index=next
     chat=channel(data.tasks[index])

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show in `fleet status --json` why a task needs a person, as `attention`. The dashboard reads the same field. A Run started with `--publish` no longer hints at `fleet pr allow`.
+- Split the store into persistence, plan, rules and view modules, and move the command contract from `src/tui` to `src/cli`. No behaviour changes.
 - Answer ACP permission requests one at a time without holding back the agent's other output. Honour `$/cancel_request`: a withdrawn request is answered as cancelled and leaves no decision open.
 - Make `fleet doctor` and startup name a Git older than 2.38 instead of failing later at `fleet finish`.
 - Send a resumed leader the full rules again ten turns after it last had them, in case the agent compacted them away.
