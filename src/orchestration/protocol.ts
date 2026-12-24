@@ -214,7 +214,12 @@ export async function permission(dir:string,name:string,attempt:string,request:F
   if (new Set(labels).size!==labels.length) labels=offered.map(o=>o.optionId.slice(0,128))
   if (!offered.length || offered.length>12 || new Set(labels).size!==labels.length) return
   const call=request.toolCall
-  const title=String(call?.title??call?.kind??'tool call').replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,3000)||'tool call'
+  // Some agents put only the tool's name in the title and the command itself in the input or the content.
+  const input=call?.rawInput, shown=(v:unknown)=>typeof v==='string' && v.trim()?v:undefined
+  const command=shown(input?.command)??shown(input?.commandLine)??shown(input?.command_line)??shown(input?.CommandLine)??
+    (Array.isArray(call?.content)?call.content.map((c:Fields)=>shown(c?.content?.text)??shown(c?.text)).find(Boolean):undefined)
+  const head=String(call?.title??call?.kind??'tool call')
+  const title=(command && !head.includes(command)?head+': '+command:head).replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,3000)||'tool call'
   const gate=edit(dir,s=>{
     const t:Fields=name==='leader'?s.leader:task(s,name)
     if (t?.state!=='running' || t.runs.at(-1)?.id!==attempt || t.gate || t.userStopped) return
@@ -235,9 +240,11 @@ export async function permission(dir:string,name:string,attempt:string,request:F
       }
       watcher.on('change',check)
       watcher.on('error',()=>resolve(undefined))
+      // A file watcher can miss an event on some filesystems. Without this the worker would wait for ever.
+      const poll=setInterval(check,1000)
       const cancel=()=>resolve(undefined)
       signal.addEventListener('abort',cancel,{once:true})
-      watcher.once('close',()=>signal.removeEventListener('abort',cancel))
+      watcher.once('close',()=>{clearInterval(poll);signal.removeEventListener('abort',cancel)})
       check()
     })
   } finally {watcher.close()}

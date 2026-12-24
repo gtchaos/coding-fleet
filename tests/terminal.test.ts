@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {once} from 'node:events'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -258,7 +259,12 @@ test('a blocked leader is flagged under Needs You',{skip:process.platform!=='lin
     const timer=setTimeout(()=>reject(Error('No Needs You: '+out.slice(-400))),10000)
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if (out.includes('Needs You 1') && out.includes('fleet resume leader')) {clearTimeout(timer);child.stdin.write('q');resolve()}
+      if (out.includes('Needs You 1') && out.includes('fleet resume leader')) {clearTimeout(timer);resolve()}
     })
   })
+  // End the terminal and wait for it, so nothing is written or read after the test.
+  child.stdin.on('error',()=>{})
+  const exit=once(child,'exit')
+  child.kill()
+  await exit
 })

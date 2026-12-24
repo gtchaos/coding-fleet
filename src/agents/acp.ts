@@ -16,8 +16,10 @@ export async function converse(child:import('node:child_process').ChildProcess,c
     for (;;) {
       const {value,done}=await input.next()
       need(!done,'ACP closed before reply')
-      const msg=JSON.parse(value)
-      need(msg.jsonrpc==='2.0','Invalid ACP envelope')
+      // An agent may print a banner, a warning or its own log line on stdout. Only protocol frames count.
+      let msg:Fields
+      try {msg=JSON.parse(value)} catch {continue}
+      if (!msg || typeof msg!=='object' || msg.jsonrpc!=='2.0') continue
       if (msg.method) {
         if (msg.id!==undefined) {
           if (msg.method==='session/request_permission') {
@@ -40,7 +42,12 @@ export async function converse(child:import('node:child_process').ChildProcess,c
       }
       need(msg.id===id,'Unexpected ACP response')
       if (msg.error) {
-        const error=msg.error.code===-32000 || /^Authentication required\b/.test(msg.error.message??'')?'unauthenticated':msg.error.message
+        // Agents report a lost login as -32000, as HTTP 401 or only in the error's data.
+        let data=''
+        try {data=typeof msg.error.data==='string'?msg.error.data:JSON.stringify(msg.error.data??'')} catch {data=''}
+        const detail=String(msg.error.message??'')+' '+data.slice(0,2000)
+        const error=msg.error.code===-32000 || msg.error.code===401 || /^Authentication required\b|\bunauthori[sz]ed\b|\bunauthenticated\b/i.test(detail)?'unauthenticated':
+          msg.error.code===429 || /\bRESOURCE_EXHAUSTED\b|\bquota (?:exceeded|exhausted)\b/i.test(detail)?{code:'quota_exhausted',message:detail.trim().slice(0,500)}:msg.error.message
         emit({ok:false,error})
         throw Error('ACP request failed: '+method)
       }
