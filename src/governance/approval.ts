@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type {Fields} from '../types.ts'
-import {commands,bool,many,fileText} from '../tui/help.ts'
+import {commands,bool,many,fileText} from '../cli/help.ts'
 import {cli} from '../paths.ts'
 
 // Excludes init and repair: a plan names the check commands that audit and finish later run, so a person

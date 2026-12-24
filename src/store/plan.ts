@@ -1,0 +1,84 @@
+import type {Fields,Task} from '../types.ts'
+import fs from 'node:fs'
+import path from 'node:path'
+import {git,commit,inside,text,need,unique,pinnedChecks,gitResult} from '../governance/git.ts'
+import {route,capabilities,discover} from '../agents/agents.ts'
+import {id,location,requestIndex,save,edit} from './store.ts'
+import {independent} from './rules.ts'
+
+// What a plan may contain, and how a trusted plan becomes a Run.
+const strings = (a:unknown)=>Array.isArray(a) && a.every(text) && unique(a).length===a.length
+const conflicts = (a:string,b:string)=>inside(a,b)||inside(b,a)
+type PlannedTask = Pick<Task,'id'|'goal'> & Partial<Pick<Task,'type'|'paths'|'after'|'contracts'>> & {agent:Fields}
+export function planTasks(list:PlannedTask[]) {
+  need(Array.isArray(list) && list.length && list.length<=100,'Expected 1–100 tasks')
+  const tasks:Task[]=[], prior=new Map<string,Set<string>>()
+  for (const {id:name,goal,type='implement',paths=[],after=[],contracts=[],agent} of list) {
+    need(!['review','leader','user'].includes(id(name)) && !prior.has(name) && text(goal),'Duplicate, reserved or invalid task')
+    need(['implement','verify'].includes(type),'Invalid task type')
+    need(strings(paths) && (type==='verify' || paths.length) && paths.every(p=>!/[\\:*?[\]]/.test(p) &&
+      p.split('/').every(x=>x && !['.','..','.git'].includes(x.toLowerCase()))),'Use literal repository paths')
+    need(strings(contracts)&&strings(after)&&after.every(k=>prior.has(k)),'Dependencies must precede their tasks')
+    const deps=new Set<string>(after.flatMap(k=>[k,...prior.get(k)!]))
+    for (const t of tasks) {
+      if (deps.has(t.id)) continue
+      need(!t.paths.some(p=>paths.some(q=>conflicts(p.toLowerCase(),q.toLowerCase()))) &&
+        !contracts.some(c=>t.contracts.includes(c)),'Unordered scope conflict: '+t.id+' / '+name)
+    }
+    prior.set(name,deps)
+    tasks.push({id:name,type,goal,paths,after,contracts,agent:route(agent),state:'pending',runs:[]})
+  }
+  return tasks
+}
+
+export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permissions?:string,autoPublish?:string}={}) {
+  const {name,base,branch,limit=3}=plan
+  const {root,dir}=location(repo,id(name))
+  need(dir,"Missing fleet directory")
+  need(text(branch) && !branch.startsWith('fleet/') && text(base),'Supply a trusted base and integration branch')
+  git(root,'check-ref-format','--branch',branch)
+  const ref='refs/heads/'+branch
+  const sha=commit(root,base)
+  // Create the dedicated branch when it is missing, so no agent has to run Git for it. An existing one must sit at the base.
+  if (gitResult(root,['rev-parse','--verify','--quiet','--end-of-options',ref]).status) git(root,'update-ref',ref,sha,'')
+  need(commit(root,ref)===sha,'Start with a dedicated integration branch at the base commit')
+  const tasks=planTasks(plan.tasks), reviewer=route(plan.reviewer)
+  need(Number.isInteger(limit)&&limit>0&&limit<=100,'Invalid concurrency limit')
+  const checks=pinnedChecks(root,sha,plan.checks)
+  const routes=[...tasks.map(t=>t.agent),reviewer,...(plan.alternates??[]).map(route)]
+  const cross=unique(routes.map(a=>a.vendor)).length>1
+  need(!cross || (reviewer.tool!=='native' && independent(tasks,reviewer)),
+    'Reserve an independent CLI reviewer spanning vendors')
+  need(unique(routes.filter(a=>a.tool==='native').map(a=>a.vendor)).length<=1,'Only one native host vendor')
+  const found=discover()
+  const state:Fields={name,root,ref,base:sha,limit,checks,tasks,reviewer,cross,routes,audits:[],
+    detected:Object.keys(found),workspace:path.join(path.dirname(root),path.basename(root)+'-fleet',name)}
+  function authorize(allowed:string[]=[]) {
+    const detected=capabilities(found).filter(a=>a.installed && a.vendor!=='backend').map(a=>a.vendor)
+    need(!allowed.length || routes.every(r=>allowed.includes(r.vendor)),'Route outside authorized vendors')
+    if (!cross && (allowed.length || unique([...detected,reviewer.vendor]).length)>1) {
+      need(text(plan.singleVendorReason),'Use multiple authorized vendors or record singleVendorReason (installation alone does not authorize sharing)')
+      state.singleVendorReason=plan.singleVendorReason
+    }
+    state.vendors=allowed
+  }
+  fs.mkdirSync(path.dirname(dir),{recursive:true,mode:0o700})
+  if (fs.existsSync(dir)) {
+    edit(dir,waiting=>{
+      need(waiting.leader && !waiting.ref && waiting.root===root && waiting.base===sha &&
+        routes.every(r=>r.tool!=='native'||r.vendor===waiting.leader.agent.vendor),
+        'Fleet already initialized or bootstrap base changed')
+      authorize(waiting.vendors)
+      // Startup policy belongs to the user who launched the Run. A plan pinned later cannot change it.
+      need(policy.permissions===undefined && policy.autoPublish===undefined,'Permissions and publication were set when this Run started')
+      Object.assign(waiting,state)
+    })
+  } else {
+    authorize(vendors)
+    Object.assign(state,{permissions:policy.permissions??'auto',autoPublish:policy.autoPublish})
+    if (!location(repo).list.length) requestIndex(path.dirname(dir))
+    fs.mkdirSync(dir,{mode:0o700})
+    save(dir,state)
+  }
+  return {fleet:name,base:sha,tasks:tasks.map(t=>t.id)}
+}

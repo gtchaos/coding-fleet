@@ -5,7 +5,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {safeWorkspace,git,gitResult,commit,ancestor,inside,need,text,json,verify,pinnedChecks,historyProtected} from './git.ts'
-import {runLimit,strikes,independent,edit,read,integrated,planTasks} from '../store/store.ts'
+import {runLimit,strikes,independent,integrated} from '../store/rules.ts'
+import {edit,read} from '../store/store.ts'
+import {planTasks} from '../store/plan.ts'
 import {piArgs,identified,invocation,execute,observe} from '../agents/agents.ts'
 
 const writeScopes=(tasks:Task[])=>tasks.filter(t=>t.type==='implement').flatMap(t=>t.paths)

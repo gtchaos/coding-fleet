@@ -1,0 +1,49 @@
+import type {Fields,Task,Fleet} from '../types.ts'
+import {git,ancestor} from '../governance/git.ts'
+import {task} from './store.ts'
+
+// The rules that read a Run's state: what is integrated, what blocks a task, and when a budget is spent.
+// One listing answers every task and dependency edge of a status. Asking Git per task and per edge
+// cost 128 processes for 50 tasks. A SHA names its history, so the cached listing cannot go stale.
+let reach:{key:string,commits:Set<string>}|undefined
+function reachable(root:string,base:string,head:string) {
+  const key=root+'\0'+base+'\0'+head
+  if (reach?.key!==key) reach={key,commits:new Set([base,...git(root,'rev-list','--end-of-options',base+'..'+head).split('\n').filter(Boolean)])}
+  return reach.commits
+}
+export function integrated(state:Fleet,t:Task,head:string) {
+  if (t.state!=='done') return false
+  // Everything a Run accepts descends from its pinned base, so the listing is exact. A name instead of a SHA is asked directly.
+  return /^[0-9a-f]{40,64}$/.test(head)?reachable(state.root,state.base,head).has(t.commit):ancestor(state.root,t.commit,head)
+}
+export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
+export const turnLimit=(leader:Fields):number=>leader.turnLimit??8
+// The leader's limit counts turns in a row that changed nothing. Any change to the work clears it.
+export function idleTurns(leader:Fields):number {
+  let n=0
+  for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed;i--) n++
+  return n
+}
+// Commands by which a leader moves the work. Reading, acknowledging and asking are not among them.
+export const leaderWork=(cmd:string,sub?:string)=>
+  ['init','repair','claim','dispatch','finish','cleanup','bind','handoff','audit','gate','reply','send'].includes(cmd) ||
+  (cmd==='gates' && sub==='create') || (cmd==='pr' && sub==='create')
+export const runLimit=(t:Fields)=>t.runLimit??3
+// The breaker counts failures in a row: failed starts since the last attempt began, then attempts that
+// ended without a usable result. A completed attempt clears it. A user stop is not a failure.
+const struck=['failed','timed_out','no_output','interrupted','inspection_required','modified','mismatch']
+export function strikes(t:Fields):number {
+  let n=t.dispatchFailures??0
+  for (let i=t.runs.length-1;i>=0 && struck.includes(t.runs[i].state);i--) if (!t.runs[i].userStopped) n++
+  return n
+}
+export function independent(tasks:Task[],reviewer:{vendor:string}) {
+  const authors=tasks.filter(t=>t.type==='implement')
+  return (authors.length?authors:tasks).some(t=>t.agent.vendor!==reviewer.vendor)
+}
+
+export const slots=(s:Fleet)=>s.limit-s.tasks.filter(t=>t.worktree && t.state!=='done').length
+export function budgetExhausted(t:Fields) {
+  return !!t.type && strikes(t)>=runLimit(t) &&
+    [...struck,'dispatch_failed'].includes(t.state)
+}
