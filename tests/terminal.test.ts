@@ -180,7 +180,7 @@ for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at 
   const env={...r.env,TERM:'xterm-256color'}
   if (width===50) Object.assign(env,{NO_COLOR:'1'})
   else Reflect.deleteProperty(env,'NO_COLOR')
-  const child=openTerminal('stty rows 14 cols '+width+'; node "'+cli+'" tui'),{cwd:r.cwd,env})
+  const child=openTerminal('stty rows 14 cols '+width+'; node "'+cli+'" tui',{cwd:r.cwd,env})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='',first='',closing=false
   await new Promise<void>((resolve,reject)=>{
@@ -224,7 +224,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   state.mail.push({id:'ask',kind:'question',from:'api',to:'leader',body:'Which schema?',attempt:state.tasks[0].runs.at(-1).id})
   fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify(state))
   assert.ok(unreadMail(dir,state.mail).has('api'))
-  const child=openTerminal('stty rows 12 cols 120; node "'+cli+'" tui'),{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const child=openTerminal('stty rows 12 cols 120; node "'+cli+'" tui',{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
   const flow=[['├─',' '],['▸ ',' '],['├─','jm'],['Which schema?','\x1b[A'],['line 12','\t'],['Read only','\t'],['Send may wake','\t'],['line 12','progress?\r'],['user → api','\x03']]
   let out=''
