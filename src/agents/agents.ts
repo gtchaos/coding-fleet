@@ -1,6 +1,7 @@
 import type {Fleet,Phase,Fields,Route,Tool,AcpOptions,Run} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {spawn} from 'node:child_process'
 import {need,text} from '../governance/git.ts'
@@ -54,6 +55,16 @@ export function route(input:Fields):Route {
 
 export function originalHost(s:Fleet,agent:Route) {
   return agent.tool==='native' && s.leader && agent.vendor!==s.leader.agent?.vendor ? agent.vendor : undefined
+}
+
+// A PID recorded before this boot names no current process, whoever holds the number now.
+const rebooted=(at?:string)=>!!at && Date.parse(at)<Date.now()-os.uptime()*1000-5000
+export function alive(pid:number,at?:string) {
+  if (rebooted(at)) return false
+  try {process.kill(pid,0);return true} catch(e) {if (!(e instanceof Error)) throw e;return (e as NodeJS.ErrnoException).code!=='ESRCH'}
+}
+export function exited(run:Partial<Run>) {
+  return rebooted(run.startedAt) || !alive(run.owner) && !!run.pid && !alive(-run.pid)
 }
 
 export function identified(run:Partial<Run>|undefined) {

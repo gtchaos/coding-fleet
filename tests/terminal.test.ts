@@ -193,6 +193,7 @@ for (const width of [50,80,120]) test('terminal theme and roster at '+width+' co
   assert.match(first,/0\/2 done/)
   assert.match(first,/TOKENS/)
   assert.equal(first.includes(' │ '),width===120)
+  assert.equal(first.includes('VENDOR'),width>=80)
   assert.doesNotMatch(first,/Needs You/)
   assert.match(first,/Implement api/)
   assert.doesNotMatch(first,/manager only/)
