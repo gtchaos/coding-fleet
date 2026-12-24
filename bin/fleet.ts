@@ -2,7 +2,7 @@
 /** Terminal client. Host commands and human-readable inspection share the same local state. */
 import type {Fields} from '../src/types.ts'
 import {execFileSync} from 'node:child_process'
-import {readFileSync} from 'node:fs'
+import {closeSync,existsSync,openSync,readFileSync,readSync,statSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.ts'
@@ -24,7 +24,7 @@ import {audit,gate,amend} from '../src/governance/audit.ts'
 
 import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/cli/help.ts'
-import {recent,follow} from '../src/orchestration/logs.ts'
+import {recent,follow,progressLine} from '../src/orchestration/logs.ts'
 
 function format(data:unknown) {
   if (typeof data === 'string') return data.split('\n').map(clean).join('\n')
@@ -172,12 +172,54 @@ async function main() {
     return output(pinned)
   }
   async function runLeader(dir:string,resume?:Fields) {
-    const result:Fields=await wake(dir,resume,cmd==='handoff')
+    const live=!a.json && process.stderr.isTTY
+    const color=live && !('NO_COLOR' in process.env) && process.env.TERM!=='dumb'
+    const paint=(s:string,code:number)=>color?'\x1b['+code+'m'+s+'\x1b[0m':s
+    let timer:NodeJS.Timeout|undefined, seenLog='', offset=0, pending=''
+    if (live) {
+      const s=read(dir), tool=resume?.agent && resume.agent!=='auto'?resume.agent:s.leader?.agent?.tool
+      process.stderr.write(paint('▸ ',36)+paint(s.name,1)+paint(' · '+(tool??'leader')+' · running (open `fleet` in another pane for dashboard)\n',2))
+      const poll=()=>{
+        try {
+          const run=read(dir).leader?.runs.at(-1)
+          if (!run?.log || !existsSync(run.log)) return
+          if (run.log!==seenLog) {seenLog=run.log;offset=0;pending=''}
+          const size=statSync(run.log).size
+          if (size<=offset) return
+          const fd=openSync(run.log,'r')
+          try {
+            const buf=Buffer.alloc(Math.min(size-offset,65536))
+            const n=readSync(fd,buf,0,buf.length,offset)
+            offset+=n
+            const chunk=pending+buf.subarray(0,n).toString('utf8')
+            const cut=chunk.lastIndexOf('\n')
+            if (cut<0) {pending=chunk.slice(-65536);return}
+            pending=chunk.slice(cut+1)
+            for (const line of chunk.slice(0,cut).split('\n')) {
+              const step=progressLine(line,run)
+              if (step) process.stderr.write('  '+paint(step.icon,step.tone)+' '+clean(step.text).slice(0,160)+'\n')
+            }
+          } finally {closeSync(fd)}
+        } catch {}
+      }
+      timer=setInterval(poll,400)
+    }
+    let result:Fields
+    try { result=await wake(dir,resume,cmd==='handoff') }
+    finally { clearInterval(timer) }
     const pr=read(dir).pr
     if (pr) result.url=pr.url
     if (cmd!=='wake' && result.state==='blocked' && !(a.once && result.lastTurn==='passed')) process.exitCode=1
-    output(a.json?result:{...result,progress:result.progress.nextAction})
-    if (pr && !a.json) console.log(prLink(pr))
+    if (a.json) return output(result)
+    const ok=result.state!=='blocked' && !result.error
+    const outColor=process.stdout.isTTY && !('NO_COLOR' in process.env) && process.env.TERM!=='dumb'
+    const outPaint=(s:string,code:number)=>outColor?'\x1b['+code+'m'+s+'\x1b[0m':s
+    const summary=result.state===result.progress.nextAction?clean(result.state):clean(result.state)+' · next: '+clean(result.progress.nextAction)
+    console.log(outPaint(ok?'✓ ':'! ',ok?32:31)+outPaint(result.fleet,1)+' · '+summary+
+      outPaint(' (turns: '+result.turns+', remaining: '+result.remaining+')',2))
+    if (result.error) console.log(outPaint('Error: '+clean(result.error),31))
+    if (result.answer) console.log('\n'+String(result.answer).split('\n').map(clean).join('\n'))
+    if (pr) console.log('\n'+prLink(pr))
     return
   }
   if (cmd==='run') {

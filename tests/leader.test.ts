@@ -219,6 +219,20 @@ test('doctor runs the local probe without a model and denies a blocked leader be
   assert.equal(argv[argv.indexOf('--sandbox')+1],'danger-full-access')
 })
 
+test('codex runs pass FLEET_* via shell_environment_policy so subcommands keep their role',t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "const args=process.argv.slice(2)",
+    "for (const k of ['FLEET_ROLE','FLEET_TURN','FLEET_NAME']) {",
+    "  const want='shell_environment_policy.set.'+k+'='+JSON.stringify(process.env[k])",
+    "  if(!args.includes(want)) process.exit(19)",
+    "}",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  assert.equal(r.call('run','verify env','--agent','codex','-f','demo').lastTurn,'passed')
+})
+
 test('user resumes a failed leader once without replaying the original event',t=>{
   const r=repo(t)
   mock(r,'codex',[
