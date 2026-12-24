@@ -613,3 +613,21 @@ test('a leader turn that moves the work clears the idle count',async t=>{
   assert.equal(state(r).leader.state,'idle')
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,7)
 })
+
+test('a leader reply counts as progress and worker activity alone does not',async t=>{
+  const r=repo(t)
+  mock(r,'claude',[
+    "for (const e of events()) if(e.kind==='message'&&e.body==='answer me') call('-f','demo','send','user','--message','done')",
+    "emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})"
+  ].join('\n'))
+  r.call('run','start','--agent','claude','-f','demo')
+  const turn=async (i:number,text:string)=>{
+    r.call('-f','demo','send','leader','--message',text)
+    await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
+  }
+  await turn(2,'idle')
+  assert.equal(state(r).leader.runs[1].progressed,false)
+  await turn(3,'answer me')
+  assert.equal(state(r).leader.runs[2].progressed,true)
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
+})

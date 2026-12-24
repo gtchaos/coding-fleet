@@ -7,8 +7,8 @@ import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.ts'
 import {nativeBrief} from '../src/governance/brief.ts'
-import {location,init,view,read,task,summaries,filtered} from '../src/store/store.ts'
-import {dispatch,dispatchedRun,reserveWorktree} from '../src/orchestration/dispatch.ts'
+import {location,init,view,read,edit,task,summaries,filtered,leaderWork} from '../src/store/store.ts'
+import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
 import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orchestration/workers.ts'
 import {githubStatus} from '../src/integrations/github.ts'
 import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
@@ -73,6 +73,8 @@ function overview(rows:ReturnType<typeof summaries>) {
       fit(r.tokens===null?'?':r.tokens+(r.partial?'+':''),12),fit(r.pr?'#'+r.pr:'—',8),fit(r.objective,60).trimEnd()].join(' '))].join('\n')
 }
 
+// Set once a Run is selected, to credit a leader's successful work command to its turn.
+let acted:{dir:string,cmd:string,sub?:string}|undefined
 async function main() {
   const tty=!!(stdin.isTTY && stdout.isTTY && process.env.TERM!=='dumb')
   const {a,cmd,name,sub,usage}=parseCommand(tty)
@@ -148,7 +150,9 @@ async function main() {
     need(name,'Supply a plan file')
     const plan=json(name)
     need(!a.fleet || a.fleet===plan.name,'Fleet name mismatch')
-    return output(init(repo,plan,vendorList(a.vendors)))
+    const pinned=init(repo,plan,vendorList(a.vendors))
+    acted={dir:location(repo,plan.name).dir!,cmd}
+    return output(pinned)
   }
   async function runLeader(dir:string,resume?:Fields) {
     const result:Fields=await wake(dir,resume,cmd==='handoff')
@@ -194,6 +198,7 @@ async function main() {
   need(a.fleet || list.length===1,list.length?'Select --run NAME from '+list.join(', '):'No runs here. Use fleet run GOAL.')
   const {dir}=location(repo,a.fleet??list[0])
   need(dir && list.includes(a.fleet??list[0]),'Unknown fleet')
+  acted={dir,cmd,sub}
   if (!panel) {
     if (cmd==='pr') {
       const pr:Fields=delivery(dir,sub??'view',a)
@@ -246,7 +251,7 @@ async function main() {
       return runLeader(dir,a)
     }
     if (cmd==='wake') return runLeader(dir)
-    if (cmd==='dispatch' && !a.wait) return output(dispatch(dir,name,a.timeout,a['verify-only']))
+    if (cmd==='dispatch' && !a.wait) return output(dispatch(dir,name,a.timeout,a['verify-only'],a.once))
     if (cmd==='brief') {
       const s=read(dir)
       return output(nativeBrief(s,name==='review'?undefined:task(s,name)))
@@ -261,7 +266,6 @@ async function main() {
     if (cmd==='approve'||cmd==='repair') return output(amend(dir,cmd,a))
     if (['claim','finish','cleanup','bind','handoff'].includes(cmd))
       return output(await ({claim,finish,cleanup,bind,handoff})[cmd as "claim"|"finish"|"cleanup"|"bind"|"handoff"](dir,name,a))
-    if (cmd==='dispatch' && !a.dispatch) reserveWorktree(dir,name)
     const result:Fields=cmd==='gate'?gate(dir):cmd==='audit'?await audit(dir,a):a.dispatch?await dispatchedRun(dir,name,a):await launch(dir,name,a,cmd)
     if (['dispatch','resume'].includes(cmd) && !result.userStopped && read(dir).leader) background(dir,'wake')
     if (!['pass','passed'].includes(result.state??"")) process.exitCode=result.state==='review_required'?3:1
@@ -272,7 +276,10 @@ async function main() {
   dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a)
 }
 
-main().catch(e=>{
+main().then(()=>{
+  if (acted && process.env.FLEET_ROLE==='leader' && !process.exitCode && leaderWork(acted.cmd,acted.sub))
+    edit(acted.dir,s=>{if (s.leader) s.leader.actions=(s.leader.actions??0)+1})
+}).catch(e=>{
   if (process.argv.includes('--json')) console.log(JSON.stringify({status:'error',message:clean(e.message)}))
   else console.error(clean(e.message))
   process.exitCode=2

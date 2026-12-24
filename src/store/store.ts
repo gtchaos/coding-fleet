@@ -190,18 +190,17 @@ export function idleTurns(leader:Fields):number {
   for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed;i--) n++
   return n
 }
-// What a turn can move: the integration head, each task's state, attempts and commit, reviews and the PR.
-export function workMark(s:Fleet) {
-  let head:string|undefined
-  try {head=s.ref?commit(s.root,s.ref):undefined} catch {head=undefined}
-  return JSON.stringify([head,s.tasks.map(t=>[t.id,t.state,t.runs.length,t.commit,t.gate]),s.audits?.length,s.pr?.head,s.pr?.number])
-}
+// Commands by which a leader moves the work. Reading, acknowledging and asking are not among them.
+export const leaderWork=(cmd:string,sub?:string)=>
+  ['init','repair','claim','dispatch','finish','cleanup','bind','handoff','audit','gate','reply','send'].includes(cmd) ||
+  (cmd==='gates' && sub==='create') || (cmd==='pr' && sub==='create')
 export const runLimit=(t:Fields)=>t.runLimit??3
 // The breaker counts failures in a row: failed starts since the last attempt began, then attempts that
-// ended without a result. A completed attempt clears it. A user stop is not a failure.
+// ended without a usable result. A completed attempt clears it. A user stop is not a failure.
+const struck=['failed','timed_out','no_output','interrupted','inspection_required','modified','mismatch']
 export function strikes(t:Fields):number {
   let n=t.dispatchFailures??0
-  for (let i=t.runs.length-1;i>=0 && ['failed','timed_out','no_output'].includes(t.runs[i].state);i--) n++
+  for (let i=t.runs.length-1;i>=0 && struck.includes(t.runs[i].state);i--) if (!t.runs[i].userStopped) n++
   return n
 }
 export function independent(tasks:Task[],reviewer:{vendor:string}) {
@@ -213,7 +212,7 @@ export const slots=(s:Fleet)=>s.limit-s.tasks.filter(t=>t.worktree && t.state!==
 const icons:Record<string,string>={openai:'🟢',anthropic:'🟠',google:'✨',deepseek:'🐋',moonshotai:'🌙',zhipuai:'🔷',minimax:'🟣',bedrock:'☁'}
 function budgetExhausted(t:Fields) {
   return !!t.type && strikes(t)>=runLimit(t) &&
-    ['failed','interrupted','timed_out','no_output','inspection_required','modified','mismatch'].includes(t.state)
+    [...struck,'dispatch_failed'].includes(t.state)
 }
 export function verification(t:Fields) {
   const v=t.verification

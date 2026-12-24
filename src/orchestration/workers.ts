@@ -29,16 +29,21 @@ function checkout(s:Fleet,t:Task,base:string,suffix='') {
 export function available(s:Fleet) {
   need(s.audits.at(-1)?.state!=='running','Audit in progress')
 }
+// Runs inside the caller's transaction, after the caller's own checks, so a refused command reserves nothing.
+export function reserveWorktree(s:Fleet,t:Task) {
+  const head=commit(s.root,s.ref)
+  need(t.state==='pending' && slots(s)>0,'Already claimed or concurrency limit reached')
+  need(ancestor(s.root,s.base,head) && !blockers(s,t,head).length,'Dependencies not integrated')
+  need(!originalHost(s,t.agent),'Confirm a native handoff before claiming')
+  checkout(s,t,head,t.failedChecks?'-'+randomUUID().slice(0,8):'')
+  t.state='claimed'
+}
 export function claim(dir:string,name:string) {
   return edit(dir,s=>{
     available(s)
-    const t=ready(s,name), head=commit(s.root,s.ref)
-    need(t.state==='pending' && slots(s)>0,'Already claimed or concurrency limit reached')
-    need(ancestor(s.root,s.base,head) && !blockers(s,t,head).length,'Dependencies not integrated')
-    need(!originalHost(s,t.agent),'Confirm a native handoff before claiming')
+    const t=ready(s,name)
+    reserveWorktree(s,t)
     const rules=t.agent.tool==='native' && instructions('Worker')
-    checkout(s,t,head,t.failedChecks?'-'+randomUUID().slice(0,8):'')
-    t.state='claimed'
     return rules?{...t,brief:nativeBrief(s,t,rules)}:t
   })
 }
@@ -89,7 +94,7 @@ function selected(t:Task,a:Fields) {
 }
 function collect(t:Task,run:Run,state:Phase,s:Fleet) {
   const answer=observe(t.agent.tool,run)
-  if (t.userStopped) state='interrupted'
+  if (t.userStopped) {state='interrupted';run.userStopped=true}
   else if (run.evidence==='mismatch') state='mismatch'
   else if (state==='passed' && run.incomplete) {
     state=identified(run)?'interrupted':'inspection_required'
@@ -223,7 +228,13 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
       retryStart=policy.rejectedBeforeStart && t.runs.length===1 && last.before===last.tree &&
         last.head===t.base && !last.dirty && !s.mail.some(m=>m.turn===last.id || m.from===t.id && m.kind!=='worker_done')
       need(policy.canResume || retryStart,'Missing or mismatched session evidence')
-    } else need(a.dispatch?t.state==='dispatching':['claimed','dispatch_failed'].includes(t.state),'Claim a new assignment first')
+    } else {
+      if (!a.dispatch && t.state==='pending') {
+        need(t.type==='verify' || !a['verify-only'],'Verification requires a recorded attempt')
+        reserveWorktree(s,t)
+      }
+      need(a.dispatch?t.state==='dispatching':['claimed','dispatch_failed'].includes(t.state),'Claim a new assignment first')
+    }
     const {tree,head,dirty}=snapshot(t)
     if (last) need(tree===last.tree && head===last.head,'Interrupted work changed. Inspect before handoff')
     else if (t.transfer) need(tree===t.transfer.tree && head===t.base,'Handoff snapshot changed')

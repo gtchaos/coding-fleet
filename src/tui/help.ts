@@ -41,7 +41,7 @@ export const commands:Record<string,CommandSpec>={
   ask:spec('Wait for a decision','TEXT','human approval option key timeout'),
   reply:spec('Answer a question','ID','message'),
   wake:spec('Drain pending leader events'),
-  dispatch:spec('Launch a worker','TASK','wait verify-only timeout dispatch'),
+  dispatch:spec('Launch a worker','TASK','wait verify-only timeout once dispatch'),
   init:spec('Pin a trusted plan','FILE','vendors'),
   claim:spec('Reserve a worktree for a native task','TASK'),
   brief:spec('Get native instructions','TASK|review'),
