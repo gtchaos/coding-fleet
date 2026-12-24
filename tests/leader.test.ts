@@ -16,7 +16,9 @@ function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
     "const answer=text=>emit({type:'item.completed',item:{type:'agent_message',text}})",
     "const prompt=process.argv.at(-1)",
     "const role=process.env.FLEET_ROLE==='leader'?'Leader':'Worker'",
-    "if(!prompt.startsWith('Fleet role: '+role)||!prompt.includes('Prefer deletion, reuse')) process.exit(23)",
+    "const fullBrief=prompt.startsWith('Fleet role: '+role)&&prompt.includes('Prefer deletion, reuse')",
+    "const shortBrief=role==='Leader'&&prompt.includes('holds the full rules')&&prompt.includes('If a fleet command fails')&&process.argv.some(a=>/resume/.test(a))",
+    "if(fullBrief===shortBrief) process.exit(23)",
     "const events=()=>JSON.parse(prompt.split('Incoming events: ').at(-1))",
     code,tool==='codex'?"emit({type:'turn.completed'})":''
   ].join('\n'))
@@ -566,4 +568,22 @@ test('handoff login rejection permits one manual retry of the same unchanged bat
   assert.equal(state(r).leader.agent.tool,'gemini')
   assert.equal(state(r).leader.runs[2].resuming,false)
   r.fail('resume','leader')
+})
+
+test('a resumed leader session gets a short brief and a new session gets the full one',t=>{
+  const r=repo(t)
+  mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
+    "answer((shortBrief?'short ':'full ')+prompt.length)"
+  ].join('\n'))
+  const first=r.call('run','do work','-f','demo')
+  r.call('send','leader','--message','Next step')
+  const second=r.call('wake')
+  const [a,b]=[first,second].map(x=>x.answer.split(' '))
+  assert.equal(a[0],'full')
+  assert.equal(b[0],'short')
+  assert.ok(Number(b[1])<Number(a[1])/2,b[1]+' vs '+a[1])
+  const runs=state(r).leader.runs
+  assert.equal(runs[0].briefed,true)
+  assert.equal(runs[1].briefed,undefined)
 })
