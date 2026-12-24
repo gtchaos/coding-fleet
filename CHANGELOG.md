@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Answer every integration question of one `status` from a single Git listing. Many finished prerequisites cost one Git process per task and per dependency edge, enough to stall the dashboard's two-second refresh.
+- Flag a blocked leader under Needs You in the dashboard, and let **s** settle a stale row as `fleet stop` does.
 - Apply the three-in-a-row breaker consistently. Failed starts now report `budget_exhausted` and a user can continue with `fleet dispatch TASK --once`. An attempt that ends interrupted, unconfirmed, modified or mismatched counts, unless a user stopped it. `fleet repair` uses the same count.
 - Reserve a worktree for `fleet dispatch` only after every check has passed. A refused dispatch no longer leaves a worktree and a used slot.
 - Credit a leader turn as progress when one of its own work commands succeeds, such as dispatch, finish, reply, send or gate. Worker activity alone no longer clears the idle count.
