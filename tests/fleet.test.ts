@@ -318,3 +318,52 @@ for (const mode of ['auto','ask']) test('headless Claude runs without prompts on
   assert.equal(argv.includes('bypassPermissions'),mode==='auto')
   assert.equal(argv.includes('--permission-mode'),mode==='auto')
 })
+
+test('cleanup removes retained worktrees and keeps a dirty one until a user discards it',t=>{
+  const r=repo(t)
+  r.init()
+  r.develop('api')
+  const state=path.join(r.cwd,'.git/fleet-node/demo/state.json')
+  const s=JSON.parse(fs.readFileSync(state,'utf8'))
+  const [clean,dirty]=['old-clean','old-dirty'].map(name=>path.join(r.tmp,name))
+  for (const dir of [clean,dirty]) r.git(r.cwd,'worktree','add','-q','--detach',dir,r.base)
+  fs.writeFileSync(path.join(dirty,'draft'),'partial')
+  s.tasks[0].retained=[clean,dirty,path.join(r.tmp,'gone')]
+  fs.writeFileSync(state,JSON.stringify(s))
+  const first=r.call('cleanup','api')
+  assert.deepEqual(first.removed,[s.tasks[0].worktree,clean])
+  assert.deepEqual(first.kept,[dirty])
+  assert.match(first.next,/--retained/)
+  assert.ok(fs.existsSync(path.join(dirty,'draft')))
+  r.env.FLEET_ROLE='leader'
+  assert.match(r.invoke('cleanup','api','--retained').stderr,/Only a user/)
+  delete r.env.FLEET_ROLE
+  assert.deepEqual(r.call('cleanup','api','--retained').removed,[dirty])
+  assert.ok(!fs.existsSync(dirty))
+  assert.equal(r.call('history').tasks[0].retained,undefined)
+  assert.match(r.invoke('cleanup','api').stderr,/Already cleaned/)
+})
+
+test('read positions live in one file and repeated status reads reuse an unchanged log',async t=>{
+  const r=repo(t)
+  r.init()
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  const {unreadMail,markRead}=await import('../src/tui/thread.ts')
+  const mail=[1,2,3].map(n=>({id:'m'+n,from:n<3?'api':'leader',to:'user',kind:'message',body:'x'})) as never
+  assert.deepEqual([...unreadMail(dir,mail)],[['api','m2'],['leader','m3']])
+  markRead(dir,'api','m2')
+  markRead(dir,'leader','m3')
+  assert.equal(unreadMail(dir,mail).size,0)
+  assert.deepEqual(fs.readdirSync(dir).filter(f=>/seen|read/.test(f)),['read.json'])
+  const {observe}=await import('../src/agents/agents.ts')
+  const log=path.join(r.tmp,'run.log')
+  const line=(n:number)=>JSON.stringify({type:'turn.completed',usage:{input_tokens:n,output_tokens:0}})+'\n'
+  fs.writeFileSync(log,JSON.stringify({type:'thread.started',thread_id:sid})+'\n'+line(5))
+  const read=()=>{const run={log};observe('codex',run);return run as Record<string,unknown>}
+  const first=read()
+  assert.equal(first.tokens,5)
+  assert.equal(first.session,sid)
+  assert.deepEqual(read(),first)
+  fs.appendFileSync(log,line(7))
+  assert.equal(read().tokens,12)
+})

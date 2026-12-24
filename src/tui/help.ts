@@ -50,7 +50,7 @@ export const commands:Record<string,CommandSpec>={
   bind:spec('Record native session evidence','TASK','brief session tokens model effort ack'),
   finish:spec('Accept a scoped commit','TASK',target+' timeout'),
   recover:spec('Repair stale state locally. No model calls.','TASK|leader|review','attempt'),
-  cleanup:spec('Remove a clean integrated worktree','TASK'),
+  cleanup:spec('Remove an integrated task worktree and the ones its handoffs left','TASK','retained'),
   verify:spec('Verify changed paths and policy','','base head worktree protect'),
   audit:spec('Run checks and peer review','','review timeout once'),
   gate:spec('Require current passing evidence'),
@@ -75,7 +75,7 @@ const examples:Record<string,string[]>={
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
   handoff:['fleet handoff leader --agent claude','fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }
-export const bool=new Set('require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
+export const bool=new Set('retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
   transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
