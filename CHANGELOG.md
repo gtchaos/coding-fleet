@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show a running row whose controller and process group have exited as `stale` with the recover command. Status still never changes state.
 - Recover from four dead ends. Stream Claude events so a timed-out or stopped session stays resumable. Keep the leader timeout reason and allow a same-vendor restart when no session was confirmed. Reclaim a write lock whose owner has exited. Treat records from before the current boot as exited even when their PID is in use.
 - Consolidate the CLI into 34 commands with shared flag validation and help. Use explicit `fleet run`, scoped PR and decision actions, and `status --watch`.
 - Require Codex turn completion and reject Pi route drift across all roles.

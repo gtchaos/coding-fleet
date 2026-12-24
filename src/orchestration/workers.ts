@@ -2,14 +2,13 @@ import type {Fields,Route,Phase,Run,Task,Fleet} from '../types.ts'
 import {instructions,nativeBrief} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
 import {independent,runLimit,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.ts'
-import {identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
+import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
   const t=task(s,name)
@@ -78,15 +77,6 @@ export function bind(dir:string,name:string,a:Fields) {
   })
 }
 
-// A PID recorded before this boot names no current process, whoever holds the number now.
-const rebooted=(at?:string)=>!!at && Date.parse(at)<Date.now()-os.uptime()*1000-5000
-function alive(pid:number,at?:string) {
-  if (rebooted(at)) return false
-  try {process.kill(pid,0);return true} catch(e) {if (!(e instanceof Error)) throw e;return (e as NodeJS.ErrnoException).code!=='ESRCH'}
-}
-function exited(run:Run) {
-  return rebooted(run.startedAt) || !alive(run.owner) && !!run.pid && !alive(-run.pid)
-}
 function selected(t:Task,a:Fields) {
   const run=t.runs.at(-1)
   need(run && (!a.attempt || a.attempt===run.id),'Attempt changed. Refresh first')

@@ -80,10 +80,14 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   t.after(()=>proc.kill('SIGKILL'))
   for(let i=0;i<120 && !fs.existsSync(path.join(worktree,'api'));i++) await wait(50)
   assert.match(r.fail('recover','api').message,/Confirm the controller/)
+  assert.equal(r.call('status','api').tasks[0].state,'running')
   const file=path.join(r.cwd,'.git','fleet-node','demo','state.json')
   const s=JSON.parse(fs.readFileSync(file,'utf8'))
   s.tasks[0].runs[0].startedAt='2000-01-01T00:00:00.000Z'
   fs.writeFileSync(file,JSON.stringify(s))
+  const row=r.call('status','api').tasks[0]
+  assert.equal(row.state,'stale')
+  assert.match(row.error,/fleet recover api/)
   assert.match(r.fail('stop','api').message,/Controller gone/)
   const recovered=r.call('recover','api')
   assert.equal(recovered.state,'interrupted')
