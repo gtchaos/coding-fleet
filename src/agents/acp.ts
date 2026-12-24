@@ -7,7 +7,7 @@ export async function converse(child:import('node:child_process').ChildProcess,c
   need(child.stdout && child.stdin,"Missing ACP pipes")
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
   const input=lines[Symbol.asyncIterator]()
-  let seq=0,sessionId:string|undefined,denied=false,broken:Error|undefined
+  let seq=0,sessionId:string|undefined,denied=false,broken:Error|undefined,latestUsage:Fields|undefined
   // Permission requests are answered one at a time, in order, while the agent's other frames keep flowing.
   // The agent can withdraw one with $/cancel_request before it is answered.
   const open=new Map<unknown,AbortController>()
@@ -51,11 +51,16 @@ export async function converse(child:import('node:child_process').ChildProcess,c
           } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
         } else if (msg.method==='$/cancel_request') open.get(msg.params?.requestId)?.abort()
         else if (msg.method==='session/update') {
-          const {sessionId:sid,update}=msg.params
+          const sid=msg.params?.sessionId, update=msg.params?.update
           need(sid===(sessionId??options.old),'ACP session mismatch')
           // session/load replays history. Never count it as output from this turn.
-          if (method==='session/prompt' && update.sessionUpdate==='agent_message_chunk' &&
-            update.content?.type==='text') emit({delta:update.content.text})
+          if (method==='session/prompt' && update && typeof update==='object') {
+            if (update.sessionUpdate==='agent_message_chunk' && update.content?.type==='text') emit({delta:update.content.text})
+            else if (update.sessionUpdate==='usage_update') {
+              const used=update.used??update.usage?.totalTokens??update.usage?.total_tokens
+              if (Number.isSafeInteger(used) && used>=0) latestUsage={totalTokens:used}
+            }
+          }
         }
         continue
       }
@@ -70,8 +75,10 @@ export async function converse(child:import('node:child_process').ChildProcess,c
         emit({ok:false,error})
         throw Error('ACP request failed: '+method)
       }
-      // A reply can arrive while an answer is still being sent. Let the queue settle before judging it.
-      if (!open.size) await answers
+      // Abort any permission request abandoned by an early reply, then let the queue finish cleanup.
+      for (const withdrawn of open.values()) withdrawn.abort()
+      await answers
+      if (broken) throw broken
       need(!denied,'ACP permission requires manual intervention')
       return msg.result
     }
@@ -113,7 +120,7 @@ export async function converse(child:import('node:child_process').ChildProcess,c
     }
     const result=await call('session/prompt',{sessionId,prompt:[{type:'text',text:prompt}]})
     need(result.stopReason==='end_turn','Incomplete ACP turn')
-    emit({ok:true,usage:result.usage})
+    emit({ok:true,usage:result.usage??latestUsage})
   } finally {
     for (const withdrawn of open.values()) withdrawn.abort()
     lines.close()

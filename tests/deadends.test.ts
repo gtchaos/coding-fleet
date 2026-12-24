@@ -24,7 +24,7 @@ test('a timed-out Claude worker keeps its observed session and resumes it',t=>{
     "else require('fs').writeFileSync('api','done')\n"+claude("fresh>0"))
   r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'native',provider:'anthropic'}})
   r.call('claim','api')
-  const first=r.fail('dispatch','api','--wait','--timeout','1')
+  const first=r.fail('dispatch','api','--wait','--timeout','3')
   assert.equal(first.state,'timed_out')
   assert.equal(first.evidence,'observed')
   assert.equal(r.call('status','api').tasks[0].resumable,true)
@@ -37,7 +37,7 @@ test('a timed-out Claude worker keeps its observed session and resumes it',t=>{
 test('a timed-out leader reports the timeout and resumes the same session',t=>{
   const r=repo(t)
   r.stub('claude',claude("fresh>0"))
-  const first=r.fail('run','Plan it','--agent','claude','--timeout','1')
+  const first=r.fail('run','Plan it','--agent','claude','--timeout','3')
   assert.equal(first.state,'blocked')
   assert.equal(first.lastTurn,'timed_out')
   assert.match(first.error,/timed out/)
@@ -51,7 +51,7 @@ test('a timed-out leader reports the timeout and resumes the same session',t=>{
 test('a leader without a confirmed session can restart on the same vendor',t=>{
   const r=repo(t)
   r.stub('claude',claude("!fs.readFileSync(process.env.HOME+'/calls','utf8').includes('\\n',sid.length+5)",false))
-  assert.equal(r.fail('run','Plan it','--agent','claude','--timeout','1').lastTurn,'timed_out')
+  assert.equal(r.fail('run','Plan it','--agent','claude','--timeout','3').lastTurn,'timed_out')
   assert.match(r.fail('resume','leader').message,/No matching interrupted leader session/)
   r.stub('claude',claude("false"))
   const next=r.call('handoff','leader','--agent','claude','--summary','again','--reason','session never confirmed')

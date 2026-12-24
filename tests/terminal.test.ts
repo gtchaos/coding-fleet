@@ -270,6 +270,15 @@ test('a blocked leader is flagged under Needs You',{skip:!hasTerminal,timeout:15
   await exit
 })
 
+test('a quota-blocked leader points to fleet handoff leader instead of resume',t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));console.log(JSON.stringify({type:'turn.failed',error:{code:'quota_exhausted'}}))")
+  r.fail('run','do work','--agent','codex','-f','demo')
+  const leader=r.call('status','leader').tasks[0]
+  assert.match(leader.attention,/fleet handoff leader/)
+  assert.doesNotMatch(leader.attention,/fleet resume leader/)
+})
+
 test('fit measures what a terminal draws, not code points',async()=>{
   const {fit}=await import('../src/tui/format.ts')
   const family='\u{1f469}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}', thumb='\u{1f44d}\u{1f3fd}'

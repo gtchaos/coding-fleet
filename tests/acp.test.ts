@@ -358,14 +358,14 @@ for (const mode of ['wrong-session','missing-session','human','automatic']) test
       if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
       if(method==='session/new') return emit({id,result:{sessionId:sid}})
       if(method==='session/prompt') return setTimeout(()=>emit({id:99,method:'session/request_permission',
-        params:{sessionId:mode==='wrong-session'?'other':mode==='missing-session'?undefined:sid}}),600)
-      if(id===99) setTimeout(()=>emit({id:3,result:{stopReason:'end_turn'}}),600)
+        params:{sessionId:mode==='wrong-session'?'other':mode==='missing-session'?undefined:sid}}),mode.endsWith('session')?0:1100)
+      if(id===99) setTimeout(()=>emit({id:3,result:{stopReason:'end_turn'}}),1100)
     })`
   let requests=0
-  const result=await execute([process.execPath,'-e',script,mode,'prompt'],r.cwd,r.tmp+'/budget',1,undefined,r.env,{},
+  const result=await execute([process.execPath,'-e',script,mode,'prompt'],r.cwd,r.tmp+'/budget',2,undefined,r.env,{},
     async (_request,_signal,pause)=>{
       requests++
-      if (mode==='human') {pause();await wait(200)}
+      if (mode==='human') {pause();await wait(300)}
       return 'yes'
     })
   if (mode.endsWith('session')) {
@@ -526,4 +526,28 @@ test('two permission requests sent together are answered in order, and a withdra
   const {worktree}=r.call('history').tasks[0]
   assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'97:yes 98:yes 99:-32800')
   assert.ok(!r.call('history').mail.some((m:{body:string})=>/Write three/.test(m.body)))
+})
+
+test('ACP usage_update reports tokens when prompt omits usage, and early prompt reply settles open permissions',async t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt'){
+        fs.writeFileSync('api','done')
+        emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:400,size:100000}}})
+        emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:1234,size:100000}}})
+        emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Abandoned'},
+          options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
+        setTimeout(()=>emit({id,result:{stopReason:'end_turn'}}),50)
+      }
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
+  const run=r.call('dispatch','api','--wait')
+  assert.equal(run.state,'passed')
+  assert.equal(run.tokens,1234)
+  assert.deepEqual(r.call('gates'),[])
 })

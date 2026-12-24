@@ -70,7 +70,7 @@ export function start(repo:string,a:Fields,goal:string) {
   validateKey(a.key)
   const {root,home}=location(repo)
   const request=JSON.stringify([root,goal,a.fleet,a.agent??'auto',a.provider,a.model,a.effort,
-    a.transport,vendorList(a.vendors).sort(),a.timeout])
+    a.transport,vendorList(a.vendors).sort(),a.timeout,a.permissions??'auto',a.publish])
   fs.mkdirSync(home,{recursive:true,mode:0o700})
   function lookup() {
     const file=receipt(requestIndex(home),a.key)

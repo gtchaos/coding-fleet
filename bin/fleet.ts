@@ -66,7 +66,7 @@ function overview(rows:ReturnType<typeof summaries>) {
 }
 
 // Set once a Run is selected, to credit a leader's successful work command to its turn.
-let acted:{dir:string,cmd:string,sub?:string}|undefined
+let acted:{dir:string,cmd:string,sub?:string,name?:string}|undefined
 async function main() {
   const tty=!!(stdin.isTTY && stdout.isTTY && process.env.TERM!=='dumb')
   const {a,cmd,name,sub,usage}=parseCommand(tty)
@@ -193,7 +193,7 @@ async function main() {
   need(a.fleet || list.length===1,list.length?'Select --run NAME from '+list.join(', '):'No runs here. Use fleet run GOAL.')
   const {dir}=location(repo,a.fleet??list[0])
   need(dir && list.includes(a.fleet??list[0]),'Unknown fleet')
-  acted={dir,cmd,sub}
+  acted={dir,cmd,sub,name}
   if (!panel) {
     if (cmd==='pr') {
       const pr:Fields=delivery(dir,sub??'view',a)
@@ -272,8 +272,11 @@ async function main() {
 }
 
 main().then(()=>{
-  if (acted && process.env.FLEET_ROLE==='leader' && !process.exitCode && leaderWork(acted.cmd,acted.sub))
-    edit(acted.dir,s=>{if (s.leader) s.leader.actions=(s.leader.actions??0)+1})
+  if (acted && process.env.FLEET_ROLE==='leader' && !process.exitCode && leaderWork(acted.cmd,acted.sub,acted.name))
+    edit(acted.dir,s=>{
+      if (s.leader?.state==='running' && s.leader.runs.at(-1)?.id===process.env.FLEET_TURN)
+        s.leader.actions=(s.leader.actions??0)+1
+    })
 }).catch(e=>{
   if (process.argv.includes('--json')) console.log(JSON.stringify({status:'error',message:clean(e.message)}))
   else console.error(clean(e.message))
