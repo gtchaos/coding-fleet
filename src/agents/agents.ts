@@ -25,7 +25,7 @@ export function discover() {
   const found:Record<string,string> = {}
   for (const name of tools) {
     for (const dir of (process.env.PATH??'').split(':').filter(path.isAbsolute)) {
-      const bin=path.join(dir,name)
+      const bin=path.join(dir,adapters[name as Tool].command??name)
       try {
         fs.accessSync(bin,fs.constants.X_OK)
         if (fs.statSync(bin).isFile()) {found[name]=bin; break}
@@ -39,7 +39,7 @@ export function route(input:Fields):Route {
   const {tool,provider,model,effort}=input??{}
   need(tools.includes(tool)||tool==='native','Unknown agent tool')
   const adapter=adapters[tool as Tool]
-  const transport=input.transport
+  const transport=input.transport??(adapter && !adapter.launch?'acp':undefined)
   need(transport===undefined || (transport==='acp' && adapter?.acp),'Unsupported transport')
   const id=adapter?.vendor ?? provider
   need(typeof id==='string' && token.test(id) && (!provider || id===provider),'Invalid agent provider')
@@ -92,7 +92,7 @@ export function recovery(run:Partial<Run>,stopped=false) {
 export function capabilities(found=discover()) {
   return Object.entries(adapters).map(([tool,a])=>({
     tool,installed:!!found[tool],vendor:a.vendor??'backend',requiresModel:!!a.modelPattern || !a.vendor,authorization:'unknown',
-    transports:a.acp?['cli','acp']:['cli'],effort:!!a.effort,resume:a.resume
+    transports:[...(a.launch?['cli']:[]),...(a.acp?['acp']:[])],effort:!!a.effort,resume:a.resume
   }))
 }
 
@@ -102,8 +102,8 @@ export function invocation(agent:Route,previous?:Partial<Run>,review=false) {
   const old=previous?.session??undefined
   if (previous) need(resumable(previous),'Missing or mismatched session evidence')
   const session=old ?? (!review && adapter.assign?randomUUID():null)
-  const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch({...agent,binary},old,session,review)
-  const acp=transport ? {old,model:agent.model,effort:agent.effort}:undefined
+  const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch!({...agent,binary},old,session,review)
+  const acp=transport ? {old,model:agent.model,effort:agent.effort,env:adapter.env}:undefined
   const evidence:Run["evidence"]=session?"requested":"unknown"
   return {agent,argv,transport,acp,session,requested:session,resuming:!!old,evidence}
 }
@@ -126,7 +126,7 @@ export function observe(tool:string,run:Partial<Run>) {
     let e
     try { e=JSON.parse(line) } catch { continue }
     if (!e || typeof e!=='object') continue
-    const event=acp?e:adapter.event(e)
+    const event=acp?e:adapter.event?.(e)
     if (!event) continue
     const {sid,usage,ok,actual}=event
     if (event.answer!==undefined) answer=event.answer
@@ -180,7 +180,7 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
   const interrupt=()=>stop('interrupted')
   try {
     err=fs.openSync(log+'.err','wx',0o600)
-    child=spawn(argv[0],argv.slice(1,acp?-1:undefined),{cwd,env,detached:true,
+    child=spawn(argv[0],argv.slice(1,acp?-1:undefined),{cwd,env:acp?.env?{...env,...acp.env}:env,detached:true,
       stdio:acp?['pipe','pipe',err]:['ignore',out,err]})
     const done=new Promise<{code:number|null,state:Phase}>((resolve,reject)=>{
       child.once('error',reject)

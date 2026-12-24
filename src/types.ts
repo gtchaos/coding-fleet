@@ -1,7 +1,7 @@
 // External JSON and optional provider-specific fields are validated at their use sites.
 export type Fields = Record<string, any>
 export type Checks = Record<string,string[]>
-export type Tool = 'codex'|'claude'|'gemini'|'agy'|'opencode'|'pi'
+export type Tool = 'codex'|'claude'|'gemini'|'agy'|'opencode'|'pi'|'kimi'|'qwen'|'cursor'
 export interface Route {
   tool: Tool|'native'
   provider: string
@@ -12,7 +12,7 @@ export interface Route {
   transport?: 'acp'
 }
 export type Installed = Route & {binary:string}
-export interface AcpOptions { old?:string; model?:string; effort?:string; probe?:boolean; catalog?:boolean }
+export interface AcpOptions { old?:string; model?:string; effort?:string; probe?:boolean; catalog?:boolean; env?:Record<string,string> }
 export interface AgentEvent {
   sid?:string
   ok?:boolean
@@ -32,8 +32,12 @@ export interface Adapter {
   catalog?:string[]
   terminal?:boolean
   acp?:string[]
-  launch(agent:Installed,old:string|undefined,session:string|null,review:boolean):string[]
-  event(e:Fields):AgentEvent|undefined
+  // Executable name when it differs from the tool ID.
+  command?:string
+  env?:Record<string,string>
+  // Omitted by agents that Fleet drives over ACP alone.
+  launch?(agent:Installed,old:string|undefined,session:string|null,review:boolean):string[]
+  event?(e:Fields):AgentEvent|undefined
 }
 export type Phase = 'pending'|'claimed'|'dispatching'|'dispatch_failed'|'native'|'running'|'interrupted'|
   'failed'|'timed_out'|'no_output'|'inspection_required'|'modified'|'mismatch'|'passed'|'verification_failed'|'done'

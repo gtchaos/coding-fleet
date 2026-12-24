@@ -127,3 +127,43 @@ test('explicit ACP catalog reads model names without submitting a prompt',t=>{
   assert.deepEqual(row.models,[{provider:'google',model:'Gemini High'}])
   assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\nsession/new\n')
 })
+
+// A minimal ACP v1 agent: one new or resumed session, one prompt, one text chunk.
+const minimal=(argv:string,guard='')=>String.raw`
+  const fs=require('fs')
+  if(process.argv.slice(2).join(' ')!==${JSON.stringify(argv)})process.exit(2)
+  ${guard}
+  const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+  require('readline').createInterface({input:process.stdin}).on('line',line=>{
+    const {id,method,params}=JSON.parse(line)
+    fs.appendFileSync(process.env.HOME+'/trace',method+'\n')
+    if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}})
+    if(method==='session/new'||method==='session/load') return emit({id,result:{sessionId,configOptions:[
+      {id:'model',category:'model',options:[{name:'Model One',value:'model-1'}],currentValue:'model-1'}]}})
+    fs.appendFileSync('api','x')
+    emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'done'}}}})
+    emit({id,result:{stopReason:'end_turn',usage:{totalTokens:5}}})
+  })`
+
+for (const [tool,binary,argv,vendor,guard] of [
+  ['kimi','kimi','acp','moonshotai',"if(process.env.KIMI_CODE_NO_AUTO_UPDATE!=='1')process.exit(3)"],
+  ['qwen','qwen','--acp','alibaba',''],
+  ['cursor','cursor-agent','--disable-auto-update acp','cursor','']
+]) test(tool+' runs over ACP without a transport flag',t=>{
+  const r=repo(t)
+  r.stub(binary,minimal(argv,guard))
+  assert.equal(r.call('discover')[tool],r.bin+'/'+binary)
+  assert.deepEqual(r.call('doctor','--agent',tool).agents[0].transports,['acp'])
+  assert.equal(r.call('doctor','--agent',tool,'--transport','acp').acp.resume,'session/load')
+  assert.deepEqual(r.call('discover','--models','--agent',tool)[0].models,[{provider:vendor,model:'model-1'}])
+  r.init({tasks:[task('api',{tool})],reviewer:{tool:'native',provider:vendor}})
+  r.call('claim','api')
+  const first=r.call('dispatch','api','--wait')
+  assert.equal(first.state,'passed')
+  assert.equal(first.session,'session_1')
+  assert.equal(first.agent.transport,'acp')
+  assert.equal(first.agent.vendor,vendor)
+  assert.equal(first.tokens,5)
+  const trace=fs.readFileSync(r.tmp+'/trace','utf8').trim().split('\n')
+  assert.deepEqual(trace.slice(-3),['initialize','session/new','session/prompt'])
+})
