@@ -89,10 +89,11 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   const row=r.call('status','api').tasks[0]
   assert.equal(row.state,'stale')
   assert.match(row.error,/fleet recover api/)
-  assert.match(r.fail('stop','api').message,/Controller gone/)
-  const recovered=r.call('recover','api')
-  assert.equal(recovered.state,'interrupted')
-  assert.match(recovered.next,/fleet resume api/)
+  const stopped=r.call('stop','api')
+  assert.equal(stopped.state,'interrupted')
+  assert.match(stopped.next,/fleet resume api/)
+  assert.equal(r.call('history').tasks[0].userStopped,true)
+  assert.match(r.fail('recover','api').message,/No running CLI/)
 })
 
 test('concurrent writers reclaim a dead lock without overlapping',async t=>{

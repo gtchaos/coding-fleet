@@ -236,7 +236,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     failure:current.failure,resumable:!exhausted && recovery(current).canResume &&
       (t.preflight===current.id && !!current.id || ['failed','timed_out','interrupted','no_output'].includes(current.state??"")),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
-    commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id:t.dispatchError??verification(t)?.error??current.error}
+    commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id+' or fleet stop '+t.id:t.dispatchError??verification(t)?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {

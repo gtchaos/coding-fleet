@@ -141,12 +141,13 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       const c=s.leader
       need(c?.state==='running','No active leader. Inspect fleet status leader before fleet resume leader.')
       const run=selected(c,a)
-      if (command==='stop') {
-        need(alive(run.owner,run.startedAt),'Controller gone. Inspect fleet status leader before fleet recover leader.')
+      if (command==='stop' && alive(run.owner,run.startedAt)) {
         fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
         c.userStopped=true
         return 'Leader stop requested. Workers are independent.'
       }
+      // Nothing is left to signal, so a stop settles the attempt itself. It stays a user stop.
+      if (command==='stop') c.userStopped=true
       need(exited(run),'Leader or process group still active')
       observe(c.agent.tool,run)
       run.state='interrupted'
@@ -183,12 +184,12 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     }
     const run=selected(t,a)
     need(t.state==='running' && run.log,'No running CLI. Inspect fleet status '+name+' or use the original native host.')
-    if (command==='stop') {
-      need(alive(run.owner,run.startedAt),'Controller gone. Inspect fleet status '+name+' before fleet recover '+name+'.')
+    if (command==='stop' && alive(run.owner,run.startedAt)) {
       fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
       t.userStopped=true
       return 'Stop requested for '+name
     }
+    if (command==='stop') t.userStopped=true
     need(exited(run),'Confirm the controller and worker group have exited')
     collect(t,run,'interrupted',s)
     return recovered(t,run)
