@@ -232,12 +232,13 @@ export async function permission(dir:string,name:string,attempt:string,request:F
   if (!gate) return
   pause()
   const watcher=fs.watch(dir)
+  let answered=false
   try {
     return await new Promise<string|undefined>(resolve=>{
       const check=()=>{
         try {
           const answer=read(dir).mail.find(m=>m.reply===gate && m.kind==='decision_resolved')
-          if (answer) resolve(offered[labels.indexOf(answer.body)]?.optionId)
+          if (answer) {answered=true;resolve(offered[labels.indexOf(answer.body)]?.optionId)}
         } catch { /* A later change retries. */ }
       }
       watcher.on('change',check)
@@ -249,5 +250,17 @@ export async function permission(dir:string,name:string,attempt:string,request:F
       watcher.once('close',()=>{clearInterval(poll);signal.removeEventListener('abort',cancel)})
       check()
     })
-  } finally {watcher.close()}
+  } finally {
+    watcher.close()
+    // The agent withdrew the request or the wait ended. Leave no open decision for a person to answer.
+    if (!answered) try {
+      edit(dir,state=>{
+        const t:Fields=name==='leader'?state.leader:task(state,name)
+        if (t?.gate!==gate) return
+        const q=state.mail.find(m=>m.id===gate)
+        if (q) q.status='cancelled'
+        delete t.gate
+      })
+    } catch { /* The attempt's own settlement clears it. */ }
+  }
 }

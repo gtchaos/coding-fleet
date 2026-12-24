@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Answer ACP permission requests one at a time without holding back the agent's other output. Honour `$/cancel_request`: a withdrawn request is answered as cancelled and leaves no decision open.
+- Make `fleet doctor` and startup name a Git older than 2.38 instead of failing later at `fleet finish`.
+- Send a resumed leader the full rules again ten turns after it last had them, in case the agent compacted them away.
+- Say that listing models over ACP opened a session in the agent. Report a lost install race as "Installation in progress".
 - In the dashboard, answer a decision by typing the number shown beside an option. Move through a long roster with PgUp, PgDn, Home and End, and see the selected row's position.
 - Keep the roster still while the selection moves inside it. Give a compact roster's spare width to the task name.
 - Measure text by what a terminal draws. A joined or skin-toned emoji is one wide glyph, and a symbol such as ☁ is narrow without its emoji selector.

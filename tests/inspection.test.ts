@@ -281,3 +281,16 @@ test('status asks Git a fixed number of questions however many tasks depend on e
   // Per task and per edge this was 8 + 2 x 12 x 8 questions.
   assert.ok(calls>0 && calls<=12,calls+' git calls')
 })
+
+test('doctor and startup name a Git that is too old to integrate',t=>{
+  const r=repo(t)
+  fs.writeFileSync(path.join(r.bin,'git'),'#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--version" ]; then echo "git version 2.31.1"; exit 0; fi; done\nexec /usr/bin/git "$@"\n',{mode:0o755})
+  r.stub('claude','')
+  const old=r.invoke('doctor','--json')
+  assert.equal(old.status,1)
+  assert.equal(JSON.parse(old.stdout).git,'Git 2.38 or newer required. Found 2.31')
+  assert.match(r.invoke('doctor').stdout,/Git      Git 2\.38 or newer required/)
+  assert.match(r.invoke('run','Plan it','--agent','claude').stderr,/Git 2\.38 or newer required/)
+  fs.unlinkSync(path.join(r.bin,'git'))
+  assert.equal(r.call('doctor').git,'ok')
+})

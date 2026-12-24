@@ -479,3 +479,51 @@ test('the automatic policy allows a worker request once and keeps Fleet-in-a-she
   r.call('gates','resolve',gates[0].id,'--message','Reject')
   await done
 })
+
+test('two permission requests sent together are answered in order, and a withdrawn one leaves no decision',async t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    const options=[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]
+    const ask=(id,title)=>emit({id,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c'+id,title},options}})
+    let prompt, seen=[]
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,result,error}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt'){
+        prompt=id
+        ask(97,'Write one');ask(98,'Write two');ask(99,'Write three')
+        // The agent gives up on the last one before anybody answers it.
+        return emit({method:'$/cancel_request',params:{requestId:99}})
+      }
+      if(id>=97){
+        seen.push(id+':'+(error?error.code:result.outcome.optionId))
+        if(seen.length===3){fs.writeFileSync('api',seen.join(' '));emit({id:prompt,result:{stopReason:'end_turn'}})}
+      }
+    })`)
+  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
+  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env})
+  let out=''
+  proc.stdout.on('data',chunk=>{out+=chunk})
+  const done=once(proc,'exit')
+  const next=async(after?:string)=>{
+    let gates:{id:string,body:string}[]=[]
+    for(let i=0;i<200 && (!gates.length || gates[0].id===after);i++) {await wait(50);gates=r.call('gates')}
+    return gates
+  }
+  const first=await next()
+  assert.equal(first.length,1)
+  assert.equal(first[0].body,'Permission requested: Write one')
+  r.call('gates','resolve',first[0].id,'--message','Allow once')
+  const second=await next(first[0].id)
+  assert.equal(second[0].body,'Permission requested: Write two')
+  r.call('gates','resolve',second[0].id,'--message','Allow once')
+  await done
+  const run=JSON.parse(out)
+  assert.equal(run.state,'passed')
+  assert.deepEqual(r.call('gates'),[])
+  const {worktree}=r.call('history').tasks[0]
+  assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'97:yes 98:yes 99:-32800')
+  assert.ok(!r.call('history').mail.some((m:{body:string})=>/Write three/.test(m.body)))
+})
