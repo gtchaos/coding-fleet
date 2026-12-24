@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open the split live-chat workspace immediately when `fleet run` is invoked in an interactive terminal (while keeping `--json` and non-TTY invocations synchronous and scriptable).
 - Upgrade the interactive workflow: add `fleet attach [TASK]` (and TUI `a`) to hand off directly into a confirmed native CLI session (`codex resume`, `claude --resume`, `agy --conversation`, etc.), keep an Orca-style team sidebar visible beside live chat on wide terminals, stream live running activity into both the split preview and chat with adaptive 400ms refresh, add cursor/paste editing to the chat composer, and eliminate redundant turn-1 leader ceremony (`cat fleet.md`, `fleet doctor`, `fleet discover`) while allowing read-only reviews without `fleet init`.
 - Inject `FLEET_ROLE`, `FLEET_TURN` and `FLEET_NAME` into Codex subprocesses via `shell_environment_policy.set` so Codex shell commands retain their Fleet role and `fleet ack` succeeds. Stream live leader progress to stderr on TTY runs and format non-JSON `fleet run` output cleanly.
 - Align Codex with `--permissions auto` (use `--sandbox danger-full-access` for non-review runs under `auto`, keep `--sandbox workspace-write` and its leader sandbox probe under `--permissions ask`, and keep reviewers `--sandbox read-only`).

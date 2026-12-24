@@ -224,6 +224,11 @@ async function main() {
   }
   if (cmd==='run') {
     const {dir,duplicate}=start(repo,a,name)
+    if (!a.json && stdin.isTTY && stdout.isTTY) {
+      if (!duplicate) background(dir,'wake')
+      const {dashboard}=await import('../src/tui/dashboard.ts')
+      return dashboard(dir,repo,'tui',roster,format,fit,a,attachTarget,true)
+    }
     if (!duplicate) return runLeader(dir)
     const data=view(dir)
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
