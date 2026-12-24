@@ -19,7 +19,7 @@ export const commands:Record<string,CommandSpec>={
   diff:spec('Patch and untracked names','TASK'),
   send:spec('Send a message or passive note','TO','message note require-ack key'),
   inbox:spec('Inspect or claim events','','take pending'),
-  stop:spec('Stop one managed attempt without waking the leader','TASK',target),
+  stop:spec('Stop one managed attempt, or settle one whose process has exited','TASK',target),
   resume:spec('Continue a worker or leader. May consume model quota.','TASK|leader',target+' once verify-only timeout'),
   handoff:spec('Transfer scoped progress','TASK|review|leader',route+' summary reason native-stopped reviewer once '+target),
   pr:spec('Inspect the pull request','','',{
