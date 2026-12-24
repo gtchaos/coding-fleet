@@ -21,6 +21,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let unread=unreadMail(dir,snapshot.mail??[])
   function attention(t:Fields) {
     if (t.gate) return t.question
+    if (t.stale) return 'Process exited · fleet recover '+t.task
     if (data.progress.login.includes(t.task)) return 'Sign in locally · login required'
     if (t.originalHost) return 'Confirm native host change'
     if (data.progress.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
@@ -40,7 +41,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let index=0, offset=0, page='', notice='', confirm=''
   const paint = (text:string, code:string|number) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
-    verification_failed:31,interrupted:33,blocked:33,input_required:33,timed_out:33}
+    verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
   const help=[
     'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',

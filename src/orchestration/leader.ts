@@ -258,7 +258,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         need(exhausted===!!resume.once,exhausted?'Turn budget exhausted. Authorize --once':'Leader still has turns')
         if (replacement) {
           need(c.state==='blocked' && last.failure!=='login_required','Sign in and resume, or wait for a blocked leader')
-          need(replacement.vendor!==c.agent.vendor,'Select another vendor')
+          need(replacement.vendor!==c.agent.vendor || !policy.canResume,'Resume the existing session or select another vendor')
           need(policy.pause==='quota_exhausted'||text(resume.reason),'Resume first or supply --reason for a human override')
         } else {
           retryStart=!!(policy.rejectedBeforeStart && c.runs.length===1 &&
@@ -273,7 +273,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
             if (event && !claimed.some(m=>m.ack) && !s.mail.slice(s.mail.indexOf(event)).some(m=>m.from==='leader'))
               retryHandoff=[event,...claimed.filter(m=>m!==event)]
           }
-          need(retryWake || retryHandoff || retryStart || ((['failed','interrupted'].includes(last.state)||exhausted && last.state==='passed') &&
+          need(retryWake || retryHandoff || retryStart || ((['failed','interrupted','timed_out'].includes(last.state??'')||exhausted && last.state==='passed') &&
             policy.canResume),'No matching interrupted leader session. Inspect history before retrying.')
         }
         if (exhausted) c.turnLimit=c.runs.length+1
@@ -326,9 +326,12 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       const {pause}=recovery(run)
       need(pause!=='login_required','Sign in locally, then run fleet resume leader if the session or initial rejection is confirmed')
       need(pause!=='quota_exhausted','Quota exhausted. Hand off the leader to another authorized vendor.')
-      need(run.state==='passed' && run.success!==false && identified(run),run.error || 'Leader failed or session identity unconfirmed')
+      need(run.state==='passed' && run.success!==false && identified(run),run.error || (run.state==='timed_out'?'Leader turn timed out':'Leader failed or session identity unconfirmed'))
       if (typeof answer==='string') run.answer=answer.slice(-8000)
-    } catch(e) {if (!(e instanceof Error)) throw e;run.state='failed';run.error=e.message}
+    } catch(e) {if (!(e instanceof Error)) throw e
+      if (!['timed_out','interrupted'].includes(run.state??'')) run.state='failed'
+      run.error=e.message
+    }
     edit(dir,state=>{
       const current=state.leader
       need(current.runs.at(-1).id===run.id,'Leader changed')

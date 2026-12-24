@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
-import {route,observe,originalHost,recovery,capabilities,discover} from '../agents/agents.ts'
+import {route,observe,originalHost,recovery,capabilities,discover,exited} from '../agents/agents.ts'
 
 export const id = (value:unknown) => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')
@@ -56,6 +56,25 @@ export function save(dir:string,state:Fields) {
   fs.renameSync(tmp,path.join(dir,'state.json'))
 }
 
+// A killed writer leaves its PID behind. Take the lock over only when that process no longer exists.
+function reclaim(lock:string) {
+  try {
+    const owner=fs.readlinkSync(lock), pid=Number(owner)
+    if (!Number.isSafeInteger(pid) || pid<=0) return false
+    try {process.kill(pid,0);return false} catch(e) {if ((e as NodeJS.ErrnoException).code!=='ESRCH') return false}
+    const tomb=lock+'.'+randomUUID()
+    fs.renameSync(lock,tomb)
+    const moved=fs.readlinkSync(tomb)
+    fs.unlinkSync(tomb)
+    // Another contender reclaimed first and we moved its live lock. Put it back.
+    if (moved!==owner) {fs.symlinkSync(moved,lock);return false}
+    return true
+  } catch(e) {
+    if ((e as NodeJS.ErrnoException).code==='ENOENT') return true
+    throw e
+  }
+}
+
 // Short synchronous critical sections only. Contenders wait without busy spinning.
 export function locked<T>(dir:string,fn:()=>T,name='writing') {
   const lock=path.join(dir,name)
@@ -64,6 +83,7 @@ export function locked<T>(dir:string,fn:()=>T,name='writing') {
     try {fs.symlinkSync(String(process.pid),lock); break}
     catch(e) {if (!(e instanceof Error)) throw e;
       if ((e as NodeJS.ErrnoException).code!=='EEXIST') throw e
+      if (reclaim(lock)) continue
       need(Date.now()<until,'Fleet write lock held. Check the owner before recovery.')
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,40)
     }
@@ -194,10 +214,12 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
+  // Status never repairs state. It only says that nothing is running any more.
+  const stale=t.state==='running' && !t.checking && !!last?.owner && exited(last)
   const limit=t.id==='leader'?turnLimit(t):t.type?runLimit(t):undefined
   const remaining=limit===undefined?undefined:Math.max(0,limit-t.runs.length)
   const exhausted=t.id==='leader'?remaining===0:budgetExhausted(t)
-  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
+  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':stale?'stale':t.state,stale,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,tokensByVendor,partial,session:current.session??null,evidence:current.evidence,
@@ -205,7 +227,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     failure:current.failure,resumable:!exhausted && recovery(current).canResume &&
       (t.preflight===current.id && !!current.id || ['failed','timed_out','interrupted','no_output'].includes(current.state??"")),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
-    commit:t.commit,error:t.dispatchError??verification(t)?.error??current.error}
+    commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id:t.dispatchError??verification(t)?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
@@ -282,6 +304,7 @@ export function summaries(home:string,list:string[]) {
     const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]
     const counts=tokenCounts(runs)
     let state=s.leader?.state
+    if (state==='running' && s.leader.runs.at(-1)?.owner && exited(s.leader.runs.at(-1))) state='stale'
     if (!['running','blocked','queued'].includes(state)) {
       try {state=progress(s).nextAction} catch {state='unavailable'}
     }
