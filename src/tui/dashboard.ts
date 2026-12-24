@@ -12,13 +12,13 @@ import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
 
-export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,resolveAttach?:(dir:string,target:string)=>{task:string,tool:string,cwd:string,argv:string[]}) {
+export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,resolveAttach?:(dir:string,target:string)=>{task:string,tool:string,cwd:string,argv:string[]},startInChat=false) {
   let refreshing=false
   let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
   const drafts=new Map<string,string>()
   const cursors=new Map<string,number>()
   const positions=new Map<string,number>()
-  let chat='', detailKey='', folded=false
+  let chat=startInChat && data.tasks[0]?channel(data.tasks[0]):'', detailKey='', folded=false
   let unread=unreadMail(dir,snapshot.mail??[])
   const attention=(t:Fields):string|undefined=>t.attention
   function openChat(next:number) {
@@ -81,9 +81,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const sideW=splitChat?26:0
       const bodyW=splitChat?Math.max(20,w-sideW-3):w
       const activity=chat && row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      const liveBlock=chat && (row.state==='running'||row.state==='queued')
+        ? ['',activity.length?'Live · '+row.state:'Live · '+row.state+' (starting agent...)',...activity] : []
       const rawBody=page || (row.task==='review'
         ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
-        : [transcript(snapshot.mail??[],row.task),...(activity.length?['','Live · '+row.state,...activity]:[])].join('\n'))
+        : [transcript(snapshot.mail??[],row.task),...liveBlock].join('\n'))
       const content=rawBody.split('\n').flatMap(line=>wrap(line,bodyW))
       if (chat) {
         const changed=chat!==channel(row)
@@ -194,7 +196,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let timer:NodeJS.Timeout|undefined
   function scheduleRefresh() {
     clearTimeout(timer)
-    const active=data.tasks.some(t=>t.state==='running'||t.state==='checking')
+    const active=data.tasks.some(t=>['running','checking','queued','dispatching'].includes(t.state))
     timer=setTimeout(()=>{refresh();scheduleRefresh()},active?400:2000)
   }
   function refresh() {
