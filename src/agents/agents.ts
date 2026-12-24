@@ -178,7 +178,7 @@ export function observe(tool:string,run:Partial<Run>) {
 
 // Only the process that spawned a group can stop it. Never kill a PID read from disk.
 export async function execute(argv:string[],cwd:string,log:string,seconds:number,onStart:(pid:number)=>void=()=>{},env:NodeJS.ProcessEnv=process.env,acp?:AcpOptions,
-  permit?:(request:Fields,signal:AbortSignal)=>Promise<string|undefined>) {
+  permit?:(request:Fields,signal:AbortSignal,pause:()=>void)=>Promise<string|undefined>) {
   const out=fs.openSync(log,'wx',0o600)
   let err,child:ReturnType<typeof spawn>,timer:NodeJS.Timeout|undefined,watch,reason:Phase|undefined,shutdown
   function stop(why:Phase) {
@@ -188,7 +188,17 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
   }
   const interrupt=()=>stop('interrupted')
   const waiting=new AbortController()
-  const arm=()=>setTimeout(()=>stop('timed_out'),seconds*1000)
+  let remaining=seconds*1000, started=0
+  function arm() {
+    started=performance.now()
+    timer=setTimeout(()=>stop('timed_out'),remaining)
+  }
+  function pause() {
+    clearTimeout(timer)
+    timer=undefined
+    remaining-=performance.now()-started
+    if (remaining<=0) stop('timed_out')
+  }
   try {
     err=fs.openSync(log+'.err','wx',0o600)
     child=spawn(argv[0],argv.slice(1,acp?-1:undefined),{cwd,env:acp?.env?{...env,...acp.env}:env,detached:true,
@@ -199,7 +209,7 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
     })
     if (child.pid) onStart(child.pid)
     for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,interrupt)
-    timer=arm()
+    arm()
     watch=setInterval(()=>{ if(fs.existsSync(log+'.stop')) interrupt() },300)
     if (acp) {
       let error:string|undefined
@@ -207,8 +217,8 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
         await Promise.race([done.then(()=>{throw Error('ACP process exited')}),
           converse(child,cwd,acp,argv.at(-1)!,e=>fs.writeSync(out,JSON.stringify(e)+'\n'),permit && (async request=>{
             // A human answers in their own time. The attempt clock covers agent work only.
-            clearTimeout(timer)
-            try {return await permit(request,waiting.signal)} finally {if (!reason) timer=arm()}
+            try {return await permit(request,waiting.signal,pause)}
+            finally {if (!timer && !reason && !waiting.signal.aborted) arm()}
           }))])
       } catch(e) {if (!(e instanceof Error)) throw e;error=e.message}
       if (child.pid && !reason) {

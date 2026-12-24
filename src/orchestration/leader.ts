@@ -323,7 +323,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       Object.assign(run,await execute([...run.argv,input],s.root,run.log,c.timeout,
         pid=>{edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
         {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp,
-        (request,signal)=>permission(dir,'leader',run.id,request,signal)))
+        (request,signal,pause)=>permission(dir,'leader',run.id,request,signal,pause)))
       const answer=observe(c.agent.tool,run)
       const {pause}=recovery(run)
       need(pause!=='login_required','Sign in locally, then run fleet resume leader if the session or initial rejection is confirmed')

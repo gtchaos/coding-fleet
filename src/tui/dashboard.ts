@@ -119,8 +119,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const split=spacious && w>=109
       const tree=data.tasks[0].task==='leader'
       const prefix=tree?6:4
-      // Keep the roster at least as informative as the 80-column layout. The preview takes what is left.
-      const left=split?Math.max(73,Math.min(150,w-48)):w
+      const left=split?Math.max(47,Math.floor(w*0.42)):w
       const list=folded?{...data,tasks:data.tasks.slice(0,1)}:data
       const [,header,...lines]=roster(list,Math.max(0,left-prefix),(key,cell,t)=>{
         const code=key==='task' && t===row?7:key==='state'?colors[t.state]:undefined

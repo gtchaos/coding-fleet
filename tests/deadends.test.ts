@@ -73,7 +73,8 @@ test('a write lock left by a dead process is reclaimed',t=>{
 test('a run recorded before this boot is recoverable although its PID is in use',async t=>{
   const r=repo(t)
   r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'12345678-1234-1234-1234-123456789abc'}))\n"+
-    "require('fs').writeFileSync('api','draft');setTimeout(()=>{},4000)")
+    "require('fs').writeFileSync('api','draft');const parent=process.ppid;" +
+    "const timer=setInterval(()=>{if(process.ppid!==parent)clearInterval(timer)},100);setTimeout(()=>process.exit(1),60000).unref()")
   r.init({tasks:[task('api',{tool:'codex'})]})
   const {worktree}=r.call('claim','api')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
@@ -92,4 +93,27 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   const recovered=r.call('recover','api')
   assert.equal(recovered.state,'interrupted')
   assert.match(recovered.next,/fleet resume api/)
+})
+
+test('concurrent writers reclaim a dead lock without overlapping',async t=>{
+  const r=repo(t)
+  const lock=path.join(r.tmp,'writing')
+  fs.mkdirSync(lock)
+  fs.writeFileSync(path.join(lock,spawnSync(process.execPath,['-e','']).pid+'.stale'),'')
+  const code=`
+    import {locked} from '${new URL('../src/store/store.ts',import.meta.url).href}'
+    import fs from 'node:fs'
+    for (let i=0;i<5;i++) locked('.',()=>{
+      fs.writeFileSync('inside','',{flag:'wx'})
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5)
+      fs.appendFileSync('count','x')
+      fs.unlinkSync('inside')
+    })`
+  await Promise.all(Array.from({length:6},()=>new Promise<void>((resolve,reject)=>{
+    const child=spawn(process.execPath,['--input-type=module','-e',code],{cwd:r.tmp,stdio:'inherit'})
+    child.on('error',reject)
+    child.on('exit',status=>status===0?resolve():reject(Error('writer failed '+status)))
+  })))
+  assert.equal(fs.readFileSync(path.join(r.tmp,'count'),'utf8').length,30)
+  assert.ok(!fs.existsSync(lock))
 })
