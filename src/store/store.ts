@@ -1,5 +1,6 @@
 import type {Run,Fields,Task,Fleet} from '../types.ts'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
@@ -60,14 +61,15 @@ export function save(dir:string,state:Fields) {
 // directory. Reapers unlink a unique dead owner's marker, never the shared lock.
 function reclaim(lock:string) {
   try {
-    const legacy=fs.lstatSync(lock).isSymbolicLink()
-    const owner=legacy?fs.readlinkSync(lock):fs.readdirSync(lock)[0]
+    const owner=fs.readdirSync(lock)[0]
     if (!owner) return
-    const pid=Number(owner.split('.')[0])
+    const pid=Number(owner.split('.')[0]), marker=path.join(lock,owner)
     if (!Number.isSafeInteger(pid) || pid<=0) return
-    try {process.kill(pid,0);return} catch(e) {if ((e as NodeJS.ErrnoException).code!=='ESRCH') return}
-    // Old versions used a PID symlink. unlink cannot remove a new directory.
-    fs.unlinkSync(legacy?lock:path.join(lock,owner))
+    // A marker written before this boot names no current process, whoever holds the number now.
+    if (fs.statSync(marker).mtimeMs>=Date.now()-os.uptime()*1000-5000) {
+      try {process.kill(pid,0);return} catch(e) {if ((e as NodeJS.ErrnoException).code!=='ESRCH') return}
+    }
+    fs.unlinkSync(marker)
   } catch(e) {
     if (!['ENOENT','EISDIR','ENOTDIR','EINVAL'].includes((e as NodeJS.ErrnoException).code??'')) throw e
   }
@@ -301,7 +303,8 @@ export function view(dir:string,selected?:string,s=read(dir)) {
     if (t.gate) {
       const q=s.mail.find(m=>m.id===t.gate)
       const question=q!.body+(q!.options.length?' ['+q!.options.join(' / ')+']':'')
-      Object.assign(item,{gate:t.gate,question,phase:t.state,state:'input_required'})
+      // Nobody is left to receive a permission answer once the process has exited.
+      if (!(item.stale && q!.permission)) Object.assign(item,{gate:t.gate,question,phase:t.state,state:'input_required'})
     }
     return item
   })
@@ -310,7 +313,7 @@ export function view(dir:string,selected?:string,s=read(dir)) {
   if (s.leader) {
     const item:Fields={...row(s.leader),transferId:s.leader.runs.findLast((r:Run)=>r.handoff)?.id,error:s.leader.error}
     const q=s.leader.gate && s.mail.find(m=>m.id===s.leader.gate)
-    if (q) Object.assign(item,{gate:q.id,question:q.body+(q.options.length?' ['+q.options.join(' / ')+']':''),phase:item.state,state:'input_required'})
+    if (q && !(item.stale && q.permission)) Object.assign(item,{gate:q.id,question:q.body+(q.options.length?' ['+q.options.join(' / ')+']':''),phase:item.state,state:'input_required'})
     rows.unshift(item)
   }
   if (s.reviewer) rows.push(row({id:'review',goal:'Independent review',state:status,agent:s.reviewer,

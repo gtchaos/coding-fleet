@@ -8,12 +8,13 @@ import type {Fields} from '../types.ts'
 import {commands,bool,many,fileText} from '../tui/help.ts'
 import {cli} from '../paths.ts'
 
-// Excludes user authority (approve, resolve, allow, resume, stop, recover, --once), publication
+// Excludes init and repair: a plan names the check commands that audit and finish later run, so a person
+// must see it. Excludes user authority (approve, resolve, allow, resume, stop, recover, --once), publication
 // (pr create, open, fix) and anything that starts another leader or changes the installation.
 // Leader only: its prompt carries the exact argv prefix. Workers call a bare `fleet` from PATH, which this cannot pin.
 const allowed:Record<string,string[]|true>={status:true,list:true,history:true,logs:true,diff:true,discover:true,inbox:true,
-  ack:true,reply:true,send:true,claim:true,dispatch:true,finish:true,cleanup:true,brief:true,bind:true,init:true,verify:true,
-  audit:true,gate:true,handoff:true,repair:true,gates:['','create'],pr:['','checks']}
+  ack:true,reply:true,send:true,claim:true,dispatch:true,finish:true,cleanup:true,brief:true,bind:true,verify:true,
+  audit:true,gate:true,handoff:true,gates:['','create'],pr:['','checks']}
 const inputKeys=['CommandLine','command_line','commandLine','command']
 
 // Words only. Quotes may hold text but nothing a shell expands, and nothing joins two commands.

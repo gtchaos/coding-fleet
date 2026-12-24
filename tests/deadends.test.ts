@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,task,cli} from './helpers.ts'
+import {repo,task,cli,sid} from './helpers.ts'
 
 // Mirrors Claude Code stream-json: an init event at startup, one result at the end.
 const claude=(hang:string,init=true)=>[
@@ -63,11 +63,11 @@ test('a write lock left by a dead process is reclaimed',t=>{
   const r=repo(t)
   r.init()
   const lock=path.join(r.cwd,'.git','fleet-node','demo','writing')
-  fs.symlinkSync(String(spawnSync(process.execPath,['-e','']).pid),lock)
+  fs.mkdirSync(lock)
+  fs.writeFileSync(path.join(lock,spawnSync(process.execPath,['-e','']).pid+'.dead'),'')
   const started=Date.now()
   assert.equal(r.call('claim','api').state,'claimed')
   assert.ok(Date.now()-started<8000)
-  assert.equal(fs.lstatSync(lock,{throwIfNoEntry:false}),undefined)
 })
 
 test('a run recorded before this boot is recoverable although its PID is in use',async t=>{
@@ -117,4 +117,32 @@ test('concurrent writers reclaim a dead lock without overlapping',async t=>{
   })))
   assert.equal(fs.readFileSync(path.join(r.tmp,'count'),'utf8').length,30)
   assert.ok(!fs.existsSync(lock))
+})
+
+test('a run whose controller died before recording the child PID is recoverable',t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));process.exit(1)")
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.fail('dispatch','api','--wait')
+  const file=path.join(r.cwd,'.git','fleet-node','demo','state.json')
+  const s=JSON.parse(fs.readFileSync(file,'utf8'))
+  const dead=spawnSync(process.execPath,['-e','']).pid
+  Object.assign(s.tasks[0],{state:'running'})
+  Object.assign(s.tasks[0].runs[0],{state:'running',owner:dead,startedAt:new Date().toISOString()})
+  delete s.tasks[0].runs[0].pid
+  fs.writeFileSync(file,JSON.stringify(s))
+  assert.equal(r.call('status','api').tasks[0].state,'stale')
+  assert.equal(r.call('recover','api').state,'interrupted')
+})
+
+test('a lock marker from before this boot is reclaimed although its PID is in use',t=>{
+  const r=repo(t)
+  r.init()
+  const lock=path.join(r.cwd,'.git','fleet-node','demo','writing'), marker=path.join(lock,'1.old-boot')
+  fs.mkdirSync(lock)
+  fs.writeFileSync(marker,'')
+  fs.utimesSync(marker,new Date('2000-01-01'),new Date('2000-01-01'))
+  const started=Date.now()
+  r.call('claim','api')
+  assert.ok(Date.now()-started<5000)
 })

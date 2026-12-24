@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {need,text} from '../governance/git.ts'
 import {edit,read,task} from '../store/store.ts'
 import {ownCommand} from '../governance/approval.ts'
+import {exited} from '../agents/agents.ts'
 
 export function actor(s:Fleet) {
   const who=process.env.FLEET_ROLE
@@ -146,7 +147,8 @@ export function resolveGate(dir:string,id:string,body:string) {
       return {...prior,duplicate:true} as Message
     }
     need(t.gate===id,'Stale decision')
-    if (q.permission) need(t.state==='running' && !t.userStopped && t.runs.at(-1)?.id===q.attempt,'Expired permission')
+    if (q.permission) need(t.state==='running' && !t.userStopped && t.runs.at(-1)?.id===q.attempt && !exited(t.runs.at(-1)),
+      'Expired permission. The process has exited. Run fleet recover '+q.task)
     need(!q.options.length || q.options.includes(body),'Choose a listed decision option')
     delete t.gate
     if (q.approval) {

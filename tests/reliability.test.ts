@@ -168,3 +168,18 @@ for (const where of ['checked out','not checked out']) test('finish reports a co
   assert.equal(r.git(r.cwd,'status','--porcelain'),'')
   assert.equal(r.call('history').tasks[0].state,'done')
 })
+
+test('finish seals worker output although a commit hook rewrites files',t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync('api','worker');console.log(JSON.stringify({type:'turn.completed'}))")
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  const hook=path.join(r.cwd,'.git','hooks','pre-commit')
+  fs.mkdirSync(path.dirname(hook),{recursive:true})
+  fs.writeFileSync(hook,'#!/bin/sh\necho formatted > api\ngit add api\n',{mode:0o755})
+  r.call('dispatch','api','--wait')
+  const done=r.call('finish','api')
+  assert.equal(done.integrated,true)
+  assert.equal(r.git(r.cwd,'show',done.commit+':api'),'worker')
+  const {worktree}=r.call('history').tasks[0]
+  assert.equal(r.git(worktree,'status','--porcelain'),'')
+})
