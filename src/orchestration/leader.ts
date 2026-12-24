@@ -13,7 +13,7 @@ import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
-import {identified,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
+import {attached,identified,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
 
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
@@ -267,6 +267,10 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
     const turn=edit(dir,s=>{
       const c=s.leader
       need(c,'No managed leader')
+      if (attached(c)) {
+        need(!resume,'Session already attached')
+        return
+      }
       const last=c.runs.at(-1)
       let retryStart=false
       let retryHandoff:Message[]|undefined

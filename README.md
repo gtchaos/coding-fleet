@@ -334,7 +334,13 @@ A **•** marks unread direct messages across dashboard restarts. Fleet saves an
 
 Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
 
-Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. Use **Tab** or **Shift+Tab** to switch participants, **↑↓** to scroll and **Esc** to return to the roster. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
+An interactive `fleet run` opens the leader chat. Press **Esc** for the roster and **n** for a new objective. The new Run starts without the previous Run’s publication permission or idempotency key. Resuming the same Run preserves its publication policy.
+
+To continue directly in a supported provider CLI, press **a** on the roster or use `fleet attach` for the leader and `fleet attach TASK` for a worker. Add `--json` to preview the command without launching it. Only users can attach. Fleet requires a confirmed session for the current assignment and the original working directory. After a handoff, wait for the new session. A missing worker checkout never falls back to the project root.
+
+While attached, Fleet holds the session for you. Pending messages can wake an idle leader after you exit. Interactive work does not count as a managed turn. If you change an unfinished worker’s checkout, inspect the diff and hand off the changes before finishing.
+
+Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. Use **Tab** or **Shift+Tab** to switch participants, **↑↓** to scroll and **Esc** to return to the roster. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
 
 - Sending to a managed leader can spend a turn. Switching views, reading history and typing are local. An open chat never starts another worker.
 - Worker messages are asynchronous. The worker reads its inbox at checkpoints and can answer with `fleet send user --message TEXT`. A queued message has no guarantee of a reply before exit. Chat always sends an ordinary message, even while a worker awaits a leader reply. Only an explicit reply answers that question. Use **g** for human decisions. Native subagents rely on the host to relay messages.
@@ -348,6 +354,7 @@ Press **Enter** on a roster row or run `fleet status review` or `fleet status te
 | Space | Fold or expand a managed team |
 | ! | Jump to the next flagged task |
 | n | Start a new objective |
+| a | Attach to the selected provider session |
 | m | Open the selected conversation. Use Tab to switch and Esc to leave. |
 | i | Read event history and receipt status |
 | u | Refresh GitHub status once |
