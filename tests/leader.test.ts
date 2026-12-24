@@ -570,7 +570,7 @@ test('handoff login rejection permits one manual retry of the same unchanged bat
   r.fail('resume','leader')
 })
 
-test('a resumed leader session gets a short brief and a new session gets the full one',t=>{
+test('a resumed leader session gets a short brief and a new session gets the full one',async t=>{
   const r=repo(t)
   mock(r,'codex',[
     "emit({type:'thread.started',thread_id:sid})",
@@ -578,8 +578,9 @@ test('a resumed leader session gets a short brief and a new session gets the ful
   ].join('\n'))
   const first=r.call('run','do work','-f','demo')
   r.call('send','leader','--message','Next step')
-  const second=r.call('wake')
-  const [a,b]=[first,second].map(x=>x.answer.split(' '))
+  // The send wakes the leader in the background, so wait for that turn instead of starting one.
+  const second=await until(()=>{const l=state(r).leader;return l.runs.length===2 && l.runs[1].state==='passed' && l.runs[1]}) as {answer:string}
+  const [a,b]=[first.answer,second.answer].map(x=>x.split(' '))
   assert.equal(a[0],'full')
   assert.equal(b[0],'short')
   assert.ok(Number(b[1])<Number(a[1])/2,b[1]+' vs '+a[1])
