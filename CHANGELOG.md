@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Treat agy's one-line quota and provider failure notices over ACP as failures instead of a completed turn, and recognize its `Authentication required` reply as a login pause.
 - Turn a worker's ACP permission request into a human decision with the agent's own choices. The attempt timeout pauses while it waits.
 - Add Kimi, Qwen Code and Cursor as ACP-only agents and let any adapter declare an ACP entry point, executable name and environment. Protocol fixtures only. Not yet verified against the real CLIs.
 - Keep vendor, attempts, model and session columns in the wide split dashboard instead of falling back to the compact roster.

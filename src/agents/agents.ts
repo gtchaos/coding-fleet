@@ -128,7 +128,12 @@ export function observe(tool:string,run:Partial<Run>) {
     if (!e || typeof e!=='object') continue
     const event=acp?e:adapter.event?.(e)
     if (!event) continue
-    const {sid,usage,ok,actual}=event
+    const warned=acp && typeof event.delta==='string' ? adapter.notice?.(event.delta) : undefined
+    const {sid,usage,actual}=event, ok=warned?false:event.ok
+    if (warned) {
+      event.error=warned
+      run.error??=String((warned as Fields).message).slice(0,500)
+    }
     if (event.answer!==undefined) answer=event.answer
     if (event.delta) answer+=event.delta
     if (actual) {

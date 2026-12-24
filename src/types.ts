@@ -38,6 +38,8 @@ export interface Adapter {
   // Omitted by agents that Fleet drives over ACP alone.
   launch?(agent:Installed,old:string|undefined,session:string|null,review:boolean):string[]
   event?(e:Fields):AgentEvent|undefined
+  // A reply chunk that is the agent's own failure notice, not model prose.
+  notice?(text:string):unknown
 }
 export type Phase = 'pending'|'claimed'|'dispatching'|'dispatch_failed'|'native'|'running'|'interrupted'|
   'failed'|'timed_out'|'no_output'|'inspection_required'|'modified'|'mismatch'|'passed'|'verification_failed'|'done'

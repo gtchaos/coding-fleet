@@ -24,6 +24,19 @@ function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,ses
   return [...args,'-p']
 }
 
+// agy reports quota and provider failures as a one-line reply chunk, then ends the turn normally.
+// Only these leads are agy's own. Other prose that mentions quota is the model's. Patterns follow
+// Orca's Antigravity dialect (MIT), which tracks agy 1.5.x.
+const agyQuota=/^\u26a0 (?:(?:Individual|Third-party|Weekly) quota reached|(?:5-hour|Weekly) (?:third-party )?(?:(?:usage|quota) )?limit reached|(?:Third-party (?:usage|quota)|Usage|Quota) limit reached|You have exhausted your (?:quota|capacity) on this model|Your organization's prepaid balance is insufficient|Your usage limit has been reached|Your AI credits balance is too low to continue)\b/
+const agyFailure=/^\u26a0 (?:(?:agent executor error|failed to construct executor|request failed \(code [45]\d{2}\)|request failed with status [45]\d{2}):|request failed with empty body \(code [45]\d{2}\)$|(?:[A-Z_]{5,}) \(code \d{1,3}\)|There was a network issue connecting to the server)/
+function agyNotice(text:string) {
+  const line=text.trim()
+  if (text.length>2048 || line.includes('\n')) return
+  if (agyQuota.test(line)) return {code:'quota_exhausted',message:line}
+  if (/^\u26a0 UNAUTHENTICATED \(code /.test(line)) return {code:'unauthenticated',message:line}
+  if (agyFailure.test(line)) return {message:line}
+}
+
 export const adapters:Record<Tool,Adapter>={
   codex:{
     vendor:'openai',modelHint:/^(gpt-|codex|o[134]\b)/i,resume:'exec resume',terminal:true,effort:true,
@@ -61,7 +74,7 @@ export const adapters:Record<Tool,Adapter>={
   },
   agy:{
     catalog:['models'],
-    vendor:'google',modelHint:/^gemini[ -]/i,modelPattern:/^gemini/i,resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],
+    vendor:'google',modelHint:/^gemini[ -]/i,modelPattern:/^gemini/i,resume:'--conversation',effort:true,terminal:true,launch:printArgs,acp:['acp'],notice:agyNotice,
     event(e) {
       if (e.event==='init') return {sid:e.conversation_id}
       if (e.event==='result') {
