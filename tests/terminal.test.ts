@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid} from './helpers.ts'
-import {outcome} from '../src/tui/thread.ts'
+import {outcome,publicationHint,unreadMail} from '../src/tui/thread.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',
@@ -151,10 +151,24 @@ test('status shows the recorded check, reviewer verdict and findings without ano
   assert.equal(history.audits.length,1)
   const preview=outcome(history,'review','another-head',true)
   assert.match(preview[0],/different HEAD/)
-  assert.deepEqual(preview.slice(1,3),['Review · fail','Finding · Preserve validation'])
+  assert.equal(preview.length,1)
+  assert.deepEqual(outcome(history,'review',head,true).slice(1,3),['Review · fail','Finding · Preserve validation'])
   assert.deepEqual(outcome(history,'api',head,true),['Changed · api'])
   history.tasks[0].verification={commit:head,checks:[{name:'unit',state:'passed',code:0},{name:'integration',state:'failed',code:1}]}
   assert.deepEqual(outcome(history,'api',head,true).slice(1,3),['1/2 checks passed','  integration  failed  exit 1'])
+  const api=history.tasks[0]
+  api.checking={id:'retry'}
+  assert.doesNotMatch(outcome(history,'api',head,true).join(' '),/integration/)
+  delete api.checking
+  api.verification.attempt='previous'
+  assert.doesNotMatch(outcome(history,'api',head,true).join(' '),/integration/)
+  history.leader={}
+  history.audits[0].state='pass'
+  history.gated=history.audits[0].id
+  assert.match(publicationHint(history,head)!,/pr allow/)
+  assert.equal(publicationHint(history,'other'),undefined)
+  history.publication={head,audit:history.gated}
+  assert.equal(publicationHint(history,head),undefined)
 })
 
 for (const width of [50,80,120]) test('terminal theme and roster at '+width+' columns',
@@ -187,4 +201,39 @@ for (const width of [50,80,120]) test('terminal theme and roster at '+width+' co
   else assert.ok(first.includes('\x1b[7mapi\x1b[0m'))
   assert.doesNotMatch(first,/\x1b\[(?:38|48);/)
   assert.match(out,/Navigation/)
+})
+
+test('chat leaves leader questions untouched and restores the reading position',
+  {skip:process.platform!=='linux',timeout:45000},async t=>{
+  const r=repo(t)
+  r.init()
+  const {brief}=r.call('claim','api')
+  r.call('bind','api','--brief',brief.id,'--session','host-api')
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  const state=r.call('history')
+  state.leader={id:'leader',agent:{tool:'codex',vendor:'openai'},state:'idle',goal:'Coordinate',runs:[]}
+  state.mail=Array.from({length:20},(_,i)=>({id:'note'+i,from:'api',to:'user',kind:'message',body:'line '+i}))
+  state.mail.push({id:'ask',kind:'question',from:'api',to:'leader',body:'Which schema?',attempt:state.tasks[0].runs.at(-1).id})
+  fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify(state))
+  assert.ok(unreadMail(dir,state.mail).has('api'))
+  const child=spawn('script',['-qec','stty rows 12 cols 120; node "'+cli+'" tui','/dev/null'],{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>{if(child.exitCode===null)child.kill()})
+  const flow=[['├─',' '],['▸ ',' '],['├─','jm'],['Which schema?','\x1b[A'],['line 12','\t'],['Read only','\t'],['Send may wake','\t'],['line 12','progress?\r'],['user → api','\x03']]
+  let out=''
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if(flow.length && out.includes(flow[0][0])) {
+        child.stdin.write(flow.shift()![1])
+        out=''
+      }
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.equal(flow.length,0)
+  const mail=r.call('history').mail
+  assert.equal(mail.at(-1).kind,'message')
+  assert.equal(mail.at(-1).body,'progress?')
+  assert.equal(mail.at(-2).ack,undefined)
+  assert.equal(unreadMail(dir,mail).size,0)
 })

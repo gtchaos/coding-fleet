@@ -47,16 +47,17 @@ function roster(view:Fields, width:number, style?:(key:string,value:string,row:F
   fields.push(['effort',8],['session',36])
   if (notes && style) fields.push(['note',24])
   if (style && width<67) {
-    fields.splice(0,fields.length,['task',Math.max(8,Math.min(14,width-32))],['state',16])
-    fields.push(['tokens',Math.min(16,Math.max(8,width-32))])
-    if (width>=61) fields.push(['vendor',13])
+    fields.splice(0,fields.length,['task',Math.max(8,Math.min(16,width-(width>=41?31:28)))],['state',16],['tokens',10])
+    if (width>=41) fields.unshift(['icon',2])
   }
   let remaining=width
   const visible=fields.filter(([,w])=>{remaining-=w+1;return remaining>=-1})
   const padding=style?' '.repeat(width-Math.max(0,visible.reduce((n,[,size])=>n+size+1,-1))):''
   const line = (row?:Fields) => {
     const cells=visible.map(([key, size]) =>{
-      const cell=fit(row ? row[key] : key.toUpperCase(),size)
+      if (key==='icon') return fit(row?.vendor.split(' ')[0]??'',size)
+      const value=row?row[key]:key.toUpperCase()
+      const cell=style && key==='task' && value.length>size?value.slice(0,size-1)+'…':fit(value,size)
       return row && style ? style(key,cell,row) : cell
     }).join(' ')
     return style ? cells+padding : cells.trimEnd()
