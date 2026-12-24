@@ -14,7 +14,8 @@ function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,ses
   if (tool==='claude') {
     if (review) args.push('--tools','Read,Grep,Glob')
     else args.push(old?'--resume':'--session-id',session!)
-    args.push('--output-format','json')
+    // The init event confirms the session at startup. A final-only result loses it on a timeout or stop.
+    args.push('--output-format','stream-json','--verbose')
   } else {
     if (review && tool==='gemini') args.push('--approval-mode','plan')
     if (old) args.push(tool==='agy'?'--conversation':'--resume',old)
@@ -45,6 +46,7 @@ export const adapters:Record<Tool,Adapter>={
   claude:{
     vendor:'anthropic',modelHint:/^(claude|opus|sonnet|haiku)/i,resume:'--resume',effort:true,assign:true,terminal:true,launch:printArgs,
     event(e) {
+      if (e.type==='system' && e.subtype==='init') return {sid:e.session_id}
       if (e.type==='result') return {sid:e.session_id,usage:e.usage,answer:e.result,
         ok:e.is_error===false || (!e.is_error && e.subtype==='success'),error:e.is_error?e.error:undefined}
     }

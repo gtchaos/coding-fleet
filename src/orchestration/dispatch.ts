@@ -18,7 +18,7 @@ export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boole
     const pid=background(dir,'dispatch',name,'--wait','--dispatch',id,'--timeout',String(timeout),...(verifyOnly?['--verify-only']:[]))
     need(pid,'Cannot start dispatcher')
     t.dispatchCount=(t.dispatchCount??0)+1
-    t.dispatch={id,pid}
+    t.dispatch={id,pid,startedAt:new Date().toISOString()}
     delete t.dispatchError
     t.state='dispatching'
     return {task:name,pid,id}

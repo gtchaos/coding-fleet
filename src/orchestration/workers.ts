@@ -8,7 +8,7 @@ import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
 import {independent,runLimit,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm} from './protocol.ts'
-import {identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
+import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
   const t=task(s,name)
@@ -77,9 +77,6 @@ export function bind(dir:string,name:string,a:Fields) {
   })
 }
 
-function alive(pid:number) {
-  try {process.kill(pid,0);return true} catch(e) {if (!(e instanceof Error)) throw e;return (e as NodeJS.ErrnoException).code!=='ESRCH'}
-}
 function selected(t:Task,a:Fields) {
   const run=t.runs.at(-1)
   need(run && (!a.attempt || a.attempt===run.id),'Attempt changed. Refresh first')
@@ -145,12 +142,12 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       need(c?.state==='running','No active leader. Inspect fleet status leader before fleet resume leader.')
       const run=selected(c,a)
       if (command==='stop') {
-        need(alive(run.owner),'Controller gone. Inspect fleet status leader before fleet recover leader.')
+        need(alive(run.owner,run.startedAt),'Controller gone. Inspect fleet status leader before fleet recover leader.')
         fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
         c.userStopped=true
         return 'Leader stop requested. Workers are independent.'
       }
-      need(!alive(run.owner) && run.pid && !alive(-run.pid),'Leader or process group still active')
+      need(exited(run),'Leader or process group still active')
       observe(c.agent.tool,run)
       run.state='interrupted'
       settle(s,run)
@@ -163,7 +160,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     if (name==='review' && command==='recover') {
       const audit=s.audits.at(-1)
       need(!a.attempt || a.attempt===(audit?.run?.id??audit?.id),'Attempt changed. Refresh first')
-      need(audit?.state==='running' && !alive(audit.owner) && (!audit.pid || !alive(-audit.pid)),
+      need(audit?.state==='running' && !alive(audit.owner,audit.startedAt) && (!audit.pid || !alive(-audit.pid,audit.startedAt)),
         'Review still active or already finished')
       audit.state='fail'
       audit.error='Audit interrupted. Inspect retained worktrees before retrying.'
@@ -172,14 +169,14 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     const t=task(s,name)
     if (command==='recover' && t.checking) {
       if (a.attempt) selected(t,a)
-      need(!alive(t.checking.owner) && (!t.checking.pid || !alive(-t.checking.pid)),'Checks still active')
+      need(!alive(t.checking.owner,t.checking.startedAt) && (!t.checking.pid || !alive(-t.checking.pid,t.checking.startedAt)),'Checks still active')
       delete t.checking
       return {state:t.state,next:(t.checkCount??0)>=4?'Check budget exhausted. Inspect fleet history.':
         'Inspect fleet status '+name+' and the evidence before retrying fleet finish '+name+'.'}
     }
     if (command==='recover' && t.dispatch) {
       need(!a.attempt || a.attempt===t.dispatch.id,'Attempt changed. Refresh first')
-      need(!alive(t.dispatch.pid),'Dispatch still active')
+      need(!alive(t.dispatch.pid,t.dispatch.startedAt),'Dispatch still active')
       return {...failedDispatch(t,'Dispatcher exited before startup'),
         next:(t.dispatchCount??0)>=runLimit(t)?'Dispatch budget exhausted. Inspect fleet history.':
           'Inspect fleet status '+name+' and the CLI before fleet dispatch '+name+'.'}
@@ -187,12 +184,12 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     const run=selected(t,a)
     need(t.state==='running' && run.log,'No running CLI. Inspect fleet status '+name+' or use the original native host.')
     if (command==='stop') {
-      need(alive(run.owner),'Controller gone. Inspect fleet status '+name+' before fleet recover '+name+'.')
+      need(alive(run.owner,run.startedAt),'Controller gone. Inspect fleet status '+name+' before fleet recover '+name+'.')
       fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
       t.userStopped=true
       return 'Stop requested for '+name
     }
-    need(!alive(run.owner) && run.pid && !alive(-run.pid),'Confirm the controller and worker group have exited')
+    need(exited(run),'Confirm the controller and worker group have exited')
     collect(t,run,'interrupted',s)
     return recovered(t,run)
   })
@@ -232,7 +229,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     else need(!dirty && head===t.base,'Unexpected changes before launch')
     const verifyOnly=!!(t.type==='verify' || a['verify-only'] || last?.verifyOnly)
     need(t.type==='verify' || !verifyOnly || resume || (t.transfer && tree!==git(s.root,'rev-parse',t.base+'^{tree}').trim()),'Verification requires a recorded attempt')
-    const run:Run={...invocation(t.agent,retryStart?undefined:last),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,
+    const run:Run={...invocation(t.agent,retryStart?undefined:last),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
       log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
     if (resume) transferMail(s,t)
     const messages=(s.mail??[]).filter(m=>m.to===t.id && (!m.attempt || m.attempt===last?.id) && !m.turn && !m.ack)
@@ -362,7 +359,7 @@ export async function finish(dir:string,name:string,a:Fields) {
       need(!dirty && head===t.base && !report.changed_paths.length,'Verification must leave the checkout unchanged')
       need(!t.checking && (t.checkCount??0)<4,'Verification busy or budget exhausted')
       t.checkCount=(t.checkCount??0)+1
-      t.checking={id:randomUUID(),owner:process.pid,commit:head,attempt:run.id,checks:[]}
+      t.checking={id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),commit:head,attempt:run.id,checks:[]}
       return {s,record:t.checking}
     }
     historyProtected(s.root,t.base,head,t.paths)
