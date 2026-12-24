@@ -252,7 +252,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
       edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
     },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet},run.acp,
-      (request,signal)=>permission(dir,name,run.id,request,signal))
+      (request,signal,pause)=>permission(dir,name,run.id,request,signal,pause))
   } catch(e) {if (!(e instanceof Error)) throw e; result={state:'failed' as const,error:e.message} }
   return edit(dir,s=>{
     const current=task(s,name)

@@ -93,3 +93,26 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   assert.equal(recovered.state,'interrupted')
   assert.match(recovered.next,/fleet resume api/)
 })
+
+test('concurrent writers reclaim a dead lock without overlapping',async t=>{
+  const r=repo(t)
+  const lock=path.join(r.tmp,'writing')
+  fs.mkdirSync(lock)
+  fs.writeFileSync(path.join(lock,spawnSync(process.execPath,['-e','']).pid+'.stale'),'')
+  const code=`
+    import {locked} from '${new URL('../src/store/store.ts',import.meta.url).href}'
+    import fs from 'node:fs'
+    for (let i=0;i<5;i++) locked('.',()=>{
+      fs.writeFileSync('inside','',{flag:'wx'})
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5)
+      fs.appendFileSync('count','x')
+      fs.unlinkSync('inside')
+    })`
+  await Promise.all(Array.from({length:6},()=>new Promise<void>((resolve,reject)=>{
+    const child=spawn(process.execPath,['--input-type=module','-e',code],{cwd:r.tmp,stdio:'inherit'})
+    child.on('error',reject)
+    child.on('exit',status=>status===0?resolve():reject(Error('writer failed '+status)))
+  })))
+  assert.equal(fs.readFileSync(path.join(r.tmp,'count'),'utf8').length,30)
+  assert.ok(!fs.existsSync(lock))
+})

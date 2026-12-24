@@ -56,39 +56,41 @@ export function save(dir:string,state:Fields) {
   fs.renameSync(tmp,path.join(dir,'state.json'))
 }
 
-// A killed writer leaves its PID behind. Take the lock over only when that process no longer exists.
+// Publish a nonempty directory atomically. A contender can replace only an empty
+// directory. Reapers unlink a unique dead owner's marker, never the shared lock.
 function reclaim(lock:string) {
   try {
-    const owner=fs.readlinkSync(lock), pid=Number(owner)
-    if (!Number.isSafeInteger(pid) || pid<=0) return false
-    try {process.kill(pid,0);return false} catch(e) {if ((e as NodeJS.ErrnoException).code!=='ESRCH') return false}
-    const tomb=lock+'.'+randomUUID()
-    fs.renameSync(lock,tomb)
-    const moved=fs.readlinkSync(tomb)
-    fs.unlinkSync(tomb)
-    // Another contender reclaimed first and we moved its live lock. Put it back.
-    if (moved!==owner) {fs.symlinkSync(moved,lock);return false}
-    return true
+    const legacy=fs.lstatSync(lock).isSymbolicLink()
+    const owner=legacy?fs.readlinkSync(lock):fs.readdirSync(lock)[0]
+    if (!owner) return
+    const pid=Number(owner.split('.')[0])
+    if (!Number.isSafeInteger(pid) || pid<=0) return
+    try {process.kill(pid,0);return} catch(e) {if ((e as NodeJS.ErrnoException).code!=='ESRCH') return}
+    // Old versions used a PID symlink. unlink cannot remove a new directory.
+    fs.unlinkSync(legacy?lock:path.join(lock,owner))
   } catch(e) {
-    if ((e as NodeJS.ErrnoException).code==='ENOENT') return true
-    throw e
+    if (!['ENOENT','EISDIR','ENOTDIR','EINVAL'].includes((e as NodeJS.ErrnoException).code??'')) throw e
   }
 }
 
-// Short synchronous critical sections only. Contenders wait without busy spinning.
 export function locked<T>(dir:string,fn:()=>T,name='writing') {
-  const lock=path.join(dir,name)
+  const lock=path.join(dir,name), owner=process.pid+'.'+randomUUID()
+  const tmp=lock+'.'+owner
   const until=Date.now()+10000
-  while (true) {
-    try {fs.symlinkSync(String(process.pid),lock); break}
-    catch(e) {if (!(e instanceof Error)) throw e;
-      if ((e as NodeJS.ErrnoException).code!=='EEXIST') throw e
-      if (reclaim(lock)) continue
-      need(Date.now()<until,'Fleet write lock held. Check the owner before recovery.')
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,40)
+  fs.mkdirSync(tmp,{mode:0o700})
+  try {
+    fs.writeFileSync(path.join(tmp,owner),'',{flag:'wx'})
+    while (true) {
+      try {fs.renameSync(tmp,lock);break}
+      catch(e) {
+        if (!['ENOTEMPTY','EEXIST','ENOTDIR'].includes((e as NodeJS.ErrnoException).code??'')) throw e
+        need(Date.now()<until,'Fleet write lock held. Check the owner before recovery.')
+        reclaim(lock)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,40)
+      }
     }
-  }
-  try {return fn()} finally {fs.unlinkSync(lock)}
+    try {return fn()} finally {fs.renameSync(lock,tmp)}
+  } finally {fs.rmSync(tmp,{recursive:true,force:true})}
 }
 export function edit<T>(dir:string,fn:(s:Fleet)=>T) {
   return locked(dir,()=>{

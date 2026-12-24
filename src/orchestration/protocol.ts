@@ -55,6 +55,15 @@ export function reserve(messages:Message[],turn:string) {
 }
 
 export function settle(s:Fleet,run:Run) {
+  // The ACP process is gone. Keep the request in history without fabricating a human answer.
+  for (const t of [s.leader,...s.tasks]) {
+    if (!t?.gate) continue
+    const q=s.mail.find(m=>m.id===t.gate)
+    if (q?.permission && q.attempt===run.id) {
+      q.status='cancelled'
+      delete t.gate
+    }
+  }
   for (const m of s.mail??[]) if (m.turn===run.id && !m.ack)
     m.status=run.state==='passed'?'unconfirmed':'uncertain'
 }
@@ -75,7 +84,7 @@ export function inbox(dir:string,{take,pending}:Fields={}) {
   function select(s:Fleet) {
     const who=actor(s)
     const rows=(s.mail??[]).filter(m=>(who==='user'&&!take || visible(m,who)) &&
-      (!pending || !m.ack) && (!take || (m.status==='queued' && !['decision_gate','reply','decision_resolved'].includes(m.kind))))
+      (!pending || !m.ack && m.status!=='cancelled') && (!take || (m.status==='queued' && !['decision_gate','reply','decision_resolved'].includes(m.kind))))
     if (take) reserve(rows,process.env.FLEET_TURN||'user')
     return rows
   }
@@ -137,6 +146,7 @@ export function resolveGate(dir:string,id:string,body:string) {
       return {...prior,duplicate:true} as Message
     }
     need(t.gate===id,'Stale decision')
+    if (q.permission) need(t.state==='running' && !t.userStopped && t.runs.at(-1)?.id===q.attempt,'Expired permission')
     need(!q.options.length || q.options.includes(body),'Choose a listed decision option')
     delete t.gate
     if (q.approval) {
@@ -144,7 +154,7 @@ export function resolveGate(dir:string,id:string,body:string) {
       else delete t.rejected
     }
     confirm(q,'user')
-    const fields={task:t.id,gateId:id,question:q.body}
+    const fields={task:t.id,gateId:id,question:q.body,permission:q.permission}
     const m=post(s,'user',t.id,body,q.attempt,'decision_resolved',{...fields,reply:id})
     // The waiting process applies a permission answer itself. It is not a new event for any agent.
     if (q.permission) {
@@ -174,7 +184,7 @@ export function transferMail(s:Fleet,t:Task) {
 }
 
 export function guidance(s:Fleet,t:Task) {
-  const decisions=(s.mail??[]).filter(m=>m.to===t.id && m.kind==='decision_resolved')
+  const decisions=(s.mail??[]).filter(m=>m.to===t.id && m.kind==='decision_resolved' && !m.permission)
     .map(m=>({question:m.question,answer:m.body}))
   const prior=t.transfer && t.runs.find(r=>r.id===t.transfer.from)
   const previous=prior && {vendor:prior.agent.vendor,failure:prior.failure,changed:prior.changed}
@@ -182,14 +192,15 @@ export function guidance(s:Fleet,t:Task) {
 }
 
 // An agent asked before acting. Only a human may answer, and only with a choice the agent offered.
-export async function permission(dir:string,name:string,attempt:string,request:Fields,signal:AbortSignal) {
+export async function permission(dir:string,name:string,attempt:string,request:Fields,signal:AbortSignal,pause:()=>void) {
+  if (signal.aborted) return
   const s=read(dir)
   const own=name==='leader'?ownCommand(request,s.name,s.root):undefined
   if (own) {
     // Keep a count beside the attempt so history shows how much ran without a human answer.
     const current=edit(dir,state=>{
       const run=state.leader?.runs.at(-1)
-      if (run?.id!==attempt) return false
+      if (run?.id!==attempt || state.leader.state!=='running' || state.leader.userStopped) return false
       run.autoApproved=(run.autoApproved??0)+1
       return true
     })
@@ -209,6 +220,7 @@ export async function permission(dir:string,name:string,attempt:string,request:F
     return m.id
   })
   if (!gate) return
+  pause()
   const watcher=fs.watch(dir)
   try {
     return await new Promise<string|undefined>(resolve=>{
@@ -220,7 +232,9 @@ export async function permission(dir:string,name:string,attempt:string,request:F
       }
       watcher.on('change',check)
       watcher.on('error',()=>resolve(undefined))
-      signal.addEventListener('abort',()=>resolve(undefined))
+      const cancel=()=>resolve(undefined)
+      signal.addEventListener('abort',cancel,{once:true})
+      watcher.once('close',()=>signal.removeEventListener('abort',cancel))
       check()
     })
   } finally {watcher.close()}

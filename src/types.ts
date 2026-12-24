@@ -78,7 +78,7 @@ export interface Message extends Fields {
   from:string
   to:string
   kind:string
-  status:'queued'|'claimed'|'unconfirmed'|'uncertain'|'processed'
+  status:'cancelled'|'queued'|'claimed'|'unconfirmed'|'uncertain'|'processed'
   body:string
   turn?:string
   ack?:{by:string,at:string}

@@ -171,7 +171,7 @@ test('status shows the recorded check, reviewer verdict and findings without ano
   assert.equal(publicationHint(history,head),undefined)
 })
 
-for (const width of [50,80,120]) test('terminal theme and roster at '+width+' columns',
+for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at '+width+' columns',
   {skip:process.platform!=='linux',timeout:20000},async t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
@@ -192,8 +192,14 @@ for (const width of [50,80,120]) test('terminal theme and roster at '+width+' co
   })
   assert.match(first,/0\/2 done/)
   assert.match(first,/TOKENS/)
-  assert.equal(first.includes(' │ '),width===120)
-  assert.equal(first.includes('VENDOR'),width>=80)
+  assert.equal(first.includes(' │ '),width>=110)
+  if (width>=110) {
+    const header=first.split('\n').find(line=>line.includes('TOKENS'))!.replace(/\x1b\[[0-9;]*m/g,'')
+    const ratio=header.indexOf(' │ ')/width
+    assert.ok(ratio>=0.40 && ratio<=0.45,header)
+  }
+  if (width===80 || width>=180) assert.match(first,/VENDOR/)
+  else if (width>=110) assert.match(first,/🟢/)
   assert.doesNotMatch(first,/Needs You/)
   assert.match(first,/Implement api/)
   assert.doesNotMatch(first,/manager only/)

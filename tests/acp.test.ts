@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
+import {execute} from '../src/agents/agents.ts'
 import {repo,task,cli} from './helpers.ts'
 
 // No transport: ACP is agy's default.
@@ -172,7 +173,7 @@ for (const [tool,binary,argv,vendor,guard] of [
   assert.deepEqual(trace.slice(-3),['initialize','session/new','session/prompt'])
 })
 
-test('an ACP permission request waits for a human choice and applies it',async t=>{
+for (const action of ['allow','stop']) test('ACP worker permission · '+action,async t=>{
   const r=repo(t)
   r.stub('kimi',String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
@@ -203,6 +204,15 @@ test('an ACP permission request waits for a human choice and applies it',async t
   assert.equal(gates[0].body,'Permission requested: Write api')
   assert.deepEqual(gates[0].options,['Allow once','Reject'])
   assert.equal(r.call('status','api').tasks[0].state,'input_required')
+  if (action==='stop') {
+    r.call('stop','api')
+    await done
+    assert.equal(r.call('status','api').tasks[0].state,'interrupted')
+    assert.deepEqual(r.call('gates'),[])
+    assert.equal(r.call('history').mail.find((m:{id:string})=>m.id===gates[0].id).status,'cancelled')
+    r.fail('gates','resolve',gates[0].id,'--message','Allow once')
+    return
+  }
   await wait(2500)
   r.fail('gates','resolve',gates[0].id,'--message','Anything')
   r.call('gates','resolve',gates[0].id,'--message','Allow once')
@@ -246,7 +256,7 @@ test('agy routes default to ACP and keep an explicit CLI choice',t=>{
   assert.equal(web.agent.transport,'cli')
 })
 
-test('a leader permission request waits on the leader row and costs no extra turn',async t=>{
+for (const action of ['answer','stop']) test('ACP leader permission · '+action,async t=>{
   const r=repo(t)
   r.stub('kimi',String.raw`
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
@@ -280,6 +290,13 @@ test('a leader permission request waits on the leader row and costs no extra tur
   const view=r.call('status')
   assert.equal(view.tasks[0].state,'input_required')
   assert.deepEqual(view.progress.input,['leader'])
+  if (action==='stop') {
+    r.call('stop','leader')
+    await done
+    assert.deepEqual(r.call('gates'),[])
+    assert.equal(r.call('history').leader.runs.length,1)
+    return
+  }
   r.call('gates','resolve',gates[0].id,'--message','Reject')
   await done
   const result=JSON.parse(out)
@@ -327,4 +344,36 @@ test('gemini keeps its CLI path and runs over ACP only when asked',t=>{
   assert.equal(api.agent.transport,undefined)
   assert.equal(web.agent.transport,'acp')
   assert.deepEqual(r.call('doctor').agents.find((a:{tool:string})=>a.tool==='gemini').transports,['cli','acp'])
+})
+
+// Exercise the real stdio transport without a provider account.
+for (const mode of ['wrong-session','missing-session','human','automatic']) test('ACP permission budget and identity · '+mode,async t=>{
+  const r=repo(t)
+  const script=`
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
+    const mode=process.argv[1], sid='current'
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId:sid}})
+      if(method==='session/prompt') return setTimeout(()=>emit({id:99,method:'session/request_permission',
+        params:{sessionId:mode==='wrong-session'?'other':mode==='missing-session'?undefined:sid}}),600)
+      if(id===99) setTimeout(()=>emit({id:3,result:{stopReason:'end_turn'}}),600)
+    })`
+  let requests=0
+  const result=await execute([process.execPath,'-e',script,mode,'prompt'],r.cwd,r.tmp+'/budget',1,undefined,r.env,{},
+    async (_request,_signal,pause)=>{
+      requests++
+      if (mode==='human') {pause();await wait(200)}
+      return 'yes'
+    })
+  if (mode.endsWith('session')) {
+    assert.equal(requests,0)
+    assert.equal(result.state,'failed')
+    assert.ok('error' in result)
+    assert.match(result.error!,/session mismatch/)
+  } else {
+    assert.equal(requests,1)
+    assert.equal(result.state,'timed_out')
+  }
 })
