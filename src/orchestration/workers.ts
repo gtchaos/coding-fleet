@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected} from '../governance/git.ts'
-import {independent,runLimit,strikes,turnLimit,task,edit,slots,blockers,read} from '../store/store.ts'
+import {independent,runLimit,strikes,turnLimit,idleTurns,task,edit,slots,blockers,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
 import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
@@ -125,7 +125,7 @@ function collect(t:Task,run:Run,state:Phase,s:Fleet) {
 function recovered(t:Fields,run:Run) {
   const name=t.id, leader=name==='leader'
   const {canResume}=recovery(run,t.userStopped)
-  const once=(leader?t.runs.length>=turnLimit(t):strikes(t)>=runLimit(t))?' --once':''
+  const once=(leader?idleTurns(t)>=turnLimit(t):strikes(t)>=runLimit(t))?' --once':''
   const check=leader?'fleet status leader':'fleet diff '+name
   const next=t.gate || t.rejected?'Inspect fleet gates before continuing.':
     run.failure==='quota_exhausted'?'Inspect '+check+' and use fleet handoff '+name+' --help to choose an authorized route.':

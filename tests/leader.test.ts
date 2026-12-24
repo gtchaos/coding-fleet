@@ -588,3 +588,28 @@ test('a resumed leader session gets a short brief and a new session gets the ful
   assert.equal(runs[0].briefed,true)
   assert.equal(runs[1].briefed,undefined)
 })
+
+test('a leader turn that moves the work clears the idle count',async t=>{
+  const r=repo(t)
+  const plan=r.file({name:'demo',branch:'integration',base:r.base,checks:{unit:['node','--version']},
+    tasks:[{id:'api',agent:{tool:'native',provider:'anthropic'},goal:'build',paths:['api']}],reviewer:{tool:'native',provider:'anthropic'}})
+  mock(r,'claude',[
+    "if(events().some(e=>e.body==='plan now'))call('init',"+JSON.stringify(plan)+")",
+    "emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})"
+  ].join('\n'))
+  r.call('run','start','--agent','claude','-f','demo')
+  const turn=async (i:number,text:string)=>{
+    r.call('-f','demo','send','leader','--message',text)
+    await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
+  }
+  for (let i=2;i<=7;i++) await turn(i,'turn '+i)
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,1)
+  await turn(8,'plan now')
+  const l=state(r).leader
+  assert.equal(l.runs[7].progressed,true)
+  assert.equal(l.state,'idle')
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
+  await turn(9,'turn 9')
+  assert.equal(state(r).leader.state,'idle')
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,7)
+})

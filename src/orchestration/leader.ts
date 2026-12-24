@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
 import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle,permission} from './protocol.ts'
-import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit} from '../store/store.ts'
+import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit,idleTurns,workMark} from '../store/store.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
 import {identified,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
@@ -139,7 +139,7 @@ export function send(dir:string,to:string,body:string,{asking,expected,transferI
       need(s.leader,'No managed leader. Use the original host.')
       if (transferId!==undefined) need(transferId===(s.leader.runs.findLast((r:Run)=>r.handoff)?.id??null),
         'Leader changed. Reopen the conversation.')
-      need(s.leader.state!=='blocked' && s.leader.runs.length<turnLimit(s.leader),'Leader paused or turn budget exhausted. Inspect fleet history.')
+      need(s.leader.state!=='blocked' && idleTurns(s.leader)<turnLimit(s.leader),'Leader paused or turn budget exhausted. Inspect fleet history.')
     }
     else if (to!=='user') {
       const t=task(s,to)
@@ -243,7 +243,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
   const result=()=>{
     const s=read(dir), c=s.leader
     const summary=progress(s)
-    return {fleet:s.name,state:c.state==='idle' && summary.nextAction.endsWith('_required')?summary.nextAction:c.state,progress:summary,error:c.error,turns:c.runs.length,remaining:turnLimit(c)-c.runs.length,lastTurn:c.runs.at(-1)?.state,answer:c.runs.at(-1)?.answer}
+    return {fleet:s.name,state:c.state==='idle' && summary.nextAction.endsWith('_required')?summary.nextAction:c.state,progress:summary,error:c.error,turns:c.runs.length,remaining:Math.max(0,turnLimit(c)-idleTurns(c)),lastTurn:c.runs.at(-1)?.state,answer:c.runs.at(-1)?.answer}
   }
   let replacement=transfer && resume?route({...resume,tool:resume.agent}):undefined
   if (replacement) {
@@ -262,7 +262,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       const retryWake=resume && !replacement && c.preflight===last?.id && last?.state==='passed'
       if (resume) {
         const policy=recovery(last??{},c.userStopped)
-        const exhausted=c.runs.length>=turnLimit(c)
+        const exhausted=idleTurns(c)>=turnLimit(c)
         need(last && ['blocked','idle'].includes(c.state) &&
           (!resume.session || last.session===resume.session) && (!resume.attempt || last.id===resume.attempt),
           'No matching interrupted leader session')
@@ -287,12 +287,12 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
           need(retryWake || retryHandoff || retryStart || ((['failed','interrupted','timed_out'].includes(last.state??'')||exhausted && last.state==='passed') &&
             policy.canResume),'No matching interrupted leader session. Inspect history before retrying.')
         }
-        if (exhausted) c.turnLimit=c.runs.length+1
+        if (exhausted) c.turnLimit=idleTurns(c)+1
       } else if (c.state==='running'||c.state==='blocked') return
       const pending=s.mail.filter(m=>m.to==='leader'&&!m.turn&&!m.ack)
       if (retryWake) need(pending.length,'No pending events to resume')
       if (!resume && !pending.length) return
-      if (c.runs.length>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
+      if (idleTurns(c)>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
         const run:Run={...invocation(replacement??c.agent,replacement||retryStart||retryHandoff?undefined:last),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
@@ -319,6 +319,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         // Only a turn that completed is known to have taken the full brief in.
         const briefed=!!run.resuming && c.runs.some((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
         run.briefed=!briefed || undefined
+        run.mark=workMark(s)
         c.runs.push(run)
         return {run,c,s,input:prompt(s,batch,rules,briefed)}
       } catch(e) {
@@ -352,11 +353,13 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       const current=state.leader
       need(current.runs.at(-1).id===run.id,'Leader changed')
       run.autoApproved=current.runs.at(-1).autoApproved
+      run.progressed=workMark(state)!==run.mark
+      delete run.mark
       current.runs[current.runs.length-1]=run
       settle(state,run)
       current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
       current.error=run.error
-      if (run.state==='passed' && current.runs.length>=turnLimit(current)) {
+      if (run.state==='passed' && idleTurns(current)>=turnLimit(current)) {
         current.state='blocked'
         current.error='Turn budget exhausted'
       }
