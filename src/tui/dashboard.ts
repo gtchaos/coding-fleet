@@ -8,10 +8,10 @@ import {recent} from '../orchestration/logs.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,reply} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
-import {channel,outcome,transcript} from './thread.ts'
+import {channel,outcome,thread,transcript} from './thread.ts'
 import {read,view} from '../store/store.ts'
 
-export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
+export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
   let refreshing=false
   let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
   const drafts=new Map<string,{body:string,question?:string}>()
@@ -31,15 +31,39 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', notice='', confirm=''
   const paint = (text:string, code:string|number) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
+  const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
+    verification_failed:31,interrupted:33,blocked:33,input_required:33,timed_out:33}
+  const help=[
+    'Navigation','↑↓ or j k   Select a task or scroll','Enter       Results and session','l / d       Logs / diff',
+    'i           Inbox','Esc         Return to roster','q           Quit the dashboard',
+    ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
+      'n           New objective','g           Decide','r / s       Resume / stop with confirmation',
+      'p / u       Open / refresh PR']:[])
+  ].join('\n')
   function draw() {
-    const w = Math.max(1, stdout.columns-1), h = Math.max(1, stdout.rows-5-(data.pr?1:0))
-    const row = data.tasks[index]
-    const [title, header, ...lines] = roster(data, w-2)
-    const screen = [paint(fit(title,w),'1;36')]
-    if (data.pr) {
+    const w=Math.max(1,stdout.columns-1), rows=Math.max(1,stdout.rows)
+    const row=data.tasks[index]
+    const bodyOnly=!!(chat || page)
+    const spacious=rows>=12 && !bodyOnly
+    const title='CODING FLEET  /  '+data.fleet+(w>=64?'   '+data.head.slice(0,8):'')
+    const screen=[paint(fit(title+'   '+data.progress.nextAction.replaceAll('_',' '),w),1)]
+    if (spacious) {
+      const tasks=data.tasks.filter(t=>t.type)
+      const counts=data.tasks.filter(t=>t.reportedTokens!=null)
+      const sum=counts.reduce((n,t)=>n+t.reportedTokens,0)
+      const tokens=counts.length?sum.toLocaleString('en-US')+(data.tasks.some(t=>t.partial)?'+':''):'?'
+      const stats=[tasks.filter(t=>t.state==='done').length+'/'+tasks.length+' done',
+        data.progress.running.length+' active',tokens+' tokens','audit '+data.audit,data.slots+' free']
+      while (stats.length>1 && stats.join('  ·  ').length>w) stats.pop()
+      screen.push(fit(stats.join('  ·  '),w))
+    }
+    if (data.pr && rows>=9) {
       const label=prSummary(data.pr)+(cmd==='tui'?' · p open · u refresh':'')+'  '+data.pr.url
       screen.push(prLink(data.pr,fit(label,w).trimEnd()))
     }
+    const pad=(remaining:number)=>{while(screen.length<rows-remaining) screen.push('\x1b[K')}
+    const rule=()=>paint('─'.repeat(w),2)
+    const h=Math.max(1,rows-screen.length-(chat?3:page?1:spacious?6:4))
     if (chat || page) {
       const body=page || (row.task==='review'
         ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
@@ -60,30 +84,43 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           row.task==='leader'?'Send may wake leader':questionFor(row)?'Reply to question':'Async · worker reads inbox'
         screen.push(paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,w),'1'))
         scroll=Math.min(scroll,Math.max(0,content.length-h))
-        screen.push(...content.slice(Math.max(0,content.length-scroll-h),content.length-scroll).map(s=>fit(s,w)))
+        const history=content.slice(Math.max(0,content.length-scroll-h),content.length-scroll)
+        pad(history.length+2)
+        screen.push(...history.map(s=>fit(s,w)))
         const draft=drafts.get(chat)?.body??''
-        screen.push(paint(fit(notice||((disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),w),'33'))
+        screen.push(paint(fit(notice||(w<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),w),notice?33:2))
         screen.push(fit(disabled?'':'> '+Array.from(draft).slice(-Math.max(1,Math.floor((w-3)/2))).join('')+'▏',w))
       } else {
-        offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h-2))
-        screen.push(...content.slice(offset,offset+h+2).map(s=>fit(s,w)))
+        offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
+        screen.push(...content.slice(offset,offset+h).map(s=>fit(s,w)))
       }
     } else {
-      const start = Math.max(0,index-h+1)
-      screen.push(paint(fit('  '+header,w),'1'))
-      lines.slice(start,start+h).forEach((s,i)=>{
-        const selected = i+start === index
-        const text = fit((selected?'› ':'  ')+s,w)
-        const phase=data.tasks[i+start].state
-        const color=({running:36,native:36,done:32,pass:32,failed:31,fail:31,interrupted:33,blocked:33} as Record<string,number>)[phase]
-        screen.push(selected ? paint(text,'7') : color ? paint(text,color) : text)
+      const [,header,...lines]=roster(data,w-2,(key,cell,t)=>{
+        const code=key==='task' && t===row?7:key==='state'?colors[t.state]:undefined
+        const value=cell.trimEnd()
+        return code?paint(value,code)+cell.slice(value.length):cell
       })
-      const latest=row.gate?row.question:row.error||row.note||messages().at(-1)
-      screen.push(fit(latest||row.goal,w), fit(`${row.model} / ${row.effort}   Session ${row.session ?? '?'}   ~ requested`,w))
+      const start=Math.max(0,index-h+1)
+      if (spacious) screen.push(rule())
+      screen.push(paint(fit('  '+header,w),1))
+      lines.slice(start,start+h).forEach((line,i)=>screen.push(((i+start===index?'› ':'  ')+line)+'\x1b[K'))
+      pad(spacious?4:3)
+      if (spacious) screen.push(rule())
+      const last=thread(snapshot.mail??[],row.task).at(-1)
+      const latest=row.gate?row.question:row.error||row.note||(last && describe(last))||row.goal
+      const session=row.session??'?'
+      const detail=row.model+' / '+row.effort
+      const info=w<72?row.vendor+'  '+detail:detail+'   Session '+session
+      screen.push(fit(row.task+'  ·  '+latest,w),fit(info,w))
     }
-    const keys = page ? '↑↓ scroll   Esc back   q quit' : cmd==='watch' ? '↑↓ select  Enter details  l logs  d diff  q quit' : '↑↓ Enter  n new  m chat  i inbox  g decide  l log  d diff  r resume  s stop  q quit'
+    const keys=page?'Esc back   ↑↓ scroll   q quit':
+      w<49?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
+      '↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=70?'l log  d diff  ':'')+'? help  q quit'
     const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
-    if (!chat) screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),'33'))
+    if (!chat) {
+      pad(1)
+      screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || keys),w),notice||confirm?33:1))
+    }
     stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
   }
   function refresh() {
@@ -185,6 +222,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         input={label:'Decide '+row.task,to:row.task,gate:row.gate,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
+      } else if (!confirm && !page && ch==='?') {
+        page=help
       } else if (!confirm && !page && k==='i') {
         page=messages().reverse().join('\n')||'(no messages)'
       } else if (confirm) {

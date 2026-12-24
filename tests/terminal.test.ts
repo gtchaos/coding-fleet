@@ -146,3 +146,33 @@ test('status shows the recorded check, reviewer verdict and findings without ano
   assert.match(text,/Finding · Preserve validation/)
   assert.equal(r.call('history').audits.length,1)
 })
+
+for (const width of [50,80,120]) test('terminal theme and roster at '+width+' columns',
+  {skip:process.platform!=='linux',timeout:20000},async t=>{
+  const r=repo(t)
+  r.init({tasks:[task(),task('manager')]})
+  r.call('send','manager','--message','manager only')
+  const env={...r.env,TERM:'xterm-256color'}
+  if (width===50) Object.assign(env,{NO_COLOR:'1'})
+  else Reflect.deleteProperty(env,'NO_COLOR')
+  const child=spawn('script',['-qec','stty rows 14 cols '+width+'; node "'+cli+'" tui','/dev/null'],{cwd:r.cwd,env})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out='',first='',closing=false
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if(!first && out.includes('q quit')) {first=out;child.stdin.write('?')}
+      else if(!closing && out.includes('Navigation')) {closing=true;child.stdin.write('q')}
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.match(first,/0\/2 done/)
+  assert.match(first,/TOKENS/)
+  assert.match(first,/Implement api/)
+  assert.doesNotMatch(first,/manager only/)
+  assert.match(first,/\? help/)
+  if(width===50) assert.doesNotMatch(first,/\x1b\[[0-9;]+m/)
+  else assert.ok(first.includes('\x1b[7mapi\x1b[0m'))
+  assert.doesNotMatch(first,/\x1b\[(?:38|48);/)
+  assert.match(out,/Navigation/)
+})

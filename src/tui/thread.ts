@@ -3,7 +3,7 @@ import {clean} from './format.ts'
 
 // A worker thread includes its coordination with the leader. The leader view
 // keeps direct user mail separate from unrelated worker traffic.
-function thread(mail:Message[],name:string) {
+export function thread(mail:Message[],name:string) {
   return mail.filter(m=>name==='leader'
     ? m.from==='user' && m.to==='leader' || m.from==='leader' && m.to==='user'
     : m.from===name || m.to===name)

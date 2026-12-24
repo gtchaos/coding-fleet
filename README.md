@@ -312,6 +312,10 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 
 ## Terminal controls
 
+The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Only status labels use semantic colors. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
+
+Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
+
 Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. Use **Tab** or **Shift+Tab** to switch participants, **↑↓** to scroll and **Esc** to return to the roster. Drafts stay in memory for the current assignment until sent or the dashboard closes. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
 
 - Sending to a managed leader can spend a turn. Switching views, reading history and typing are local. An open chat never starts another worker.
