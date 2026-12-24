@@ -1,0 +1,91 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {spawn,spawnSync} from 'node:child_process'
+import {setTimeout as wait} from 'node:timers/promises'
+import {repo,task,cli} from './helpers.ts'
+
+// Mirrors Claude Code stream-json: an init event at startup, one result at the end.
+const claude=(hang:string,init=true)=>[
+  "const fs=require('fs'),a=process.argv",
+  "const fresh=a.indexOf('--session-id'), sid=a[(fresh>0?fresh:a.indexOf('--resume'))+1]",
+  "if(!a.includes('stream-json')||!a.includes('--verbose'))process.exit(9)",
+  "fs.appendFileSync(process.env.HOME+'/calls',(fresh>0?'new ':'resume ')+sid+'\\n')",
+  init?"console.log(JSON.stringify({type:'system',subtype:'init',session_id:sid}))":"",
+  "if("+hang+"){setTimeout(()=>{},20000)}",
+  "else console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:sid,result:'ok',usage:{input_tokens:1,output_tokens:1}}))"
+].join('\n')
+const calls=(home:string)=>fs.readFileSync(path.join(home,'calls'),'utf8').trim().split('\n')
+
+test('a timed-out Claude worker keeps its observed session and resumes it',t=>{
+  const r=repo(t)
+  r.stub('claude',"if(process.argv.includes('--session-id'))require('fs').writeFileSync('api','draft')\n"+
+    "else require('fs').writeFileSync('api','done')\n"+claude("fresh>0"))
+  r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'native',provider:'anthropic'}})
+  r.call('claim','api')
+  const first=r.fail('dispatch','api','--wait','--timeout','1')
+  assert.equal(first.state,'timed_out')
+  assert.equal(first.evidence,'observed')
+  assert.equal(r.call('status','api').tasks[0].resumable,true)
+  const second=r.call('resume','api')
+  assert.equal(second.state,'passed')
+  assert.equal(second.session,first.session)
+  assert.deepEqual(calls(r.tmp),['new '+first.session,'resume '+first.session])
+})
+
+test('a timed-out leader reports the timeout and resumes the same session',t=>{
+  const r=repo(t)
+  r.stub('claude',claude("fresh>0"))
+  const first=r.fail('run','Plan it','--agent','claude','--timeout','1')
+  assert.equal(first.state,'blocked')
+  assert.equal(first.lastTurn,'timed_out')
+  assert.match(first.error,/timed out/)
+  assert.match(r.fail('handoff','leader','--agent','claude','--summary','again','--reason','test').message,/Resume the existing session/)
+  const second=r.call('resume','leader')
+  assert.equal(second.lastTurn,'passed')
+  const [started,resumed]=calls(r.tmp)
+  assert.equal(resumed,started.replace('new','resume'))
+})
+
+test('a leader without a confirmed session can restart on the same vendor',t=>{
+  const r=repo(t)
+  r.stub('claude',claude("!fs.readFileSync(process.env.HOME+'/calls','utf8').includes('\\n',sid.length+5)",false))
+  assert.equal(r.fail('run','Plan it','--agent','claude','--timeout','1').lastTurn,'timed_out')
+  assert.match(r.fail('resume','leader').message,/No matching interrupted leader session/)
+  r.stub('claude',claude("false"))
+  const next=r.call('handoff','leader','--agent','claude','--summary','again','--reason','session never confirmed')
+  assert.equal(next.lastTurn,'passed')
+  assert.equal(calls(r.tmp).filter(line=>line.startsWith('new ')).length,2)
+})
+
+test('a write lock left by a dead process is reclaimed',t=>{
+  const r=repo(t)
+  r.init()
+  const lock=path.join(r.cwd,'.git','fleet-node','demo','writing')
+  fs.symlinkSync(String(spawnSync(process.execPath,['-e','']).pid),lock)
+  const started=Date.now()
+  assert.equal(r.call('claim','api').state,'claimed')
+  assert.ok(Date.now()-started<8000)
+  assert.equal(fs.lstatSync(lock,{throwIfNoEntry:false}),undefined)
+})
+
+test('a run recorded before this boot is recoverable although its PID is in use',async t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'12345678-1234-1234-1234-123456789abc'}))\n"+
+    "require('fs').writeFileSync('api','draft');setTimeout(()=>{},4000)")
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  const {worktree}=r.call('claim','api')
+  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+  t.after(()=>proc.kill('SIGKILL'))
+  for(let i=0;i<120 && !fs.existsSync(path.join(worktree,'api'));i++) await wait(50)
+  assert.match(r.fail('recover','api').message,/Confirm the controller/)
+  const file=path.join(r.cwd,'.git','fleet-node','demo','state.json')
+  const s=JSON.parse(fs.readFileSync(file,'utf8'))
+  s.tasks[0].runs[0].startedAt='2000-01-01T00:00:00.000Z'
+  fs.writeFileSync(file,JSON.stringify(s))
+  assert.match(r.fail('stop','api').message,/Controller gone/)
+  const recovered=r.call('recover','api')
+  assert.equal(recovered.state,'interrupted')
+  assert.match(recovered.next,/fleet resume api/)
+})
