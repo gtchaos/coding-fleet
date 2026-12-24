@@ -13,6 +13,8 @@ export const waitForMail="const timer=setInterval(()=>{if(require('fs').existsSy
 // The macOS one rejects the socket Node gives a child as stdin, so cat turns it into a pipe.
 const mac=process.platform==='darwin'
 export const hasTerminal=process.platform==='linux' || mac
+// Keys written through macOS script(1) do not reach the dashboard, so tests that type stay on Linux.
+export const typesKeys=process.platform==='linux'
 export const pty=(command:string):[string,string[]]=>mac
   ?['sh',['-c','cat | script -q /dev/null sh -c "$0"',command]]:['script',['-qec',command,'/dev/null']]
 export function openTerminal(command:string,options:SpawnOptionsWithoutStdio={}) {

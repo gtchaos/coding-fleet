@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,sid,waitForMail,openTerminal,hasTerminal} from './helpers.ts'
+import {repo,cli,sid,waitForMail,openTerminal,typesKeys} from './helpers.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -111,7 +111,7 @@ test('agent override and missing ID never trigger fallback or replay',t=>{
 })
 
 test('TUI starts on an empty repo and sends text in the same conversation',
-  {skip:!hasTerminal,timeout:35000},async t=>{
+  {skip:!typesKeys,timeout:35000},async t=>{
   const r=repo(t)
   mock(r,'codex',"emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)")
   const child=openTerminal('stty rows 26 cols 124; node "'+cli+'"',
