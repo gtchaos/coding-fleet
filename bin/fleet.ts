@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Terminal client. Host commands and human-readable inspection share the same local state. */
 import type {Fields} from '../src/types.ts'
-import {execFileSync,spawnSync} from 'node:child_process'
+import {execFileSync} from 'node:child_process'
 import {closeSync,existsSync,openSync,readFileSync,readSync,statSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
@@ -15,7 +15,8 @@ import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
 import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orchestration/workers.ts'
 import {githubStatus} from '../src/integrations/github.ts'
 import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
-import {attachArgs,discover,exited,identified,vendorList} from '../src/agents/agents.ts'
+import {attach,attachTarget} from '../src/orchestration/attach.ts'
+import {discover,vendorList} from '../src/agents/agents.ts'
 import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
 import {delivery} from '../src/orchestration/delivery.ts'
@@ -227,7 +228,7 @@ async function main() {
     if (!a.json && stdin.isTTY && stdout.isTTY) {
       if (!duplicate) background(dir,'wake')
       const {dashboard}=await import('../src/tui/dashboard.ts')
-      return dashboard(dir,repo,'tui',roster,format,fit,a,attachTarget,true)
+      return dashboard(dir,repo,'tui',roster,format,fit,a,true)
     }
     if (!duplicate) return runLeader(dir)
     const data=view(dir)
@@ -322,11 +323,8 @@ async function main() {
     }
     if (cmd==='history') return output(read(dir))
     if (cmd==='attach') {
-      const target=attachTarget(dir,name??'leader')
-      if (a.json) return output(target)
-      const r=spawnSync(target.argv[0],target.argv.slice(1),{cwd:target.cwd,stdio:'inherit'})
-      if (r.error) throw r.error
-      if (r.status) process.exitCode=r.status
+      if (a.json) return output(attachTarget(read(dir),name??'leader'))
+      attach(dir,name??'leader')
       return
     }
     if (cmd==='logs') {
@@ -345,21 +343,7 @@ async function main() {
   }
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
-  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,attachTarget)
-}
-
-function attachTarget(dir:string,target='leader') {
-  need(!process.env.FLEET_ROLE,'Only a user can attach interactively')
-  const s=read(dir)
-  need(target!=='review','Attach works on leader or worker sessions, not reviews')
-  const owner=target==='leader'?s.leader:task(s,target)
-  need(owner,'No '+target+' session to attach')
-  need(owner.agent?.tool && owner.agent.tool!=='native','Attach works on managed CLI sessions only')
-  const run=owner.runs?.at(-1)
-  need(owner.state!=='running' || !!(run?.owner && exited(run)),'Wait for or stop the active turn before attaching')
-  need(run && identified(run) && run.session,'No confirmed session to attach yet')
-  const cwd=target==='leader'?s.root:(owner.worktree && existsSync(owner.worktree)?owner.worktree:s.root)
-  return {task:target,tool:owner.agent.tool,cwd,argv:attachArgs(owner.agent,run.session)}
+  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a)
 }
 
 main().then(()=>{

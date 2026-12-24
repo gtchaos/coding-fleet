@@ -9,10 +9,11 @@ import {git,gitResult,commit,ancestor,need,text,snapshot,safeWorkspace,historyPr
 import {independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
 import {task,edit,read} from '../store/store.ts'
 import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
-import {alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
+import {attached,alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
   const t=task(s,name)
+  need(!attached(t),'Session already attached')
   need(!t.checking,'Checks in progress')
   need(!t.rejected,'Human approval rejected')
   need(!t.gate,'Human input required. Check fleet gates')
@@ -431,6 +432,7 @@ export function cleanup(dir:string,name:string,a:Fields={}) {
   return edit(dir,s=>{
     const t=task(s,name)
     need(t.state==='done' && ancestor(s.root,t.commit,commit(s.root,s.ref)),'Integrate first')
+    need(!attached(t),'Session already attached')
     need(!t.cleaned || t.retained?.length,'Already cleaned')
     const removed:string[]=[], kept:string[]=[]
     if (!t.cleaned) {

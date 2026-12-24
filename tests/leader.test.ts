@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,sid,waitForMail,openTerminal,typesKeys} from './helpers.ts'
+import {repo,cli,task,sid,waitForMail,openTerminal,typesKeys} from './helpers.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -699,4 +699,62 @@ test('leader worker instructions clear the idle count while user chat alone does
   await turn(3,'guide worker')
   assert.equal(state(r).leader.runs[2].progressed,true)
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
+})
+
+const completed="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));console.log(JSON.stringify({type:'turn.completed'}))"
+
+test('interactive run starts in chat and a new objective drops publication permission',
+  {skip:!typesKeys,timeout:40000},async t=>{
+  const r=repo(t)
+  r.stub('codex',completed)
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" run one --agent codex -f demo --publish ready',
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out='',i=0
+  const flow=[['Tab switch','\x1b'],['m chat','n'],['New ·','second\r'],['CODING FLEET  /  run-','q']]
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',c=>{
+      out+=c
+      if(i<flow.length && out.includes(flow[i][0])) {child.stdin.write(flow[i++][1]);out=''}
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.equal(i,flow.length)
+  const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
+  await until(()=>state(r,name).leader.state==='idle')
+  assert.equal(state(r).autoPublish,'ready')
+  assert.equal(state(r,name).autoPublish,undefined)
+})
+
+test('leader attach reserves the session and drains pending mail on return',async t=>{
+  const r=repo(t)
+  r.stub('codex',"if(process.argv[2]==='resume'){require('fs').writeFileSync('entered','');"+waitForMail+"}else{"+completed+"}")
+  r.call('run','review repo','--agent','codex','-f','demo')
+  const child=spawn(process.execPath,[cli,'attach'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  await until(()=>fs.existsSync(path.join(r.cwd,'entered')))
+  assert.match(r.fail('attach').message,/already attached/)
+  r.call('send','leader','--message','next')
+  r.call('wake')
+  assert.equal(state(r).leader.runs.length,1)
+  fs.writeFileSync(path.join(r.cwd,'sent'),'')
+  await until(()=>state(r).leader.runs.length===2 && state(r).leader.state==='idle')
+  assert.equal(child.exitCode,0)
+  assert.equal(state(r).leader.attachment,undefined)
+})
+
+test('worker attach rejects stale routes and missing worktrees and flags interactive edits',t=>{
+  const r=repo(t)
+  r.stub('codex',"require('fs').writeFileSync('api',process.argv[2]);"+completed)
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.call('dispatch','api','--wait')
+  const worker=state(r).tasks[0]
+  assert.equal(r.call('attach','api').cwd,worker.worktree)
+  assert.equal(r.invoke('attach','api').status,0)
+  assert.equal(state(r).tasks[0].state,'inspection_required')
+  fs.renameSync(worker.worktree,worker.worktree+'-moved')
+  assert.match(r.fail('attach','api').message,/worktree unavailable/)
+  fs.renameSync(worker.worktree+'-moved',worker.worktree)
+  r.call('handoff','api','--agent','codex','--summary','inspect changes')
+  assert.match(r.fail('attach','api').message,/Assignment changed/)
 })

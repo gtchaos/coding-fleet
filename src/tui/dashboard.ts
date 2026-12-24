@@ -1,6 +1,7 @@
 import type {Fields} from '../types.ts'
 import {clean,prLink,prSummary} from './format.ts'
-import {spawn,spawnSync} from 'node:child_process'
+import {attach} from '../orchestration/attach.ts'
+import {spawn} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
@@ -12,7 +13,11 @@ import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
 
-export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,resolveAttach?:(dir:string,target:string)=>{task:string,tool:string,cwd:string,argv:string[]},startInChat=false) {
+export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false) {
+  function windowStart(first:number,height:number,count:number) {
+    return Math.max(0,Math.min(Math.max(first,index-height+1),index,count-height))
+  }
+  let chatTop=0
   let refreshing=false
   let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
   const drafts=new Map<string,string>()
@@ -113,7 +118,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const inputLine=fit(disabled?'':'> '+shownDraft,bodyW)
         if (splitChat) {
           const tree=data.tasks[0]?.task==='leader'
-          const sideRows=[paint(fit('TEAM (Tab switch)',sideW),1),...data.tasks.map((t,i)=>{
+          const capacity=h+2
+          chatTop=windowStart(chatTop,capacity,data.tasks.length)
+          const sideRows=[paint(fit('TEAM (Tab switch)',sideW),1),...data.tasks.slice(chatTop,chatTop+capacity).map((t,n)=>{
+            const i=chatTop+n
             const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
             const dot=t.state==='running'||t.state==='checking'?paint('●',36):t.state==='done'||t.state==='passed'||t.state==='pass'?paint('✓',32):
               attention(t)?paint('!',33):paint('○',2)
@@ -152,9 +160,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       })
       // Move the window only when the selection leaves it, so one step up does not shift every row.
       shown=h
-      if (index<top) top=index
-      if (index>=top+h) top=index-h+1
-      top=Math.max(0,Math.min(top,list.tasks.length-h))
+      top=windowStart(top,h,list.tasks.length)
       const start=top
       if (spacious) screen.push(rule())
       const last=thread(snapshot.mail??[],row.task).at(-1)
@@ -273,7 +279,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (row.task==='leader') background(dir,'wake')
           scheduleRefresh()
           return refresh()
-        } else if (ch && !key.ctrl && !key.meta) {
+        } else if (typeof ch==='string' && ch && !key.ctrl && !key.meta) {
           const text=ch.replace(/\r?\n/g,' ')
           if (clean(text)===text && draft.length+text.length<=4000) {
             const add=Array.from(text)
@@ -287,7 +293,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           const {body,agent,to,gate,options:offered}=input
           input=null
           if (body.trim() && agent) {
-            const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
+            const nextDir=bootstrap(repo,{...options,fleet:undefined,publish:undefined,key:undefined},body,agent)
             drafts.clear()
             cursors.clear()
             positions.clear()
@@ -330,19 +336,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           to:row.task,gate:row.gate,options:choices,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
-      } else if (!confirm && !page && cmd==='tui' && k==='a' && resolveAttach) {
-        const target=resolveAttach(dir,row.task)
+      } else if (!confirm && !page && cmd==='tui' && k==='a') {
         clearTimeout(timer)
         stdin.setRawMode(false)
         stdin.pause()
         stdout.write('\x1b[?25h\x1b[?1049l')
         try {
-          spawnSync(target.argv[0],target.argv.slice(1),{cwd:target.cwd,stdio:'inherit'})
+          notice='Returned from '+attach(dir,row.task,row.attempt??null)
         } finally {
           stdout.write('\x1b[?1049h\x1b[?25l')
           stdin.setRawMode(true)
           stdin.resume()
-          notice='Returned from '+target.tool
           scheduleRefresh()
         }
         return refresh()
