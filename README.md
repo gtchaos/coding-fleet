@@ -83,6 +83,8 @@ Use `--agent` consistently for discovery, ACP diagnostics, launches and handoffs
 
 **Kimi, Qwen Code and Cursor run over ACP only.** Fleet starts `kimi acp`, `qwen --acp` and `cursor-agent --disable-auto-update acp`, so `--agent kimi`, `--agent qwen` or `--agent cursor` needs no transport flag. These three follow the published protocol and are covered by local protocol fixtures. They have not yet been verified against the real CLIs. Run `fleet doctor --agent kimi --transport acp` for a live handshake first. When a worker asks for permission over ACP, Fleet opens a decision with the choices the agent offered. Answer it with `fleet gates resolve ID --message CHOICE` or **g** in the TUI. The attempt clock pauses while the worker waits. A leader's request works the same way and appears on the leader row. One exception needs no answer: a leader's request to run this Fleet's own CLI with a command from a [closed list](src/governance/approval.ts) is allowed once. Worker requests always go to you. Human authority, publication and anything with shell syntax still go to you. `fleet history` records the count as `autoApproved`. Reviewers still decline permission prompts. A permission answer goes only to the waiting process and starts no extra leader turn.
 
+**Gemini CLI has an opt-in ACP channel.** `--agent gemini --transport acp` starts `gemini --acp --approval-mode default`. Without the flag Gemini keeps its CLI path.
+
 **Antigravity uses ACP by default.** After the handshake, use an exact Gemini model listed by the local agent. A route without a transport runs `agy acp`. Use `--transport cli` or `"transport":"cli"` to keep the native CLI path.
 
 ```sh

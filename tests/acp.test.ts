@@ -318,3 +318,13 @@ test('a leader request to run its own Fleet command is allowed once without a de
   assert.equal(history.leader.runs[0].autoApproved,1)
   assert.equal(history.mail.some((m:{kind:string})=>m.kind==='decision_gate'),false)
 })
+
+test('gemini keeps its CLI path and runs over ACP only when asked',t=>{
+  const r=repo(t)
+  r.stub('gemini','process.exit(1)')
+  r.init({tasks:[task('api',{tool:'gemini'}),{...task('web',{tool:'gemini',transport:'acp'}),after:['api']}],reviewer:{tool:'native',provider:'google'}})
+  const [api,web]=r.call('history').tasks
+  assert.equal(api.agent.transport,undefined)
+  assert.equal(web.agent.transport,'acp')
+  assert.deepEqual(r.call('doctor').agents.find((a:{tool:string})=>a.tool==='gemini').transports,['cli','acp'])
+})

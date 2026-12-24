@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an opt-in ACP channel for Gemini CLI with `--transport acp`. The CLI path stays the default.
 - Allow once, without a human answer, a leader's ACP permission request that runs this Fleet's own CLI with a command from a closed list. Approval, resolution, publication, resume and any shell syntax still need a person.
 - Turn a leader's ACP permission request into a human decision on the leader row. Permission answers no longer queue an event for the leader.
 - Run agy over ACP by default. Set `--transport cli` or `"transport":"cli"` for its native CLI path. Existing plans that pin agy without a transport now use ACP.
