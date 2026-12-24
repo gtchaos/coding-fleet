@@ -294,6 +294,11 @@ test('doctor and startup name a Git that is too old to integrate',t=>{
   assert.match(r.invoke('doctor').stdout,/Git      Git 2\.38 or newer required/)
   assert.match(r.invoke('run','Plan it','--agent','claude').stderr,/Git 2\.38 or newer required/)
   fs.unlinkSync(path.join(r.bin,'git'))
+  const ok=r.invoke('doctor')
+  assert.equal(ok.status,0)
+  assert.match(ok.stdout,/Environment\n  ✓ Git      ok\n/)
+  assert.match(ok.stdout,/Agents \(1\)\n  claude     cli       effort: yes\n/)
+  assert.match(ok.stdout,/Login and quota are not checked/)
   assert.equal(r.call('doctor').git,'ok')
 })
 
