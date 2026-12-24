@@ -43,7 +43,7 @@ for (const tool of ['codex','claude','agy','gemini','pi','opencode']) {
     const previous=process.env.PATH
     process.env.PATH=r.env.PATH
     t.after(()=>{process.env.PATH=previous})
-    const agent=route({tool,model:'Gemini Test',...(['pi','opencode'].includes(tool)?{provider:'deepseek'}:{})})
+    const agent=route({tool,model:'Gemini Test',...(tool==='agy'?{transport:'cli'}:{}),...(['pi','opencode'].includes(tool)?{provider:'deepseek'}:{})})
     const session=tool==='opencode'?'ses_123':sid
     const event={
       codex:{type:'thread.started',thread_id:session},claude:{type:'result',session_id:session},

@@ -39,8 +39,11 @@ export function route(input:Fields):Route {
   const {tool,provider,model,effort}=input??{}
   need(tools.includes(tool)||tool==='native','Unknown agent tool')
   const adapter=adapters[tool as Tool]
-  const transport=input.transport??(adapter && !adapter.launch?'acp':undefined)
-  need(transport===undefined || (transport==='acp' && adapter?.acp),'Unsupported transport')
+  // An explicit CLI choice is recorded only where ACP is the default, so pinned routes compare equal.
+  const transport=input.transport==='cli'?(adapter?.acpDefault?'cli':undefined):
+    input.transport??(adapter && (!adapter.launch || adapter.acpDefault)?'acp':undefined)
+  need(input.transport!=='cli' || adapter?.launch,'Unsupported transport')
+  need(transport===undefined || transport==='cli' || (transport==='acp' && adapter?.acp),'Unsupported transport')
   const id=adapter?.vendor ?? provider
   need(typeof id==='string' && token.test(id) && (!provider || id===provider),'Invalid agent provider')
   const vendor=aliases.get(id)??id
@@ -103,7 +106,7 @@ export function invocation(agent:Route,previous?:Partial<Run>,review=false) {
   if (previous) need(resumable(previous),'Missing or mismatched session evidence')
   const session=old ?? (!review && adapter.assign?randomUUID():null)
   const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch!({...agent,binary},old,session,review)
-  const acp=transport ? {old,model:agent.model,effort:agent.effort,env:adapter.env}:undefined
+  const acp=transport==='acp' ? {old,model:agent.model,effort:agent.effort,env:adapter.env}:undefined
   const evidence:Run["evidence"]=session?"requested":"unknown"
   return {agent,argv,transport,acp,session,requested:session,resuming:!!old,evidence}
 }

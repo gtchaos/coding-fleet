@@ -9,7 +9,7 @@ export interface Route {
   binary?: string
   model?: string
   effort?: string
-  transport?: 'acp'
+  transport?: 'acp'|'cli'
 }
 export type Installed = Route & {binary:string}
 export interface AcpOptions { old?:string; model?:string; effort?:string; probe?:boolean; catalog?:boolean; env?:Record<string,string> }
@@ -32,6 +32,8 @@ export interface Adapter {
   catalog?:string[]
   terminal?:boolean
   acp?:string[]
+  // Use ACP unless a route asks for the CLI.
+  acpDefault?:boolean
   // Executable name when it differs from the tool ID.
   command?:string
   env?:Record<string,string>
