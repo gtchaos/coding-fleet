@@ -188,10 +188,20 @@ export function reply(dir:string,question:string,body:string) {
   return send(dir,q.from,body,{expected:q.attempt,replyId:question})
 }
 
-function prompt(s:Fleet,batch:Message[],rules:string) {
+// Like Orca's short guide: a session that already holds the full brief gets only what changed.
+function prompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
+  const prefix='Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name])
+  const failure='If a fleet command fails, do only what its message or next field says. Never retry it unchanged, with another ID or key, or by another route. If it names no step, report it and stop.'
+  if (briefed) return [
+    'You coordinate Fleet '+s.name+'. Your first turn in this session holds the full rules and they still apply. Reread '+workflow+' when unsure.',
+    prefix,failure,
+    'Check status before acting. Do not wait or poll. After processing each event use fleet ack ID. Return a short progress report.',
+    'Progress: '+JSON.stringify(progress(s)),
+    'Incoming events: '+JSON.stringify(batch)
+  ].join('\n')
   return [rules,
     'You coordinate Fleet '+s.name+'. Read the trusted host workflow at '+workflow+'.',
-    'Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name]),
+    prefix,failure,
     s.ref?'Continue the existing plan. Check status before acting.':
       'Plan the objective now. Create a dedicated local integration branch at '+s.base+
       ' without switching the current checkout. Use fleet init FILE with name '+s.name+' exactly.',
@@ -199,7 +209,7 @@ function prompt(s:Fleet,batch:Message[],rules:string) {
     'For model IDs when needed use fleet discover --models --agent TOOL. A listing does not prove authorization or quota.',
     'Use only providers explicitly authorized for this code. Ask the user before sharing with another provider if uncertain.',
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',
-    'Claim ready work and use dispatch TASK for asynchronous CLI workers. Do not wait or poll. Return a short progress report.',
+    'Use dispatch TASK to start ready CLI workers. It reserves the worktree. Claim only native tasks. Do not wait or poll. Return a short progress report.',
     'For host_change_required wait for a user to confirm the new native assignment. Never bind a session from another host.',
     'Use native delegation only when the host supports it. No recursive leaders. Do not publish or merge without explicit authorization.',
     'After gate, ask the human for fleet pr allow before fleet pr create. Stop without a grant. Never bypass via Git or gh. Use --draft for human review when requested. End your report with the verified clickable PR URL. Never auto-merge.',
@@ -306,8 +316,11 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         delete c.preflight
         delete c.error
         delete c.gate
+        // Only a turn that completed is known to have taken the full brief in.
+        const briefed=!!run.resuming && c.runs.some((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
+        run.briefed=!briefed || undefined
         c.runs.push(run)
-        return {run,c,s,input:prompt(s,batch,rules)}
+        return {run,c,s,input:prompt(s,batch,rules,briefed)}
       } catch(e) {
         if (resume || !(e instanceof Error)) throw e
         c.state='blocked'
