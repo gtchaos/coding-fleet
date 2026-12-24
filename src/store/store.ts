@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {git,commit,ancestor,inside,text,need,json,unique,pinnedChecks} from '../governance/git.ts'
-import {route,observe,originalHost,recovery,capabilities,discover} from '../agents/agents.ts'
+import {route,observe,originalHost,recovery,capabilities,discover,exited} from '../agents/agents.ts'
 
 export const id = (value:unknown) => {
   need(typeof value==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value),'Invalid identifier')
@@ -214,10 +214,12 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const partial=counts.length<t.runs.length || ['running','native','claimed'].includes(t.state)
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
+  // Status never repairs state. It only says that nothing is running any more.
+  const stale=t.state==='running' && !t.checking && !!last?.owner && exited(last)
   const limit=t.id==='leader'?turnLimit(t):t.type?runLimit(t):undefined
   const remaining=limit===undefined?undefined:Math.max(0,limit-t.runs.length)
   const exhausted=t.id==='leader'?remaining===0:budgetExhausted(t)
-  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':t.state,vendor:(icons[vendor]??'•')+' '+vendor,tool,
+  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':stale?'stale':t.state,stale,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,tokensByVendor,partial,session:current.session??null,evidence:current.evidence,
@@ -225,7 +227,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     failure:current.failure,resumable:!exhausted && recovery(current).canResume &&
       (t.preflight===current.id && !!current.id || ['failed','timed_out','interrupted','no_output'].includes(current.state??"")),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
-    commit:t.commit,error:t.dispatchError??verification(t)?.error??current.error}
+    commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id:t.dispatchError??verification(t)?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
@@ -302,6 +304,7 @@ export function summaries(home:string,list:string[]) {
     const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]
     const counts=tokenCounts(runs)
     let state=s.leader?.state
+    if (state==='running' && s.leader.runs.at(-1)?.owner && exited(s.leader.runs.at(-1))) state='stale'
     if (!['running','blocked','queued'].includes(state)) {
       try {state=progress(s).nextAction} catch {state='unavailable'}
     }
