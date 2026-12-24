@@ -321,8 +321,10 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         delete c.preflight
         delete c.error
         delete c.gate
-        // Only a turn that completed is known to have taken the full brief in.
-        const briefed=!!run.resuming && c.runs.some((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
+        // Only a turn that completed is known to have taken the full brief in. An agent compacts a long
+        // session and can lose the rules with it, so they go out again after ten turns without them.
+        const taken=c.runs.findLastIndex((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
+        const briefed=!!run.resuming && taken>=0 && c.runs.length-taken<=10
         run.briefed=!briefed || undefined
         run.mark=c.actions??0
         c.runs.push(run)

@@ -52,13 +52,23 @@ function acquire(stage) {
     requireThat(files.length===1 && /^[1-9]\d*$/.test(files[0]),'Unknown install lock. Inspect '+dir)
     try {process.kill(Number(files[0]),0);throw Error('Installation in progress')}
     catch(e) {if (e.code!=='ESRCH') throw e}
-    fs.unlinkSync(path.join(dir,files[0]))
-    fs.rmdirSync(dir)
+    // Two installers can find the same dead lock. The one that loses the race stops with a clear reason.
+    try {
+      fs.unlinkSync(path.join(dir,files[0]))
+      fs.rmdirSync(dir)
+    } catch(e) {
+      if (!['ENOENT','ENOTEMPTY','EEXIST'].includes(e.code)) throw e
+      throw Error('Installation in progress')
+    }
   }
   const candidate=path.join(stage,'lock'), owner=String(process.pid)
   fs.mkdirSync(candidate)
   fs.writeFileSync(path.join(candidate,owner),'')
-  fs.renameSync(candidate,dir)
+  try {fs.renameSync(candidate,dir)}
+  catch(e) {
+    if (!['ENOTEMPTY','EEXIST'].includes(e.code)) throw e
+    throw Error('Installation in progress')
+  }
   return ()=>fs.renameSync(dir,candidate)
 }
 function install() {

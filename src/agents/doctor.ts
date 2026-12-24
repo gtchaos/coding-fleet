@@ -2,7 +2,7 @@ import type {Route,Fields,Tool} from '../types.ts'
 import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import {commit,need} from '../governance/git.ts'
+import {commit,git,need} from '../governance/git.ts'
 import {location} from '../store/store.ts'
 import os from 'node:os'
 import {adapters} from './adapters.ts'
@@ -37,11 +37,15 @@ export function doctor(repo:string,tool?:string) {
     codex=r.status===0 && r.stdout==='ok'?'ok':
       r.status===0 && Object.keys(paths).some(k=>r.stdout===k+': write denied')?r.stdout:'sandbox probe unavailable'
   }
-  return {root,tools,local,codex,agents:capabilities(tools)}
+  // Integration uses git merge-tree --write-tree, which older Git rejects only at finish.
+  const found=/(\d+)\.(\d+)/.exec(git(root,'--version'))
+  const recent=!!found && (Number(found[1])>2 || Number(found[1])===2 && Number(found[2])>=38)
+  return {root,tools,local,codex,git:recent?'ok':'Git 2.38 or newer required. Found '+(found?.[0]??'an unknown version'),agents:capabilities(tools)}
 }
 
 export function checkStart(repo:string,agent:Route) {
-  const {local,codex}=doctor(repo,agent.tool)
+  const {local,codex,git:version}=doctor(repo,agent.tool)
+  need(version==='ok',version)
   need(local==='ok',local+'. Run fleet doctor.')
   if (agent.tool==='codex') need(codex==='ok','Codex: '+(codex??'unavailable')+
     '. Run fleet doctor. Use the fleet skill in an authorized host or choose another approved agent.')
@@ -103,7 +107,9 @@ export async function catalogs(root:string,only?:string,transport?:string) {
     } else if (catalog) {
       models=nativeModels(root,tool,tools[tool])
     }
-    rows.push({tool,provider:vendor,source:models.length?(transport??(adapters[tool].launch?'cli':'acp')):catalog || !adapters[tool].launch?'unknown':'default',
+    // An agent may keep the session this opens as an empty conversation in its own history.
+    const note=transport || (only && !adapters[tool].launch)?'Listing models over ACP opened a session in '+tool:undefined
+    rows.push({tool,provider:vendor,note,source:models.length?(transport??(adapters[tool].launch?'cli':'acp')):catalog || !adapters[tool].launch?'unknown':'default',
       effort:!!effort,authorization:'unknown',quota:'unknown',models})
   }
   return rows

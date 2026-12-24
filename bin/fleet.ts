@@ -116,9 +116,9 @@ async function main() {
     }
     if (a.transport) d.acp=await probeAcp(d,a.tool)
     d.github=githubStatus(d.root)
-    if (d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
+    if (d.git!=='ok'||d.local!=='ok'||d.codex && d.codex!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
     return output(a.json?d:['Agents   '+(Object.keys(d.tools).join(', ')||'none'),
-      'Git      '+d.local,'GitHub   '+d.github,...(a.agent && a.agent!=='codex'?[]:['Codex    '+(d.codex??'not installed')]),
+      'Git      '+(d.git==='ok'?d.local:d.git),'GitHub   '+d.github,...(a.agent && a.agent!=='codex'?[]:['Codex    '+(d.codex??'not installed')]),
       ...d.agents.filter(x=>x.installed).map(x=>x.tool+'   '+x.transports.join('/')+' · effort '+(x.effort?'supported':'n/a')+' · login unknown'),
       ...(d.acp?['ACP v1   '+a.tool+' · '+(d.acp.resume??'no resume')]:[])].join('\n'))
   }
