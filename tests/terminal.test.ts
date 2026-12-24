@@ -268,3 +268,45 @@ test('a blocked leader is flagged under Needs You',{skip:process.platform!=='lin
   child.kill()
   await exit
 })
+
+test('fit measures what a terminal draws, not code points',async()=>{
+  const {fit}=await import('../src/tui/format.ts')
+  const family='\u{1f469}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}', thumb='\u{1f44d}\u{1f3fd}'
+  assert.equal(fit(family+'ab',4),family+'ab')
+  assert.equal(fit(thumb+thumb+'x',4),thumb+thumb)
+  assert.equal(fit(thumb+thumb,3),thumb+' ')
+  assert.equal(fit('\u2601ab',3),'\u2601ab')
+  assert.equal(fit('\u2601\ufe0fab',3),'\u2601\ufe0fa')
+  assert.equal(fit('e\u0301x',2),'e\u0301x')
+  assert.equal(fit('漢字a',4),'漢字')
+  assert.equal(fit('ab',4),'ab  ')
+})
+
+test('a decision takes the number of an option and a long roster pages without losing its place',
+  {skip:process.platform!=='linux',timeout:20000},async t=>{
+  const r=repo(t)
+  const names=Array.from({length:30},(_,i)=>'t'+String(i+1).padStart(2,'0'))
+  r.init({tasks:names.map(name=>task(name))})
+  r.call('gates','create','t01','--message','Select shape','--option','array','--option','object')
+  const child=spawn('script',['-qec','stty rows 16 cols 120; node "'+cli+'"','/dev/null'],
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out='', step=0, mark=0
+  const since=()=>out.slice(mark)
+  const next=(keys:string)=>{step++;mark=out.length;child.stdin.write(keys)}
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if (step===0 && out.includes('1/31') && out.includes('q quit')) next('\x1b[F')
+      else if (step===1 && since().includes('31/31') && since().includes('review')) next('\x1b[5~')
+      else if (step===2 && /\b2\d\/31\b/.test(since())) next('\x1b[H')
+      else if (step===3 && /(^|\D)1\/31/.test(since())) next('g')
+      else if (step===4 && since().includes('[1 array / 2 object]')) next('2\r')
+      else if (step===5 && since().includes('Decision recorded')) next('q')
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.equal(step,6)
+  const answer=r.call('history').mail.find((m:{kind:string})=>m.kind==='decision_resolved')
+  assert.equal(answer.body,'object')
+})

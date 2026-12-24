@@ -39,15 +39,15 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
-  let index=0, offset=0, page='', notice='', confirm=''
+  let index=0, offset=0, page='', notice='', confirm='', top=0, shown=1
   const paint = (text:string, code:string|number) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
     verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
   const help=[
-    'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','Enter       Results and session','l / d       Logs / diff',
+    'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
     ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
-      'n           New objective','g           Decide','r / s       Resume / stop with confirmation',
+      'n           New objective','g           Decide · type the option or its number','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
   ].join('\n')
   function wrap(line:string,width:number) {
@@ -113,6 +113,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         screen.push(paint(fit(notice||(w<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),w),notice?33:2))
         screen.push(fit(disabled?'':'> '+Array.from(draft).slice(-Math.max(1,Math.floor((w-3)/2))).join('')+'▏',w))
       } else {
+        shown=h
         offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
         screen.push(...content.slice(offset,offset+h).map(s=>fit(s,w)))
       }
@@ -127,7 +128,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const value=cell.trimEnd()
         return code?paint(value,code)+cell.slice(value.length):cell
       })
-      const start=Math.max(0,index-h+1)
+      // Move the window only when the selection leaves it, so one step up does not shift every row.
+      shown=h
+      if (index<top) top=index
+      if (index>=top+h) top=index-h+1
+      top=Math.max(0,Math.min(top,list.tasks.length-h))
+      const start=top
       if (spacious) screen.push(rule())
       const last=thread(snapshot.mail??[],row.task).at(-1)
       const hint=attention(row)||row.error
@@ -150,10 +156,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       screen.push(fit(row.task+'  ·  '+(split?row.note||last?.body||row.state:summary),w),
         fit(info+(w>=72?'   Session '+(row.session??'?'):''),w))
     }
+    // Say where the selection is once the roster no longer fits on the screen.
+    const place=!folded && data.tasks.length>shown && w>=(row.gate?90:80)?(index+1)+'/'+data.tasks.length+'  ':''
     const keys=page?'Esc back   ↑↓ scroll   q quit':
       w<(row.gate?60:49)?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
-      '↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=(row.gate?80:70)?'l log  d diff  ':'')+'? help  q quit'
-    const typing=input && input.label+'> '+input.body.slice(-Math.max(8,Math.floor((w-input.label.length-3)/2)))
+      place+'↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=(row.gate?80:70)?'l log  d diff  ':'')+'? help  q quit'
+    // Keep room for what is typed when the label lists many options. Cut by character, never inside one.
+    const label=input && (Array.from(input.label).length>w-14?Array.from(input.label).slice(0,Math.max(8,w-15)).join('')+'…':input.label)
+    const typing=input && label+'> '+Array.from(input.body as string).slice(-Math.max(8,Math.floor((w-Array.from(label).length-3)/2))).join('')
     if (!chat) {
       pad(1)
       screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys),w),notice||confirm?33:1))
@@ -219,7 +229,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         if (k==='escape') input=null
         else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
         else if (k==='return') {
-          const {body,agent,to,gate}=input
+          const {body,agent,to,gate,options:offered}=input
           input=null
           if (body.trim() && agent) {
             const nextDir=bootstrap(repo,{...options,fleet:undefined},body,agent)
@@ -231,7 +241,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
             background(dir,'wake')
             return refresh()
           } else if (body.trim() && gate) {
-            const result=resolveGate(dir,gate,body)
+            // A number picks the option in that position, unless an option is that very text.
+            const choices:string[]=offered??[], typed=body.trim()
+            const answer=!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed)-1] || body
+            const result=resolveGate(dir,gate,answer)
             if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
             notice='Decision recorded for '+to
             return refresh()
@@ -256,7 +269,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         input={label:'New · '+agent.tool,agent,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='g') {
         if (!row.gate) throw Error('No decision pending')
-        input={label:'Decide '+row.task,to:row.task,gate:row.gate,body:''}
+        const choices:string[]=(snapshot.mail??[]).find(m=>m.id===row.gate)?.options??[]
+        input={label:'Decide '+row.task+(choices.length?' ['+choices.slice(0,9).map((o,i)=>(i+1)+' '+o).join(' / ')+']':''),
+          to:row.task,gate:row.gate,options:choices,body:''}
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
       } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
@@ -292,9 +307,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         offset=0
         return refresh()
       }
-      else if (k==='down' || k==='j' || k==='up' || k==='k') {
-        const delta = k==='down'||k==='j'?1:-1
-        if (page) offset += delta
+      else if (['down','j','up','k','pagedown','pageup','home','end'].includes(k)) {
+        const step=k==='pagedown'||k==='pageup'?Math.max(1,shown-1):k==='home'||k==='end'?Infinity:1
+        const delta = ['down','j','pagedown','end'].includes(k)?step:-step
+        if (page) offset = Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,offset+delta))  // draw() clamps to the page's end
         else if (!folded) index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
       } else if (!page && k==='return') {
         detailKey='detail:'+channel(row)+':'+(row.task==='review'?snapshot.audits.at(-1)?.id:row.attempt)
