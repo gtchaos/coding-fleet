@@ -291,3 +291,30 @@ test('a leader permission request waits on the leader row and costs no extra tur
   assert.equal(history.leader.gate,undefined)
   assert.equal(r.call('gates').length,0)
 })
+
+test('a leader request to run its own Fleet command is allowed once without a decision',t=>{
+  const r=repo(t)
+  r.env.OWN=process.execPath+' '+cli+' -f demo status --json'
+  r.stub('kimi',String.raw`
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    let prompt
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,result}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt'){
+        prompt=id
+        return emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Run',kind:'execute',rawInput:{command:process.env.OWN}},
+          options:[{optionId:'always',name:'Always',kind:'allow_always'},{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
+      }
+      if(id===99){
+        emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'picked '+result.outcome.optionId}}}})
+        emit({id:prompt,result:{stopReason:'end_turn'}})
+      }
+    })`)
+  const result=r.call('run','Plan it','--agent','kimi','--run','demo')
+  assert.equal(result.answer,'picked yes')
+  const history=r.call('history')
+  assert.equal(history.leader.runs[0].autoApproved,1)
+  assert.equal(history.mail.some((m:{kind:string})=>m.kind==='decision_gate'),false)
+})

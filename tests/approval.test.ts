@@ -1,0 +1,35 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {ownCommand,tokenize} from '../src/governance/approval.ts'
+import {cli} from '../src/paths.ts'
+
+const node=process.execPath, prefix=node+' '+cli
+const options=[{optionId:'once',kind:'allow_once'},{optionId:'always',kind:'allow_always'},{optionId:'no',kind:'reject_once'}]
+const ask=(command:string,extra={})=>ownCommand({toolCall:{rawInput:{command,...extra}},options},'demo','/repo')
+
+test('tokenizer keeps quoted text and refuses shell syntax',()=>{
+  assert.deepEqual(tokenize(`a 'b; c' "d e" f=1`),['a','b; c','d e','f=1'])
+  for (const line of ['a; b','a && b','a | b','a > f','a $(b)','a `b`','a "$HOME"','a "b\\"c"','a\nb','a "b','a ~','a *','a #x','a (b)'])
+    assert.equal(tokenize(line),undefined,line)
+})
+
+test('own commands from the closed list are allowed once',()=>{
+  for (const tail of ['-f demo status --json','--repo /repo -f demo claim api','-f demo dispatch api --timeout 600',
+    `-f demo send api --message 'Run the checks; then report'`,'-f demo gates create api --message "Pick one" --option a --option b',
+    '-f demo pr checks','-f demo finish api','--run demo audit','discover --models --agent pi'])
+    assert.equal(ask(prefix+' '+tail),'once',tail)
+})
+
+test('authority, publication, other targets and unclear requests go to a human',()=>{
+  for (const tail of ['-f demo approve --commit abc --reason ok','-f demo gates resolve id --message approve','-f demo pr create',
+    '-f demo pr allow','-f demo pr open','-f demo pr fix','-f demo resume api --once','-f demo dispatch api --once','-f demo stop api',
+    '-f demo recover api','-f demo wake','run "another goal"','update','-f other status','--repo /elsewhere -f demo status',
+    '-f demo status --unknown','-f demo status; rm -rf /','-f demo status && curl x','-f demo status -x','-f demo nonsense'])
+    assert.equal(ask(prefix+' '+tail),undefined,tail)
+  assert.equal(ask('fleet -f demo status'),undefined)
+  assert.equal(ask(node+' /tmp/other.ts -f demo status'),undefined)
+  assert.equal(ask('env -u FLEET_ROLE '+prefix+' -f demo status'),undefined)
+  assert.equal(ask(prefix+' -f demo status',{commandLine:'rm -rf /'}),undefined)
+  assert.equal(ownCommand({toolCall:{rawInput:{command:prefix+' -f demo status'}},options:options.slice(1)},'demo','/repo'),undefined)
+  assert.equal(ownCommand({toolCall:{title:prefix+' -f demo status'},options},'demo','/repo'),undefined)
+})
