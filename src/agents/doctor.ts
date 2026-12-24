@@ -52,7 +52,7 @@ export async function probeAcp({tools,root}:Pick<ReturnType<typeof doctor>,'tool
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fleet-acp-'))
   try {
     const log=path.join(tmp,'probe')
-    const result=await execute([tools[tool],...adapters[tool as keyof typeof adapters].acp!,''],root,log,8,undefined,process.env,{probe:!catalog,catalog})
+    const result=await execute([tools[tool],...adapters[tool as Tool].acp!,''],root,log,8,undefined,process.env,{probe:!catalog,catalog,env:adapters[tool as Tool].env})
     need(result.state==='passed','ACP handshake unavailable')
     return JSON.parse(fs.readFileSync(log,'utf8'))
   } finally {fs.rmSync(tmp,{recursive:true,force:true})}
@@ -95,14 +95,15 @@ export async function catalogs(root:string,only?:string,transport?:string) {
     if (only && tool!==only) continue
     const {catalog,vendor,effort}=adapters[tool]
     let models:Model[]=[]
-    if (transport) {
+    if (transport || (only && !adapters[tool].launch)) {
       const result=await probeAcp({root:fs.realpathSync(root),tools},tool,true)
-      models=result.models.map(({name,value}:Fields)=>({provider:vendor!,model:/^gemini/i.test(value)?value:name}))
-        .filter((x:Model)=>typeof x.model==='string' && /^gemini[\w .:/()+-]{0,120}$/i.test(x.model))
+      // agy lists display labels. Other agents accept the option value itself.
+      models=result.models.map(({name,value}:Fields)=>({provider:vendor!,model:tool!=='agy' || /^gemini/i.test(value)?value:name}))
+        .filter((x:Model)=>typeof x.model==='string' && (tool==='agy'?/^gemini[\w .:/()+-]{0,120}$/i:/^[\w][\w.:/@+() -]{0,127}$/).test(x.model))
     } else if (catalog) {
       models=nativeModels(root,tool,tools[tool])
     }
-    rows.push({tool,provider:vendor,source:models.length?(transport??'cli'):catalog?'unknown':'default',
+    rows.push({tool,provider:vendor,source:models.length?(transport??(adapters[tool].launch?'cli':'acp')):catalog || !adapters[tool].launch?'unknown':'default',
       effort:!!effort,authorization:'unknown',quota:'unknown',models})
   }
   return rows

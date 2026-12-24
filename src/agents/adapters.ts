@@ -99,5 +99,9 @@ export const adapters:Record<Tool,Adapter>={
       if (e.type==='error') return {sid:e.sessionID,ok:false,error:e.error}
       return {sid:e.sessionID,delta:e.type==='text'?e.part?.text:undefined,usage:e.type==='step_finish'?e.part?.tokens:undefined}
     }
-  }
+  },
+  // ACP-only agents. Launch arguments follow each CLI's documented ACP entry point.
+  kimi:{vendor:'moonshotai',modelHint:/^kimi/i,resume:'acp',acp:['acp'],env:{KIMI_CODE_NO_AUTO_UPDATE:'1'}},
+  qwen:{vendor:'alibaba',modelHint:/^qwen/i,resume:'acp',acp:['--acp']},
+  cursor:{vendor:'cursor',command:'cursor-agent',resume:'acp',acp:['--disable-auto-update','acp']}
 }

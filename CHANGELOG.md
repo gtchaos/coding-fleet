@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Kimi, Qwen Code and Cursor as ACP-only agents and let any adapter declare an ACP entry point, executable name and environment. Protocol fixtures only. Not yet verified against the real CLIs.
 - Consolidate the CLI into 34 commands with shared flag validation and help. Use explicit `fleet run`, scoped PR and decision actions, and `status --watch`.
 - Require Codex turn completion and reject Pi route drift across all roles.
 - Preserve manual stops and login pauses. Allow a human to extend a depleted task budget by one attempt.

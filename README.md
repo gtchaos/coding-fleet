@@ -81,7 +81,9 @@ The [adapter registry](src/agents/adapters.ts) keeps each CLI's launch flags and
 
 Use `--agent` consistently for discovery, ACP diagnostics, launches and handoffs. For example, `fleet discover --models --agent pi` queries Pi alone. Catalogs can contact providers. An unknown result means no recognized listing was returned. Effort support describes the CLI flag only. Check access and quota with the provider.
 
-**Antigravity is the first ACP adapter.** After the handshake, use an exact Gemini model listed by the local agent. Set the transport explicitly when creating a route. Omitting it keeps the native CLI path.
+**Kimi, Qwen Code and Cursor run over ACP only.** Fleet starts `kimi acp`, `qwen --acp` and `cursor-agent --disable-auto-update acp`, so `--agent kimi`, `--agent qwen` or `--agent cursor` needs no transport flag. These three follow the published protocol and are covered by local protocol fixtures. They have not yet been verified against the real CLIs. Run `fleet doctor --agent kimi --transport acp` for a live handshake first. Fleet declines ACP permission prompts, so the agent's own configuration must already allow the work.
+
+**Antigravity was the first ACP adapter.** After the handshake, use an exact Gemini model listed by the local agent. Set the transport explicitly when creating a route. Omitting it keeps the native CLI path.
 
 ```sh
 fleet doctor --agent agy --transport acp

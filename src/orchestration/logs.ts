@@ -18,7 +18,7 @@ function attempt(dir:string,name:string) {
 function describe(line:string,run:Run) {
   try {
     const e=JSON.parse(line)
-    const event=run.acp?e:adapters[run.agent?.tool as Tool]?.event(e)
+    const event=run.acp?e:adapters[run.agent?.tool as Tool]?.event?.(e)
     const label=e.type??e.event??(event?.ok===true?'completed':event?.ok===false?'failed':'update')
     const body=event?.answer??event?.delta??event?.error?.message??event?.error??e.item?.type??event?.sid
     return [label,typeof body==='string'?body:''].join(' ').trim()
