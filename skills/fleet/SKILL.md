@@ -37,7 +37,7 @@ Discovery never grants access. Document single-vendor fallback in `singleVendorR
 - Respect manual stops. Worker stop records the interruption silently. Leave leader startup recovery to the user. Never retry a quota-blocked reviewer automatically on the same route. Two external reviews share one budget per integration SHA. Only a user may grant an extra call with `fleet audit --once`.
 - For abandoned processes, `fleet recover TASK` repairs local state only. It spends no tokens and never wakes the leader. Report `next` and stop on a recovery-only request. Continuing with `fleet resume TASK` can consume quota and requires separate authorization.
 - Pin trusted checks at init, claim scoped worktrees, inspect worker exits and diffs, and resume from `status`. Never self-approve protected changes.
-- Integrate approved commits on a dedicated branch. Obtain a separate review of that exact SHA, including coverage and open findings. Use `fleet audit` for live external review or `fleet audit --review FILE` for a separate native session. Repeat pinned checks and require `gate` at that SHA. Stop on missing approvals or unresolved issues after two repairs.
+- `fleet finish` brings each accepted commit into a dedicated branch. Merge by hand only to resolve a reported conflict. Obtain a separate review of that exact SHA, including coverage and open findings. Use `fleet audit` for live external review or `fleet audit --review FILE` for a separate native session. Repeat pinned checks and require `gate` at that SHA. Stop on missing approvals or unresolved issues after two repairs.
 
 ## 3. Implement with restraint
 

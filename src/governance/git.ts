@@ -148,3 +148,33 @@ export function safeWorkspace(s:Fleet) {
   fs.mkdirSync(s.workspace,{recursive:true,mode:0o700})
   need(fs.realpathSync(s.workspace)===s.workspace,'Unsafe worktree parent')
 }
+
+// Bring an accepted commit into the integration branch so no agent has to run Git for it.
+// A conflict or a busy checkout changes nothing and is reported for a person or the leader to resolve.
+export function integrate(root:string,ref:string,accepted:string,label:string):{integrated:boolean,head:string,reason?:string} {
+  const head=commit(root,ref)
+  if (ancestor(root,accepted,head)) return {integrated:true,head}
+  const full=ref
+  if (!full.startsWith('refs/heads/')) return {integrated:false,head,reason:'Integration target is not a local branch'}
+  const fail=(p:ReturnType<typeof gitResult>,what:string)=>
+    ({integrated:false,head,reason:what+': '+((p.stderr.toString().trim()||p.stdout.toString().trim()).split('\n')[0]||'Git failed').slice(0,300)})
+  const blocks=git(root,'worktree','list','--porcelain').split('\n\n')
+  const checkout=blocks.find(b=>b.split('\n').includes('branch '+full))?.split('\n')[0].replace(/^worktree /,'')
+  const message='Integrate '+label
+  if (checkout) {
+    // The branch is checked out, so its files must move with it.
+    const p=gitResult(checkout,['merge','--no-edit','-q','-m',message,accepted])
+    if (p.status) {gitResult(checkout,['merge','--abort']);return fail(p,'Merge stopped')}
+    return {integrated:true,head:commit(root,ref)}
+  }
+  let next=accepted
+  if (!ancestor(root,head,accepted)) {
+    const tree=gitResult(root,['merge-tree','--write-tree','--no-messages',head,accepted])
+    if (tree.status) return {integrated:false,head,reason:tree.status===1?'Conflicts with the integration branch':fail(tree,'Merge failed').reason}
+    const made=gitResult(root,['commit-tree',tree.stdout.toString().trim().split('\n')[0],'-p',head,'-p',accepted,'-m',message])
+    if (made.status) return fail(made,'Merge commit failed')
+    next=made.stdout.toString().trim()
+  }
+  const moved=gitResult(root,['update-ref','-m',message,full,next,head])
+  return moved.status?fail(moved,'Integration branch moved'):{integrated:true,head:next}
+}

@@ -41,9 +41,10 @@ test('native references, dependencies, stale review, clean worktree retention',t
   assert.equal(r.call('status','api').tasks[0].reportedTokens,102)
   fs.writeFileSync(path.join(worktree,'api'),'ok\n')
   r.commit(worktree)
-  const {branch}=r.call('finish','api','--session','host')
-  r.fail('claim','db')
-  r.git(r.cwd,'merge','--ff-only',branch)
+  // Finish brings the accepted commit into the integration branch, so the dependent task is ready at once.
+  const done=r.call('finish','api','--session','host')
+  assert.equal(done.integrated,true)
+  assert.equal(r.git(r.cwd,'rev-parse','integration'),done.commit)
   const head=r.develop('db')
   r.fail('gate')
   for(const bad of [{session:'host'},{commit:r.base},{findings:['bug']},{coverage:''}]) {

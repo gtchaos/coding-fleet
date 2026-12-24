@@ -169,7 +169,7 @@ Fleet rejects missing or mismatched receipts. The ID identifies the instructions
 
 ### Orchestration boundary
 
-The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `leader.ts` starts native turns and routes questions. `dispatch.ts` reserves each launch and records startup failures. `workers.ts` manages worktrees, attempts and recovery. `protocol.ts` owns event identity, claims, receipts and human decisions. `delivery.ts` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
+The [orchestration directory](src/orchestration) contains the coordination and delivery modules. `leader.ts` starts native turns and routes questions. `dispatch.ts` reserves each launch and records startup failures. `workers.ts` manages worktrees, attempts and recovery. `fleet finish` commits what an external worker left and brings the accepted commit into the integration branch, so no agent runs `git commit` or `git merge` for it. A conflict changes nothing and is returned as `integrated: false` for the leader or you to resolve. `protocol.ts` owns event identity, claims, receipts and human decisions. `delivery.ts` checks publication against the audited commit. Both terminal interfaces use these modules. Agent adapters, persistence, Git checks and delivery audit remain separate. The native agent chooses the plan, team and models.
 
 ### Messages and wake-ups
 
