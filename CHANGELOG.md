@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep vendor, attempts, model and session columns in the wide split dashboard instead of falling back to the compact roster.
 - Consolidate the CLI into 34 commands with shared flag validation and help. Use explicit `fleet run`, scoped PR and decision actions, and `status --watch`.
 - Require Codex turn completion and reject Pi route drift across all roles.
 - Preserve manual stops and login pauses. Allow a human to extend a depleted task budget by one attempt.
