@@ -245,3 +245,49 @@ test('agy routes default to ACP and keep an explicit CLI choice',t=>{
   assert.equal(api.agent.transport,'acp')
   assert.equal(web.agent.transport,'cli')
 })
+
+test('a leader permission request waits on the leader row and costs no extra turn',async t=>{
+  const r=repo(t)
+  r.stub('kimi',String.raw`
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
+    let prompt
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,result}=JSON.parse(line)
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
+      if(method==='session/new') return emit({id,result:{sessionId}})
+      if(method==='session/prompt'){
+        prompt=id
+        return emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Run fleet status'},
+          options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
+      }
+      if(id===99){
+        emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'picked '+result.outcome.optionId}}}})
+        emit({id:prompt,result:{stopReason:'end_turn'}})
+      }
+    })`)
+  const proc=spawn(process.execPath,[cli,'run','Plan it','--agent','kimi','--run','demo','--json'],{cwd:r.cwd,env:r.env})
+  let out=''
+  proc.stdout.on('data',chunk=>{out+=chunk})
+  const done=once(proc,'exit')
+  let gates:{id:string,body:string,task:string}[]=[]
+  for(let i=0;i<100 && !gates.length;i++) {
+    await wait(50)
+    const result=r.invoke('gates','--json')
+    if (result.status===0) gates=JSON.parse(result.stdout)
+  }
+  assert.equal(gates[0].body,'Permission requested: Run fleet status')
+  assert.equal(gates[0].task,'leader')
+  const view=r.call('status')
+  assert.equal(view.tasks[0].state,'input_required')
+  assert.deepEqual(view.progress.input,['leader'])
+  r.call('gates','resolve',gates[0].id,'--message','Reject')
+  await done
+  const result=JSON.parse(out)
+  assert.equal(result.lastTurn,'passed')
+  assert.equal(result.answer,'picked no')
+  await wait(1500)
+  const history=r.call('history')
+  assert.equal(history.leader.runs.length,1)
+  assert.equal(history.leader.gate,undefined)
+  assert.equal(r.call('gates').length,0)
+})

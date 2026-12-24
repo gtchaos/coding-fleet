@@ -246,6 +246,7 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   const audit=s.audits.at(-1)
   const unacked=(s.mail??[]).filter(m=>m.required && !m.ack).length
   if (s.leader?.userStopped) stopped.push('leader')
+  if (s.leader?.gate) input.push('leader')
   if (s.leader?.runs.at(-1)?.failure==='login_required') login.push('leader')
   if (audit?.state==='fail' && audit.run?.failure==='login_required') login.push('review')
   const pr=s.pr
@@ -283,7 +284,12 @@ export function view(dir:string,selected?:string,s=read(dir)) {
   })
   const audit=s.audits.at(-1)
   const status=audit?(audit.commit===head?audit.state:'stale'):'reserved'
-  if (s.leader) rows.unshift({...row(s.leader),transferId:s.leader.runs.findLast((r:Run)=>r.handoff)?.id,error:s.leader.error})
+  if (s.leader) {
+    const item:Fields={...row(s.leader),transferId:s.leader.runs.findLast((r:Run)=>r.handoff)?.id,error:s.leader.error}
+    const q=s.leader.gate && s.mail.find(m=>m.id===s.leader.gate)
+    if (q) Object.assign(item,{gate:q.id,question:q.body+(q.options.length?' ['+q.options.join(' / ')+']':''),phase:item.state,state:'input_required'})
+    rows.unshift(item)
+  }
   if (s.reviewer) rows.push(row({id:'review',goal:'Independent review',state:status,agent:s.reviewer,
     runs:s.audits.flatMap(a=>a.run?[a.run]:[]),commit:audit?.commit}))
   const tasks=rows.filter(r=>!selected||selected===r.task)

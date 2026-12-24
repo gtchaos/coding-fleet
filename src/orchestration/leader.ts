@@ -7,7 +7,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
-import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle} from './protocol.ts'
+import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle,permission} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task,progress,turnLimit} from '../store/store.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
@@ -304,6 +304,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         c.state='running'
         delete c.preflight
         delete c.error
+        delete c.gate
         c.runs.push(run)
         return {run,c,s,input:prompt(s,batch,rules)}
       } catch(e) {
@@ -321,7 +322,8 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
     try {
       Object.assign(run,await execute([...run.argv,input],s.root,run.log,c.timeout,
         pid=>{edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
-        {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp))
+        {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp,
+        (request,signal)=>permission(dir,'leader',run.id,request,signal)))
       const answer=observe(c.agent.tool,run)
       const {pause}=recovery(run)
       need(pause!=='login_required','Sign in locally, then run fleet resume leader if the session or initial rejection is confirmed')
