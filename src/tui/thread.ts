@@ -1,6 +1,7 @@
 import type {Fields,Fleet,Message} from '../types.ts'
 import fs from 'node:fs'
-import {receipt,verification} from '../store/store.ts'
+import path from 'node:path'
+import {verification} from '../store/store.ts'
 import {clean} from './format.ts'
 
 // A worker thread includes its coordination with the leader. The leader view
@@ -54,13 +55,28 @@ export function channel(row:Fields) {
   return JSON.stringify([row.task,row.tool,row.vendor,row.task==='leader'?row.transferId:row.attempt])
 }
 
-// Local read markers are independent of protocol ACKs and the run's state lock.
+// Local read positions are independent of protocol ACKs and the run's state lock.
+// One small file holds the last message read from each sender.
+const cursors=(dir:string)=>path.join(dir,'read.json')
+function positions(dir:string):Record<string,string> {
+  try {
+    const value=JSON.parse(fs.readFileSync(cursors(dir),'utf8'))
+    return value && typeof value==='object' && !Array.isArray(value)?value:{}
+  } catch { return {} }
+}
+/** Senders whose latest message to the user is unread, with that message's id. */
 export function unreadMail(dir:string,mail:Message[]) {
   const latest=new Map<string,string>()
-  for (const m of mail) if (m.to==='user' && m.kind==='message')
-    latest.set(m.from,receipt(dir,'read:'+m.id)+'.seen')
-  for (const [name,file] of latest) if (fs.existsSync(file)) latest.delete(name)
+  for (const m of mail) if (m.to==='user' && m.kind==='message') latest.set(m.from,m.id)
+  if (!latest.size) return latest
+  const read=positions(dir)
+  for (const [name,id] of latest) if (read[name]===id) latest.delete(name)
   return latest
+}
+export function markRead(dir:string,name:string,id:string) {
+  const tmp=cursors(dir)+'.'+process.pid+'.tmp'
+  fs.writeFileSync(tmp,JSON.stringify({...positions(dir),[name]:id}),{mode:0o600})
+  fs.renameSync(tmp,cursors(dir))
 }
 
 export function publicationHint(s:Fleet,head:string) {

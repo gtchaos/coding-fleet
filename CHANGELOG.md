@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep read positions in one `read.json` per Run instead of one empty file for every message read.
+- Reuse the last parse of a running agent's log while the log has not grown, so a status refresh does not read it again.
+- Let `fleet cleanup TASK` also remove the worktrees that earlier handoffs and repairs left behind. One that holds uncommitted or ignored files stays until a user runs `fleet cleanup TASK --retained`.
 - Add `--permissions auto|ask` at startup, default `auto`. Under `auto` Fleet answers an agent's ACP permission request with its allow-once option for leaders and workers, and headless Claude runs with `--permission-mode bypassPermissions`. A command that runs Fleet inside a shell, behind `env` or chained with another command still goes to a person. `ask` keeps the earlier behaviour.
 - Add `--publish draft|ready` at startup. It authorizes the leader to run `fleet pr create` once the gate passes, without a separate `fleet pr allow`.
 - Let `fleet init` create the integration branch at the base when it is missing.

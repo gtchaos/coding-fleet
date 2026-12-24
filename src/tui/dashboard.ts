@@ -1,4 +1,3 @@
-import fs from 'node:fs'
 import type {Fields} from '../types.ts'
 import {clean,prLink,prSummary} from './format.ts'
 import {spawn} from 'node:child_process'
@@ -9,7 +8,7 @@ import {recent} from '../orchestration/logs.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
-import {channel,outcome,thread,transcript,unreadMail,publicationHint} from './thread.ts'
+import {channel,outcome,thread,transcript,unreadMail,markRead,publicationHint} from './thread.ts'
 import {read,view} from '../store/store.ts'
 
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields) {
@@ -99,7 +98,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const marker=unread.get(row.task)
         if (!changed && top===bottom && marker) {
           try {
-            fs.writeFileSync(marker,'',{flag:'a',mode:0o600})
+            markRead(dir,row.task,marker)
             unread.delete(row.task)
           } catch { notice='Could not save read marker' }
         }
