@@ -98,7 +98,7 @@ The default suite uses local protocol fixtures. To include a real handshake in a
 
 ## Start directly in Coding Fleet
 
-A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single claimed worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. Use an explicit `run` or enter the goal in the TUI. A bare sentence or misspelled command exits before a model can spend quota.
+A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single ready worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. Use an explicit `run` or enter the goal in the TUI. A bare sentence or misspelled command exits before a model can spend quota.
 
 `fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/tui/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
 

@@ -2,16 +2,23 @@
 import type {Fields} from '../types.ts'
 import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.ts'
-import {runLimit,edit,task} from '../store/store.ts'
+import {runLimit,edit,read,task} from '../store/store.ts'
 import {background} from './leader.ts'
 import {failedDispatch,post} from './protocol.ts'
-import {available,ready,launch} from './workers.ts'
+import {available,ready,launch,claim} from './workers.ts'
+
+// One command starts ready external work. A native task still needs its claim brief.
+export function reserveWorktree(dir:string,name:string) {
+  const pending=read(dir).tasks.find(t=>t.id===name)
+  if (pending?.state==='pending' && pending.agent.tool!=='native') claim(dir,name)
+}
 
 export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean) {
+  reserveWorktree(dir,name)
   return edit(dir,s=>{
     available(s)
     const t=ready(s,name)
-    need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Claim an external task first')
+    need(['claimed','dispatch_failed'].includes(t.state) && t.agent.tool!=='native','Dispatch needs a ready external task')
     need((t.dispatchCount??0)<runLimit(t) && t.runs.length<runLimit(t),'Dispatch budget exhausted')
     need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
     const id=randomUUID()
