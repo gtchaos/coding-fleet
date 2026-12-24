@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Turn a worker's ACP permission request into a human decision with the agent's own choices. The attempt timeout pauses while it waits.
 - Add Kimi, Qwen Code and Cursor as ACP-only agents and let any adapter declare an ACP entry point, executable name and environment. Protocol fixtures only. Not yet verified against the real CLIs.
 - Consolidate the CLI into 34 commands with shared flag validation and help. Use explicit `fleet run`, scoped PR and decision actions, and `status --watch`.
 - Require Codex turn completion and reject Pi route drift across all roles.

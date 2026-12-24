@@ -3,7 +3,8 @@ import {createInterface} from 'node:readline'
 import {need} from '../governance/git.ts'
 
 // One ACP v1 turn per supervised process. No client filesystem, terminal or auto-approval.
-export async function converse(child:import('node:child_process').ChildProcess,cwd:string,options:AcpOptions,prompt:string,emit:(event:Fields)=>void) {
+// A permission request is answered by `permit` (a human decision) or declined.
+export async function converse(child:import('node:child_process').ChildProcess,cwd:string,options:AcpOptions,prompt:string,emit:(event:Fields)=>void,permit?:(request:Fields)=>Promise<string|undefined>) {
   need(child.stdout && child.stdin,"Missing ACP pipes")
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
   const input=lines[Symbol.asyncIterator]()
@@ -21,8 +22,12 @@ export async function converse(child:import('node:child_process').ChildProcess,c
       if (msg.method) {
         if (msg.id!==undefined) {
           if (msg.method==='session/request_permission') {
-            denied=true
-            send({id:msg.id,result:{outcome:{outcome:'cancelled'}}})
+            const optionId=await permit?.(msg.params)
+            if (optionId) send({id:msg.id,result:{outcome:{outcome:'selected',optionId}}})
+            else {
+              denied=true
+              send({id:msg.id,result:{outcome:{outcome:'cancelled'}}})
+            }
           } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
         } else if (msg.method==='session/update') {
           const {sessionId:sid,update}=msg.params
