@@ -113,7 +113,7 @@ export async function audit(dir:string,options:Fields) {
       need(reviews.length<2 || (options.once && !process.env.FLEET_ROLE),
         'Review budget exhausted for this commit. A user may authorize fleet audit --once')
     } else need(!options.once,'Native review evidence requires no extra call')
-    const record:Audit={id:randomUUID(),commit:head,state:'running',owner:process.pid,checks:[]}
+    const record:Audit={id:randomUUID(),commit:head,state:'running',owner:process.pid,startedAt:new Date().toISOString(),checks:[]}
     s.audits.push(record)
     return {state:s,record}
   })
