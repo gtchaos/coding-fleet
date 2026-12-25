@@ -1,18 +1,34 @@
-import {CombinedAutocompleteProvider,Container,Editor,HStack,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
+import {CombinedAutocompleteProvider,Container,Editor,HStack,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
   truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
 import {channels} from '../orchestration/channels.ts'
 
 export const paint=(text:string,code:string|number)=>'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
 const style=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env ? text : '\x1b['+on+'m'+text+'\x1b['+off+'m'
-const reverse=style(7,27)
 const plain=(text:string)=>text, bold=style(1,22), dim=style(2,22), cyan=style(36,39), yellow=style(33,39)
+const green=style(32,39), red=style(31,39)
+/** One line of a patch in the colours a terminal diff uses. */
+export const tint=(line:string)=>line.startsWith('+')?green(line):line.startsWith('-')?red(line):line.startsWith('@@')?cyan(line):line
 const listTheme={selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}
 // Print link targets: agent text must not hide where a link goes.
 const theme:MarkdownTheme={heading:bold,link:cyan,linkUrl:dim,code:cyan,codeBlock:plain,codeBlockBorder:dim,quote:dim,
-  quoteBorder:dim,hr:dim,listBullet:cyan,bold,italic:style(3,23),strikethrough:style(9,29),underline:style(4,24),showLinkUrls:true}
+  quoteBorder:dim,hr:dim,listBullet:cyan,bold,italic:style(3,23),strikethrough:style(9,29),underline:style(4,24),showLinkUrls:true,
+  highlightCode:(code,lang)=>code.split('\n').map(lang==='diff'?tint:plain)}
+/** Hang a mark in the margin of a component that is drawn two columns in, so its text wraps clear of the mark. */
+function marked(mark:string,inner:Component):Component {
+  return {invalidate:()=>inner.invalidate?.(),render(width) {
+    const lines=[...inner.render(width)]
+    if (lines[0]?.startsWith('  ')) lines[0]=mark+' '+lines[0].slice(2)
+    return lines
+  }}
+}
 // Shell variables such as $HOME are not math.
-const markdown=(text:string)=>new Markdown(text,0,0,theme,undefined,{renderLatex:false})
+const markdown=(text:string)=>new Markdown(text,2,0,theme,undefined,{renderLatex:false})
+/** An agent's words: Markdown behind a bullet. */
+const reply=(text:string)=>{
+  const body=markdown(text)
+  return {body,component:marked('●',body)}
+}
 
 export const slashCommands=[
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
@@ -69,9 +85,11 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     ]),basis:0,grow:1,minSize:1}])
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
   let shown=new Map<string,{block:Block,box:Container}>()
-  const liveHead=new Text('',0,0), liveText=markdown('')
-  live.addChild(liveHead)
-  live.addChild(liveText)
+  // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
+  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,cyan,dim,'')
+  loader.stop()
+  let working=false
+  live.addChild(liveText.component)
   return {root,editor,scroll,
     /** The list of choices, while one is shown. It takes the keyboard. */
     get choices() {return choices},
@@ -100,8 +118,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late) {next.set(block.id,old);continue}
         changed=true
         const box=new Container()
-        if (block.head) box.addChild(new Text(block.markdown?bold('● '+prose(block.head)):dim(prose(block.head)),0,0))
-        box.addChild(block.markdown?markdown(prose(block.body)):new Text(block.mine?reverse('❯')+' '+bold(prose(block.body)):prose(block.body),0,0))
+        if (block.head) box.addChild(new Text(dim(prose(block.head)),0,0))
+        box.addChild(block.markdown?reply(prose(block.body)).component:
+          block.mine?marked(bold('❯'),new Text(prose(block.body),2,0)):new Text(prose(block.body),0,0))
         box.addChild(new Spacer(1))
         next.set(block.id,{block,box})
       }
@@ -111,10 +130,24 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       waiting.clear()
       for (const {block,box} of next.values()) (block.late?waiting:log).addChild(box)
     },
-    setLive(lines:string[],text='') {
-      liveHead.setText(lines.map(line=>dim(prose(line))).join('\n'))
-      // Keep the reply apart from a message waiting below it.
-      liveText.setText(prose(text)+(text && waiting.children.length?'\n':''))
+    /** Show a turn in progress: its status line, the steps under way and the reply so far. No status ends it. */
+    setLive([status,...steps]:string[],text='') {
+      liveText.body.setText(prose(text))
+      liveSteps.setText(steps.map(line=>dim(prose(line))).join('\n'))
+      if (status) loader.setMessage(prose(status))
+      if (!!status===working) return
+      working=!!status
+      if (working) {
+        live.addChild(liveSteps)
+        live.addChild(loader)
+        // Keep the turn apart from a message waiting below it.
+        live.addChild(new Spacer(1))
+        loader.start()
+      } else {
+        loader.stop()
+        live.clear()
+        live.addChild(liveText.component)
+      }
     }}
 }
 export type Conversation=ReturnType<typeof conversation>

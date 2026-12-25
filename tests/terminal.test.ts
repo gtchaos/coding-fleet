@@ -225,7 +225,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   s.type('\t')
   assert.doesNotMatch(await s.see('line 17'),/Which schema/)
   s.type('progress?\r')
-  await s.see(/You · (waiting|being read)/)
+  await s.see('❯ progress?')
   s.type('\x04')
   assert.equal(await s.exited,0)
   const mail=r.call('history').mail
@@ -394,10 +394,10 @@ test('the leader thread puts each reply after the message it answers',()=>{
 test('the dashboard names senders and states in plain words',()=>{
   const m=(from:string,to:string,status='queued')=>({from,to,status}) as any
   assert.deepEqual([m('user','leader'),m('user','leader','claimed'),m('user','leader','processed'),m('leader','user')]
-    .map(x=>heading(x,'leader')),['You · waiting','You · being read','You ✓','leader'])
+    .map(x=>heading(x,'leader')),['You · waiting','','',''])
   // A worker's thread also carries its talk with the leader, where both names matter.
   assert.deepEqual([m('user','api','uncertain'),m('api','user'),m('leader','api'),m('api','leader')]
-    .map(x=>heading(x,'api')),['You · may be unread','api','leader → api','api → leader'])
+    .map(x=>heading(x,'api')),['You · may be unread','','leader → api','api → leader'])
   assert.deepEqual(['planning_required','input_required','gate_required'].map(nextLabel),
     ['no plan yet','waiting for your answer','gate required'])
 })
@@ -468,7 +468,8 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
   // The live activity shows the raw report on one line first. Wait for the rendered reply.
   const shown=await s.see('Use one parser.',25000)
   assert.match(shown,/- keep tests/)
-  assert.match(shown,/^second line\s*$/m)
+  // A message of several lines stays clear of its mark.
+  assert.match(shown,/^❯ 第一行\s*\n  second line\s*$/m)
   assert.match(shown,/- 中文/)
   assert.match(shown,/echo \$HOME/)
   s.type('/qu')
@@ -539,7 +540,7 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   await s.see('❯ 你好')
   assert.equal(s.cursor().col,6)
   s.type('\r')
-  const done=await s.see(/● leader\s+检查完成/)
+  const done=await s.see(/● 检查完成/)
   assert.match(done,/❯ 你好/)
   assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet/)
   s.type('/quit\r')

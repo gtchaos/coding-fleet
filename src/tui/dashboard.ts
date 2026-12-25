@@ -1,6 +1,6 @@
 import type {Fields,Fleet,Route} from '../types.ts'
 import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component} from '@earendil-works/pi-tui'
-import {conversation,paint,panel,slashCommands,type Block,type Conversation,type Decision} from './chat.ts'
+import {conversation,paint,panel,slashCommands,tint,type Block,type Conversation,type Decision} from './chat.ts'
 import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
@@ -16,7 +16,7 @@ import {resolveGate} from '../orchestration/protocol.ts'
 import {configure} from '../orchestration/notify.ts'
 import {away,channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {lastSeen,watch} from '../store/presence.ts'
-import {nextLabel} from './words.ts'
+import {mark,nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
@@ -55,6 +55,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   present(true)
   function openChat(next:number) {
+    // A thread left behind stops animating.
+    conversations.get(chat)?.setLive([])
     expanded=false
     index=next
     chat=channel(data.tasks[index])
@@ -73,7 +75,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
-  let index=0, offset=0, page='', notice='', confirm='', top=0, shown=1, resume:number|undefined
+  let index=0, offset=0, page='', patch=false, notice='', confirm='', top=0, shown=1, resume:number|undefined
   const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
     verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
   // Each view's keys. Help shows the view it was opened from first.
@@ -98,7 +100,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:false})
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
-    const title='CODING FLEET  /  '+data.fleet+(w>=64?'   '+data.head.slice(0,8):'')
+    const title='CODING FLEET  /  '+data.fleet
     const lines=[paint(fit(title+'   '+nextLabel(data.progress.nextAction),w),1)]
     if (spacious) {
       const pending=data.tasks.filter(attention)
@@ -107,7 +109,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const sum=counts.reduce((n,t)=>n+t.reportedTokens,0)
       const tokens=counts.length?sum.toLocaleString('en-US')+(data.tasks.some(t=>t.partial)?'+':''):'?'
       const stats=[...(pending.length?['Needs You '+pending.length+' (!)']:[]),tasks.filter(t=>t.state==='done').length+'/'+tasks.length+' done',
-        data.progress.running.length+' active',tokens+' tokens','audit '+data.audit,data.slots+' free']
+        data.progress.running.length+' active',tokens+' tokens']
       while (stats.length>1 && stats.join('  ·  ').length>w) stats.pop()
       lines.push(fit(stats.join('  ·  '),w))
     }
@@ -147,9 +149,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
     if (later.size && decisions().length && !deciding()) return [paint(fit('◆ Decision pending · /decide',w),33)]
     if (row.attention && locked() && !deciding()) return [paint(fit(row.attention,w),33)]
-    const busy=row.task==='leader' && leaderBusy()
     return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
-      usage,ref,busy?'Esc interrupt':data.tasks.length>1?'Tab switch':'/help',
+      usage,ref,data.tasks.length>1?'Tab switch':'/help',
       !dir?'Enter send':data.tasks.length>1?'Ctrl+T team':'']),2)]
   }
   // Chat
@@ -173,8 +174,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const lines=[paint(fit('TEAM (Tab switch)',w),1),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
       const i=chatTop+n, step=steps.get(t.task)
       const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
-      const dot=['running','checking'].includes(t.state)?paint('●',36):['done','passed','pass'].includes(t.state)?paint('✓',32):
-        attention(t)?paint('!',33):paint('○',2)
+      const dot=paint(...mark(t.state,!!attention(t)))
       const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
       const name=fit(t.task,Math.max(4,w-(tree?6:5)))
       const label=i===index?paint(name.trimEnd(),7)+name.slice(name.trimEnd().length):name
@@ -210,7 +210,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return found
   }
   function blocks(row:Fields):Block[] {
-    if (!dir) return [{id:'welcome',head:'',body:'Ask a question or describe a task.'+
+    if (!dir) return [{id:'welcome',head:'',body:'Ask a question or describe a task.\n'+
+      'The leader answers directly, or brings in a team when the work needs one.'+
       (options.publish?'\nPR publication enabled · '+options.publish:'')}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
@@ -238,7 +239,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const tools=live?.streaming?live.tools:row.state==='running'?liveActivity(snapshot,row.task,6):[]
       const phase=live?.streaming?live.phase||'Thinking':row.state
       const more=tools.length>1?' · Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''
-      const status='◐◓◑◒'[seconds%4]+' '+phase+(start?' · '+seconds+'s':'')+more
+      const status=phase+(start?' · '+seconds+'s':'')+(row.task==='leader' && leaderBusy()?' · Esc to interrupt':'')+more
       const width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
       talk.setLive([status,...steps],live?.text?live.text+'▍':'')
@@ -265,7 +266,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const content=page.split('\n').flatMap(line=>wrap(line,w))
       shown=h
       offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
-      screen.push(...content.slice(offset,offset+h).map(line=>fit(line,w)))
+      screen.push(...content.slice(offset,offset+h).map(line=>patch?tint(fit(line,w)):fit(line,w)))
     } else {
       const split=spacious && w>=109
       const tree=data.tasks[0].task==='leader'
@@ -508,6 +509,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function leaveChat() {
     if (!dir) throw Error('No team yet. Send a message to start.')
+    conversations.get(chat)?.setLive([])
     chat=''
     refresh()
   }
@@ -660,6 +662,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } else if (k==='escape') {
       if (detailKey) positions.set(detailKey,offset)
       detailKey=page=''
+      patch=false
       offset=0
       const from=resume
       resume=undefined
@@ -675,7 +678,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       offset=positions.get(detailKey)??0
       page=[...outcome(snapshot,row.task,data.head),format(row)].join('\n')
     }
-    else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
+    else if (!page && (k==='l'||k==='d')) {
+      page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
+      patch=k==='d'
+    }
     else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
       if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
       else if (k==='s' && (row.phase??row.state)!=='running' && !row.stale) notice='No running attempt'

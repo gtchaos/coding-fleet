@@ -12,16 +12,31 @@ const next:Record<string,string>={
 /** What the Run needs next, for the title. */
 export const nextLabel=(action:string)=>next[action]??action.replaceAll('_',' ')
 
-const delivery:Record<Message['status'],string>={
-  queued:' · waiting',
-  claimed:' · being read',
-  processed:' ✓',
-  unconfirmed:' · not confirmed',
-  uncertain:' · may be unread',
-  cancelled:' · cancelled'
+// The mark and colour for a state, the same wherever a participant is listed. Anything else is waiting its turn.
+const marks:[string[],string,number][]=[
+  [['running','checking','dispatching','queued','native'],'●',36],
+  [['done','passed','pass'],'✓',32],
+  [['failed','fail','verification_failed','timed_out','dispatch_failed','mismatch','modified','no_output','rejected'],'✗',31]]
+export function mark(state:string,needsYou:boolean):[string,number] {
+  if (needsYou) return ['◆',33]
+  const found=marks.find(([states])=>states.includes(state))
+  return found?[found[1],found[2]]:['○',2]
 }
-/** The line above a message in the thread of `name`. Between the user and that participant, the sender is enough. */
+
+// What is worth saying about a message a person sent. One being read or already read needs no remark.
+const delivery:Record<Message['status'],string>={
+  queued:'waiting',
+  claimed:'',
+  processed:'',
+  unconfirmed:'not confirmed',
+  uncertain:'may be unread',
+  cancelled:'cancelled'
+}
+/** The line above a message in the thread of `name`, if it adds anything. Between the user and that participant
+ *  the marks in the margin already say who is speaking. */
 export function heading(m:Message,name:string) {
   const mine=m.from==='user', direct=mine?m.to===name:m.from===name && m.to==='user'
-  return (mine?'You':m.from)+(direct?'':' → '+(m.to==='user'?'you':m.to))+(mine?delivery[m.status]??' · '+m.status:'')
+  const status=mine?delivery[m.status]??m.status:''
+  if (direct && !status) return ''
+  return [(mine?'You':m.from)+(direct?'':' → '+(m.to==='user'?'you':m.to)),status].filter(Boolean).join(' · ')
 }
