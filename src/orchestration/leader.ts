@@ -134,7 +134,7 @@ export function leaderBlockReason(row:Fields):string|undefined {
   if (row.failure==='login_required') return 'Sign in locally · then resume'
   if (row.failure==='quota_exhausted') return 'Quota exhausted · fleet handoff leader'
   if (row.evidence==='mismatch' || row.unexpectedModel) return 'Session conflict · inspect history'
-  if (row.gate) return 'Decision pending · Ctrl+T then g'
+  if (row.gate) return 'Decision pending'
 }
 
 /** Human-only TUI Chat send: settles a stale attempt or unblocks a paused leader unless hard-blocked. */

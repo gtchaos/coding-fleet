@@ -304,6 +304,46 @@ test('a decision takes the number of an option and a long roster pages without l
   assert.equal(answer.body,'object')
 })
 
+test('a pending decision is answered in the conversation, by choice or in words',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  r.init({tasks:[task('api'),task('web')]})
+  r.call('gates','create','api','--message','Select shape','--option','array','--option','object')
+  r.call('gates','create','web','--message','Which database?')
+  const file=path.join(r.cwd,'.git/fleet-node/demo/state.json')
+  const state=JSON.parse(fs.readFileSync(file,'utf8'))
+  state.leader={id:'leader',agent:{tool:'codex',vendor:'openai'},state:'idle',goal:'Coordinate',runs:[]}
+  fs.writeFileSync(file,JSON.stringify(state))
+  const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  // The choices stand where the editor was. Nothing sends the person to another screen.
+  const asked=await s.see('api needs your decision')
+  assert.match(asked,/Select shape[\s\S]*→ 1\. array[\s\S]*2\. object[\s\S]*Esc later/)
+  assert.doesNotMatch(asked,/❯/)
+  // Set aside, the editor is back and the footer says how to return.
+  s.type('\x1b')
+  assert.match(await s.see('Decision pending · /decide'),/❯/)
+  await new Promise(resolve=>setTimeout(resolve,200))
+  s.type('/decide\r')
+  await s.see('→ 1. array')
+  s.type('\x1b[B')
+  await s.see('→ 2. object')
+  s.type('\r')
+  // The next decision lists nothing, so it is answered in words.
+  assert.match(await s.see('web needs your decision'),/Which database\?[\s\S]*Type your answer[\s\S]*❯/)
+  s.type('sqlite for now\r')
+  await s.see('Decision recorded for web')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const answers=r.call('history').mail.filter((m:{kind:string,to:string})=>m.kind==='decision_resolved' && m.to!=='leader')
+  assert.deepEqual(answers.map((m:{to:string,body:string})=>[m.to,m.body]),[['api','object'],['web','sqlite for now']])
+})
+
 test('liveActivity extracts sanitized progress steps from active logs without leaking output',async t=>{
   const {liveActivity}=await import('../src/orchestration/logs.ts')
   const r=repo(t)

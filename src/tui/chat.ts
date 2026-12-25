@@ -1,4 +1,4 @@
-import {CombinedAutocompleteProvider,Container,Editor,HStack,Markdown,ScrollView,Spacer,Text,VStack,
+import {CombinedAutocompleteProvider,Container,Editor,HStack,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
   truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
 import {channels} from '../orchestration/channels.ts'
@@ -6,7 +6,8 @@ import {channels} from '../orchestration/channels.ts'
 export const paint=(text:string,code:string|number)=>'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
 const style=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env ? text : '\x1b['+on+'m'+text+'\x1b['+off+'m'
 const reverse=style(7,27)
-const plain=(text:string)=>text, bold=style(1,22), dim=style(2,22), cyan=style(36,39)
+const plain=(text:string)=>text, bold=style(1,22), dim=style(2,22), cyan=style(36,39), yellow=style(33,39)
+const listTheme={selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}
 // Print link targets: agent text must not hide where a link goes.
 const theme:MarkdownTheme={heading:bold,link:cyan,linkUrl:dim,code:cyan,codeBlock:plain,codeBlockBorder:dim,quote:dim,
   quoteBorder:dim,hr:dim,listBullet:cyan,bold,italic:style(3,23),strikethrough:style(9,29),underline:style(4,24),showLinkUrls:true}
@@ -17,6 +18,7 @@ export const slashCommands=[
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
   {name:'attach',description:'Open the native CLI session'},
   {name:'team',description:'Tasks, logs, diffs and decisions'},
+  {name:'decide',description:'Answer a decision you set aside'},
   {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
   {name:'help',description:'Show commands'},
   {name:'quit',description:'Leave the dashboard'}]
@@ -29,8 +31,10 @@ export function panel(lines:(width:number)=>string[]):Component {
 
 /** A late block is a message nobody has read yet. It is shown below the live reply. */
 export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean}
+/** Something only a person can settle. With options it is a choice. Without, the answer is typed. */
+export interface Decision {id:string,from:string,question:string,options:string[]}
 export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
-  editable:()=>boolean,submit:(text:string)=>void}
+  editable:()=>boolean,submit:(text:string)=>void,decide:(decision:Decision,answer:string)=>void}
 
 // Draw inside pi-tui's padding so its IME cursor, wrapping and completion menu stay aligned.
 class Composer extends Editor {
@@ -46,8 +50,10 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const log=new Container(), live=new Container(), waiting=new Container(), stream=new Container()
   for (const part of [log,live,waiting]) stream.addChild(part)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
-  const editor=new Composer(tui,{borderColor:dim,
-    selectList:{selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}},{paddingX:2})
+  const editor=new Composer(tui,{borderColor:dim,selectList:listTheme},{paddingX:2})
+  // A decision waits where the person types: its choices take the editor's place until one is picked or it is set aside.
+  const asking=new Container()
+  let asked:Decision|undefined, choices:SelectList|undefined
   editor.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
   editor.onSubmit=parts.submit
   const root=new VStack([
@@ -56,7 +62,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
       {component:new VStack([
         {component:scroll,basis:0,grow:1,minSize:1},
-        {component:editor,shrink:1,minSize:1,visible:parts.editable},
+        {component:asking,shrink:0,visible:()=>!!asked},
+        {component:editor,shrink:1,minSize:1,visible:()=>asked?!choices:parts.editable()},
         {component:parts.hint,shrink:0}
       ]),basis:0,grow:1}
     ]),basis:0,grow:1,minSize:1}])
@@ -66,6 +73,23 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   live.addChild(liveHead)
   live.addChild(liveText)
   return {root,editor,scroll,
+    /** The list of choices, while one is shown. It takes the keyboard. */
+    get choices() {return choices},
+    ask(decision?:Decision) {
+      if (decision?.id===asked?.id) return
+      asked=decision
+      choices=undefined
+      asking.clear()
+      if (!decision) return
+      asking.addChild(new Text(yellow('◆ ')+bold(prose(decision.from)+' needs your decision'),0,0))
+      asking.addChild(new Text(prose(decision.question),2,0))
+      if (decision.options.length) {
+        choices=new SelectList(decision.options.map((option,i)=>({value:option,label:(i+1)+'. '+prose(option)})),9,listTheme)
+        choices.onSelect=item=>parts.decide(decision,item.value)
+        asking.addChild(choices)
+      }
+      asking.addChild(new Text(dim(decision.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later'),2,0))
+    },
     sync(blocks:Block[]) {
       const next=new Map<string,{block:Block,box:Container}>()
       const before=[...shown.keys()]
