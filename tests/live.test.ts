@@ -354,7 +354,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   t.after(()=>s.child.kill())
   await s.see('Ask a question')
   s.type('build it\r')
-  assert.match(await s.see('working on it'),/Esc interrupt/)
+  assert.match(await s.see('working on it'),/Esc to interrupt/)
   const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
   s.type('\x1b')
   // The conversation stays on screen with its editor. Nothing asks the person to act.
