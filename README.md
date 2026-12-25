@@ -347,7 +347,7 @@ Chat keeps one title line for the participant, provider and session state. The f
 
 Your messages start with **❯** and agent replies with **●**. Chat hides routine receipts after a successful turn. Waiting messages, uncertain delivery and outstanding confirmation requests stay visible. Use `fleet history` for the full record.
 
-During a turn, watch the phase, elapsed time when known and latest activity. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. Press **Ctrl+T** for the team view with logs and diffs. At 111 columns or more, a team appears beside the thread. In smaller terminals **Tab** and **Shift+Tab** switch participants in place. **Needs You** flags decisions. Press **Ctrl+T**, then **!** to select a flagged task and **g** to answer a gate.
+During a turn, watch the phase, elapsed time when known and latest activity. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. Press **Ctrl+T** for the team view with logs and diffs. At 111 columns or more, a team appears beside the thread. In smaller terminals **Tab** and **Shift+Tab** switch participants in place. **Needs You** flags decisions. A pending decision appears where you type: choose with **↑↓** and **Enter** or press its number, or type the answer when no options are listed. **Esc** sets it aside and `/decide` brings it back. The leader’s conversation shows every pending decision, a worker’s its own.
 
 The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Only status labels use semantic colors. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
 
@@ -409,7 +409,7 @@ Press **Enter** on a roster row or run `fleet status review` or `fleet status te
 | i | Read event history and receipt status |
 | u | Refresh GitHub status once |
 | p | Open the linked GitHub PR |
-| g | Answer the selected task’s pending human decision |
+| g | Answer the selected task’s pending human decision. In a conversation it is asked inline. |
 | Enter | Inspect results and session details, or send inside a chat |
 | l / d | Read recent output or inspect changes |
 | Esc | Close a detail view, or return to the conversation |

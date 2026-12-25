@@ -1,6 +1,6 @@
 import type {Fields,Fleet,Route} from '../types.ts'
 import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component} from '@earendil-works/pi-tui'
-import {conversation,paint,panel,slashCommands,type Block,type Conversation} from './chat.ts'
+import {conversation,paint,panel,slashCommands,type Block,type Conversation,type Decision} from './chat.ts'
 import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
@@ -145,7 +145,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
-    if (row.attention && (row.gate || locked())) return [paint(fit((row.gate?'Ctrl+T → g · ':'')+row.attention,w),33)]
+    if (later.size && decisions().length && !deciding()) return [paint(fit('◆ Decision pending · /decide',w),33)]
+    if (row.attention && locked() && !deciding()) return [paint(fit(row.attention,w),33)]
     const busy=row.task==='leader' && leaderBusy()
     return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
       usage,ref,busy?'Esc interrupt':data.tasks.length>1?'Tab switch':'/help',
@@ -182,9 +183,27 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     })]
     return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ',2))
   }
+  // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
+  // Without an editor there is nothing else to do in the thread, so a decision cannot be set aside there.
+  const later=new Set<string>()
+  function decisions():Decision[] {
+    const row=data.tasks[index]
+    if (!dir || changed()) return []
+    return data.tasks.filter(t=>t.gate && (t===row || row.task==='leader')).flatMap(t=>{
+      const m=(snapshot.mail??[]).find(m=>m.id===t.gate)
+      return m?[{id:m.id,from:t.task,question:m.body,options:m.options??[]}]:[]
+    })
+  }
+  const deciding=()=>decisions().find(d=>locked() || !later.has(d.id))
+  function decide({id,from}:Decision,chosen:string) {
+    const result=resolveGate(dir,id,chosen)
+    if (!result.duplicate && snapshot.leader) nudge()
+    notice='Decision recorded for '+from
+    refresh()
+  }
   const parts={sideWidth,get splitAt(){return data.tasks.length>1?111:Infinity},
     title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
-    editable:()=>!locked(),submit}
+    editable:()=>!locked(),submit,decide:guard(decide)}
   function thisChat() {
     let found=conversations.get(chat)
     if (!found) conversations.set(chat,found=conversation(tui,repo,parts))
@@ -210,6 +229,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function syncChat() {
     const row=data.tasks[index], talk=thisChat()
     if (!changed()) talk.sync(blocks(row))
+    talk.ask(deciding())
     const live=row.task==='leader'?liveLeader?.stream:undefined
     if (live?.streaming || dir && ['running','queued','checking'].includes(row.state)) {
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
@@ -306,7 +326,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function draw() {
     const talk=chat?syncChat():undefined
     tui.setLayoutRoot(talk?.root??board)
-    const target=talk?(locked()?lockedChat:talk.editor):input?.field??board
+    const target=talk?(talk.choices??(locked() && !deciding()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
   }
@@ -458,6 +478,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (!arg) {
       if (['quit','exit','q'].includes(name)) return quit()
       if (name==='team') return leaveChat()
+      if (name==='decide') {
+        if (!decisions().length) throw Error('No pending decisions')
+        later.clear()
+        return refresh()
+      }
       if (name==='help') {
         // A page opened from a conversation closes back into it.
         page=['Commands',...slashCommands.map(c=>('/'+c.name).padEnd(12)+c.description+(c.argumentHint?' · '+c.argumentHint:'')),'',...chatHelp,'',...teamHelp].join('\n')
@@ -471,6 +496,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       }
     }
     if (!dir) return startNewRun(text,draftAgent,false)
+    // A decision with no listed options is answered in the person's own words.
+    const open=deciding()
+    if (open) return decide(open,text)
     if (row.task==='leader') chatSendLeader(dir,text,{transferId:row.transferId??null})
     else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
     thisChat().scroll.scrollToEnd()
@@ -503,10 +531,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     // A number picks the option in that position, unless an option is that very text.
     const choices=offered??[], typed=body.trim()
     const chosen=!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed)-1] || body
-    const result=resolveGate(dir,gate,chosen)
-    if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
-    notice='Decision recorded for '+to
-    refresh()
+    decide({id:gate,from:to!,question:'',options:choices},chosen)
   }
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
@@ -514,6 +539,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (k==='ctrl+o') {expanded=!expanded;return true}
     if (k==='ctrl+t') {leaveChat();return true}
     if (editor.isShowingAutocomplete()) return false
+    // A decision on screen takes Escape to set aside what is pending and a digit to pick that choice. Its list takes the rest.
+    const open=deciding()
+    if (open && k==='escape' && !locked()) {
+      for (const d of decisions()) later.add(d.id)
+      return true
+    }
+    if (open && thisChat().choices) {
+      const picked=/^[1-9]$/.test(raw)?open.options[Number(raw)-1]:undefined
+      if (picked) {decide(open,picked);return true}
+      if (k!=='tab' && k!=='shift+tab' && k!=='escape') return false
+    }
     // Escape stops or steps back, and never opens another screen: it interrupts the leader's turn, reopens a thread
     // whose participant changed, and returns from a worker to the leader.
     if (k==='escape') {
