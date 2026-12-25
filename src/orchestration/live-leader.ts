@@ -30,7 +30,8 @@ export interface LiveLeaderController {
 export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=onStream):LiveLeaderController {
   let session:LiveSession|undefined
   let opening:Promise<LiveSession|undefined>|undefined
-  let busy=false, fallback=false, closed=false, sessionKey=''
+  let busy=false, fallback=false, closed=false, sessionKey='', activeRunId=''
+  const lifecycle=new AbortController()
   const stream:LiveStreamState={streaming:false,phase:'',startedAt:0,text:'',tools:[]}
   let flushTimer:NodeJS.Timeout|undefined, tickTimer:NodeJS.Timeout|undefined
   const notifyStream=(immediate=false)=>{
@@ -68,7 +69,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
       try {
         const opened=await openLiveSession(c.agent,snap.root,
           {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:token,FLEET_NAME:snap.name},
-          {old,auto:snap.permissions!=='ask',token})
+          {old,auto:snap.permissions!=='ask',token,signal:lifecycle.signal})
         if (closed) {opened.close();return}
         session=opened
         sessionKey=key
@@ -143,6 +144,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         })
         if (!claimed) {setStreaming(false);onState();return}
         const {run,timeout,input}=claimed
+        activeRunId=run.id
         setStreaming(true,'thinking')
         stream.text=''; stream.tools=[]
         onState()
@@ -173,6 +175,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             onLog(ev) {writeLog(ev)}
           },timeout)
         } finally {
+          activeRunId=''
           try {fs.closeSync(fd)} catch {}
         }
         if (result.session) {
@@ -223,10 +226,30 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     pump() {if (!closed) void runLoop()},
     interrupt() {session?.interrupt()},
     close() {
+      if (closed) return
       closed=true
+      lifecycle.abort()
       clearTimeout(flushTimer)
       clearInterval(tickTimer)
       dropSession()
+      if (activeRunId) {
+        const id=activeRunId
+        activeRunId=''
+        try {
+          edit(dir,s=>{
+            const last=s.leader?.runs.at(-1)
+            if (!last || last.id!==id || last.state!=='running') return
+            last.state='interrupted'
+            last.error='Interrupted by TUI exit'
+            delete last.live
+            delete last.mark
+            settle(s,last)
+            s.leader.state=identified(last)?'idle':'blocked'
+            if (s.leader.state==='blocked') s.leader.error=last.error
+            else delete s.leader.error
+          })
+        } catch {}
+      }
     }
   }
 }
