@@ -23,14 +23,17 @@ export interface LiveLeaderController {
   warm():void
   pump():void
   interrupt():void
+  /** Finish the current turn and every waiting event. */
+  drain():Promise<void>
   close():void
 }
 
-/** Keeps one warm persistent leader process while the TUI is open for instant, token-by-token streaming. */
+/** Keeps one warm persistent leader process for instant, token-by-token streaming. Runs inside leader-host. */
 export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=onStream):LiveLeaderController {
   let session:LiveSession|undefined
   let opening:Promise<LiveSession|undefined>|undefined
-  let busy=false, fallback=false, closed=false, sessionKey='', activeRunId=''
+  let busy=false, fallback=false, closed=false, sessionKey='', activeRunId='', lastRun:string|undefined
+  let loop:Promise<void>|undefined
   const lifecycle=new AbortController()
   const stream:LiveStreamState={streaming:false,phase:'',startedAt:0,text:'',tools:[]}
   let flushTimer:NodeJS.Timeout|undefined, tickTimer:NodeJS.Timeout|undefined
@@ -66,8 +69,12 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     if (closed || fallback) return
     const snap=read(dir), c=snap.leader
     if (!c || c.state==='blocked' || attached(c) || !supportsLive(c.agent)) return
+    // Another process owns the current turn. Opening its session here would give it two writers.
+    if (c.state==='running') return
     const old=latestSession(c)
     const key=JSON.stringify([c.agent.tool,c.agent.model,c.agent.effort,c.agent.transport,snap.permissions!=='ask',old??'new'])
+    // A turn that ran elsewhere is missing from this process's copy of the conversation.
+    if (session && c.runs.at(-1)?.id!==lastRun) dropSession()
     if (session && !session.closed && (!sessionKey || sessionKey===key || session.sessionId===old)) return session
     if (session) dropSession()
     if (opening) return opening
@@ -81,6 +88,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         if (closed) {opened.close();return}
         session=opened
         sessionKey=key
+        lastRun=c.runs.at(-1)?.id
         return opened
       } catch {
         // Older CLI or test stub without persistent protocol: fall back seamlessly to wake().
@@ -152,13 +160,21 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         })
         if (!claimed) {setStreaming(false);onState();return}
         const {run,timeout,input}=claimed
-        activeRunId=run.id
+        activeRunId=lastRun=run.id
         setStreaming(true,'thinking')
         stream.text=''; stream.tools=[]
         onState()
         const fd=fs.openSync(run.log,'wx',0o600)
         const writeLog=(ev:Fields)=>{try{fs.writeSync(fd,JSON.stringify(ev)+'\n')}catch{}}
         if (run.session) writeLog({type:'session',sid:run.session})
+        // `fleet stop leader` leaves this marker. It has to work with no dashboard open.
+        let stopping=0
+        const stopTimer=setInterval(()=>{
+          if (!stopping && !fs.existsSync(run.log+'.stop')) return
+          stopping||=Date.now()
+          if (Date.now()-stopping<5000) live.interrupt()
+          else if (live.pid) try {process.kill(-live.pid,'SIGKILL')} catch {}
+        },300)
         let result
         try {
           result=await live.turn(input,{
@@ -184,6 +200,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             onLog(ev) {writeLog(ev)}
           },timeout)
         } finally {
+          clearInterval(stopTimer)
           activeRunId=''
           try {fs.closeSync(fd)} catch {}
         }
@@ -234,10 +251,19 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     }
   }
 
+  function pump() {
+    if (!closed) loop??=runLoop().finally(()=>{loop=undefined})
+  }
+
   return {
     stream,
     warm() {if (!closed && !busy) void ensureSession(true)},
-    pump() {if (!closed) void runLoop()},
+    pump,
+    async drain() {
+      await loop
+      pump()
+      await loop
+    },
     interrupt() {session?.interrupt()},
     close() {
       if (closed) return
@@ -254,7 +280,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             const last=s.leader?.runs.at(-1)
             if (!last || last.id!==id || last.state!=='running') return
             last.state='interrupted'
-            last.error='Interrupted by TUI exit'
+            last.error='Interrupted to release the session'
             delete last.live
             delete last.mark
             settle(s,last)

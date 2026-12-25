@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
 import {recent,liveActivity} from '../orchestration/logs.ts'
-import {createLiveLeader,type LiveLeaderController} from '../orchestration/live-leader.ts'
+import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
@@ -24,7 +24,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   let chatTop=0
   let refreshing=false
-  let liveLeader:LiveLeaderController|undefined
+  let liveLeader:LeaderConnection|undefined
   let draftAgent:Route|undefined=dir?undefined:choose(repo,options)
   const emptyView=(agent:Route):View=>({fleet:'new',head:'        ',pr:undefined,slots:0,audit:'reserved',
     progress:{nextAction:'ready',running:[],stopped:[],exhausted:[],login:[],ready:[],blocked:[],input:[],inspect:[],integrate:[],unacked:0},
@@ -42,13 +42,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     chat=channel(data.tasks[index])
   }
   function bindLive() {
-    liveLeader?.close()
+    liveLeader?.detach()
     liveLeader=undefined
     if (cmd==='tui' && dir && snapshot.leader) {
       // Stream deltas redraw purely in-memory (draw), while turn start/end reloads disk state (refresh).
-      liveLeader=createLiveLeader(dir,()=>draw(),()=>refresh())
-      liveLeader.warm()
-      liveLeader.pump()
+      liveLeader=connectLeader(dir,()=>draw(),()=>refresh())
     }
   }
   const readOnly=(row:Fields)=>row.task==='leader' ? !!leaderBlockReason(row) :
@@ -62,7 +60,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
   const help=[
     'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
-    'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
+    'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard · agents keep working',
     ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Shift+Enter new line · Tab switch · / commands',
       'n / /new    New objective','g           Decide · type the option or its number','a / Ctrl+O  Attach native interactive CLI session','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
@@ -292,26 +290,36 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   scheduleRefresh()
   function restore() {
     clearTimeout(timer)
-    liveLeader?.close()
+    const working=!!dir && (liveLeader?.stream.streaming || data.tasks[0]?.task==='leader' && data.tasks[0].state==='running')
+    liveLeader?.detach()
     tui.stop({preserveScreen:true})
+    if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
   function quit() { process.exit() }
   process.once("exit",restore)
   stdin.once('end',quit)
   for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
-  function attachSession(row:Fields) {
-    liveLeader?.close()
+  let attaching=false
+  async function attachSession(row:Fields) {
+    if (attaching) return
+    attaching=true
     clearTimeout(timer)
+    if (row.task==='leader') await liveLeader?.release()
     tui.stop({preserveScreen:true})
     try {
       notice='Returned from '+attach(dir,row.task,row.attempt??null)
-    } finally {
-      tui.start()
-      bindLive()
-      scheduleRefresh()
+    } catch(e) {
+      if (!(e instanceof Error)) throw e
+      notice=clean(e)
     }
-    return refresh()
+    attaching=false
+    tui.start()
+    if (row.task==='leader') bindLive()
+    scheduleRefresh()
+    refresh()
+    // pi-tui 1.11 never draws again if a frame was waiting when it stopped. A forced frame clears that.
+    tui.requestRender(true)
   }
   function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
@@ -329,7 +337,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return refresh()
   }
   function resetComposer() {
-    liveLeader?.close()
+    liveLeader?.detach()
     liveLeader=undefined
     conversations.clear()
     positions.clear()
@@ -374,7 +382,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
     thisChat().scroll.scrollToEnd()
     if (row.task==='leader') {
-      if (liveLeader) liveLeader.pump()
+      if (liveLeader?.connected) liveLeader.pump()
       else background(dir,'wake')
     }
     scheduleRefresh()
@@ -421,6 +429,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   tui.addInputListener(raw=>{
     if (isKeyRelease(raw)) return
     if (parseKey(raw)==='ctrl+c') quit()
+    if (attaching) return {consume:true}
     notice=''
     if (!chat) return
     let taken=true

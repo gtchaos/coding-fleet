@@ -334,6 +334,8 @@ A **•** marks unread direct messages across dashboard restarts. Fleet saves an
 
 Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
 
+Closing the dashboard, or starting another objective from it, never interrupts the leader. A separate process owns its session, finishes the turn and any waiting messages, then exits. Later worker events wake the leader as usual. Reopen `fleet` to see tool activity and the result. Text streams live only in the dashboard that started the turn. Use `fleet stop leader` to stop it. Attaching to the leader still ends its current turn first.
+
 An interactive `fleet run` opens the leader chat. Press **Esc** for the roster and **n** for a new objective. The new Run starts without the previous Run’s publication permission or idempotency key. Resuming the same Run preserves its publication policy.
 
 To continue directly in a supported provider CLI, press **a** on the roster or use `fleet attach` for the leader and `fleet attach TASK` for a worker. Add `--json` to preview the command without launching it. Only users can attach. Fleet requires a confirmed session for the current assignment and the original working directory. After a handoff, wait for the new session. A missing worker checkout never falls back to the project root.
@@ -365,7 +367,7 @@ Press **Enter** on a roster row or run `fleet status review` or `fleet status te
 | Esc | Return to the roster |
 | r / s | Request resume or stop for this managed CLI attempt |
 | y / n | Confirm or cancel |
-| q / Ctrl+C | Leave the dashboard. Workers keep running. |
+| q / Ctrl+C | Leave the dashboard. The leader and workers keep running. |
 
 Concurrent writers publish a lock directory with a unique owner marker. After a crash, contenders remove only the dead owner’s marker and compete to replace the empty directory.
 
