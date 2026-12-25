@@ -7,6 +7,7 @@ import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys} from './helpers.ts'
 import {outcome,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
+import {heading,nextLabel} from '../src/tui/words.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',
@@ -224,7 +225,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   s.type('\t')
   assert.doesNotMatch(await s.see('line 17'),/Which schema/)
   s.type('progress?\r')
-  await s.see('user → api')
+  await s.see(/You · (waiting|being read)/)
   s.type('\x03')
   assert.equal(await s.exited,0)
   const mail=r.call('history').mail
@@ -347,6 +348,40 @@ test('the leader thread puts each reply after the message it answers',()=>{
   assert.deepEqual(blocks.filter(b=>b.late).map(b=>b.id),['q3'])
   // A worker thread keeps the order of its mail.
   assert.deepEqual(transcript([mail('m2','api','2026-01-01T00:00:05.000Z',{to:'leader'}),mail('m1','leader','2026-01-01T00:00:01.000Z',{to:'api'})],'api').map(b=>b.id),['m2','m1'])
+})
+
+test('the dashboard names senders and states in plain words',()=>{
+  const m=(from:string,to:string,status='queued')=>({from,to,status}) as any
+  assert.deepEqual([m('user','leader'),m('user','leader','claimed'),m('user','leader','processed'),m('leader','user')]
+    .map(x=>heading(x,'leader')),['You · waiting','You · being read','You ✓','leader'])
+  // A worker's thread also carries its talk with the leader, where both names matter.
+  assert.deepEqual([m('user','api','uncertain'),m('api','user'),m('leader','api'),m('api','leader')]
+    .map(x=>heading(x,'api')),['You · may be unread','api','leader → api','api → leader'])
+  assert.deepEqual(['planning_required','input_required','gate_required'].map(nextLabel),
+    ['no plan yet','waiting for your answer','gate required'])
+})
+
+test('the side column shows what a worker is doing while another chat is open',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command:"/bin/sh -c 'npm test'"}}))
+    setTimeout(()=>{},20000)`)
+  r.init({tasks:[task('api',{tool:'codex'}),task('manager')]})
+  r.call('claim','api')
+  r.call('dispatch','api','--timeout','20')
+  const s=openScreen('node "'+cli+'" tui',120,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('running')
+  // Open the other participant's chat. The worker's step appears under its name on the left.
+  s.type('jm')
+  const shown=await s.see(/^.{0,26}\$ npm test/m)
+  assert.match(shown,/api\s+│/)
+  s.type('\x03')
+  assert.equal(await s.exited,0)
+  // The stub ends by itself if the test fails before this line.
+  r.invoke('stop','api')
 })
 
 test('split chat keeps the selected participant visible across both ends of a long team',
