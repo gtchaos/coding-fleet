@@ -121,7 +121,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
       row.task!=='leader'?'Async · worker reads inbox':liveLeader?.stream.streaming?'Streaming · Ctrl+C quit':
       row.state==='stale'?'Interrupted · Enter message to continue':
-      row.state==='blocked'?'Paused · Enter message to continue':'Live session · Tab switch · Ctrl+O attach'
+      row.state==='blocked'?'Paused · Enter message to continue':data.tasks.length===1?'Leader only · Live session · Ctrl+O attach':'Live session · Tab switch · Ctrl+O attach'
   }
   const sideWidth=29
   function sideLines() {
@@ -143,7 +143,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     })]
     return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ',2))
   }
-  const parts={sideWidth,splitAt:111,
+  const parts={sideWidth,get splitAt(){return data.tasks.length>1?111:Infinity},
     title:panel(w=>titleLines(w,rowCount(),false)),
     side:panel(sideLines),
     header:panel(w=>{
@@ -151,7 +151,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return [paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode(),w),1)]
     }),
     hint:panel(w=>[paint(fit(notice||(w<51?'Esc back · /quit exit':
-      (locked()?'':'Enter send · Shift+Enter new line · ')+'Tab switch · /quit exit · Ctrl+O attach · Esc roster'),w),notice?33:2)]),
+      (locked()?'':'Enter send · Shift+Enter new line · ')+(data.tasks.length>1?'Tab switch · ':'')+'/quit exit · Ctrl+O attach · Esc roster'),w),notice?33:2)]),
     editable:()=>!locked(),submit}
   function thisChat() {
     let found=conversations.get(chat)
@@ -159,7 +159,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return found
   }
   function blocks(row:Fields):Block[] {
-    if (!dir) return [{id:'welcome',head:'',body:'Coding Fleet · '+row.tool+' · enter objective to start\n\nType any message below and press Enter to begin.\nUse Tab to switch between leader and workers once tasks start.'}]
+    if (!dir) return [{id:'welcome',head:'',body:'Coding Fleet · '+row.tool+' · enter objective to start\n\nAsk a question or describe a task. The leader decides when to bring in workers.\nUse Tab to switch between leader and workers once tasks start.'}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
     if (absent && row.task==='leader') mail.push(absent)
@@ -366,6 +366,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     folded=false
     dir=''
     present()
+    options={...options,publish:undefined,key:undefined}
     draftAgent=choose(repo,options)
     snapshot=emptyRun(draftAgent)
     data=emptyView(draftAgent)

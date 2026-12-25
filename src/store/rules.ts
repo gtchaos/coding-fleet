@@ -21,6 +21,8 @@ export function integrated(state:Fleet,t:Task,head:string) {
   // Everything a Run accepts descends from its pinned base, so the listing is exact. A name instead of a SHA is asked directly.
   return /^[0-9a-f]{40,64}$/.test(head)?reachable(state.root,state.base,head).has(t.commit):ancestor(state.root,t.commit,head)
 }
+export const needsDesign=(s:Fleet)=>!!s.design && !s.designApproval
+export const designExhausted=(s:Fleet)=>s.audits.filter(a=>a.plan).length>=2
 export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
 export const turnLimit=(leader:Fields):number=>leader.turnLimit??8
 // The leader's limit counts turns in a row that changed nothing. Any change to the work clears it.
