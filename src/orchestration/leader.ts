@@ -17,7 +17,7 @@ import {attached,identified,recovery,capabilities,discover,route,invocation,exec
 
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
-const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('FLEET_')))
+export const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('FLEET_')))
 
 export function choose(repo:string,a:Fields) {
   const {home,list}=location(repo)
@@ -192,13 +192,13 @@ export function reply(dir:string,question:string,body:string) {
 }
 
 // Like Orca's short guide: a session that already holds the full brief gets only what changed.
-function prompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
+export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
   const prefix='Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name])
   const failure='If a fleet command fails, do only what its message or next field says. Never retry it unchanged, with another ID or key, or by another route. If it names no step, report it and stop.'
   if (briefed) return [
     'You coordinate Fleet '+s.name+'. Your first turn in this session holds the full rules and they still apply. Reread '+workflow+' when unsure.',
     prefix,failure,
-    'Check status before acting. Do not wait or poll. After processing each event use fleet ack ID. Return a short progress report.',
+    'Progress is below; skip fleet status unless you need task details. For direct user conversation or questions, reply directly without running extra commands. Do not wait or poll. Return a concise reply.',
     'Progress: '+JSON.stringify(progress(s)),
     'Incoming events: '+JSON.stringify(batch)
   ].join('\n')
@@ -338,7 +338,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         run.briefed=!briefed || undefined
         run.mark=c.actions??0
         c.runs.push(run)
-        return {run,c,s,input:prompt(s,batch,rules,briefed)}
+        return {run,c,s,input:leaderPrompt(s,batch,rules,briefed)}
       } catch(e) {
         if (resume || !(e instanceof Error)) throw e
         c.state='blocked'

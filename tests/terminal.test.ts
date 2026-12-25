@@ -227,7 +227,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   assert.ok(unreadMail(dir,state.mail).has('api'))
   const child=openTerminal('stty rows 12 cols 120; node "'+cli+'" tui',{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
-  const flow=[['├─',' '],['▸ ',' '],['├─','jm'],['Which schema?','\x1b[A'],['line 12','\t'],['Read only','\t'],['Send may wake','\t'],['line 12','progress?\r'],['user → api','\x03']]
+  const flow=[['├─',' '],['▸ ',' '],['├─','jm'],['Which schema?','\x1b[A'],['line 12','\t'],['Read only','\t'],['Live session','\t'],['line 12','progress?\r'],['user → api','\x03']]
   let out=''
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',chunk=>{

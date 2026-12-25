@@ -226,7 +226,6 @@ async function main() {
   if (cmd==='run') {
     const {dir,duplicate}=start(repo,a,name)
     if (!a.json && stdin.isTTY && stdout.isTTY) {
-      if (!duplicate) background(dir,'wake')
       const {dashboard}=await import('../src/tui/dashboard.ts')
       return dashboard(dir,repo,'tui',roster,format,fit,a,true)
     }
@@ -235,26 +234,14 @@ async function main() {
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
   }
   const {home,list}=location(repo)
-  if (cmd==='tui' && (!list.length || (!a.fleet && (list.length>1 || a.agent)))) {
-    const {createInterface}=await import('node:readline/promises')
-    const rl=createInterface({input:stdin,output:stdout})
-    try {
-      if (list.length>1) {
-        console.log(overview(summaries(home,list)))
-        a.fleet=(await rl.question('Run name or Enter to start: ')).trim()
-        need(!a.fleet || list.includes(a.fleet),'Unknown fleet')
-      }
-      if (!list.includes(a.fleet)) {
-        if (!a.fleet) delete a.fleet
-        const agent=choose(repo,a)
-        const goal=(await rl.question('Coding Fleet · '+agent.tool+' ('+clean(agent.binary)+') · enter objective to start: ')).trim()
-        if (!goal) return
-        const dir=bootstrap(repo,a,goal,agent)
-        a.fleet=read(dir).name
-        list.push(a.fleet)
-        background(dir,'wake')
-      }
-    } finally {rl.close()}
+  const bareTui=cmd==='tui' && !process.argv.slice(2).includes('tui')
+  if (cmd==='tui' && !a.fleet && !list.length) {
+    const {dashboard}=await import('../src/tui/dashboard.ts')
+    return dashboard('',repo,'tui',roster,format,fit,a,true)
+  }
+  if (cmd==='tui' && !a.fleet && list.length>1) {
+    const latest=summaries(home,list).find(r=>r.state!=='unavailable')
+    if (latest) a.fleet=latest.fleet
   }
   if (cmd==='list') {
     const rows=summaries(home,list)
@@ -343,13 +330,16 @@ async function main() {
   }
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
-  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a)
+  const snap=read(dir)
+  const openInChat=bareTui && !!snap.leader && snap.leader.state!=='blocked'
+  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,openInChat)
 }
 
 main().then(()=>{
   if (acted && process.env.FLEET_ROLE==='leader' && !process.exitCode && leaderWork(acted.cmd,acted.sub,acted.name))
     edit(acted.dir,s=>{
-      if (s.leader?.state==='running' && s.leader.runs.at(-1)?.id===process.env.FLEET_TURN)
+      const last=s.leader?.runs.at(-1)
+      if (s.leader?.state==='running' && !!process.env.FLEET_TURN && (last?.id===process.env.FLEET_TURN || last?.live===process.env.FLEET_TURN))
         s.leader.actions=(s.leader.actions??0)+1
     })
 }).catch(e=>{
