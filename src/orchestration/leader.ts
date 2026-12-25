@@ -58,6 +58,8 @@ export function choose(repo:string,a:Fields) {
       const models=nativeModels(repo,only,found[only])
       if (models.length===1) return route({...a,tool:only,model:models[0].model})
     }
+    need(capabilities(found).some(c=>c.installed),
+      'No coding agent found. Install Claude Code, Codex or another supported CLI and sign in. fleet doctor shows what Fleet can see.')
     need(best,'No eligible leader. Use fleet discover --models and specify --agent, --model or --provider as required.')
     return best.agent
   }
