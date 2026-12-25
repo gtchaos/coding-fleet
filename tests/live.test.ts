@@ -2,9 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {repo,sid} from './helpers.ts'
+import {spawnSync} from 'node:child_process'
+import {repo,sid,cli,typesKeys,openTerminal} from './helpers.ts'
 import {openLiveSession} from '../src/agents/live.ts'
-import {route} from '../src/agents/agents.ts'
+import {observe,route} from '../src/agents/agents.ts'
+import {chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
+import {control} from '../src/orchestration/workers.ts'
+import {edit,read} from '../src/store/store.ts'
+import {view} from '../src/store/view.ts'
 
 test('codex app-server live session stays warm across two turns and streams token deltas',async t=>{
   const r=repo(t)
@@ -82,4 +87,142 @@ test('claude stream-json live session stays warm across two turns and streams pa
   assert.deepEqual(deltas,['Hi ','one','Hi ','two'])
   assert.equal(r1.tokens,15)
   assert.equal(fs.readFileSync(starts,'utf8').trim().split('\n').length,1)
+})
+
+test('observe keeps live session evidence confirmed and human chat seamlessly unblocks stopped or stale leaders',async t=>{
+  const r=repo(t)
+  r.stub('codex',String.raw`
+    const prompt=process.argv.at(-1)
+    console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(sid)}}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'reply:'+prompt.slice(-40)}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  r.call('run','start goal','--agent','codex','-f','demo')
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+
+  // 1. Live log `{type:'session', sid}` preserves confirmed evidence during observe()/stop().
+  const liveLog=path.join(dir,'live-stale.log')
+  fs.writeFileSync(liveLog,JSON.stringify({type:'session',sid})+'\n')
+  const deadPid=spawnSync(process.execPath,['-e','']).pid!
+  edit(dir,s=>{
+    s.leader.state='running'
+    s.leader.runs.push({
+      id:'stale-run',owner:deadPid,pid:deadPid,agent:s.leader.agent,argv:['codex','live'],
+      session:sid,requested:sid,resuming:true,evidence:'confirmed',
+      startedAt:new Date().toISOString(),state:'running',log:liveLog
+    })
+  })
+  const observed={log:liveLog,session:sid,requested:sid,resuming:true,evidence:'confirmed' as const}
+  observe('codex',observed)
+  assert.equal(observed.evidence,'confirmed')
+
+  // 2. Stopping a stale leader marks userStopped + blocked; autonomous send/wake stay refused,
+  //    while human chatSendLeader unblocks and resumes cleanly.
+  control(dir,'leader',{attempt:'stale-run'},'stop')
+  assert.equal(read(dir).leader.state,'blocked')
+  assert.equal(read(dir).leader.userStopped,true)
+  assert.equal(read(dir).leader.runs.at(-1).evidence,'confirmed')
+  assert.equal(leaderBlockReason(view(dir,'leader').tasks[0]),undefined)
+  assert.throws(()=>send(dir,'leader','blocked cli'),/Leader paused/)
+
+  // Agents must never bypass userStopped via chatSendLeader.
+  const prevRole=process.env.FLEET_ROLE
+  process.env.FLEET_ROLE='worker'
+  try { assert.throws(()=>chatSendLeader(dir,'from worker'),/Only a user/) }
+  finally { if (prevRole===undefined) delete process.env.FLEET_ROLE; else process.env.FLEET_ROLE=prevRole }
+
+  // Even if an older persisted run had `evidence:'unverified'`, chatSendLeader + wake resumes the prior confirmed session.
+  edit(dir,s=>{s.leader.runs.at(-1).evidence='unverified'})
+  const prevPath=process.env.PATH
+  process.env.PATH=r.env.PATH
+  t.after(()=>{process.env.PATH=prevPath})
+  chatSendLeader(dir,'keep going')
+  assert.equal(read(dir).leader.state,'idle')
+  assert.equal(read(dir).leader.userStopped,undefined)
+  const woken=await wake(dir)
+  assert.equal(woken.lastTurn,'passed')
+  assert.equal(read(dir).leader.runs.at(-1).session,sid)
+
+  // 3. Stale leader can be continued directly from chat without manual `s -> y` first.
+  const deadPid2=spawnSync(process.execPath,['-e','']).pid!
+  const staleLog2=path.join(dir,'live-stale-2.log')
+  fs.writeFileSync(staleLog2,JSON.stringify({type:'session',sid})+'\n')
+  edit(dir,s=>{
+    s.leader.state='running'
+    s.leader.runs.push({
+      id:'stale-run-2',owner:deadPid2,pid:deadPid2,agent:s.leader.agent,argv:['codex','live'],
+      session:sid,requested:sid,resuming:true,evidence:'confirmed',
+      startedAt:new Date().toISOString(),state:'running',log:staleLog2
+    })
+  })
+  assert.equal(view(dir,'leader').tasks[0].state,'stale')
+  assert.equal(leaderBlockReason(view(dir,'leader').tasks[0]),undefined)
+  chatSendLeader(dir,'recover directly')
+  assert.equal(read(dir).leader.state,'idle')
+  assert.equal(read(dir).leader.runs.at(-1).state,'interrupted')
+
+  // 4. Hard blocks (login_required, quota_exhausted, mismatch) remain strictly read-only and refused.
+  for (const [patch,pattern] of [
+    [(s:any)=>{s.leader.state='blocked';s.leader.runs.at(-1).failure='login_required'},/Sign in locally/],
+    [(s:any)=>{s.leader.state='blocked';s.leader.runs.at(-1).failure='quota_exhausted'},/Quota exhausted/],
+    [(s:any)=>{s.leader.state='blocked';s.leader.runs.at(-1).failure=undefined;s.leader.runs.at(-1).evidence='mismatch'},/Session conflict/]
+  ] as const) {
+    edit(dir,patch)
+    assert.match(leaderBlockReason(view(dir,'leader').tasks[0])??'',pattern)
+    assert.throws(()=>chatSendLeader(dir,'should fail'),pattern)
+  }
+})
+
+test('bare fleet opens a user-stopped leader directly in editable chat and continues on Enter',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.stub('codex',String.raw`
+    const rl=require('readline')
+    if (process.argv[2]==='app-server') {
+      const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
+      rl.createInterface({input:process.stdin}).on('line',line=>{
+        const msg=JSON.parse(line)
+        if(msg.method==='initialize') return send({id:msg.id,result:{userAgent:'codex-test'}})
+        if(msg.method==='thread/resume' || msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+        if(msg.method==='turn/start'){
+          const id='t1', text=msg.params.input[0].text
+          send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
+          send({method:'item/agentMessage/delta',params:{turnId:id,delta:'resumed-ok'}})
+          send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
+        }
+      })
+      return
+    }
+    console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(sid)}}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'initial-ok'}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  r.call('run','first step','--agent','codex','-f','demo')
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  edit(dir,s=>{s.leader.state='blocked';s.leader.userStopped=true;s.leader.error='user_stopped'})
+
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out='', step=0
+  await new Promise<void>((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Timed out at step '+step+': '+out.slice(-500))),20000)
+    child.stdout.on('data',chunk=>{
+      out+=chunk
+      if (step===0 && out.includes('Paused · Enter message to continue')) {
+        step++
+        child.stdin.write('continue now\r')
+      } else if (step===1 && out.includes('resumed-ok')) {
+        step++
+        clearTimeout(timer)
+        child.stdin.write('\x03')
+      }
+    })
+    child.on('exit',code=>{clearTimeout(timer);code===0?resolve():reject(Error(out.slice(-500)))})
+  })
+  assert.equal(step,2)
+  const final=read(dir)
+  assert.equal(final.leader.state,'idle')
+  assert.equal(final.leader.userStopped,undefined)
+  assert.equal(final.leader.runs.at(-1).session,sid)
 })

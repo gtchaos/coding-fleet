@@ -53,12 +53,20 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     sessionKey=''
   }
 
+  function latestSession(c:Fields):string|undefined {
+    for (let i=c.runs.length-1; i>=0; i--) {
+      const r=c.runs[i]
+      if (r.agent && (r.agent.tool!==c.agent.tool || r.agent.vendor!==c.agent.vendor)) break
+      if (identified(r)) return r.session??undefined
+      if (r.handoff) break
+    }
+  }
+
   async function ensureSession(silent=false):Promise<LiveSession|undefined> {
     if (closed || fallback) return
     const snap=read(dir), c=snap.leader
     if (!c || c.state==='blocked' || attached(c) || !supportsLive(c.agent)) return
-    const last=c.runs.at(-1)
-    const old=last && identified(last)?last.session??undefined:undefined
+    const old=latestSession(c)
     const key=JSON.stringify([c.agent.tool,c.agent.model,c.agent.effort,c.agent.transport,snap.permissions!=='ask',old??'new'])
     if (session && !session.closed && (!sessionKey || sessionKey===key || session.sessionId===old)) return session
     if (session) dropSession()
@@ -121,7 +129,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           if (idleTurns(leader)>=turnLimit(leader)) {leader.state='blocked';leader.error='Turn budget exhausted';return}
           const batch=waiting.slice(0,8)
           const prev=leader.runs.at(-1)
-          const old=prev && identified(prev)?prev.session??undefined:undefined
+          const old=latestSession(leader)
           const sid=live.sessionId??old??null
           const run:Run={
             id:randomUUID(),live:live.token,owner:process.pid,pid:live.pid,
@@ -155,6 +163,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         try {
           result=await live.turn(input,{
             onSession(sid) {
+              if (sid!==run.session) writeLog({type:'session',sid})
               run.session=sid
               run.evidence=run.resuming?'confirmed':'observed'
             },
@@ -192,6 +201,11 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         edit(dir,s=>{
           const current=s.leader
           if (!current || current.runs.at(-1)?.id!==run.id) return
+          if (current.userStopped) {
+            run.state='interrupted'
+            run.success=false
+            run.error='user_stopped'
+          }
           run.progressed=run.state==='passed' && (current.actions??0)>(run.mark??0)
           delete run.mark
           delete run.live
@@ -200,8 +214,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             for (const m of s.mail??[]) if (m.turn===run.id && !m.ack && m.from==='user' && !m.required) confirm(m,'leader')
           }
           settle(s,run)
-          current.state=run.state==='passed'?'idle':'blocked'
-          current.error=run.error
+          current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
+          current.error=current.userStopped?'user_stopped':run.error
           if (run.state==='passed' && idleTurns(current)>=turnLimit(current)) {
             current.state='blocked'
             current.error='Turn budget exhausted'

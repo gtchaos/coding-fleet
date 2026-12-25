@@ -167,7 +167,7 @@ function parse(tool:string,run:Partial<Run>) {
     let e
     try { e=JSON.parse(line) } catch { continue }
     if (!e || typeof e!=='object') continue
-    const event=acp?e:adapter.event?.(e)
+    const event=acp?e:e.type==='session' && typeof e.sid==='string'?{sid:e.sid}:adapter.event?.(e)
     if (!event) continue
     const warned=acp && typeof event.delta==='string' ? adapter.notice?.(event.delta) : undefined
     const {sid,usage,actual}=event, ok=warned?false:event.ok

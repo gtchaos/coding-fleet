@@ -8,7 +8,7 @@ import {stdin,stdout} from 'node:process'
 import {recent,liveActivity} from '../orchestration/logs.ts'
 import {createLiveLeader,type LiveLeaderController} from '../orchestration/live-leader.ts'
 import {control,diff} from '../orchestration/workers.ts'
-import {choose,bootstrap,background,send} from '../orchestration/leader.ts'
+import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
 import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {read} from '../store/store.ts'
@@ -47,7 +47,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       liveLeader.pump()
     }
   }
-  const readOnly=(row:Fields)=>row.task==='review' || row.state==='stale' || row.task==='leader' && row.state==='blocked' ||
+  const readOnly=(row:Fields)=>row.task==='leader' ? !!leaderBlockReason(row) :
+    row.task==='review' || row.state==='stale' ||
     ['done','passed','superseded','host_change_required','checking','verification_failed',
       'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
@@ -130,8 +131,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           } catch { notice='Could not save read marker' }
         }
         const disabled=changed || (!!dir && readOnly(row))
-        const mode=!dir?'Ready · Enter starts a new Run':changed?'Target changed · Esc to reopen':disabled?'Read only':
-          row.task==='leader'?(isLive?'Streaming · Ctrl+C quit':'Live session · Tab switch · Ctrl+O attach'):'Async · worker reads inbox'
+        const blockReason=row.task==='leader'?leaderBlockReason(row):undefined
+        const mode=!dir?'Ready · Enter starts a new Run':changed?'Target changed · Esc to reopen':disabled?(blockReason||'Read only'):
+          row.task==='leader'?(isLive?'Streaming · Ctrl+C quit':row.state==='stale'?'Interrupted · Enter message to continue':
+            row.state==='blocked'?'Paused · Enter message to continue':'Live session · Tab switch · Ctrl+O attach'):'Async · worker reads inbox'
         const history=content.slice(top,top+h)
         const draft=drafts.get(chat)??''
         const chars=Array.from(draft)
@@ -299,7 +302,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         if (k==='tab') {folded=false; openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)}
         else if (k==='up'||k==='down') positions.set(chat,Math.max(0,(positions.get(chat)??bottom)+(k==='up'?-1:1)))
         else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
-        else if (dir && readOnly(row)) notice='Read only · Esc back'
+        else if (dir && readOnly(row)) notice=(row.task==='leader' && leaderBlockReason(row) || 'Read only')+' · Esc back'
         else if (k==='left') cursors.set(chat,Math.max(0,cur-1))
         else if (k==='right') cursors.set(chat,Math.min(chars.length,cur+1))
         else if (k==='home' || (key.ctrl && k==='a')) cursors.set(chat,0)
@@ -332,7 +335,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
             scheduleRefresh()
             return refresh()
           }
-          send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
+          if (row.task==='leader') chatSendLeader(dir,draft,{transferId:row.transferId??null})
+          else send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
           drafts.delete(chat)
           cursors.delete(chat)
           positions.delete(chat)
@@ -436,7 +440,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         confirm = ''
         if (k==='y' && row.attempt) {
           const target = [cli,action,row.task,'--repo',repo,'-f',data.fleet,'--attempt',row.attempt]
-          if (action==='stop') notice = String(control(dir,row.task,{attempt:row.attempt},'stop'))
+          if (action==='stop') {
+            const res=control(dir,row.task,{attempt:row.attempt},'stop')
+            if (row.task==='leader') liveLeader?.interrupt()
+            notice=typeof res==='string'?res:(row.task==='leader'?'Leader stopped · press m to continue':(res?.next??row.task+' stopped'))
+          }
           else {
             const child = spawn(process.execPath,target,{stdio:['ignore','ignore','pipe'], detached:true})
             let error = ''
