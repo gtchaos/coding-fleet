@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
 import {adapters} from './adapters.ts'
-import {discover} from './agents.ts'
+import {discover,turnEnv} from './agents.ts'
 import {autoAllow} from '../governance/approval.ts'
 import {need} from '../governance/git.ts'
 
@@ -80,7 +80,7 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
   const binary=discover().codex
   need(binary && (!agent.binary || binary===agent.binary),'CLI unavailable or changed')
   const args=['app-server',
-    ...(['FLEET_ROLE','FLEET_TURN','FLEET_NAME'] as const).flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[]),
+    ...turnEnv.flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[]),
     ...(agent.effort?['-c','model_reasoning_effort='+JSON.stringify(agent.effort)]:[])
   ]
   const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']})

@@ -26,6 +26,9 @@ import {audit,gate,amend} from '../src/governance/audit.ts'
 import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/cli/help.ts'
 import {recent,follow,progressLine} from '../src/orchestration/logs.ts'
+import {listen} from '../src/orchestration/notify.ts'
+
+listen()
 
 function format(data:unknown) {
   if (typeof data === 'string') return data.split('\n').map(clean).join('\n')

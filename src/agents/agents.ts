@@ -8,6 +8,8 @@ import {need,text} from '../governance/git.ts'
 
 import {adapters} from './adapters.ts'
 import {converse} from './acp.ts'
+/** What tells Fleet that a command comes from an agent's turn, and from which one. */
+export const turnEnv=['FLEET_ROLE','FLEET_TURN','FLEET_NAME'] as const
 export {piArgs} from './adapters.ts'
 
 const tools:string[]=Object.keys(adapters)
@@ -241,7 +243,7 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
     err=fs.openSync(log+'.err','wx',0o600)
     // Codex strips custom env vars from shell subprocesses unless explicitly set via shell_environment_policy.
     const fleetEnv=!acp && argv[1]==='exec' && argv[2]==='--sandbox'
-      ? (['FLEET_ROLE','FLEET_TURN','FLEET_NAME'] as const).flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[])
+      ? turnEnv.flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[])
       : []
     const args=fleetEnv.length?[...argv.slice(1,4),...fleetEnv,...argv.slice(4)]:argv.slice(1,acp?-1:undefined)
     child=spawn(argv[0],args,{cwd,env:acp?.env?{...env,...acp.env}:env,detached:true,

@@ -94,13 +94,25 @@ export function locked<T>(dir:string,fn:()=>T,name='writing') {
     try {return fn()} finally {fs.renameSync(lock,tmp)}
   } finally {fs.rmSync(tmp,{recursive:true,force:true})}
 }
+type Observer=(dir:string,before:Fleet,after:Fleet)=>void
+const observers=new Set<Observer>()
+/** Hear about every change this process commits, with the state before and after. Returns a way to stop. */
+export function onChange(observer:Observer) {
+  observers.add(observer)
+  return ()=>{observers.delete(observer)}
+}
 export function edit<T>(dir:string,fn:(s:Fleet)=>T) {
-  return locked(dir,()=>{
-    const state=read(dir)
+  let change:[Fleet,Fleet]|undefined
+  const result=locked(dir,()=>{
+    const state=read(dir), before=observers.size?structuredClone(state):undefined
     const result=fn(state)
     save(dir,state)
+    if (before) change=[before,state]
     return result
   })
+  // Observers run after the lock is released. What one of them does cannot undo or fail the write.
+  if (change) for (const observer of observers) try {observer(dir,...change)} catch {}
+  return result
 }
 
 export function task(state:Fleet,name:string) {

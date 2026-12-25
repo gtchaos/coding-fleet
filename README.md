@@ -336,6 +336,16 @@ Layout references include Orca’s [agent rows](https://github.com/stablyai/orca
 
 Closing the dashboard, or starting another objective from it, never interrupts the leader. A separate process owns its session, finishes the turn and any waiting messages, then exits. Later worker events wake the leader as usual. Reopen `fleet` to see tool activity and the result. Text streams live only in the dashboard that started the turn. Use `fleet stop leader` to stop it. Attaching to the leader still ends its current turn first.
 
+**Notifications.** When a Run waits for you and no dashboard has it open, Fleet tells you. It does so when a decision is needed, when the leader is blocked, and when a reply arrives with nothing left running. Progress while work continues is not announced. macOS shows a desktop notification through `osascript`. Linux uses `notify-send` when it is installed. To be told somewhere else, such as on your phone from an SSH session, set `FLEET_NOTIFY` to a shell command:
+
+```sh
+export FLEET_NOTIFY='curl -s -d "$FLEET_NOTIFY_BODY" "$YOUR_PUSH_URL"'
+```
+
+The command receives `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO`. The body can quote an agent's reply, so a command that posts it sends that text to the service you chose. `FLEET_NOTIFY=off` turns notifications off.
+
+When you reopen a Run after more than a minute away, the leader chat ends with a short summary: how long you were away, what the workers reported, what is still running, the latest review and whether a decision waits for you. It disappears when you send a message.
+
 An interactive `fleet run` opens the leader chat. Press **Esc** for the roster and **n** for a new objective. The new Run starts without the previous Run’s publication permission or idempotency key. Resuming the same Run preserves its publication policy.
 
 To continue directly in a supported provider CLI, press **a** on the roster or use `fleet attach` for the leader and `fleet attach TASK` for a worker. Add `--json` to preview the command without launching it. Only users can attach. Fleet requires a confirmed session for the current assignment and the original working directory. After a handoff, wait for the new session. A missing worker checkout never falls back to the project root.
