@@ -5,6 +5,7 @@ import type {Fields} from '../types.ts'
 import {read} from '../store/store.ts'
 import {background,cleanEnv} from './leader.ts'
 import {createLiveLeader,type LiveStreamState} from './live-leader.ts'
+import {listen} from './notify.ts'
 
 export interface LeaderConnection {
   readonly stream:LiveStreamState
@@ -96,4 +97,7 @@ async function host(dir:string) {
   live.pump()
 }
 
-if (process.argv[1]===fileURLToPath(import.meta.url)) await host(process.argv[2])
+if (process.argv[1]===fileURLToPath(import.meta.url)) {
+  listen()
+  await host(process.argv[2])
+}

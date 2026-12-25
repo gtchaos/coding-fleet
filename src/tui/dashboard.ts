@@ -11,7 +11,9 @@ import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
-import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
+import {away,channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
+import {lastSeen,watch} from '../store/presence.ts'
+import {inProgress} from '../store/rules.ts'
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
 
@@ -37,6 +39,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let chat=startInChat && data.tasks[0]?channel(data.tasks[0]):'', detailKey='', folded=false
   let unread=dir?unreadMail(dir,snapshot.mail??[]):new Map<string,string>()
   const attention=(t:Fields):string|undefined=>t.attention
+  // While a dashboard has the run open, nobody needs a notification about it.
+  let leave=()=>{}, absent:Block|undefined
+  function present(returning=false) {
+    leave()
+    leave=()=>{}
+    absent=undefined
+    if (cmd!=='tui' || !dir) return
+    if (returning) absent=away(lastSeen(dir),snapshot)
+    leave=watch(dir)
+  }
+  present(true)
   function openChat(next:number) {
     index=next
     chat=channel(data.tasks[index])
@@ -145,6 +158,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (!dir) return [{id:'welcome',head:'',body:'Coding Fleet · '+row.tool+' · enter objective to start\n\nType any message below and press Enter to begin.\nUse Tab to switch between leader and workers once tasks start.'}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
+    if (absent && row.task==='leader') mail.push(absent)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
   function syncChat() {
@@ -271,7 +285,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let timer:NodeJS.Timeout|undefined
   function scheduleRefresh() {
     clearTimeout(timer)
-    const active=!liveLeader?.stream.streaming && data.tasks.some((t:Fields)=>['running','checking','queued','dispatching'].includes(t.state))
+    const active=!liveLeader?.stream.streaming && data.tasks.some((t:Fields)=>inProgress(t.state))
     timer=setTimeout(()=>{refresh();scheduleRefresh()},active?400:2000)
   }
   function refresh() {
@@ -294,6 +308,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     clearTimeout(timer)
     const working=!!dir && (liveLeader?.stream.streaming || data.tasks[0]?.task==='leader' && data.tasks[0].state==='running')
     liveLeader?.detach()
+    leave()
     tui.stop({preserveScreen:true})
     if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
@@ -334,6 +349,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     data=view(dir,undefined,snapshot)
     index=0
     chat=channel(data.tasks[0])
+    present()
     bindLive()
     scheduleRefresh()
     return refresh()
@@ -345,6 +361,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     positions.clear()
     folded=false
     dir=''
+    present()
     draftAgent=choose(repo,options)
     snapshot=emptyRun(draftAgent)
     data=emptyView(draftAgent)
@@ -366,6 +383,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const slash=text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
     const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
+    if (!slash) absent=undefined
     if (name==='new') return arg?startNewRun(arg,choose(repo,options),true):resetComposer()
     if (!arg) {
       if (['quit','exit','q'].includes(name)) return quit()

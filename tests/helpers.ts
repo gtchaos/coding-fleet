@@ -6,6 +6,8 @@ import {spawn,spawnSync,execFileSync,type SpawnOptionsWithoutStdio} from 'node:c
 import assert from 'node:assert/strict'
 import headless from '@xterm/headless'
 
+// No test may pop a notification on the developer's desktop. A test of notifications sets its own command.
+process.env.FLEET_NOTIFY='off'
 export const root=fileURLToPath(new URL('../',import.meta.url))
 export const cli=path.join(root,'bin/fleet.ts')
 // A busy fake must stay active until the test has actually queued its messages.

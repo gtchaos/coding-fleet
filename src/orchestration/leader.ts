@@ -13,11 +13,12 @@ import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
-import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
+import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,turnEnv,vendorList} from '../agents/agents.ts'
 
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
-export const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('FLEET_')))
+/** The environment for a background process: everything except what identifies an agent's turn. */
+export const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!(turnEnv as readonly string[]).includes(k)))
 
 export function choose(repo:string,a:Fields) {
   const {home,list}=location(repo)

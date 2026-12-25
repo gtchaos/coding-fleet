@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Notify the user when a Run waits for them and no dashboard has it open: a decision is needed, the leader is blocked, or a reply arrived with nothing left running. macOS and Linux desktops are supported. `FLEET_NOTIFY` takes a shell command for any other channel, or `off`.
+- Summarize what happened while you were away when you reopen a Run: time away, worker reports, work in progress, the latest review and pending decisions.
 - Put each leader reply after the message it answers. A message sent while the leader was busy used to sit above the reply to the one before it. A message still waiting is shown below the reply in progress.
 - Show what a Claude tool call does, such as `$ npm test` or `$ Read src/add.js`, in place of the tool's name alone.
 - Show `no plan yet` in the dashboard title for a chat without a plan. It used to read `planning required`.

@@ -2,6 +2,7 @@ import type {Fields,Fleet,Message,Run} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {verification} from '../store/view.ts'
+import {inProgress,quiet} from '../store/rules.ts'
 import {clean} from './format.ts'
 import type {Block} from './chat.ts'
 
@@ -80,6 +81,30 @@ export function unreadMail(dir:string,mail:Message[]) {
   const read=positions(dir)
   for (const [name,id] of latest) if (read[name]===id) latest.delete(name)
   return latest
+}
+const span=(ms:number)=>{
+  const m=Math.floor(ms/60000), h=Math.floor(m/60), d=Math.floor(h/24)
+  return d?d+'d '+h%24+'h':h?h+'h '+m%60+'m':m+'m'
+}
+/** What happened since the Run was last on screen, as one block. Nothing after a short break or when nothing changed. */
+export function away(since:number|undefined,s:Fleet,now=Date.now()):Block|undefined {
+  if (!since || now-since<60000) return
+  const fresh=(s.mail??[]).filter(m=>m.from!=='user' && Date.parse(m.at)>since)
+  if (!fresh.length) return
+  const reported=new Set(fresh.filter(m=>m.kind==='worker_done').map(m=>m.from))
+  const replies=fresh.filter(m=>m.from==='leader' && m.to==='user').length
+  const gates=[s.leader,...s.tasks].filter(t=>t?.gate).length
+  const audit=s.audits.at(-1)
+  const rows:[string,string|false|undefined][]=[
+    ['Leader',s.leader && [s.leader.state,s.leader.state==='blocked' && s.leader.error,replies && (replies>1?replies+' replies':'1 reply')+' above']
+      .filter(Boolean).join(' · ')],
+    ['Reported',s.tasks.filter(t=>reported.has(t.id)).map(t=>t.id+' '+t.state.replaceAll('_',' ')).join(' · ')],
+    ['Working',s.tasks.filter(t=>inProgress(t.state)).map(t=>t.id).join(' · ')],
+    ['Review',audit && audit.state.replaceAll('_',' ')+' on '+String(audit.commit).slice(0,8)],
+    ['Needs you',gates>0 && gates+(gates>1?' decisions':' decision')+' · press !'],
+    ['Next',!gates && quiet(s) && 'Nothing is running. Your move.']]
+  return {id:'away',head:'While you were away · '+span(now-since),
+    body:rows.filter(([,value])=>value).map(([key,value])=>key.padEnd(10)+value).join('\n')}
 }
 export function markRead(dir:string,name:string,id:string) {
   const tmp=cursors(dir)+'.'+process.pid+'.tmp'

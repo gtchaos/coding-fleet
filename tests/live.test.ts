@@ -308,12 +308,17 @@ test('closing the dashboard leaves the leader working through its turn and the m
   await until(()=>!running(owner) && !running(pid))
 
   // The second message was sent before the first reply. Each reply still follows what it answers.
+  fs.writeFileSync(path.join(dir,'seen'),new Date(Date.now()-2*3600000-5000).toISOString())
   const third=open()
   t.after(()=>third.child.kill())
   const done=await third.see('finished turn-2')
   const order=['build it','finished turn-1','then this','finished turn-2'].map(text=>done.indexOf(text))
   assert.deepEqual(order,[...order].sort((a,b)=>a-b),done)
   assert.ok(order[0]>=0,done)
+  // Coming back after two hours, the first screen says what happened.
+  assert.match(done,/While you were away · 2h 0m/)
+  assert.match(done,/Leader\s+idle · 2 replies above/)
+  assert.match(done,/Nothing is running\. Your move\./)
   third.type('\x03')
   assert.equal(await third.exited,0)
 })
