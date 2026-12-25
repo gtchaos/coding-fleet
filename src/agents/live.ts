@@ -65,7 +65,7 @@ function killGroup(pid?:number) {
   setTimeout(()=>{try {process.kill(-pid,'SIGKILL')} catch {}},400).unref()
 }
 
-async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string}):Promise<LiveSession> {
+async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string,signal?:AbortSignal}):Promise<LiveSession> {
   const binary=discover().codex
   need(binary && (!agent.binary || binary===agent.binary),'CLI unavailable or changed')
   const args=['app-server',
@@ -73,6 +73,8 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
     ...(agent.effort?['-c','model_reasoning_effort='+JSON.stringify(agent.effort)]:[])
   ]
   const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']})
+  const onAbort=()=>killGroup(child.pid)
+  opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, seq=0, threadId:string|undefined, activeTurnId:string|undefined
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeTurn:{
@@ -197,11 +199,11 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
       })
     },
     interrupt() {if (!closed && activeTurnId) send({id:++seq,method:'turn/interrupt',params:{threadId,turnId:activeTurnId}})},
-    close() {closed=true;lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
   }
 }
 
-async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string}):Promise<LiveSession> {
+async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string,signal?:AbortSignal}):Promise<LiveSession> {
   const binary=discover().claude
   need(binary && (!agent.binary || binary===agent.binary),'CLI unavailable or changed')
   const requested=opts.old??randomUUID()
@@ -209,6 +211,8 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
     ...(agent.model?['--model',agent.model]:[]),...(agent.effort?['--effort',agent.effort]:[]),
     ...(opts.auto?['--permission-mode','bypassPermissions']:[]),...(opts.old?['--resume',opts.old]:['--session-id',requested])]
   const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']})
+  const onAbort=()=>killGroup(child.pid)
+  opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, sessionId:string|undefined=opts.old
   let activeTurn:{
     hooks:LiveHooks,streamed:string,tokens?:number,resolve:(r:LiveTurnResult)=>void,timer:NodeJS.Timeout
@@ -275,14 +279,16 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
       })
     },
     interrupt() {killGroup(child.pid)},
-    close() {closed=true;lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
   }
 }
 
-async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string}):Promise<LiveSession> {
+async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string,signal?:AbortSignal}):Promise<LiveSession> {
   const adapter=adapters[agent.tool as Tool], binary=discover()[agent.tool]
   need(binary && adapter?.acp && (!agent.binary || binary===agent.binary),'ACP CLI unavailable')
   const child=spawn(binary,adapter.acp,{cwd,env:adapter.env?{...env,...adapter.env}:env,detached:true,stdio:['pipe','pipe','pipe']})
+  const onAbort=()=>killGroup(child.pid)
+  opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, seq=0, sessionId:string|undefined
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeHooks:LiveHooks|undefined, streamed='', noticeErr:unknown
@@ -386,11 +392,11 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{ol
       } finally {activeHooks=undefined}
     },
     interrupt() {killGroup(child.pid)},
-    close() {closed=true;lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
   }
 }
 
-export async function openLiveSession(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string}):Promise<LiveSession> {
+export async function openLiveSession(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{old?:string,auto:boolean,token:string,signal?:AbortSignal}):Promise<LiveSession> {
   if (agent.tool==='codex') return openCodexLive(agent,cwd,env,opts)
   if (agent.tool==='claude') return openClaudeLive(agent,cwd,env,opts)
   if (agent.transport==='acp') return openAcpLive(agent,cwd,env,opts)

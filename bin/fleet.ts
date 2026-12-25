@@ -330,8 +330,8 @@ async function main() {
   }
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
-  const snap=read(dir)
-  const openInChat=bareTui && !!snap.leader && snap.leader.state!=='blocked'
+  const snap=read(dir), leaderRow=view(dir,undefined,snap).tasks[0]
+  const openInChat=bareTui && leaderRow?.task==='leader' && !['blocked','stale'].includes(leaderRow.state)
   dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,openInChat)
 }
 

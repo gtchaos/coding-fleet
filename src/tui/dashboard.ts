@@ -47,7 +47,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       liveLeader.pump()
     }
   }
-  const readOnly=(row:Fields)=>row.task==='review' || row.task==='leader' && row.state==='blocked' ||
+  const readOnly=(row:Fields)=>row.task==='review' || row.state==='stale' || row.task==='leader' && row.state==='blocked' ||
     ['done','passed','superseded','host_change_required','checking','verification_failed',
       'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
