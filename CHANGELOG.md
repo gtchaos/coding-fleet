@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Position and show the real terminal hardware cursor at the exact CJK/emoji-aware input caret in TUI Chat and inline prompts (replacing the fake `▏` glyph) so macOS/Linux IME candidate windows follow the cursor.
 - Let users continue a paused (`userStopped`), interrupted, or `stale` leader directly by typing in TUI Chat instead of trapping them in `Read only` (while keeping autonomous wakes paused and hard blocks like `login_required`, `quota_exhausted`, `budget_exhausted`, and session conflicts strictly enforced). Fix `observe()` ignoring live-leader `{type:'session', sid}` log lines, interrupt active live turns on TUI `s → y`, and show clear stop/block notices instead of `[object Object]`.
 - Add persistent warm leader sessions (`src/agents/live.ts`, `src/orchestration/live-leader.ts`) over `codex app-server`, `claude --input-format stream-json --include-partial-messages`, and ACP for instant, token-by-token streaming directly inside the TUI chat box with zero per-turn cold restarts. Bare `fleet` now opens directly into the live split-chat workspace (including on empty repos) so you can start typing immediately and switch across leader/workers with `Tab` or attach natively with `Ctrl+O`. Skip redundant resumed `fleet status` and user-chat `fleet ack` round-trips.
 - Open the split live-chat workspace immediately when `fleet run` is invoked in an interactive terminal (while keeping `--json` and non-TTY invocations synchronous and scriptable).

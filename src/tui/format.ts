@@ -8,11 +8,20 @@ export function clean(value:unknown) {
 // is one wide cell pair. A symbol such as ☁ is narrow unless U+FE0F asks for its emoji form.
 const graphemes=new Intl.Segmenter(undefined,{granularity:'grapheme'})
 const wide=/[\p{Emoji_Presentation}\p{Script=Han}\u3000-\u9fff\uac00-\ud7af\uff01-\uff60]/u
+function cellWidth(segment:string) {
+  return wide.test(segment) || segment.includes('\ufe0f') ? 2 : /^[\p{Mark}\p{Cf}]+$/u.test(segment) ? 0 : 1
+}
+/** Terminal column width of the sanitized text. */
+export function measure(value:unknown) {
+  let n=0
+  for (const {segment} of graphemes.segment(clean(value))) n+=cellWidth(segment)
+  return n
+}
 /** The text cut to a number of terminal columns and padded to exactly that many. */
 export function fit(value:unknown, width:number) {
   let text = '', n = 0
   for (const {segment} of graphemes.segment(clean(value))) {
-    const size = wide.test(segment) || segment.includes('\ufe0f') ? 2 : /^[\p{Mark}\p{Cf}]+$/u.test(segment) ? 0 : 1
+    const size = cellWidth(segment)
     if (n + size > width) break
     text += segment
     n += size
