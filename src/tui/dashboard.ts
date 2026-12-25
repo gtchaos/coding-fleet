@@ -60,8 +60,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const help=[
     'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
-    ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
-      'n           New objective','g           Decide · type the option or its number','a / Ctrl+O  Attach native interactive CLI session','r / s       Resume / stop with confirmation',
+    ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab switch · /quit exit',
+      'n / /new    New objective','g           Decide · type the option or its number','a / Ctrl+O  Attach native interactive CLI session','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
   ].join('\n')
   function wrap(line:string,width:number) {
@@ -144,7 +144,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const sliceStart=Math.max(0,cur-maxVis)
         const beforeCur=chars.slice(sliceStart,cur).join('')
         const shownDraft=beforeCur+chars.slice(cur).join('')
-        const hintLine=paint(fit(notice||(bodyW<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Ctrl+O attach · Esc roster'),bodyW),notice?33:2)
+        const hintLine=paint(fit(notice||(bodyW<51?'Esc back · /quit exit':(disabled?'':'Enter send · ')+'Tab switch · /quit exit · Ctrl+O attach · Esc roster'),bodyW),notice?33:2)
         const inputLine=fit(disabled?'':'> '+shownDraft,bodyW)
         if (splitChat) {
           const tree=data.tasks[0]?.task==='leader'
@@ -275,6 +275,55 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   stdout.write('\x1b[?1049h\x1b[?25l')
   for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
   stdout.on('resize',draw)
+  function attachSession(row:Fields) {
+    liveLeader?.close()
+    clearTimeout(timer)
+    stdin.setRawMode(false)
+    stdin.pause()
+    stdout.write('\x1b[?25h\x1b[?1049l')
+    try {
+      notice='Returned from '+attach(dir,row.task,row.attempt??null)
+    } finally {
+      stdout.write('\x1b[?1049h\x1b[?25l')
+      stdin.setRawMode(true)
+      stdin.resume()
+      bindLive()
+      scheduleRefresh()
+    }
+    return refresh()
+  }
+  function startNewRun(goal:string,agent:Fields|undefined,fresh=false) {
+    const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
+    const nextDir=bootstrap(repo,opts,goal,agent)
+    drafts.clear()
+    cursors.clear()
+    positions.clear()
+    folded=false
+    dir=nextDir
+    snapshot=read(dir)
+    data=view(dir,undefined,snapshot)
+    index=0
+    chat=channel(data.tasks[0])
+    bindLive()
+    scheduleRefresh()
+    return refresh()
+  }
+  function resetComposer() {
+    liveLeader?.close()
+    liveLeader=undefined
+    drafts.clear()
+    cursors.clear()
+    positions.clear()
+    folded=false
+    dir=''
+    draftAgent=choose(repo,options)
+    snapshot={name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent:draftAgent,runs:[],state:'ready'}}
+    data=emptyView(draftAgent!)
+    index=0
+    chat=channel(data.tasks[0])
+    scheduleRefresh()
+    draw()
+  }
   stdin.on('keypress', (ch,key)=>{
     const k = key.name
     if ((!input && !chat && k==='q') || (key.ctrl && k==='c')) return quit()
@@ -291,23 +340,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           else {drafts.delete(chat);cursors.delete(chat)}
         }
         if (k==='escape') { if (dir) {chat=''; return refresh()} else return quit() }
-        if (key.ctrl && k==='o' && dir) {
-          liveLeader?.close()
-          clearTimeout(timer)
-          stdin.setRawMode(false)
-          stdin.pause()
-          stdout.write('\x1b[?25h\x1b[?1049l')
-          try {
-            notice='Returned from '+attach(dir,row.task,row.attempt??null)
-          } finally {
-            stdout.write('\x1b[?1049h\x1b[?25l')
-            stdin.setRawMode(true)
-            stdin.resume()
-            bindLive()
-            scheduleRefresh()
-          }
-          return refresh()
-        }
+        if (key.ctrl && k==='o' && dir) return attachSession(row)
         if (k==='tab') {folded=false; openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)}
         else if (k==='up'||k==='down') positions.set(chat,Math.max(0,(positions.get(chat)??bottom)+(k==='up'?-1:1)))
         else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
@@ -330,20 +363,33 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (cur<chars.length) setDraft([...chars.slice(0,cur),...chars.slice(cur+1)],cur)
         }
         else if (k==='return' && draft.trim()) {
-          if (!dir) {
-            const nextDir=bootstrap(repo,{...options,fleet:undefined},draft.trim(),draftAgent)
-            drafts.clear()
-            cursors.clear()
-            positions.clear()
-            dir=nextDir
-            snapshot=read(dir)
-            data=view(dir,undefined,snapshot)
-            index=0
-            chat=channel(data.tasks[0])
-            bindLive()
-            scheduleRefresh()
-            return refresh()
+          const trimmed=draft.trim()
+          const slash=trimmed.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
+          if (slash) {
+            const name=slash[1].toLowerCase(), arg=(slash[2]??'').trim()
+            if (['quit','exit','q'].includes(name) && !arg) return quit()
+            if (['roster','back'].includes(name) && !arg) {
+              drafts.delete(chat); cursors.delete(chat)
+              if (dir) {chat=''; return refresh()}
+              return quit()
+            }
+            if (name==='attach' && !arg) {
+              drafts.delete(chat); cursors.delete(chat)
+              if (!dir) {notice='No active session to attach yet'; return draw()}
+              return attachSession(row)
+            }
+            if (name==='new') {
+              drafts.delete(chat); cursors.delete(chat)
+              if (arg) return startNewRun(arg,choose(repo,options),true)
+              return resetComposer()
+            }
+            if (name==='help' && !arg) {
+              drafts.delete(chat); cursors.delete(chat)
+              notice='Commands: /quit /exit /new [goal] /attach /roster /help'
+              return draw()
+            }
           }
+          if (!dir) return startNewRun(trimmed,draftAgent,false)
           if (row.task==='leader') chatSendLeader(dir,draft,{transferId:row.transferId??null})
           else send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
           drafts.delete(chat)
@@ -368,21 +414,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         else if (k==='return') {
           const {body,agent,to,gate,options:offered}=input
           input=null
-          if (body.trim() && agent) {
-            const nextDir=bootstrap(repo,{...options,fleet:undefined,publish:undefined,key:undefined},body,agent)
-            drafts.clear()
-            cursors.clear()
-            positions.clear()
-            folded=false
-            dir=nextDir
-            snapshot=read(dir)
-            data=view(dir,undefined,snapshot)
-            index=0
-            chat=channel(data.tasks[0])
-            bindLive()
-            scheduleRefresh()
-            return refresh()
-          } else if (body.trim() && gate) {
+          if (body.trim() && agent) return startNewRun(body,agent,true)
+          else if (body.trim() && gate) {
             // A number picks the option in that position, unless an option is that very text.
             const choices:string[]=offered??[], typed=body.trim()
             const answer=!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed)-1] || body
@@ -417,21 +450,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
       } else if (!confirm && !page && cmd==='tui' && k==='a') {
-        liveLeader?.close()
-        clearTimeout(timer)
-        stdin.setRawMode(false)
-        stdin.pause()
-        stdout.write('\x1b[?25h\x1b[?1049l')
-        try {
-          notice='Returned from '+attach(dir,row.task,row.attempt??null)
-        } finally {
-          stdout.write('\x1b[?1049h\x1b[?25l')
-          stdin.setRawMode(true)
-          stdin.resume()
-          bindLive()
-          scheduleRefresh()
-        }
-        return refresh()
+        return attachSession(row)
       } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
         folded=!folded
         index=0
