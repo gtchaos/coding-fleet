@@ -279,8 +279,8 @@ test('a quota-blocked leader points to fleet handoff leader instead of resume',t
   assert.doesNotMatch(leader.attention,/fleet resume leader/)
 })
 
-test('fit measures what a terminal draws, not code points',async()=>{
-  const {fit}=await import('../src/tui/format.ts')
+test('fit and measure count terminal columns, not code points',async()=>{
+  const {fit,measure}=await import('../src/tui/format.ts')
   const family='\u{1f469}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}', thumb='\u{1f44d}\u{1f3fd}'
   assert.equal(fit(family+'ab',4),family+'ab')
   assert.equal(fit(thumb+thumb+'x',4),thumb+thumb)
@@ -290,6 +290,8 @@ test('fit measures what a terminal draws, not code points',async()=>{
   assert.equal(fit('e\u0301x',2),'e\u0301x')
   assert.equal(fit('漢字a',4),'漢字')
   assert.equal(fit('ab',4),'ab  ')
+  assert.equal(measure('> 你好a'),7)
+  assert.equal(measure(family+thumb+'e\u0301'),5)
 })
 
 test('a decision takes the number of an option and a long roster pages without losing its place',

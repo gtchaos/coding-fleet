@@ -1,5 +1,5 @@
 import type {Fields} from '../types.ts'
-import {clean,prLink,prSummary} from './format.ts'
+import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {emitKeypressEvents} from 'node:readline'
@@ -99,6 +99,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const pad=(remaining:number)=>{while(screen.length<rows-remaining) screen.push('\x1b[K')}
     const rule=()=>paint('─'.repeat(w),2)
     const h=Math.max(1,rows-screen.length-(chat?3:page?1:spacious?6:4))
+    let cursorPos:[number,number]|undefined
     if (chat || page) {
       const splitChat=!!chat && w>=110
       const sideW=splitChat?26:0
@@ -141,7 +142,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const cur=Math.max(0,Math.min(chars.length,cursors.get(chat)??chars.length))
         const maxVis=Math.max(4,Math.floor((bodyW-4)/2))
         const sliceStart=Math.max(0,cur-maxVis)
-        const shownDraft=chars.slice(sliceStart,cur).join('')+'▏'+chars.slice(cur,sliceStart+maxVis+4).join('')
+        const beforeCur=chars.slice(sliceStart,cur).join('')
+        const shownDraft=beforeCur+chars.slice(cur).join('')
         const hintLine=paint(fit(notice||(bodyW<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Ctrl+O attach · Esc roster'),bodyW),notice?33:2)
         const inputLine=fit(disabled?'':'> '+shownDraft,bodyW)
         if (splitChat) {
@@ -169,6 +171,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           pad(history.length+2)
           screen.push(...history.map(s=>fit(s,w)))
           screen.push(hintLine,inputLine)
+        }
+        // Position the real hardware cursor on the input caret so OS IME candidate boxes follow it.
+        if (!disabled) {
+          const colOffset=Math.min(Math.max(0,bodyW-1),measure('> '+beforeCur))
+          cursorPos=[Math.min(rows,screen.length),(splitChat?sideW+3:0)+colOffset+1]
         }
       } else {
         shown=h
@@ -224,8 +231,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (!chat) {
       pad(1)
       screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys),w),notice||confirm?33:1))
+      if (typing) cursorPos=[Math.min(rows,screen.length),Math.min(w,measure(typing))+1]
     }
-    stdout.write('\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J')
+    const cursorSeq=cursorPos?`\x1b[${cursorPos[0]};${cursorPos[1]}H\x1b[?25h`:'\x1b[?25l'
+    stdout.write('\x1b[?25l\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J'+cursorSeq)
   }
   let timer:NodeJS.Timeout|undefined
   function scheduleRefresh() {
