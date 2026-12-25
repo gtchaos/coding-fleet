@@ -11,6 +11,7 @@ import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
+import {configure} from '../orchestration/notify.ts'
 import {away,channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {lastSeen,watch} from '../store/presence.ts'
 import {nextLabel} from './words.ts'
@@ -388,6 +389,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
     if (!slash) absent=undefined
     if (name==='new') return arg?startNewRun(arg,choose(repo,options),true):resetComposer()
+    if (name==='notify') {
+      // Saving a channel sends a test, which can take a few seconds. The result replaces this line.
+      notice='Notifications: working…'
+      void configure(arg?arg.split(/\s+/):[]).then(text=>{notice=text},e=>{notice=clean(e)}).finally(()=>draw())
+      return
+    }
     if (!arg) {
       if (['quit','exit','q'].includes(name)) return quit()
       if (['roster','back'].includes(name)) return leaveChat()

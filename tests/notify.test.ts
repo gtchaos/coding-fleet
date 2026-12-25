@@ -5,7 +5,8 @@ import path from 'node:path'
 import {repo,task} from './helpers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {lastSeen,watch} from '../src/store/presence.ts'
-import {listen,news} from '../src/orchestration/notify.ts'
+import http from 'node:http'
+import {configure,listen,news} from '../src/orchestration/notify.ts'
 import {post} from '../src/orchestration/protocol.ts'
 import {away} from '../src/tui/thread.ts'
 
@@ -16,7 +17,10 @@ const until=async(done:()=>boolean,ms=5000)=>{
   }
 }
 function run(t:Parameters<typeof repo>[0]) {
-  const r=repo(t)
+  const r=repo(t), home=process.env.HOME
+  // Settings are read from the home directory. Each test gets its own.
+  process.env.HOME=r.tmp
+  t.after(()=>{process.env.HOME=home})
   r.init({tasks:[task('api'),task('web')]})
   return {r,dir:path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)}
 }
@@ -31,14 +35,14 @@ test('a notification is sent when the run waits for the user, and never while a 
   // The text of a message is data. It must not run as part of the command.
   edit(dir,s=>post(s,'api','user','done $(touch "'+hacked+'") `touch "'+hacked+'"`',undefined,'message'))
   await until(()=>sent().length===1)
-  assert.equal(sent()[0],'demo is waiting for you|api: done $(touch "'+hacked+'") `touch "'+hacked+'"`|demo')
+  assert.equal(sent()[0],'Fleet · demo is waiting for you|api: done $(touch "'+hacked+'") `touch "'+hacked+'"`|demo')
   assert.equal(fs.existsSync(hacked),false)
 
   // Work in progress is not news. A question is, whatever else is running.
   edit(dir,s=>{s.tasks[0].state='running';post(s,'web','user','halfway')})
   edit(dir,s=>post(s,'api','user','Use Postgres?',undefined,'decision_gate'))
   await until(()=>sent().length===2)
-  assert.match(sent()[1],/^demo needs your decision\|api: Use Postgres\?\|demo$/)
+  assert.match(sent()[1],/^Fleet · demo needs your decision\|api: Use Postgres\?\|demo$/)
 
   const close=watch(dir)
   edit(dir,s=>post(s,'api','user','Another question',undefined,'decision_gate'))
@@ -88,4 +92,62 @@ test('the away summary covers what changed since the run was last on screen',t=>
   assert.ok(opened>=now-1000)
   leave()
   assert.ok(lastSeen(dir)!>=opened)
+})
+
+test('a finished task is announced, and the user chooses which events are',t=>{
+  const {dir}=run(t), before=read(dir), after=structuredClone(before)
+  after.tasks[1].state='running'
+  post(after,'api','leader','passed 2 files changed',undefined,'worker_done',{outcome:'succeeded'})
+  assert.deepEqual(news(before,after),{title:'demo: api finished',body:'passed 2 files changed'})
+  const failed=structuredClone(before)
+  post(failed,'api','leader','failed exit 1',undefined,'worker_done',{outcome:'failed'})
+  assert.equal(news(before,failed)!.title,'demo: api failed')
+  // With that event switched off, work that continues is not news.
+  assert.equal(news(before,after,['decision','blocked','waiting']),undefined)
+})
+
+test('notify feishu saves the webhook for the user, tests it at once and delivers through it',async t=>{
+  const {r,dir}=run(t), got:{method?:string,type?:string,body:any}[]=[]
+  const server=http.createServer((request,reply)=>{
+    let text=''
+    request.on('data',chunk=>{text+=chunk}).on('end',()=>{
+      got.push({method:request.method,type:request.headers['content-type'],body:JSON.parse(text)})
+      reply.end('{"code":0,"msg":"success"}')
+    })
+  }).listen(0,'127.0.0.1')
+  await new Promise(resolve=>server.once('listening',resolve))
+  const url='http://127.0.0.1:'+(server.address() as {port:number}).port+'/open-apis/bot/v2/hook/secret-token-1234'
+  delete process.env.FLEET_NOTIFY
+  const stop=listen()
+  t.after(()=>{stop();server.close();process.env.FLEET_NOTIFY='off'})
+
+  await assert.rejects(configure(['feishu','not an address']),/Use: notify feishu URL/)
+  await assert.rejects(configure(['pager','x']),/Channels: desktop, feishu, command, off/)
+  assert.equal(await configure(['feishu',url]),'Saved. Test sent through feishu. Answer: {"code":0,"msg":"success"}')
+  assert.deepEqual(got[0],{method:'POST',type:'application/json',
+    body:{msg_type:'text',content:{text:'Fleet · Test notification\nNotifications from Fleet reach you here.'}}})
+  // The address is a secret: only its owner can read the file, and it is never shown whole.
+  const file=path.join(r.tmp,'.coding-fleet/settings.json')
+  assert.equal(fs.statSync(file).mode&0o777,0o600)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{notify:{channel:'feishu',target:url}})
+  assert.match(await configure([]),/^Notifications: feishu http:\/\/127\.0\.0\.1:\d+\/…1234 \(saved\) · events: decision, blocked, done, waiting$/)
+
+  edit(dir,s=>{s.tasks[1].state='running';post(s,'api','leader','passed api is in',undefined,'worker_done',{outcome:'succeeded'})})
+  await until(()=>got.length===2)
+  assert.equal(got[1].body.content.text,'Fleet · demo: api finished\npassed api is in')
+
+  assert.match(await configure(['events','decision,blocked']),/events: decision, blocked$/)
+  edit(dir,s=>post(s,'web','leader','passed web is in',undefined,'worker_done',{outcome:'succeeded'}))
+  await assert.rejects(configure(['events','everything']),/Events: decision, blocked, done, waiting/)
+  // An agent cannot redirect the user's notifications.
+  process.env.FLEET_ROLE='leader'
+  await assert.rejects(configure(['off']),/Only the user/)
+  delete process.env.FLEET_ROLE
+  assert.match(await configure(['off']),/^Notifications: off \(saved\)/)
+  edit(dir,s=>post(s,'api','user','Use Postgres?',undefined,'decision_gate'))
+  await new Promise(resolve=>setTimeout(resolve,400))
+  assert.equal(got.length,2)
+  // The same settings from the command line. FLEET_NOTIFY in a shell wins over what is saved.
+  assert.match(r.invoke('notify').stdout,/^Notifications: off \(FLEET_NOTIFY\)/)
+  assert.match(r.invoke('notify','--help').stdout,/fleet notify feishu URL/)
 })

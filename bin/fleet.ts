@@ -26,7 +26,7 @@ import {audit,gate,amend} from '../src/governance/audit.ts'
 import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/cli/help.ts'
 import {recent,follow,progressLine} from '../src/orchestration/logs.ts'
-import {listen} from '../src/orchestration/notify.ts'
+import {configure,listen} from '../src/orchestration/notify.ts'
 
 listen()
 
@@ -112,6 +112,8 @@ async function main() {
     execFileSync('sh',['install.sh','--update'],{cwd:fileURLToPath(new URL('../',import.meta.url)),stdio:'inherit'})
     return
   }
+  // The user's own settings. They apply to every repository, so no repository is needed.
+  if (cmd==='notify') return console.log(await configure([sub,name].filter((word):word is string=>!!word)))
   const repo=a.repo??'.'
   const output=(data:unknown)=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
   if (cmd==='doctor') {

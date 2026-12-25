@@ -15,6 +15,7 @@ export const slashCommands=[
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
   {name:'attach',description:'Open the native CLI session'},
   {name:'roster',description:'Back to the team list'},
+  {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'[feishu URL|desktop|off|events LIST|test]'},
   {name:'help',description:'Show commands'},
   {name:'quit',description:'Leave the dashboard'}]
 

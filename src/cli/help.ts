@@ -38,6 +38,13 @@ export const commands:Record<string,CommandSpec>={
   }),
   discover:spec('Find installed agents or query model catalogs','','models agent transport'),
   doctor:spec('Check Git and native agents or explicitly probe ACP','','agent transport'),
+  notify:spec('Show or choose how Fleet notifies you','','',{
+    feishu:spec('Send to a Feishu or Lark bot webhook, then test it','URL'),
+    desktop:spec('Use desktop notifications, then test them'),
+    command:spec('Run a shell command for each notification, then test it','COMMAND'),
+    off:spec('Send nothing'),
+    events:spec('Choose what is announced: decision, blocked, done, waiting','LIST'),
+    test:spec('Send a test notification')}),
   update:spec('Install the latest stable GitHub Release'),
   history:spec('Private evidence and audit history'),
   ack:spec('Confirm event processing','ID'),
@@ -71,6 +78,7 @@ const examples:Record<string,string[]>={
     'fleet resume leader --once','fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
   doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
+  notify:['fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN','fleet notify events decision,done'],
   discover:['fleet discover --models --agent pi'],
   status:['fleet status --ready','fleet status --watch','fleet status api --json'],
   attach:['fleet attach','fleet attach api   Open the worker session directly in its native CLI'],
@@ -90,9 +98,9 @@ const groups:[string,string[]][]=[
   ['Worker',['dispatch','logs','diff','stop','resume','handoff','recover','claim','brief','bind','finish','cleanup','repair']],
   ['Message and decision',['send','inbox','ack','ask','reply','gates','wake']],
   ['Review and delivery',['verify','audit','gate','approve','pr']],
-  ['Setup',['init','discover','doctor']]
+  ['Setup',['init','discover','doctor','notify']]
 ]
-const unscoped=new Set(['list','doctor','discover','update','verify'])
+const unscoped=new Set(['list','doctor','discover','update','verify','notify'])
 const globals=['repo','run','json','help','version']
 function supported(name:string,key:string) {
   if (key==='help'||key==='version') return true

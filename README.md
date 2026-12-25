@@ -336,13 +336,23 @@ Layout references include Orca’s [agent rows](https://github.com/stablyai/orca
 
 Closing the dashboard, or starting another objective from it, never interrupts the leader. A separate process owns its session, finishes the turn and any waiting messages, then exits. Later worker events wake the leader as usual. Reopen `fleet` to see tool activity and the result. Text streams live only in the dashboard that started the turn. Use `fleet stop leader` to stop it. Attaching to the leader still ends its current turn first.
 
-**Notifications.** When a Run waits for you and no dashboard has it open, Fleet tells you. It does so when a decision is needed, when the leader is blocked, and when a reply arrives with nothing left running. Progress while work continues is not announced. macOS shows a desktop notification through `osascript`. Linux uses `notify-send` when it is installed. To be told somewhere else, such as on your phone from an SSH session, set `FLEET_NOTIFY` to a shell command:
+**Notifications.** When no dashboard has a Run open, Fleet tells you what happened to it. Four events are announced: a decision is needed (`decision`), the leader is blocked (`blocked`), a task finished or failed (`done`), and a reply arrived with nothing left running (`waiting`). One change to a Run sends at most one notification.
 
-```sh
-export FLEET_NOTIFY='curl -s -d "$FLEET_NOTIFY_BODY" "$YOUR_PUSH_URL"'
-```
+Choose where they go with `/notify` in the dashboard or `fleet notify` in a shell. Both do the same thing.
 
-The command receives `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO`. The body can quote an agent's reply, so a command that posts it sends that text to the service you chose. `FLEET_NOTIFY=off` turns notifications off.
+| Command | Effect |
+| --- | --- |
+| `fleet notify` | Show the current channel and events |
+| `fleet notify feishu URL` | Send to a Feishu or Lark bot webhook |
+| `fleet notify desktop` | Desktop notifications: `osascript` on macOS, `notify-send` on Linux when installed. This is the default |
+| `fleet notify command COMMAND` | Run a shell command that reads `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO` |
+| `fleet notify off` | Send nothing |
+| `fleet notify events decision,done` | Announce only the events listed |
+| `fleet notify test` | Send a test notification |
+
+Choosing a channel sends a test at once and shows the answer, because a bot that requires a keyword or a signature refuses a message without telling the sender. Signed Feishu webhooks are not supported. If your bot requires a keyword, use `Fleet`: every notification starts with it.
+
+The choice is saved for your user in `~/.coding-fleet/settings.json`, readable only by you. It applies to all your repositories and is never written to one, since a webhook address is a secret. `FLEET_NOTIFY` overrides the channel for one shell: `off`, `desktop`, `feishu:URL` or a shell command. A notification can quote an agent's reply, so a webhook or command sends that text to the service you chose.
 
 When you reopen a Run after more than a minute away, the leader chat ends with a short summary: how long you were away, what the workers reported, what is still running, the latest review and whether a decision waits for you. It disappears when you send a message.
 
