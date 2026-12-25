@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Put each leader reply after the message it answers. A message sent while the leader was busy used to sit above the reply to the one before it. A message still waiting is shown below the reply in progress.
+- Show what a Claude tool call does, such as `$ npm test` or `$ Read src/add.js`, in place of the tool's name alone.
+- Show `no plan yet` in the dashboard title for a chat without a plan. It used to read `planning required`.
 - Keep the leader working after the dashboard closes. Its live session now belongs to a separate process that finishes the turn and any waiting messages before it exits. Closing used to interrupt the turn. `/new` leaves the previous Run working too.
 - Make `fleet stop leader` end a live turn. It used to mark the leader stopped while the turn ran on.
 - Fix a dashboard that could stay blank after returning from an attached CLI.

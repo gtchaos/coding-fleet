@@ -24,15 +24,15 @@ export function panel(lines:(width:number)=>string[]):Component {
     render:width=>lines(width).map(line=>visibleWidth(line)>width?truncateToWidth(line,width,''):line)}
 }
 
-export interface Block {id:string,head:string,body:string,markdown?:boolean}
+/** A late block is a message nobody has read yet. It is shown below the live reply. */
+export interface Block {id:string,head:string,body:string,markdown?:boolean,late?:boolean}
 export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,header:Component,hint:Component,
   editable:()=>boolean,submit:(text:string)=>void}
 
 /** One thread with its own draft and reading position, which survive switching to another participant. */
 export function conversation(tui:TUI,cwd:string,parts:Parts) {
-  const log=new Container(), live=new Container(), stream=new Container()
-  stream.addChild(log)
-  stream.addChild(live)
+  const log=new Container(), live=new Container(), waiting=new Container(), stream=new Container()
+  for (const part of [log,live,waiting]) stream.addChild(part)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const editor=new Editor(tui,{borderColor:dim,
     selectList:{selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}})
@@ -57,8 +57,10 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   return {root,editor,scroll,
     sync(blocks:Block[]) {
       const next=new Map<string,{block:Block,box:Container}>()
+      const before=[...shown.keys()]
       let changed=blocks.length!==shown.size
-      for (const block of blocks) {
+      for (const [i,block] of blocks.entries()) {
+        if (before[i]!==block.id) changed=true
         const old=shown.get(block.id)
         if (old && old.block.head===block.head && old.block.body===block.body) {next.set(block.id,old);continue}
         changed=true
@@ -71,11 +73,13 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       shown=next
       if (!changed) return
       log.clear()
-      for (const {box} of next.values()) log.addChild(box)
+      waiting.clear()
+      for (const {block,box} of next.values()) (block.late?waiting:log).addChild(box)
     },
     setLive(lines:string[],text='') {
       liveHead.setText(lines.map(prose).join('\n'))
-      liveText.setText(prose(text))
+      // Keep the reply apart from a message waiting below it.
+      liveText.setText(prose(text)+(text && waiting.children.length?'\n':''))
     }}
 }
 export type Conversation=ReturnType<typeof conversation>

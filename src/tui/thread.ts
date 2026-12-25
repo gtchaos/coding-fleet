@@ -1,4 +1,4 @@
-import type {Fields,Fleet,Message} from '../types.ts'
+import type {Fields,Fleet,Message,Run} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {verification} from '../store/view.ts'
@@ -14,8 +14,16 @@ export function thread(mail:Message[],name:string) {
 }
 
 /** Messages as chat blocks. What a person typed is shown verbatim; agents write Markdown. */
-export function transcript(mail:Message[],name:string):Block[] {
-  return thread(mail,name).map(m=>({id:m.id,body:m.body,markdown:m.from!=='user',
+export function transcript(mail:Message[],name:string,runs:Run[]=[]):Block[] {
+  const started=new Map(runs.map(r=>[r.id,r.startedAt]))
+  // A message sent while the leader was busy is read in a later turn. It sorts by the start of that turn,
+  // so each reply follows what it answers. One still waiting goes below the reply being written.
+  const list=thread(mail,name).map((m,i)=>{
+    const mine=name==='leader' && m.from==='user', turn=mine && m.turn?started.get(m.turn):undefined
+    return {m,i,at:String(turn??m.at??''),moved:turn?1:0,late:mine && !m.turn && m.status==='queued'}
+  })
+  if (name==='leader') list.sort((a,b)=>Number(a.late)-Number(b.late) || (a.at<b.at?-1:a.at>b.at?1:0) || a.moved-b.moved || a.i-b.i)
+  return list.map(({m,late})=>({id:m.id,body:m.body,markdown:m.from!=='user',late,
     head:m.from+' → '+m.to+(m.from==='user'?' ['+m.status+']':'')}))
 }
 

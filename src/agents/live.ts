@@ -44,6 +44,17 @@ function unwrapShell(cmd:string) {
   return m?m[2]:cmd.trim()
 }
 
+/** One line for a Claude tool call: the shell command itself, or the tool with what it works on. */
+export function toolLabel(name:string,input:Fields|undefined) {
+  const text=(v:unknown)=>typeof v==='string' && v.trim()?v.trim().split('\n')[0]:undefined
+  const command=name==='Bash'?text(input?.command):undefined
+  const file=text(input?.file_path)??text(input?.path)??text(input?.notebook_path)
+  const detail=command??(file?file.split('/').slice(-2).join('/'):undefined)??text(input?.pattern)??text(input?.url)??
+    text(input?.query)??text(input?.description)
+  const label=command??name+(detail?' '+detail:'')
+  return label.length>100?label.slice(0,99)+'…':label
+}
+
 function classifyFailure(detail:string):'login_required'|'quota_exhausted'|undefined {
   if (/\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again|authentication required)\b/i.test(detail))
     return 'login_required'
@@ -234,6 +245,7 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
   await new Promise(r=>setTimeout(r,120))
   if (closed) throw Error('Claude stream-json exited during startup')
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
+  const calls=new Map<unknown,{name:string,json:string}>()
   lines.on('line',line=>{
     let msg:Fields
     try {msg=JSON.parse(line)} catch {return}
@@ -249,7 +261,18 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
         activeTurn.streamed+=ev.delta.text
         activeTurn.hooks.onDelta?.(ev.delta.text)
       } else if (ev?.type==='content_block_start' && ev.content_block?.type==='tool_use' && typeof ev.content_block.name==='string') {
-        activeTurn.hooks.onTool?.('$ '+ev.content_block.name)
+        // The arguments arrive in pieces after the name. Report the call once they are complete.
+        calls.set(ev.index,{name:ev.content_block.name,json:''})
+        activeTurn.hooks.onPhase?.('calling '+ev.content_block.name)
+      } else if (ev?.type==='content_block_delta' && ev.delta?.type==='input_json_delta' && typeof ev.delta.partial_json==='string') {
+        const call=calls.get(ev.index)
+        if (call) call.json+=ev.delta.partial_json
+      } else if (ev?.type==='content_block_stop' && calls.has(ev.index)) {
+        const call=calls.get(ev.index)!
+        calls.delete(ev.index)
+        let input:Fields|undefined
+        try {input=JSON.parse(call.json)} catch {}
+        activeTurn.hooks.onTool?.('$ '+toolLabel(call.name,input))
       }
     } else if (msg.type==='result') {
       clearTimeout(activeTurn.timer)
