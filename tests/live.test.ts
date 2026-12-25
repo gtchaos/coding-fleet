@@ -68,7 +68,14 @@ test('claude stream-json live session stays warm across two turns and streams pa
     rl.createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line), text=msg.message.content
       console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}))
-      console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_start',content_block:{type:'tool_use',name:'Read'}}}))
+      const ev=event=>console.log(JSON.stringify({type:'stream_event',event}))
+      ev({type:'content_block_start',index:1,content_block:{type:'tool_use',name:'Read',input:{}}})
+      ev({type:'content_block_delta',index:1,delta:{type:'input_json_delta',partial_json:'{"file_path":"/work/repo'}})
+      ev({type:'content_block_delta',index:1,delta:{type:'input_json_delta',partial_json:'/src/add.js"}'}})
+      ev({type:'content_block_stop',index:1})
+      ev({type:'content_block_start',index:2,content_block:{type:'tool_use',name:'Bash',input:{}}})
+      ev({type:'content_block_delta',index:2,delta:{type:'input_json_delta',partial_json:'{"command":"npm test\\necho done"}'}})
+      ev({type:'content_block_stop',index:2})
       console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'Hi '}}}))
       console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text}}}))
       console.log(JSON.stringify({type:'result',session_id:id,is_error:false,result:'Hi '+text,usage:{input_tokens:10,output_tokens:5}}))
@@ -80,10 +87,11 @@ test('claude stream-json live session stays warm across two turns and streams pa
   t.after(()=>session.close())
   const deltas:string[]=[], tools:string[]=[]
   const r1=await session.turn('one',{onDelta:d=>deltas.push(d),onTool:x=>tools.push(x)},5000)
+  // A tool call shows what it works on, and a shell call shows the command.
+  assert.deepEqual(tools,['$ Read src/add.js','$ npm test'])
   const r2=await session.turn('two',{onDelta:d=>deltas.push(d)},5000)
   assert.equal(r1.ok,true)
   assert.equal(r2.ok,true)
-  assert.deepEqual(tools,['$ Read'])
   assert.deepEqual(deltas,['Hi ','one','Hi ','two'])
   assert.equal(r1.tokens,15)
   assert.equal(fs.readFileSync(starts,'utf8').trim().split('\n').length,1)
@@ -281,7 +289,10 @@ test('closing the dashboard leaves the leader working through its turn and the m
   t.after(()=>second.child.kill())
   await second.see('Live · running')
   second.type('then this\r')
-  await second.see('then this')
+  // A message nobody has read yet waits below the turn in progress. A chat with no plan is not a demand.
+  const busy=await second.see('[queued]')
+  assert.ok(busy.indexOf('Live · running')<busy.indexOf('then this'),busy)
+  assert.match(busy,/no plan yet/)
   second.type('\x03')
   assert.equal(await second.exited,0)
   assert.deepEqual([read(dir).leader.state,read(dir).leader.runs.length],['running',1])
@@ -295,6 +306,16 @@ test('closing the dashboard leaves the leader working through its turn and the m
   // One process ran both turns, and nothing stays behind.
   assert.equal(new Set(fs.readFileSync(starts,'utf8').trim().split('\n')).size,1)
   await until(()=>!running(owner) && !running(pid))
+
+  // The second message was sent before the first reply. Each reply still follows what it answers.
+  const third=open()
+  t.after(()=>third.child.kill())
+  const done=await third.see('finished turn-2')
+  const order=['build it','finished turn-1','then this','finished turn-2'].map(text=>done.indexOf(text))
+  assert.deepEqual(order,[...order].sort((a,b)=>a-b),done)
+  assert.ok(order[0]>=0,done)
+  third.type('\x03')
+  assert.equal(await third.exited,0)
 })
 
 test('fleet stop leader ends a turn with no dashboard open and the leader stays stopped',

@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys} from './helpers.ts'
-import {outcome,unreadMail} from '../src/tui/thread.ts'
+import {outcome,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
 
@@ -315,6 +315,38 @@ test('liveActivity extracts sanitized progress steps from active logs without le
     leader:{id:'leader',agent:{tool:'codex',provider:'openai',vendor:'openai'},runs:[{id:'r1',log}]}} as any,'leader',5)
   assert.deepEqual(lines,['· Checking lock recovery','$ git status'])
   assert.ok(lines.every(l=>!l.includes('SECRET_OUT')))
+})
+
+test('a Claude tool call is listed once with what it works on',async t=>{
+  const {liveActivity}=await import('../src/orchestration/logs.ts')
+  const r=repo(t), log=path.join(r.tmp,'live.log')
+  const use=(name:string,input:object)=>JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name,input}]}})
+  fs.writeFileSync(log,[
+    JSON.stringify({type:'item.started',item:{type:'command_execution',command:'sleep 20'}}),
+    use('Bash',{command:'sleep 20',description:'Wait'}),
+    use('Read',{file_path:'/work/repo/src/add.js'}),
+    use('Grep',{pattern:'TODO'}),
+    use('TodoWrite',{todos:[]})
+  ].join('\n'))
+  const lines=liveActivity({leader:{runs:[{id:'r1',log,agent:{tool:'claude'}}]},tasks:[],audits:[]} as any,'leader',8)
+  assert.deepEqual(lines,['$ sleep 20','$ Read src/add.js','$ Grep TODO','$ TodoWrite'])
+})
+
+test('the leader thread puts each reply after the message it answers',()=>{
+  const mail=(id:string,from:string,at:string,more:object={})=>
+    ({id,from,to:from==='user'?'leader':'user',kind:'message',body:id,at,status:'processed',...more}) as any
+  const runs=[{id:'r1',startedAt:'2026-01-01T00:00:01.000Z'},{id:'r2',startedAt:'2026-01-01T00:00:09.000Z'}] as any
+  const all=[mail('q1','user','2026-01-01T00:00:00.000Z',{turn:'r1'}),
+    // Sent while the first turn ran. The second turn starts in the instant the first reply is posted.
+    mail('q2','user','2026-01-01T00:00:02.000Z',{turn:'r2'}),
+    mail('q3','user','2026-01-01T00:00:03.000Z',{status:'queued'}),
+    mail('a1','leader','2026-01-01T00:00:09.000Z'),mail('a2','leader','2026-01-01T00:00:12.000Z'),
+    mail('api','leader','2026-01-01T00:00:13.000Z',{to:'api'})]
+  const blocks=transcript(all,'leader',runs)
+  assert.deepEqual(blocks.map(b=>b.id),['q1','a1','q2','a2','q3'])
+  assert.deepEqual(blocks.filter(b=>b.late).map(b=>b.id),['q3'])
+  // A worker thread keeps the order of its mail.
+  assert.deepEqual(transcript([mail('m2','api','2026-01-01T00:00:05.000Z',{to:'leader'}),mail('m1','leader','2026-01-01T00:00:01.000Z',{to:'api'})],'api').map(b=>b.id),['m2','m1'])
 })
 
 test('split chat keeps the selected participant visible across both ends of a long team',

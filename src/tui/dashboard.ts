@@ -78,7 +78,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet+(w>=64?'   '+data.head.slice(0,8):'')
-    const lines=[paint(fit(title+'   '+data.progress.nextAction.replaceAll('_',' '),w),1)]
+    // A chat has no plan until the leader writes one. That is a state, not a demand on the user.
+    const next=data.progress.nextAction==='planning_required'?'no plan yet':data.progress.nextAction.replaceAll('_',' ')
+    const lines=[paint(fit(title+'   '+next,w),1)]
     if (spacious) {
       const pending=data.tasks.filter(attention)
       const tasks=data.tasks.filter(t=>t.type)
@@ -142,7 +144,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function blocks(row:Fields):Block[] {
     if (!dir) return [{id:'welcome',head:'',body:'Coding Fleet · '+row.tool+' · enter objective to start\n\nType any message below and press Enter to begin.\nUse Tab to switch between leader and workers once tasks start.'}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
-    const mail=transcript(snapshot.mail??[],row.task)
+    const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
   function syncChat() {

@@ -3,6 +3,7 @@ import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import type {Fields,Fleet,Run,Tool} from '../types.ts'
 import {adapters} from '../agents/adapters.ts'
+import {toolLabel} from '../agents/live.ts'
 import {need} from '../governance/git.ts'
 import {read,task} from '../store/store.ts'
 import {clean} from '../tui/format.ts'
@@ -40,7 +41,7 @@ export function progressLine(line:string,run:Run):{icon:string,tone:number,text:
       return {icon:'·',tone:2,text:e.item.text}
     if (e.type==='assistant' && Array.isArray(e.message?.content)) {
       const tool=e.message.content.find((b:Fields)=>b?.type==='tool_use')
-      if (tool?.name) return {icon:'$',tone:36,text:tool.name+(typeof tool.input?.command==='string'?' '+tool.input.command:'')}
+      if (tool?.name) return {icon:'$',tone:36,text:toolLabel(tool.name,tool.input)}
       const text=e.message.content.find((b:Fields)=>b?.type==='text' && typeof b.text==='string')
       if (text) return {icon:'·',tone:2,text:text.text}
     }
@@ -67,7 +68,9 @@ export function liveActivity(s:Fleet,name:string,limit=8):string[] {
       const lines:string[]=[]
       for (const line of raw) {
         const step=progressLine(line,run)
-        if (step) lines.push(step.icon+' '+clean(step.text))
+        // A live turn logs a tool call twice: as it starts and in the finished message.
+        const text=step && step.icon+' '+clean(step.text)
+        if (text && text!==lines.at(-1)) lines.push(text)
       }
       activityCache.delete(run.log)
       activityCache.set(run.log,{size,mtimeMs,lines:lines.slice(-40)})
