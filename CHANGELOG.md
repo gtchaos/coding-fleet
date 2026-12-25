@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.0 — 2026-12-25
+
 - Use plain words in the dashboard. Your messages read `You · waiting`, `You · being read` and `You ✓`, and the title says what the Run needs in everyday terms. Commands and JSON keep their names.
 - Show each working participant's latest step under its name in the chat's side column, when there is room.
 - Notify the user when a Run waits for them and no dashboard has it open: a decision is needed, the leader is blocked, or a reply arrived with nothing left running. macOS and Linux desktops are supported. `FLEET_NOTIFY` takes a shell command for any other channel, or `off`.

@@ -14,7 +14,7 @@
     "@xterm/headless": "5.5.0",
     "typescript": "5.9.3"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dependencies": {
     "@earendil-works/pi-tui": "1.11.0"
   }
