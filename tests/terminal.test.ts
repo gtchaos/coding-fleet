@@ -357,9 +357,10 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
   await s.see('/quit你')
   assert.equal(s.cursor().col,29+7)
   s.type('\x7f\r')
-  const shown=await s.see('keep tests',25000)
+  // The live activity shows the raw report on one line first. Wait for the rendered reply.
+  const shown=await s.see('Use one parser.',25000)
+  assert.match(shown,/- keep tests/)
   assert.match(shown,/│ second line\s*$/m)
-  assert.match(shown,/Use one parser\./)
   assert.match(shown,/- 中文/)
   assert.match(shown,/echo \$HOME/)
   s.type('/qu')

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep the leader working after the dashboard closes. Its live session now belongs to a separate process that finishes the turn and any waiting messages before it exits. Closing used to interrupt the turn. `/new` leaves the previous Run working too.
+- Make `fleet stop leader` end a live turn. It used to mark the leader stopped while the turn ran on.
+- Fix a dashboard that could stay blank after returning from an attached CLI.
+- Reopen the live session after a turn that ran elsewhere, so the leader does not answer from an old copy of the conversation.
 - Replace the hand-written ANSI dashboard with [pi-tui](https://github.com/earendil-works/pi/tree/main/packages/tui) 1.11.0, the first runtime dependency. Only `src/tui` imports it, and the release archive ships it so installing still never runs npm. The chat composer gains multi-line editing, undo and slash-command completion, agent replies render as Markdown, and only changed rows are redrawn.
 - Keep a multi-line paste together. Each line break used to act as Enter, so a pasted requirement was sent as several messages. A paste on the roster no longer triggers shortcuts.
 - Keep line breaks in agent reports and in messages typed in the dashboard. `--message` stays one line.

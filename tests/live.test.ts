@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawnSync} from 'node:child_process'
-import {repo,sid,cli,typesKeys,openTerminal} from './helpers.ts'
+import {repo,sid,cli,typesKeys,openTerminal,openScreen} from './helpers.ts'
 import {openLiveSession} from '../src/agents/live.ts'
 import {observe,route} from '../src/agents/agents.ts'
 import {chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
@@ -225,4 +225,117 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
   assert.equal(final.leader.state,'idle')
   assert.equal(final.leader.userStopped,undefined)
   assert.equal(final.leader.runs.at(-1).session,sid)
+})
+
+// Holds each turn open until the test creates a file, like a leader that is still thinking.
+const slowCodex=(starts:string,go:string)=>String.raw`
+  const fs=require('fs'), rl=require('readline')
+  if(process.argv[2]!=='app-server') process.exit(9)
+  const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
+  let n=0
+  setTimeout(()=>process.exit(8),30000) // A failed test leaves nothing behind.
+  rl.createInterface({input:process.stdin}).on('line',line=>{
+    const msg=JSON.parse(line)
+    if(msg.method==='initialize') return send({id:msg.id,result:{}})
+    if(msg.method==='thread/start'||msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+    if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
+    if(msg.method!=='turn/start') return
+    const id='turn-'+(++n)
+    fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
+    send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
+    send({method:'item/agentMessage/delta',params:{turnId:id,delta:'working on it'}})
+    const timer=setInterval(()=>{
+      if(!fs.existsSync(${JSON.stringify(go)})) return
+      clearInterval(timer)
+      send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'finished '+id}}})
+      send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
+    },50)
+  })`
+async function until(check:()=>unknown,ms=15000) {
+  for (const end=Date.now()+ms; !check();) {
+    assert.ok(Date.now()<end,'Timed out: '+check)
+    await new Promise(resolve=>setTimeout(resolve,50))
+  }
+}
+const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
+
+test('closing the dashboard leaves the leader working through its turn and the messages after it',
+  {skip:!typesKeys,timeout:45000},async t=>{
+  const r=repo(t), starts=path.join(r.tmp,'starts'), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(starts,go))
+  const open=()=>openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const first=open()
+  t.after(()=>first.child.kill())
+  await first.see('enter objective')
+  first.type('build it\r')
+  await first.see('working on it')
+  first.type('\x03')
+  assert.equal(await first.exited,0)
+  assert.match(first.raw(),/The leader keeps working/)
+  const name=r.call('list')[0].fleet, dir=path.join(r.cwd,'.git/fleet-node',name)
+  const {owner,pid,id}=read(dir).leader.runs[0]
+  assert.equal(read(dir).leader.state,'running')
+
+  // A second dashboard watches the same turn and must not open the session again.
+  const second=open()
+  t.after(()=>second.child.kill())
+  await second.see('Live · running')
+  second.type('then this\r')
+  await second.see('then this')
+  second.type('\x03')
+  assert.equal(await second.exited,0)
+  assert.deepEqual([read(dir).leader.state,read(dir).leader.runs.length],['running',1])
+
+  fs.writeFileSync(go,'')
+  await until(()=>read(dir).leader.runs.length===2 && read(dir).leader.state==='idle')
+  const s=read(dir)
+  assert.equal(s.leader.runs[0].id,id)
+  assert.deepEqual(s.leader.runs.map((run:{state:string})=>run.state),['passed','passed'])
+  assert.deepEqual(s.mail!.filter(m=>m.from==='leader').map(m=>m.body),['finished turn-1','finished turn-2'])
+  // One process ran both turns, and nothing stays behind.
+  assert.equal(new Set(fs.readFileSync(starts,'utf8').trim().split('\n')).size,1)
+  await until(()=>!running(owner) && !running(pid))
+})
+
+test('fleet stop leader ends a turn with no dashboard open and the leader stays stopped',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('enter objective')
+  s.type('build it\r')
+  await s.see('working on it')
+  s.type('\x03')
+  await s.exited
+  const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
+  const {owner}=read(dir).leader.runs[0]
+  r.call('stop','leader')
+  await until(()=>read(dir).leader.state==='blocked' && !running(owner))
+  const {leader}=read(dir)
+  assert.equal(leader.userStopped,true)
+  assert.equal(leader.runs[0].state,'interrupted')
+  r.call('wake')
+  assert.equal(read(dir).leader.runs.length,1)
+})
+
+test('attaching in the middle of a turn ends it before the native CLI takes the session',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),path.join(r.tmp,'go')))
+  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('enter objective')
+  s.type('build it\r')
+  await s.see('working on it')
+  const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
+  const {owner,pid}=read(dir).leader.runs[0]
+  s.type('\x0f')
+  // This stub has no interactive mode, so the handover itself reports its exit code.
+  await s.see('codex exited with 9')
+  const {leader}=read(dir)
+  assert.deepEqual([leader.runs[0].state,leader.attachment],['interrupted',undefined])
+  await until(()=>!running(owner) && !running(pid))
+  s.type('\x03')
+  assert.equal(await s.exited,0)
 })
