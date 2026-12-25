@@ -113,7 +113,7 @@ export async function configure(words:string[]):Promise<string> {
   }
   need(Object.hasOwn(channels,first),'Channels: '+Object.keys(channels).join(', '))
   const channel=channels[first], target=rest.join(' ')
-  need(channel.needs?target && (channel.accepts?.(target)??true):!target,'Use: notify '+first+(channel.needs?' '+channel.needs:''))
+  need(channel.needs?target && (channel.accepts?.(target)??true):!target,'Use: notify '+first+(channel.needs?' '+channel.needs:'')+' · '+channel.summary)
   update(s=>{s.notify={channel:first,...(target?{target}:{}),...(s.notify?.events?{events:s.notify.events}:{})}})
   return first==='off'?describe():'Saved. '+await test()
 }

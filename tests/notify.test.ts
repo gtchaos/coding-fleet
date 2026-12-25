@@ -123,7 +123,7 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   t.after(()=>{stop();server.close();process.env.FLEET_NOTIFY='off'})
 
   await assert.rejects(configure(['feishu','not an address']),/Use: notify feishu URL/)
-  await assert.rejects(configure(['pager','x']),/Channels: desktop, feishu, dingtalk, wecom, slack, command, off/)
+  await assert.rejects(configure(['pager','x']),/Channels: desktop, feishu, dingtalk, wecom, slack, telegram, command, off/)
   assert.equal(await configure(['feishu',url]),'Saved. Test sent through feishu. Answer: {"code":0,"msg":"success"}')
   assert.deepEqual(got[0],{method:'POST',type:'application/json',
     body:{msg_type:'text',content:{text:'Fleet · Test notification\nNotifications from Fleet reach you here.'}}})
@@ -160,12 +160,17 @@ test('each chat service gets the message in the shape its webhook expects',t=>{
     assert.equal(delivery.env!.FLEET_WEBHOOK_URL,'https://example.invalid/hook?key=secret')
     // The address is a secret. It must not appear in the argument list, which other users can read.
     assert.ok(delivery.args.every(arg=>!arg.includes('secret')))
+    assert.equal(delivery.env!.NODE_USE_ENV_PROXY,'1')
     return JSON.parse(delivery.env!.FLEET_WEBHOOK_BODY)
   }
   assert.deepEqual(sent('feishu'),{msg_type:'text',content:{text}})
   assert.deepEqual(sent('dingtalk'),{msgtype:'text',text:{content:text}})
   assert.deepEqual(sent('wecom'),{msgtype:'text',text:{content:text}})
   assert.deepEqual(sent('slack'),{text})
+  // Telegram wants the chat in the body. It comes from the address, which must name one.
+  const bot='https://api.telegram.org/bot123:secret/sendMessage'
+  assert.deepEqual(JSON.parse(channels.telegram.deliver(notice,bot+'?chat_id=-1001234')!.env!.FLEET_WEBHOOK_BODY),{chat_id:'-1001234',text})
+  assert.deepEqual([bot+'?chat_id=42',bot,'chat 42'].map(target=>channels.telegram.accepts!(target)),[true,false,false])
   // Help lists a command for every channel without a second list to keep in step.
   const help=r.invoke('notify','--help').stdout
   for (const [name,channel] of Object.entries(channels)) assert.ok(help.includes('fleet notify '+name+' '+(channel.needs??'')),name)
