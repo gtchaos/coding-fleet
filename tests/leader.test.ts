@@ -6,6 +6,7 @@ import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys} from './helpers.ts'
+import {edit} from '../src/store/store.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -642,9 +643,10 @@ test('a resumed leader session gets a short brief and a new session gets the ful
   assert.equal(runs[0].briefed,true)
   assert.equal(runs[1].briefed,undefined)
   // An agent compacts a long session. Ten turns after the last full brief the rules go out again.
-  const file=path.join(r.cwd,'.git/fleet-node/demo/state.json'), s=JSON.parse(fs.readFileSync(file,'utf8'))
-  for (let i=0;i<9;i++) s.leader.runs.push({...s.leader.runs[1],id:'filler-'+i,progressed:true})
-  fs.writeFileSync(file,JSON.stringify(s))
+  // The process that ran the last turn may still be writing. Take the same lock, or this change can be lost.
+  edit(path.join(r.cwd,'.git/fleet-node/demo'),s=>{
+    for (let i=0;i<9;i++) s.leader!.runs.push({...s.leader!.runs[1],id:'filler-'+i,progressed:true})
+  })
   r.call('send','leader','--message','Later step')
   const later=await until(()=>{const l=state(r).leader;return l.runs.length===12 && l.runs[11].state==='passed' && l.runs[11]}) as {answer:string,briefed?:boolean}
   assert.equal(later.answer.split(' ')[0],'full')

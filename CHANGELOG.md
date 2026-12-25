@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run only the tests a pull request can affect. A change to prose runs none, a changed test file runs alone, and any other change runs them all. A release still runs everything.
 ## v0.3.0 — 2026-12-25
 
 - Use plain words in the dashboard. Your messages read `You · waiting`, `You · being read` and `You ✓`, and the title says what the Run needs in everyday terms. Commands and JSON keep their names.
