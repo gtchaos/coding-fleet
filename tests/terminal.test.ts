@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
-import {repo,cli,task,sid,pty,openTerminal,hasTerminal,typesKeys} from './helpers.ts'
+import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys} from './helpers.ts'
 import {outcome,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
@@ -14,27 +14,20 @@ test('real terminal renders, navigates and restores cursor without launching wor
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
   r.call('gates','create','manager','--message','Select shape','--option','array','--option','object')
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
-    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
-  t.after(()=>{if(child.exitCode===null) child.kill()})
-  let out='', step=0
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',chunk=>{
-      out+=chunk
-      if (step===0 && out.includes('Needs You 1')) {step++;child.stdin.write('!garray\r')}
-      if (step===1 && out.includes('Decision recorded')) {step++;child.stdin.write('\r')}
-      if (step===2 && out.includes('Implement manager') && out.includes('reportedTokens')) {
-        step++
-        child.stdin.write('q')
-      }
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out)))
-  })
-  assert.equal(step,3)
-  assert.match(out,/Select shape/)
-  assert.doesNotMatch(out.slice(out.lastIndexOf('CODING FLEET',out.indexOf('Decision recorded'))),/Needs You/)
+  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('Needs You 1')
+  s.type('!')
+  await s.see('Select shape')
+  s.type('garray\r')
+  assert.doesNotMatch(await s.see('Decision recorded'),/Needs You/)
+  s.type('\r')
+  assert.match(await s.see('reportedTokens'),/Implement manager/)
+  s.type('q')
+  assert.equal(await s.exited,0)
   assert.deepEqual(r.call('gates'),[])
-  assert.match(out,/\x1b\[\?25h/)
+  // Leave the shell as it was: visible cursor, main screen, bracketed paste off.
+  for (const mode of ['?25h','?1049l','?2004l']) assert.ok(s.raw().includes('\x1b['+mode),mode)
   assert.equal(r.call('history').tasks[1].runs.length,0)
 })
 
@@ -115,26 +108,18 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   r.init({tasks:[task('api',{tool:'codex'}),task('manager')]})
   r.call('claim','api')
   r.call('dispatch','api','--timeout','35')
-  const child=openTerminal('stty rows 20 cols 100; node "'+cli+'" tui',
-    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
-  t.after(()=>{if(child.exitCode===null) child.kill()})
-  const flow=[
+  const screen=openScreen('node "'+cli+'" tui',100,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  const steps:[string|RegExp,string][]=[
     ['running','mfirst\t'],['manager  🟢','unused\t'],['Read only','\t'],
-    ['> first','\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
+    [/^first\s*$/m,'\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
     ['answer second','\x1b'],['m chat','q']
   ]
-  let out=''
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',chunk=>{
-      out+=chunk
-      if(flow.length && out.includes(flow[0][0])) {
-        child.stdin.write(flow.shift()![1])
-        out=''
-      }
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out.slice(-500))))
-  })
-  assert.equal(flow.length,0)
+  for (const [pattern,keys] of steps) {
+    await screen.see(pattern)
+    screen.type(keys)
+  }
+  assert.equal(await screen.exited,0)
   const s=r.call('history')
   assert.equal(s.tasks[0].runs.length,1)
   assert.deepEqual(s.mail.filter((m:{from:string})=>m.from==='user').map((m:{body:string})=>m.body),['first','second'])
@@ -181,22 +166,18 @@ for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at 
   const env={...r.env,TERM:'xterm-256color'}
   if (width===50) Object.assign(env,{NO_COLOR:'1'})
   else Reflect.deleteProperty(env,'NO_COLOR')
-  const child=openTerminal('stty rows 14 cols '+width+'; node "'+cli+'" tui',{cwd:r.cwd,env})
-  t.after(()=>{if(child.exitCode===null) child.kill()})
-  let out='',first='',closing=false
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',chunk=>{
-      out+=chunk
-      if(!first && out.includes('q quit')) {first=out;child.stdin.write('?')}
-      else if(!closing && out.includes('Navigation')) {closing=true;child.stdin.write('q')}
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out)))
-  })
+  const s=openScreen('node "'+cli+'" tui',width,14,{cwd:r.cwd,env})
+  t.after(()=>s.child.kill())
+  const first=await s.see('q quit'), raw=s.raw()
+  s.type('?')
+  await s.see('Navigation')
+  s.type('q')
+  assert.equal(await s.exited,0)
   assert.match(first,/0\/2 done/)
   assert.match(first,/TOKENS/)
   assert.equal(first.includes(' │ '),width>=110)
   if (width>=110) {
-    const header=first.split('\n').find(line=>line.includes('TOKENS'))!.replace(/\x1b\[[0-9;]*m/g,'')
+    const header=first.split('\n').find(line=>line.includes('TOKENS'))!
     const ratio=header.indexOf(' │ ')/width
     assert.ok(ratio>=0.40 && ratio<=0.45,header)
   }
@@ -206,10 +187,10 @@ for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at 
   assert.match(first,/Implement api/)
   assert.doesNotMatch(first,/manager only/)
   assert.match(first,/\? help/)
-  if(width===50) assert.doesNotMatch(first,/\x1b\[[0-9;]+m/)
-  else assert.ok(first.includes('\x1b[7mapi\x1b[0m'))
-  assert.doesNotMatch(first,/\x1b\[(?:38|48);/)
-  assert.match(out,/Navigation/)
+  // Only a plain reset may appear without color.
+  if(width===50) assert.doesNotMatch(raw,/\x1b\[(?!0m)[0-9;]+m/)
+  else assert.ok(raw.includes('\x1b[7mapi\x1b[0m'))
+  assert.doesNotMatch(raw,/\x1b\[(?:38|48);/)
 })
 
 test('chat leaves leader questions untouched and restores the reading position',
@@ -225,21 +206,27 @@ test('chat leaves leader questions untouched and restores the reading position',
   state.mail.push({id:'ask',kind:'question',from:'api',to:'leader',body:'Which schema?',attempt:state.tasks[0].runs.at(-1).id})
   fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify(state))
   assert.ok(unreadMail(dir,state.mail).has('api'))
-  const child=openTerminal('stty rows 12 cols 120; node "'+cli+'" tui',{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
-  t.after(()=>{if(child.exitCode===null)child.kill()})
-  const flow=[['├─',' '],['▸ ',' '],['├─','jm'],['Which schema?','\x1b[A'],['line 12','\t'],['Read only','\t'],['Live session','\t'],['line 12','progress?\r'],['user → api','\x03']]
-  let out=''
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',chunk=>{
-      out+=chunk
-      if(flow.length && out.includes(flow[0][0])) {
-        child.stdin.write(flow.shift()![1])
-        out=''
-      }
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out)))
-  })
-  assert.equal(flow.length,0)
+  const s=openScreen('node "'+cli+'" tui',120,12,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('├─')
+  s.type(' ')
+  await s.see('▸ ')
+  s.type(' ')
+  await s.see('├─')
+  s.type('jm')
+  await s.see('Which schema?')
+  s.type('\x1b[A'.repeat(6))
+  assert.doesNotMatch(await s.see('line 17'),/Which schema/)
+  s.type('\t')
+  await s.see('Read only')
+  s.type('\t')
+  await s.see('Live session')
+  s.type('\t')
+  assert.doesNotMatch(await s.see('line 17'),/Which schema/)
+  s.type('progress?\r')
+  await s.see('user → api')
+  s.type('\x03')
+  assert.equal(await s.exited,0)
   const mail=r.call('history').mail
   assert.equal(mail.at(-1).kind,'message')
   assert.equal(mail.at(-1).body,'progress?')
@@ -300,25 +287,17 @@ test('a decision takes the number of an option and a long roster pages without l
   const names=Array.from({length:30},(_,i)=>'t'+String(i+1).padStart(2,'0'))
   r.init({tasks:names.map(name=>task(name))})
   r.call('gates','create','t01','--message','Select shape','--option','array','--option','object')
-  const child=openTerminal('stty rows 16 cols 120; node "'+cli+'"',
-    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
-  t.after(()=>{if(child.exitCode===null) child.kill()})
-  let out='', step=0, mark=0
-  const since=()=>out.slice(mark)
-  const next=(keys:string)=>{step++;mark=out.length;child.stdin.write(keys)}
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',chunk=>{
-      out+=chunk
-      if (step===0 && out.includes('1/31') && out.includes('q quit')) next('\x1b[F')
-      else if (step===1 && since().includes('31/31') && since().includes('review')) next('\x1b[5~')
-      else if (step===2 && /\b2\d\/31\b/.test(since())) next('\x1b[H')
-      else if (step===3 && /(^|\D)1\/31/.test(since())) next('g')
-      else if (step===4 && since().includes('[1 array / 2 object]')) next('2\r')
-      else if (step===5 && since().includes('Decision recorded')) next('q')
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out)))
-  })
-  assert.equal(step,6)
+  const s=openScreen('node "'+cli+'"',120,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  const steps:[string|RegExp,string][]=[
+    [/\b1\/31.*q quit/,'\x1b[F'],[/› .*review[\s\S]*31\/31/,'\x1b[5~'],[/\b2\d\/31\b/,'\x1b[H'],
+    [/\b1\/31/,'g'],['[1 array / 2 object]','2\r'],['Decision recorded','q']
+  ]
+  for (const [pattern,keys] of steps) {
+    await s.see(pattern)
+    s.type(keys)
+  }
+  assert.equal(await s.exited,0)
   const answer=r.call('history').mail.find((m:{kind:string})=>m.kind==='decision_resolved')
   assert.equal(answer.body,'object')
 })
@@ -356,4 +335,69 @@ test('split chat keeps the selected participant visible across both ends of a lo
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
   assert.equal(i,keys.length)
+})
+
+test('a multi-line paste is one message and an agent report keeps its Markdown',
+  {skip:!typesKeys,timeout:45000},async t=>{
+  const r=repo(t)
+  const report='## Plan\n\nUse **one** parser.\n\n- keep tests\n- 中文\n\n```sh\necho $HOME\n\tindented\n```'
+  r.stub('codex',`
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(report)}}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  const s=openScreen('node "'+cli+'"',120,30,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('enter objective')
+  s.type('\x1b[200~第一行\rsecond line\r/quit\x1b[201~')
+  await s.see('second line')
+  assert.equal(r.call('list').length,0)
+  s.type('你')
+  // The input method follows the real cursor: 29 columns of team list, then "/quit你".
+  await s.see('/quit你')
+  assert.equal(s.cursor().col,29+7)
+  s.type('\x7f\r')
+  const shown=await s.see('keep tests',25000)
+  assert.match(shown,/│ second line\s*$/m)
+  assert.match(shown,/Use one parser\./)
+  assert.match(shown,/- 中文/)
+  assert.match(shown,/echo \$HOME/)
+  s.type('/qu')
+  await s.see('Leave the dashboard')
+  s.type('\r')
+  assert.equal(await s.exited,0)
+  const {mail}=r.call('history')
+  assert.deepEqual(mail.map((m:{body:string})=>m.body),['第一行\nsecond line\n/quit',report])
+})
+
+test('attaching hands the terminal to the native CLI and takes it back with the draft intact',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    if(process.argv[2]==='resume') {
+      process.stdin.setRawMode(true)
+      console.log('native session')
+      process.stdin.once('data',key=>{console.log('native got '+key);process.exit(0)})
+      return
+    }
+    if(process.argv[2]==='app-server') process.exit(1)
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  r.call('run','start','--agent','codex','-f','demo')
+  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('Live session')
+  s.type('unsent')
+  await s.see('unsent')
+  s.type('\x0f')
+  assert.doesNotMatch(await s.see('native session'),/CODING FLEET/)
+  s.type('x')
+  assert.match(await s.see('Returned from codex'),/unsent/)
+  assert.match(s.raw(),/native got x/)
+  s.type(' draft')
+  await s.see('unsent draft')
+  s.type('\x03')
+  assert.equal(await s.exited,0)
+  assert.equal(r.call('history').leader.attachment,undefined)
 })

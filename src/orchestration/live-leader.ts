@@ -8,7 +8,7 @@ import {idleTurns,turnLimit} from '../store/rules.ts'
 import {attached,identified} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,cleanEnv,leaderPrompt} from './leader.ts'
-import {confirm,post,reserve,settle} from './protocol.ts'
+import {confirm,post,report,reserve,settle} from './protocol.ts'
 
 export interface LiveStreamState {
   streaming:boolean
@@ -221,7 +221,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             current.error='Turn budget exhausted'
           }
           if (run.answer && run.evidence!=='mismatch')
-            post(s,'leader','user',run.answer.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,4000)||'(empty)')
+            post(s,'leader','user',report(run.answer).trim().slice(0,4000)||'(empty)',undefined,'message',{},true)
         })
         setStreaming(false)
         stream.text=''; stream.tools=[]

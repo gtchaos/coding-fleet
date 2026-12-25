@@ -1,8 +1,9 @@
-import type {Fields} from '../types.ts'
+import type {Fields,Fleet,Route} from '../types.ts'
+import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component} from '@earendil-works/pi-tui'
+import {conversation,paint,panel,slashCommands,type Block,type Conversation} from './chat.ts'
 import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
-import {emitKeypressEvents} from 'node:readline'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
 import {recent,liveActivity} from '../orchestration/logs.ts'
@@ -14,6 +15,9 @@ import {channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
 
+interface View extends Fields {tasks:Fields[]}
+interface Prompt {field:Input,to?:string,agent?:Route,gate?:string,options?:string[]}
+
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false) {
   function windowStart(first:number,height:number,count:number) {
     return Math.max(0,Math.min(Math.max(first,index-height+1),index,count-height))
@@ -21,14 +25,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let chatTop=0
   let refreshing=false
   let liveLeader:LiveLeaderController|undefined
-  let draftAgent=dir?undefined:choose(repo,options)
-  const emptyView=(agent:Fields)=>({fleet:'new',head:'        ',pr:undefined,slots:0,audit:'reserved',
+  let draftAgent:Route|undefined=dir?undefined:choose(repo,options)
+  const emptyView=(agent:Route):View=>({fleet:'new',head:'        ',pr:undefined,slots:0,audit:'reserved',
     progress:{nextAction:'ready',running:[],stopped:[],exhausted:[],login:[],ready:[],blocked:[],input:[],inspect:[],integrate:[],unacked:0},
     tasks:[{task:'leader',vendor:'• '+agent.vendor,tool:agent.tool,model:agent.model?'~'+agent.model:'?',effort:agent.effort?'~'+agent.effort:'?',state:'ready',tokens:'?',goal:'Enter a message to start a new Run'}]})
-  let snapshot:Fields=dir?read(dir):{name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent:draftAgent,runs:[],state:'ready'}},
-    data:Fields=dir?view(dir,undefined,snapshot):emptyView(draftAgent!), input:Fields|null=null
-  const drafts=new Map<string,string>()
-  const cursors=new Map<string,number>()
+  const emptyRun=(agent:Route)=>({name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent,runs:[],state:'ready'}}) as unknown as Fleet
+  let snapshot:Fleet=dir?read(dir):emptyRun(draftAgent!),
+    data:View=dir?view(dir,undefined,snapshot):emptyView(draftAgent!), input:Prompt|undefined
+  const conversations=new Map<string,Conversation>()
   const positions=new Map<string,number>()
   let chat=startInChat && data.tasks[0]?channel(data.tasks[0]):'', detailKey='', folded=false
   let unread=dir?unreadMail(dir,snapshot.mail??[]):new Map<string,string>()
@@ -54,13 +58,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', notice='', confirm='', top=0, shown=1
-  const paint = (text:string, code:string|number) => 'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
   const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
     verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
   const help=[
     'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
-    ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab switch · /quit exit',
+    ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Shift+Enter new line · Tab switch · / commands',
       'n / /new    New objective','g           Decide · type the option or its number','a / Ctrl+O  Attach native interactive CLI session','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
   ].join('\n')
@@ -73,16 +76,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     return parts.length?parts:['']
   }
-  let bottom=0
-  function draw() {
-    const w=Math.max(1,stdout.columns-1), rows=Math.max(1,stdout.rows)
-    const row=data.tasks[index]
-    const pending=data.tasks.filter(attention)
-    const bodyOnly=!!(chat || page)
-    const spacious=rows>=12 && !bodyOnly
+  const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:false})
+  const rowCount=()=>Math.max(1,stdout.rows)
+  function titleLines(w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet+(w>=64?'   '+data.head.slice(0,8):'')
-    const screen=[paint(fit(title+'   '+data.progress.nextAction.replaceAll('_',' '),w),1)]
+    const lines=[paint(fit(title+'   '+data.progress.nextAction.replaceAll('_',' '),w),1)]
     if (spacious) {
+      const pending=data.tasks.filter(attention)
       const tasks=data.tasks.filter(t=>t.type)
       const counts=data.tasks.filter(t=>t.reportedTokens!=null)
       const sum=counts.reduce((n,t)=>n+t.reportedTokens,0)
@@ -90,98 +90,97 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const stats=[...(pending.length?['Needs You '+pending.length+' (!)']:[]),tasks.filter(t=>t.state==='done').length+'/'+tasks.length+' done',
         data.progress.running.length+' active',tokens+' tokens','audit '+data.audit,data.slots+' free']
       while (stats.length>1 && stats.join('  ·  ').length>w) stats.pop()
-      screen.push(fit(stats.join('  ·  '),w))
+      lines.push(fit(stats.join('  ·  '),w))
     }
     if (data.pr && rows>=9) {
       const label=prSummary(data.pr)+(cmd==='tui'?' · p open · u refresh':'')+'  '+data.pr.url
-      screen.push(prLink(data.pr,fit(label,w).trimEnd()))
+      lines.push(prLink(data.pr,fit(label,w).trimEnd()))
     }
-    const pad=(remaining:number)=>{while(screen.length<rows-remaining) screen.push('\x1b[K')}
+    return lines
+  }
+
+  // Chat
+  const changed=()=>chat!==channel(data.tasks[index])
+  const locked=()=>changed() || (!!dir && readOnly(data.tasks[index]))
+  function mode() {
+    const row=data.tasks[index]
+    return !dir?'Ready · Enter starts a new Run':changed()?'Target changed · Esc to reopen':
+      readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
+      row.task!=='leader'?'Async · worker reads inbox':liveLeader?.stream.streaming?'Streaming · Ctrl+C quit':
+      row.state==='stale'?'Interrupted · Enter message to continue':
+      row.state==='blocked'?'Paused · Enter message to continue':'Live session · Tab switch · Ctrl+O attach'
+  }
+  const sideWidth=29
+  function sideLines() {
+    const w=sideWidth-3, tree=data.tasks[0]?.task==='leader', rows=Math.max(1,rowCount()-titleLines(80,rowCount(),false).length)
+    chatTop=windowStart(chatTop,Math.max(1,rows-1),data.tasks.length)
+    const lines=[paint(fit('TEAM (Tab switch)',w),1),...data.tasks.slice(chatTop,chatTop+rows-1).map((t,n)=>{
+      const i=chatTop+n
+      const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
+      const dot=['running','checking'].includes(t.state)?paint('●',36):['done','passed','pass'].includes(t.state)?paint('✓',32):
+        attention(t)?paint('!',33):paint('○',2)
+      const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
+      const name=fit(t.task,Math.max(4,w-(tree?6:5)))
+      const label=i===index?paint(name.trimEnd(),7)+name.slice(name.trimEnd().length):name
+      return (i===index?'›':' ')+badge+branch+dot+' '+label
+    })]
+    return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ',2))
+  }
+  const parts={sideWidth,splitAt:111,
+    title:panel(w=>titleLines(w,rowCount(),false)),
+    side:panel(sideLines),
+    header:panel(w=>{
+      const row=data.tasks[index]
+      return [paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode(),w),1)]
+    }),
+    hint:panel(w=>[paint(fit(notice||(w<51?'Esc back · /quit exit':
+      (locked()?'':'Enter send · Shift+Enter new line · ')+'Tab switch · /quit exit · Ctrl+O attach · Esc roster'),w),notice?33:2)]),
+    editable:()=>!locked(),submit}
+  function thisChat() {
+    let found=conversations.get(chat)
+    if (!found) conversations.set(chat,found=conversation(tui,repo,parts))
+    return found
+  }
+  function blocks(row:Fields):Block[] {
+    if (!dir) return [{id:'welcome',head:'',body:'Coding Fleet · '+row.tool+' · enter objective to start\n\nType any message below and press Enter to begin.\nUse Tab to switch between leader and workers once tasks start.'}]
+    if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
+    const mail=transcript(snapshot.mail??[],row.task)
+    return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
+  }
+  function syncChat() {
+    const row=data.tasks[index], talk=thisChat()
+    if (!changed()) talk.sync(blocks(row))
+    const live=row.task==='leader'?liveLeader?.stream:undefined
+    if (live?.streaming) {
+      const elapsed=live.startedAt?Math.max(0,Math.floor((Date.now()-live.startedAt)/1000)):0
+      talk.setLive(['Live · '+(live.phase||'streaming')+(!live.text && elapsed?' ('+elapsed+'s)':''),...live.tools],live.text?live.text+'▍':'')
+    } else if (dir && ['running','queued'].includes(row.state)) {
+      const activity=row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      talk.setLive(['Live · '+row.state+(activity.length?'':' (starting agent...)'),...activity])
+    } else talk.setLive([])
+    const marker=unread.get(row.task)
+    if (!changed() && talk.scroll.isFollowingEnd && marker) {
+      try {
+        markRead(dir,row.task,marker)
+        unread.delete(row.task)
+      } catch { notice='Could not save read marker' }
+    }
+    return talk
+  }
+
+  // Roster and detail pages
+  function boardLines(width:number) {
+    const w=Math.max(1,width-1), rows=rowCount()
+    const row=data.tasks[index]
+    const spacious=rows>=12 && !page
+    const screen=titleLines(w,rows,spacious)
     const rule=()=>paint('─'.repeat(w),2)
-    const h=Math.max(1,rows-screen.length-(chat?3:page?1:spacious?6:4))
-    let cursorPos:[number,number]|undefined
-    if (chat || page) {
-      const splitChat=!!chat && w>=110
-      const sideW=splitChat?26:0
-      const bodyW=splitChat?Math.max(20,w-sideW-3):w
-      const ls=row.task==='leader'?liveLeader?.stream:undefined
-      const isLive=!!(ls?.streaming)
-      const activity=chat && !isLive && row.state==='running'?liveActivity(snapshot,row.task,6):[]
-      const elapsed=isLive && ls!.startedAt?Math.max(0,Math.floor((Date.now()-ls!.startedAt)/1000)):0
-      const liveHeader='Live · '+(ls?.phase||'streaming')+(!ls?.text && elapsed?' ('+elapsed+'s)':'')
-      const liveBlock=chat && isLive
-        ? ['',liveHeader,...ls!.tools,...(ls!.text?[ls!.text+'▍']:[])]
-        : chat && (row.state==='running'||row.state==='queued')
-          ? ['',activity.length?'Live · '+row.state:'Live · '+row.state+' (starting agent...)',...activity] : []
-      const rawBody=page || (!dir
-        ? 'Coding Fleet · '+row.tool+' · enter objective to start\n\nType any message below and press Enter to begin.\nUse Tab to switch between leader and workers once tasks start.'
-        : row.task==='review'
-          ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
-          : [transcript(snapshot.mail??[],row.task),...liveBlock].join('\n'))
-      const content=rawBody.split('\n').flatMap(line=>wrap(line,bodyW))
-      if (chat) {
-        const changed=chat!==channel(row)
-        bottom=Math.max(0,content.length-h)
-        const top=Math.min(bottom,positions.get(chat)??bottom)
-        if (top===bottom) positions.delete(chat)
-        const marker=unread.get(row.task)
-        if (!changed && top===bottom && marker) {
-          try {
-            markRead(dir,row.task,marker)
-            unread.delete(row.task)
-          } catch { notice='Could not save read marker' }
-        }
-        const disabled=changed || (!!dir && readOnly(row))
-        const blockReason=row.task==='leader'?leaderBlockReason(row):undefined
-        const mode=!dir?'Ready · Enter starts a new Run':changed?'Target changed · Esc to reopen':disabled?(blockReason||'Read only'):
-          row.task==='leader'?(isLive?'Streaming · Ctrl+C quit':row.state==='stale'?'Interrupted · Enter message to continue':
-            row.state==='blocked'?'Paused · Enter message to continue':'Live session · Tab switch · Ctrl+O attach'):'Async · worker reads inbox'
-        const history=content.slice(top,top+h)
-        const draft=drafts.get(chat)??''
-        const chars=Array.from(draft)
-        const cur=Math.max(0,Math.min(chars.length,cursors.get(chat)??chars.length))
-        const maxVis=Math.max(4,Math.floor((bodyW-4)/2))
-        const sliceStart=Math.max(0,cur-maxVis)
-        const beforeCur=chars.slice(sliceStart,cur).join('')
-        const shownDraft=beforeCur+chars.slice(cur).join('')
-        const hintLine=paint(fit(notice||(bodyW<51?'Esc back · /quit exit':(disabled?'':'Enter send · ')+'Tab switch · /quit exit · Ctrl+O attach · Esc roster'),bodyW),notice?33:2)
-        const inputLine=fit(disabled?'':'> '+shownDraft,bodyW)
-        if (splitChat) {
-          const tree=data.tasks[0]?.task==='leader'
-          const capacity=h+2
-          chatTop=windowStart(chatTop,capacity,data.tasks.length)
-          const sideRows=[paint(fit('TEAM (Tab switch)',sideW),1),...data.tasks.slice(chatTop,chatTop+capacity).map((t,n)=>{
-            const i=chatTop+n
-            const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
-            const dot=t.state==='running'||t.state==='checking'?paint('●',36):t.state==='done'||t.state==='passed'||t.state==='pass'?paint('✓',32):
-              attention(t)?paint('!',33):paint('○',2)
-            const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
-            const name=fit(t.task,Math.max(4,sideW-(tree?6:5)))
-            const label=i===index?paint(name.trimEnd(),7)+name.slice(name.trimEnd().length):name
-            return (i===index?'›':' ')+badge+branch+dot+' '+label
-          })]
-          const rightRows=[paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,bodyW),'1'),
-            ...Array.from({length:Math.max(0,h-history.length)},()=>' '.repeat(bodyW)),
-            ...history.map(s=>fit(s,bodyW)),hintLine,inputLine]
-          const totalRows=rightRows.length
-          for (let i=0;i<totalRows;i++)
-            screen.push((sideRows[i]??' '.repeat(sideW))+paint(' │ ',2)+rightRows[i]+'\x1b[K')
-        } else {
-          screen.push(paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode,w),'1'))
-          pad(history.length+2)
-          screen.push(...history.map(s=>fit(s,w)))
-          screen.push(hintLine,inputLine)
-        }
-        // Position the real hardware cursor on the input caret so OS IME candidate boxes follow it.
-        if (!disabled) {
-          const colOffset=Math.min(Math.max(0,bodyW-1),measure('> '+beforeCur))
-          cursorPos=[Math.min(rows,screen.length),(splitChat?sideW+3:0)+colOffset+1]
-        }
-      } else {
-        shown=h
-        offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
-        screen.push(...content.slice(offset,offset+h).map(s=>fit(s,w)))
-      }
+    const h=Math.max(1,rows-screen.length-(page?1:spacious?6:4))
+    if (page) {
+      const content=page.split('\n').flatMap(line=>wrap(line,w))
+      shown=h
+      offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
+      screen.push(...content.slice(offset,offset+h).map(line=>fit(line,w)))
     } else {
       const split=spacious && w>=109
       const tree=data.tasks[0].task==='leader'
@@ -214,7 +213,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const marker=(t && attention(t)?'!':' ')+(t && unread.has(t.task)?'•':' ')
         const branch=!tree?'':folded?'▸ ':n===0?'  ':n===lines.length-1?'└─':'├─'
         const line=t?(n===index?'› ':'  ')+marker+branch+lines[n]:' '.repeat(left)
-        screen.push(line+side(i+1)+'\x1b[K')
+        screen.push(line+side(i+1))
       }
       if (spacious) screen.push(rule())
       screen.push(fit(row.task+'  ·  '+(split?row.note||last?.body||row.state:summary),w),
@@ -225,16 +224,49 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const keys=page?'Esc back   ↑↓ scroll   q quit':
       w<(row.gate?60:49)?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
       place+'↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=(row.gate?80:70)?'l log  d diff  ':'')+'? help  q quit'
+    while (screen.length<rows-1) screen.push('')
+    screen.length=Math.max(0,rows-1)
+    screen.push(input?input.field.render(w)[0]:
+      paint(fit(confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys,w),notice||confirm?33:1))
+    return screen
+  }
+  const board:Component={...panel(boardLines),capturesViewportInput:true,handleInput:onKey(boardKey)}
+  // Holds the keyboard while a thread cannot take a message.
+  const lockedChat:Component={...panel(()=>[]),handleInput:onKey(()=>{
+    if (changed()) throw Error('Target changed. Esc to reopen.')
+    const row=data.tasks[index]
+    notice=(row.task==='leader' && leaderBlockReason(row) || 'Read only')+' · Esc back'
+  })}
+  let focused:Component|undefined
+  function draw() {
+    const talk=chat?syncChat():undefined
+    tui.setLayoutRoot(talk?.root??board)
+    const target=talk?(locked()?lockedChat:talk.editor):input?.field??board
+    if (target!==focused) tui.setFocus(focused=target)
+    tui.requestRender()
+  }
+  function ask(label:string,fields:Omit<Prompt,'field'>) {
     // Keep room for what is typed when the label lists many options. Cut by character, never inside one.
-    const label=input && (Array.from(input.label).length>w-14?Array.from(input.label).slice(0,Math.max(8,w-15)).join('')+'…':input.label)
-    const typing=input && label+'> '+Array.from(input.body as string).slice(-Math.max(8,Math.floor((w-Array.from(label).length-3)/2))).join('')
-    if (!chat) {
-      pad(1)
-      screen.push(paint(fit(typing || (confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys),w),notice||confirm?33:1))
-      if (typing) cursorPos=[Math.min(rows,screen.length),Math.min(w,measure(typing))+1]
+    const chars=Array.from(label), room=Math.max(8,stdout.columns-16)
+    const field=new Input({prompt:(chars.length>room+1?chars.slice(0,room).join('')+'…':label)+'> '})
+    field.onEscape=()=>{input=undefined;draw()}
+    field.onSubmit=guard((body:string)=>answer(body))
+    input={field,...fields}
+  }
+  /** Report a failure in the footer instead of losing the dashboard. */
+  function guard<T extends unknown[]>(run:(...args:T)=>void) {
+    return (...args:T)=>{
+      try {run(...args)} catch(e) {if (!(e instanceof Error)) throw e; notice=clean(e)}
+      draw()
     }
-    const cursorSeq=cursorPos?`\x1b[${cursorPos[0]};${cursorPos[1]}H\x1b[?25h`:'\x1b[?25l'
-    stdout.write('\x1b[?25l\x1b[H'+screen.slice(0,stdout.rows).join('\r\n')+'\x1b[J'+cursorSeq)
+  }
+  function onKey(run:(key:string,ch:string)=>void) {
+    const act=guard(run)
+    return (raw:string)=>{
+      // A paste is text for a composer, never a series of shortcuts.
+      if (raw.startsWith('\x1b[200~')) return
+      act(parseKey(raw)??'',decodePrintableKey(raw)??raw)
+    }
   }
   let timer:NodeJS.Timeout|undefined
   function scheduleRefresh() {
@@ -261,42 +293,30 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function restore() {
     clearTimeout(timer)
     liveLeader?.close()
-    stdin.setRawMode(false)
-    stdin.pause()
-    stdout.write('\x1b[?25h\x1b[?1049l')
+    tui.stop({preserveScreen:true})
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
   function quit() { process.exit() }
   process.once("exit",restore)
-  emitKeypressEvents(stdin)
-  stdin.setRawMode(true)
   stdin.once('end',quit)
-  stdin.resume()
-  stdout.write('\x1b[?1049h\x1b[?25l')
   for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
-  stdout.on('resize',draw)
   function attachSession(row:Fields) {
     liveLeader?.close()
     clearTimeout(timer)
-    stdin.setRawMode(false)
-    stdin.pause()
-    stdout.write('\x1b[?25h\x1b[?1049l')
+    tui.stop({preserveScreen:true})
     try {
       notice='Returned from '+attach(dir,row.task,row.attempt??null)
     } finally {
-      stdout.write('\x1b[?1049h\x1b[?25l')
-      stdin.setRawMode(true)
-      stdin.resume()
+      tui.start()
       bindLive()
       scheduleRefresh()
     }
     return refresh()
   }
-  function startNewRun(goal:string,agent:Fields|undefined,fresh=false) {
+  function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
-    const nextDir=bootstrap(repo,opts,goal,agent)
-    drafts.clear()
-    cursors.clear()
+    const nextDir=bootstrap(repo,{...opts,multiline:true},goal,agent)
+    conversations.clear()
     positions.clear()
     folded=false
     dir=nextDir
@@ -311,202 +331,186 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function resetComposer() {
     liveLeader?.close()
     liveLeader=undefined
-    drafts.clear()
-    cursors.clear()
+    conversations.clear()
     positions.clear()
     folded=false
     dir=''
     draftAgent=choose(repo,options)
-    snapshot={name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent:draftAgent,runs:[],state:'ready'}}
-    data=emptyView(draftAgent!)
+    snapshot=emptyRun(draftAgent)
+    data=emptyView(draftAgent)
     index=0
     chat=channel(data.tasks[0])
     scheduleRefresh()
     draw()
   }
-  stdin.on('keypress', (ch,key)=>{
-    const k = key.name
-    if ((!input && !chat && k==='q') || (key.ctrl && k==='c')) return quit()
-    notice = ''
-    const row = data.tasks[index]
-    try {
-      if (chat) {
-        const draft=drafts.get(chat)??''
-        const chars=Array.from(draft)
-        const cur=Math.max(0,Math.min(chars.length,cursors.get(chat)??chars.length))
-        const setDraft=(nextChars:string[],nextCur:number)=>{
-          const body=nextChars.join('')
-          if (body) {drafts.set(chat,body);cursors.set(chat,Math.max(0,Math.min(nextChars.length,nextCur)))}
-          else {drafts.delete(chat);cursors.delete(chat)}
-        }
-        if (k==='escape') { if (dir) {chat=''; return refresh()} else return quit() }
-        if (key.ctrl && k==='o' && dir) return attachSession(row)
-        if (k==='tab') {folded=false; openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)}
-        else if (k==='up'||k==='down') positions.set(chat,Math.max(0,(positions.get(chat)??bottom)+(k==='up'?-1:1)))
-        else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
-        else if (dir && readOnly(row)) notice=(row.task==='leader' && leaderBlockReason(row) || 'Read only')+' · Esc back'
-        else if (k==='left') cursors.set(chat,Math.max(0,cur-1))
-        else if (k==='right') cursors.set(chat,Math.min(chars.length,cur+1))
-        else if (k==='home' || (key.ctrl && k==='a')) cursors.set(chat,0)
-        else if (k==='end' || (key.ctrl && k==='e')) cursors.set(chat,chars.length)
-        else if (key.ctrl && k==='u') setDraft(chars.slice(cur),0)
-        else if (key.ctrl && k==='w') {
-          let i=cur
-          while (i>0 && chars[i-1]===' ') i--
-          while (i>0 && chars[i-1]!==' ') i--
-          setDraft([...chars.slice(0,i),...chars.slice(cur)],i)
-        }
-        else if (k==='backspace') {
-          if (cur>0) setDraft([...chars.slice(0,cur-1),...chars.slice(cur)],cur-1)
-        }
-        else if (k==='delete') {
-          if (cur<chars.length) setDraft([...chars.slice(0,cur),...chars.slice(cur+1)],cur)
-        }
-        else if (k==='return' && draft.trim()) {
-          const trimmed=draft.trim()
-          const slash=trimmed.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
-          if (slash) {
-            const name=slash[1].toLowerCase(), arg=(slash[2]??'').trim()
-            if (['quit','exit','q'].includes(name) && !arg) return quit()
-            if (['roster','back'].includes(name) && !arg) {
-              drafts.delete(chat); cursors.delete(chat)
-              if (dir) {chat=''; return refresh()}
-              return quit()
-            }
-            if (name==='attach' && !arg) {
-              drafts.delete(chat); cursors.delete(chat)
-              if (!dir) {notice='No active session to attach yet'; return draw()}
-              return attachSession(row)
-            }
-            if (name==='new') {
-              drafts.delete(chat); cursors.delete(chat)
-              if (arg) return startNewRun(arg,choose(repo,options),true)
-              return resetComposer()
-            }
-            if (name==='help' && !arg) {
-              drafts.delete(chat); cursors.delete(chat)
-              notice='Commands: /quit /exit /new [goal] /attach /roster /help'
-              return draw()
-            }
-          }
-          if (!dir) return startNewRun(trimmed,draftAgent,false)
-          if (row.task==='leader') chatSendLeader(dir,draft,{transferId:row.transferId??null})
-          else send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
-          drafts.delete(chat)
-          cursors.delete(chat)
-          positions.delete(chat)
-          if (row.task==='leader') {
-            if (liveLeader) liveLeader.pump()
-            else background(dir,'wake')
-          }
-          scheduleRefresh()
-          return refresh()
-        } else if (typeof ch==='string' && ch && !key.ctrl && !key.meta) {
-          const text=ch.replace(/\r?\n/g,' ')
-          if (clean(text)===text && draft.length+text.length<=4000) {
-            const add=Array.from(text)
-            setDraft([...chars.slice(0,cur),...add,...chars.slice(cur)],cur+add.length)
-          }
-        }
-      } else if (input) {
-        if (k==='escape') input=null
-        else if (k==='backspace') input.body=Array.from(input.body).slice(0,-1).join('')
-        else if (k==='return') {
-          const {body,agent,to,gate,options:offered}=input
-          input=null
-          if (body.trim() && agent) return startNewRun(body,agent,true)
-          else if (body.trim() && gate) {
-            // A number picks the option in that position, unless an option is that very text.
-            const choices:string[]=offered??[], typed=body.trim()
-            const answer=!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed)-1] || body
-            const result=resolveGate(dir,gate,answer)
-            if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
-            notice='Decision recorded for '+to
-            return refresh()
-          }
-        } else if (ch && !key.ctrl && !key.meta && clean(ch)===ch && input.body.length<4000) input.body+=ch
-      } else if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
-        refreshing=true
-        notice='Refreshing PR'
-        const child=spawn(process.execPath,[cli,
-          'pr','--repo',repo,'-f',data.fleet],{stdio:'ignore'})
-        child.on('error',()=>{notice='Cannot start PR refresh'})
-        child.on('close',code=>{
-          refreshing=false
-          notice=code===0?'PR refreshed':'Refresh failed. Run fleet pr for details.'
-          refresh()
-        })
-      } else if (!confirm && !page && cmd==='tui' && k==='p' && data.pr) {
-        background(dir,'pr','open')
-        notice='Opening '+data.pr.url
-      } else if (!confirm && !page && cmd==='tui' && k==='n') {
-        const agent=choose(repo,options)
-        input={label:'New · '+agent.tool,agent,body:''}
-      } else if (!confirm && !page && cmd==='tui' && k==='g') {
-        if (!row.gate) throw Error('No decision pending')
-        const choices:string[]=(snapshot.mail??[]).find(m=>m.id===row.gate)?.options??[]
-        input={label:'Decide '+row.task+(choices.length?' ['+choices.slice(0,9).map((o,i)=>(i+1)+' '+o).join(' / ')+']':''),
-          to:row.task,gate:row.gate,options:choices,body:''}
-      } else if (!confirm && !page && cmd==='tui' && k==='m') {
-        openChat(index)
-      } else if (!confirm && !page && cmd==='tui' && k==='a') {
-        return attachSession(row)
-      } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
-        folded=!folded
-        index=0
-      } else if (!confirm && !page && ch==='!') {
-        const next=data.tasks.findIndex((t,i)=>i>index && attention(t))
-        const target=next<0?data.tasks.findIndex(attention):next
-        if (target>=0) {folded=false; index=target}
-        else notice='No pending decisions'
-      } else if (!confirm && !page && ch==='?') {
-        page=help
-      } else if (!confirm && !page && k==='i') {
-        page=messages().reverse().join('\n')||'(no messages)'
-      } else if (confirm) {
-        const action = confirm
-        confirm = ''
-        if (k==='y' && row.attempt) {
-          const target = [cli,action,row.task,'--repo',repo,'-f',data.fleet,'--attempt',row.attempt]
-          if (action==='stop') {
-            const res=control(dir,row.task,{attempt:row.attempt},'stop')
-            if (row.task==='leader') liveLeader?.interrupt()
-            notice=typeof res==='string'?res:(row.task==='leader'?'Leader stopped · press m to continue':(res?.next??row.task+' stopped'))
-          }
-          else {
-            const child = spawn(process.execPath,target,{stdio:['ignore','ignore','pipe'], detached:true})
-            let error = ''
-            child.stderr.on('data',b=>{error += b})
-            child.on('error',e=>{ notice = clean(e); draw() })
-            child.on('close',code=>{ notice = error || row.task+(code===0?' returned':' failed, check logs'); refresh() })
-            notice = 'Requested one resume for '+row.task
-          }
-        }
-      } else if (k==='escape') {
-        if (detailKey) positions.set(detailKey,offset)
-        detailKey=page=''
-        offset=0
-        return refresh()
-      }
-      else if (['down','j','up','k','pagedown','pageup','home','end'].includes(k)) {
-        const step=k==='pagedown'||k==='pageup'?Math.max(1,shown-1):k==='home'||k==='end'?Infinity:1
-        const delta = ['down','j','pagedown','end'].includes(k)?step:-step
-        if (page) offset = Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,offset+delta))  // draw() clamps to the page's end
-        else if (!folded) index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
-      } else if (!page && k==='return') {
-        detailKey='detail:'+channel(row)+':'+(row.task==='review'?snapshot.audits.at(-1)?.id:row.attempt)
-        offset=positions.get(detailKey)??0
-        page=[...outcome(snapshot,row.task,data.head),format(row)].join('\n')
-      }
-      else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
-      else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
-        if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
-        else if (k==='s' && (row.phase??row.state)!=='running' && !row.stale) notice='No running attempt'
-        else if (k==='r' && (!row.resumable || row.gate)) notice='No stopped session to resume'
-        else confirm = k==='r'?'resume':'stop'
-      }
-    } catch(e) {if (!(e instanceof Error)) throw e; notice = clean(e) }
+  function submit(text:string) {
+    // The editor clears itself first. Put the text back when it could not be sent.
+    try {if (text) sendChat(text)} catch(e) {
+      if (!(e instanceof Error)) throw e
+      thisChat().editor.setText(text)
+      notice=clean(e)
+    }
     draw()
+  }
+  function sendChat(text:string) {
+    const row=data.tasks[index]
+    const slash=text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
+    const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
+    if (name==='new') return arg?startNewRun(arg,choose(repo,options),true):resetComposer()
+    if (!arg) {
+      if (['quit','exit','q'].includes(name)) return quit()
+      if (['roster','back'].includes(name)) return leaveChat()
+      if (name==='help') {
+        notice='Commands: '+slashCommands.map(c=>'/'+c.name+(c.argumentHint?' '+c.argumentHint:'')).join(' ')
+        return
+      }
+      if (name==='attach') {
+        if (!dir) throw Error('No active session to attach yet')
+        return attachSession(row)
+      }
+    }
+    if (!dir) return startNewRun(text,draftAgent,false)
+    if (row.task==='leader') chatSendLeader(dir,text,{transferId:row.transferId??null})
+    else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
+    thisChat().scroll.scrollToEnd()
+    if (row.task==='leader') {
+      if (liveLeader) liveLeader.pump()
+      else background(dir,'wake')
+    }
+    scheduleRefresh()
+    refresh()
+  }
+  function leaveChat() {
+    if (!dir) return quit()
+    chat=''
+    refresh()
+  }
+  function answer(body:string) {
+    const {agent,to,gate,options:offered}=input!
+    input=undefined
+    if (!body.trim()) return
+    if (agent) return startNewRun(body,agent,true)
+    if (!gate) return
+    // A number picks the option in that position, unless an option is that very text.
+    const choices=offered??[], typed=body.trim()
+    const chosen=!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed)-1] || body
+    const result=resolveGate(dir,gate,chosen)
+    if (!result.duplicate && data.tasks.some(t=>t.task==='leader')) background(dir,'wake')
+    notice='Decision recorded for '+to
+    refresh()
+  }
+  // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
+  function chatKey(raw:string):boolean {
+    const {editor,scroll}=thisChat(), k=parseKey(raw)
+    if (k==='ctrl+o' && dir) {attachSession(data.tasks[index]);return true}
+    if (editor.isShowingAutocomplete()) return false
+    if (k==='escape') {leaveChat();return true}
+    if (k==='tab' || k==='shift+tab') {
+      folded=false
+      openChat((index+(k==='tab'?1:-1)+data.tasks.length)%data.tasks.length)
+      return true
+    }
+    // Up and Down move inside a draft that spans several rows, otherwise they scroll the thread.
+    const draft=editor.getText(), width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
+    if ((k==='up' || k==='down') && (locked() || !draft.includes('\n') && measure(draft)<width)) {
+      scroll.scrollBy(k==='up'?-1:1)
+      return true
+    }
+    return false
+  }
+  tui.addInputListener(raw=>{
+    if (isKeyRelease(raw)) return
+    if (parseKey(raw)==='ctrl+c') quit()
+    notice=''
+    if (!chat) return
+    let taken=true
+    guard(()=>{taken=chatKey(raw)})()
+    return taken?{consume:true}:undefined
   })
+  function boardKey(k:string,ch:string) {
+    const row=data.tasks[index]
+    if (k==='q') return quit()
+    if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
+      refreshing=true
+      notice='Refreshing PR'
+      const child=spawn(process.execPath,[cli,
+        'pr','--repo',repo,'-f',data.fleet],{stdio:'ignore'})
+      child.on('error',()=>{notice='Cannot start PR refresh'})
+      child.on('close',code=>{
+        refreshing=false
+        notice=code===0?'PR refreshed':'Refresh failed. Run fleet pr for details.'
+        refresh()
+      })
+    } else if (!confirm && !page && cmd==='tui' && k==='p' && data.pr) {
+      background(dir,'pr','open')
+      notice='Opening '+data.pr.url
+    } else if (!confirm && !page && cmd==='tui' && k==='n') {
+      const agent=choose(repo,options)
+      ask('New · '+agent.tool,{agent})
+    } else if (!confirm && !page && cmd==='tui' && k==='g') {
+      if (!row.gate) throw Error('No decision pending')
+      const choices:string[]=(snapshot.mail??[]).find(m=>m.id===row.gate)?.options??[]
+      ask('Decide '+row.task+(choices.length?' ['+choices.slice(0,9).map((o,i)=>(i+1)+' '+o).join(' / ')+']':''),
+        {to:row.task,gate:row.gate,options:choices})
+    } else if (!confirm && !page && cmd==='tui' && k==='m') {
+      openChat(index)
+    } else if (!confirm && !page && cmd==='tui' && k==='a') {
+      return attachSession(row)
+    } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
+      folded=!folded
+      index=0
+    } else if (!confirm && !page && ch==='!') {
+      const next=data.tasks.findIndex((t,i)=>i>index && attention(t))
+      const target=next<0?data.tasks.findIndex(attention):next
+      if (target>=0) {folded=false; index=target}
+      else notice='No pending decisions'
+    } else if (!confirm && !page && ch==='?') {
+      page=help
+    } else if (!confirm && !page && k==='i') {
+      page=messages().reverse().join('\n')||'(no messages)'
+    } else if (confirm) {
+      const action = confirm
+      confirm = ''
+      if (k==='y' && row.attempt) {
+        const target = [cli,action,row.task,'--repo',repo,'-f',data.fleet,'--attempt',row.attempt]
+        if (action==='stop') {
+          const res=control(dir,row.task,{attempt:row.attempt},'stop')
+          if (row.task==='leader') liveLeader?.interrupt()
+          notice=typeof res==='string'?res:(row.task==='leader'?'Leader stopped · press m to continue':(res?.next??row.task+' stopped'))
+        }
+        else {
+          const child = spawn(process.execPath,target,{stdio:['ignore','ignore','pipe'], detached:true})
+          let error = ''
+          child.stderr.on('data',b=>{error += b})
+          child.on('error',e=>{ notice = clean(e); draw() })
+          child.on('close',code=>{ notice = error || row.task+(code===0?' returned':' failed, check logs'); refresh() })
+          notice = 'Requested one resume for '+row.task
+        }
+      }
+    } else if (k==='escape') {
+      if (detailKey) positions.set(detailKey,offset)
+      detailKey=page=''
+      offset=0
+      return refresh()
+    }
+    else if (['down','j','up','k','pageDown','pageUp','home','end'].includes(k)) {
+      const step=k==='pageDown'||k==='pageUp'?Math.max(1,shown-1):k==='home'||k==='end'?Infinity:1
+      const delta = ['down','j','pageDown','end'].includes(k)?step:-step
+      if (page) offset = Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,offset+delta))  // draw() clamps to the page's end
+      else if (!folded) index = Math.max(0,Math.min(data.tasks.length-1,index+delta))
+    } else if (!page && k==='enter') {
+      detailKey='detail:'+channel(row)+':'+(row.task==='review'?snapshot.audits.at(-1)?.id:row.attempt)
+      offset=positions.get(detailKey)??0
+      page=[...outcome(snapshot,row.task,data.head),format(row)].join('\n')
+    }
+    else if (!page && (k==='l'||k==='d')) page = format((k==='l'?recent:diff)(dir,row.task)) || '(empty)'
+    else if (!page && cmd==='tui' && (k==='r'||k==='s')) {
+      if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
+      else if (k==='s' && (row.phase??row.state)!=='running' && !row.stale) notice='No running attempt'
+      else if (k==='r' && (!row.resumable || row.gate)) notice='No stopped session to resume'
+      else confirm = k==='r'?'resume':'stop'
+    }
+  }
+  tui.start()
   draw()
 }

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {verification} from '../store/view.ts'
 import {clean} from './format.ts'
+import type {Block} from './chat.ts'
 
 // A worker thread includes its coordination with the leader. The leader view
 // keeps direct user mail separate from unrelated worker traffic.
@@ -12,11 +13,10 @@ export function thread(mail:Message[],name:string) {
     : m.from===name || m.to===name)
 }
 
-export function transcript(mail:Message[],name:string) {
-  return thread(mail,name).map(m=>{
-    const status=m.from==='user'?' ['+m.status+']':''
-    return clean(m.from+' → '+m.to+status+'  '+m.body)
-  }).join('\n')||'No messages yet.'
+/** Messages as chat blocks. What a person typed is shown verbatim; agents write Markdown. */
+export function transcript(mail:Message[],name:string):Block[] {
+  return thread(mail,name).map(m=>({id:m.id,body:m.body,markdown:m.from!=='user',
+    head:m.from+' → '+m.to+(m.from==='user'?' ['+m.status+']':'')}))
 }
 
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.

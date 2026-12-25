@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,task,sid,waitForMail,openTerminal,typesKeys} from './helpers.ts'
+import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys} from './helpers.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -707,21 +707,19 @@ test('interactive run starts in chat and a new objective drops publication permi
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
   r.stub('codex',completed)
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" run one --agent codex -f demo --publish ready',
+  const s=openScreen('node "'+cli+'" run one --agent codex -f demo --publish ready',120,24,
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
-  t.after(()=>{if(child.exitCode===null) child.kill()})
-  let out='',i=0
-  const flow=[['Tab switch','\x1b'],['m chat','n'],['New ·','second\r'],['CODING FLEET  /  run-','q']]
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',c=>{
-      out+=c
-      if(i<flow.length && out.includes(flow[i][0])) {child.stdin.write(flow[i++][1]);out=''}
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out)))
-  })
-  assert.equal(i,flow.length)
+  t.after(()=>s.child.kill())
+  for (const [pattern,keys] of [['Tab switch','\x1b'],['m chat','n'],['New ·','second\r']]) {
+    await s.see(pattern)
+    s.type(keys)
+  }
+  await s.see('CODING FLEET  /  run-')
   const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
+  // Leaving interrupts a turn, so let the new leader finish first.
   await until(()=>state(r,name).leader.state==='idle')
+  s.type('/quit\r')
+  assert.equal(await s.exited,0)
   assert.equal(state(r).autoPublish,'ready')
   assert.equal(state(r,name).autoPublish,undefined)
 })

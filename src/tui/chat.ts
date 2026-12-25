@@ -1,0 +1,81 @@
+import {CombinedAutocompleteProvider,Container,Editor,HStack,Markdown,ScrollView,Spacer,Text,VStack,
+  truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type TUI} from '@earendil-works/pi-tui'
+import {prose} from './format.ts'
+
+export const paint=(text:string,code:string|number)=>'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
+const style=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env ? text : '\x1b['+on+'m'+text+'\x1b['+off+'m'
+const plain=(text:string)=>text, bold=style(1,22), dim=style(2,22), cyan=style(36,39)
+// Print link targets: agent text must not hide where a link goes.
+const theme:MarkdownTheme={heading:bold,link:cyan,linkUrl:dim,code:cyan,codeBlock:plain,codeBlockBorder:dim,quote:dim,
+  quoteBorder:dim,hr:dim,listBullet:cyan,bold,italic:style(3,23),strikethrough:style(9,29),underline:style(4,24),showLinkUrls:true}
+// Shell variables such as $HOME are not math.
+const markdown=(text:string)=>new Markdown(text,0,0,theme,undefined,{renderLatex:false})
+
+export const slashCommands=[
+  {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
+  {name:'attach',description:'Open the native CLI session'},
+  {name:'roster',description:'Back to the team list'},
+  {name:'help',description:'Show commands'},
+  {name:'quit',description:'Leave the dashboard'}]
+
+/** A component whose lines are computed on every frame. */
+export function panel(lines:(width:number)=>string[]):Component {
+  return {invalidate() {},
+    render:width=>lines(width).map(line=>visibleWidth(line)>width?truncateToWidth(line,width,''):line)}
+}
+
+export interface Block {id:string,head:string,body:string,markdown?:boolean}
+export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,header:Component,hint:Component,
+  editable:()=>boolean,submit:(text:string)=>void}
+
+/** One thread with its own draft and reading position, which survive switching to another participant. */
+export function conversation(tui:TUI,cwd:string,parts:Parts) {
+  const log=new Container(), live=new Container(), stream=new Container()
+  stream.addChild(log)
+  stream.addChild(live)
+  const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
+  const editor=new Editor(tui,{borderColor:dim,
+    selectList:{selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}})
+  editor.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
+  editor.onSubmit=parts.submit
+  const root=new VStack([
+    {component:parts.title,shrink:0},
+    {component:new HStack([
+      {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
+      {component:new VStack([
+        {component:parts.header,shrink:0},
+        {component:scroll,basis:0,grow:1,minSize:1},
+        {component:parts.hint,shrink:0},
+        {component:editor,shrink:1,minSize:1,visible:parts.editable}
+      ]),basis:0,grow:1}
+    ]),basis:0,grow:1,minSize:1}])
+  // Keep a finished message's component, so a refresh neither parses nor wraps it again.
+  let shown=new Map<string,{block:Block,box:Container}>()
+  const liveHead=new Text('',0,0), liveText=markdown('')
+  live.addChild(liveHead)
+  live.addChild(liveText)
+  return {root,editor,scroll,
+    sync(blocks:Block[]) {
+      const next=new Map<string,{block:Block,box:Container}>()
+      let changed=blocks.length!==shown.size
+      for (const block of blocks) {
+        const old=shown.get(block.id)
+        if (old && old.block.head===block.head && old.block.body===block.body) {next.set(block.id,old);continue}
+        changed=true
+        const box=new Container()
+        if (block.head) box.addChild(new Text(dim(prose(block.head)),0,0))
+        box.addChild(block.markdown?markdown(prose(block.body)):new Text(prose(block.body),0,0))
+        box.addChild(new Spacer(1))
+        next.set(block.id,{block,box})
+      }
+      shown=next
+      if (!changed) return
+      log.clear()
+      for (const {box} of next.values()) log.addChild(box)
+    },
+    setLive(lines:string[],text='') {
+      liveHead.setText(lines.map(prose).join('\n'))
+      liveText.setText(prose(text))
+    }}
+}
+export type Conversation=ReturnType<typeof conversation>

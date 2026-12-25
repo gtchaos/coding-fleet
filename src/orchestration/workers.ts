@@ -8,7 +8,7 @@ import {runChecks} from '../governance/audit.ts'
 import {git,gitResult,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected,integrate} from '../governance/git.ts'
 import {independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
 import {task,edit,read} from '../store/store.ts'
-import {post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
+import {report as tidy,post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
 import {attached,alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
@@ -124,7 +124,7 @@ function collect(t:Task,run:Run,state:Phase,s:Fleet) {
   const policy=recovery(run,t.userStopped)
   if (run.failure==='login_required') run.error=(policy.canResume || policy.rejectedBeforeStart) && ['failed','interrupted','timed_out'].includes(state)?'Sign in locally, then run fleet resume '+t.id:'Sign in locally and inspect the retained checkout and session evidence.'
   if (run.failure==='quota_exhausted') run.error='Quota exhausted. Hand off the saved work to an authorized route.'
-  const report=!run.unexpectedModel && !run.failure && typeof answer==='string'?answer.replace(/[\x00-\x1f\x7f]/g,' ').slice(-2000):''
+  const report=!run.unexpectedModel && !run.failure && typeof answer==='string'?tidy(answer).slice(-2000):''
   settle(s,run)
   return report
 }
@@ -277,7 +277,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     // A stop is a local receipt, never a completion for this or a later wake.
     if (current.userStopped) return {...receipt,userStopped:true}
     post(s,name,s.leader?'leader':'user',receipt.state+' '+report,receipt.id,'worker_done',
-      {outcome:receipt.state==='passed'?'succeeded':'failed',phase:receipt.state,failure:receipt.failure})
+      {outcome:receipt.state==='passed'?'succeeded':'failed',phase:receipt.state,failure:receipt.failure},true)
     return receipt
   })
 }

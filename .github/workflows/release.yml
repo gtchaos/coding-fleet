@@ -58,6 +58,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: npm ci --ignore-scripts --omit=dev
       - name: Check version and build portable release
         run: |
           test "$TAG" = "v$(node -p 'require("./package.json").version')"

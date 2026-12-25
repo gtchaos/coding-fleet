@@ -40,8 +40,13 @@ export function duplicate(s:Fleet,from:string,key:string|undefined,to:string,kin
   return {...prior,duplicate:true} as Message
 }
 
-export function post(s:Fleet,from:string,to:string,body:string,attempt?:string,kind='message',fields:Fields={}) {
-  need(text(body) && body.length<=4000,'Message must be one line (1–4000 characters)')
+/** An agent's report as a message body. Line breaks and tabs stay, so its Markdown still renders. */
+export const report=(value:string)=>value.replace(/\r\n?/g,'\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g,' ')
+
+/** CLI messages stay one line. The chat composer and agent reports may span several. */
+export function post(s:Fleet,from:string,to:string,body:string,attempt?:string,kind='message',fields:Fields={},multiline=false) {
+  need(text(multiline?body.replace(/[\t\n]/g,' '):body) && body.length<=4000,
+    'Message must be '+(multiline?'':'one line (')+'1–4000 characters'+(multiline?'':')'))
   const target=s.tasks.find(t=>[from,to].includes(t.id))?.id
   const m:Message={id:randomUUID(),source:s.name+'/'+from,from,to,body,attempt,task:target,kind,
     type:kind,at:new Date().toISOString(),status:'queued',...fields}

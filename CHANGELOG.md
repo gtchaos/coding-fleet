@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Replace the hand-written ANSI dashboard with [pi-tui](https://github.com/earendil-works/pi/tree/main/packages/tui) 1.11.0, the first runtime dependency. Only `src/tui` imports it, and the release archive ships it so installing still never runs npm. The chat composer gains multi-line editing, undo and slash-command completion, agent replies render as Markdown, and only changed rows are redrawn.
+- Keep a multi-line paste together. Each line break used to act as Enter, so a pasted requirement was sent as several messages. A paste on the roster no longer triggers shortcuts.
+- Keep line breaks in agent reports and in messages typed in the dashboard. `--message` stays one line.
+- Fix the type errors that kept CI red since #92, and a dashboard test that had stopped passing meanwhile.
 - Add local TUI Chat slash commands (`/quit`, `/exit`, `/q`, `/new [goal]`, `/attach`, `/roster`, `/help`) while passing unknown `/...` inputs (such as file paths or native agent commands) through untouched.
 - Position and show the real terminal hardware cursor at the exact CJK/emoji-aware input caret in TUI Chat and inline prompts (replacing the fake `▏` glyph) so macOS/Linux IME candidate windows follow the cursor.
 - Let users continue a paused (`userStopped`), interrupted, or `stale` leader directly by typing in TUI Chat instead of trapping them in `Read only` (while keeping autonomous wakes paused and hard blocks like `login_required`, `quota_exhausted`, `budget_exhausted`, and session conflicts strictly enforced). Fix `observe()` ignoring live-leader `{type:'session', sid}` log lines, interrupt active live turns on TUI `s → y`, and show clear stop/block notices instead of `[object Object]`.

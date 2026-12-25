@@ -11,7 +11,7 @@ function fixture(t:import('node:test').TestContext) {
   const env={...r.env,FLEET_BIN_DIR:r.bin,DIST:dist}
   const current=path.join(home,'.coding-fleet/current')
   const skill=path.join(home,'.gemini/config/skills/fleet')
-  for(const file of ['bin','src','skills','scripts','install.sh','README.md','LICENSE','CHANGELOG.md','package.json'])
+  for(const file of ['bin','src','skills','scripts','install.sh','README.md','LICENSE','CHANGELOG.md','package.json','package-lock.json','node_modules'])
     fs.cpSync(path.join(root,file),path.join(r.cwd,file),{recursive:true})
   function build(version:string){
     r.file({...JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')),version})
@@ -42,6 +42,11 @@ test('released CLI and skills switch together, same version is a no-op',t=>{
   assert.match(f.run('--help').stdout,/update/)
   assert.ok(fs.existsSync(path.join(f.skill,'references/roles.md')))
   assert.match(f.run('update').stdout,/Already current/)
+  // The installer never runs npm, so the archive carries what the TUI imports and nothing used only for development.
+  const load=spawnSync(process.execPath,['-e','import('+JSON.stringify(path.join(f.current,'src/tui/dashboard.ts'))+')'],
+    {cwd:f.home,env:f.env,encoding:'utf8'})
+  assert.equal(load.status,0,load.stderr)
+  assert.ok(!fs.existsSync(path.join(f.current,'node_modules/typescript')))
   f.build('0.2.1')
   const update=f.run('update')
   assert.equal(update.status,0,update.stderr)
