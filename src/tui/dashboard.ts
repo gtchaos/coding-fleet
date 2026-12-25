@@ -41,7 +41,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     liveLeader?.close()
     liveLeader=undefined
     if (cmd==='tui' && dir && snapshot.leader) {
-      liveLeader=createLiveLeader(dir,()=>refresh())
+      // Stream deltas redraw purely in-memory (draw), while turn start/end reloads disk state (refresh).
+      liveLeader=createLiveLeader(dir,()=>draw(),()=>refresh())
+      liveLeader.warm()
       liveLeader.pump()
     }
   }
@@ -103,8 +105,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const ls=row.task==='leader'?liveLeader?.stream:undefined
       const isLive=!!(ls?.streaming)
       const activity=chat && !isLive && row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      const elapsed=isLive && ls!.startedAt?Math.max(0,Math.floor((Date.now()-ls!.startedAt)/1000)):0
+      const liveHeader='Live · '+(ls?.phase||'streaming')+(!ls?.text && elapsed?' ('+elapsed+'s)':'')
       const liveBlock=chat && isLive
-        ? ['','Live · '+(ls!.phase||'streaming'),...ls!.tools,...(ls!.text?[ls!.text+'▍']:[])]
+        ? ['',liveHeader,...ls!.tools,...(ls!.text?[ls!.text+'▍']:[])]
         : chat && (row.state==='running'||row.state==='queued')
           ? ['',activity.length?'Live · '+row.state:'Live · '+row.state+' (starting agent...)',...activity] : []
       const rawBody=page || (!dir
@@ -223,7 +227,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let timer:NodeJS.Timeout|undefined
   function scheduleRefresh() {
     clearTimeout(timer)
-    const active=!!liveLeader?.stream.streaming || data.tasks.some((t:Fields)=>['running','checking','queued','dispatching'].includes(t.state))
+    const active=!liveLeader?.stream.streaming && data.tasks.some((t:Fields)=>['running','checking','queued','dispatching'].includes(t.state))
     timer=setTimeout(()=>{refresh();scheduleRefresh()},active?400:2000)
   }
   function refresh() {
