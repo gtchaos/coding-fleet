@@ -5,6 +5,7 @@ import {verification} from '../store/view.ts'
 import {inProgress,quiet} from '../store/rules.ts'
 import {clean} from './format.ts'
 import type {Block} from './chat.ts'
+import {heading} from './words.ts'
 
 // A worker thread includes its coordination with the leader. The leader view
 // keeps direct user mail separate from unrelated worker traffic.
@@ -24,8 +25,7 @@ export function transcript(mail:Message[],name:string,runs:Run[]=[]):Block[] {
     return {m,i,at:String(turn??m.at??''),moved:turn?1:0,late:mine && !m.turn && m.status==='queued'}
   })
   if (name==='leader') list.sort((a,b)=>Number(a.late)-Number(b.late) || (a.at<b.at?-1:a.at>b.at?1:0) || a.moved-b.moved || a.i-b.i)
-  return list.map(({m,late})=>({id:m.id,body:m.body,markdown:m.from!=='user',late,
-    head:m.from+' → '+m.to+(m.from==='user'?' ['+m.status+']':'')}))
+  return list.map(({m,late})=>({id:m.id,body:m.body,markdown:m.from!=='user',late,head:heading(m,name)}))
 }
 
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.

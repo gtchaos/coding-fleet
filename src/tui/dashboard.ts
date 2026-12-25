@@ -13,6 +13,7 @@ import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from 
 import {resolveGate} from '../orchestration/protocol.ts'
 import {away,channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {lastSeen,watch} from '../store/presence.ts'
+import {nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
 import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
@@ -91,9 +92,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet+(w>=64?'   '+data.head.slice(0,8):'')
-    // A chat has no plan until the leader writes one. That is a state, not a demand on the user.
-    const next=data.progress.nextAction==='planning_required'?'no plan yet':data.progress.nextAction.replaceAll('_',' ')
-    const lines=[paint(fit(title+'   '+next,w),1)]
+    const lines=[paint(fit(title+'   '+nextLabel(data.progress.nextAction),w),1)]
     if (spacious) {
       const pending=data.tasks.filter(attention)
       const tasks=data.tasks.filter(t=>t.type)
@@ -127,15 +126,19 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function sideLines() {
     const w=sideWidth-3, tree=data.tasks[0]?.task==='leader', rows=Math.max(1,rowCount()-titleLines(80,rowCount(),false).length)
     chatTop=windowStart(chatTop,Math.max(1,rows-1),data.tasks.length)
-    const lines=[paint(fit('TEAM (Tab switch)',w),1),...data.tasks.slice(chatTop,chatTop+rows-1).map((t,n)=>{
-      const i=chatTop+n
+    // With room to spare, each participant at work elsewhere shows its latest step. The open chat shows its own.
+    const busy=data.tasks.filter((t,i)=>i!==index && t.state==='running')
+    const steps=dir && data.tasks.length+busy.length<rows?new Map(busy.map(t=>[t.task,liveActivity(snapshot,t.task,1)[0]])):new Map<string,string>()
+    const lines=[paint(fit('TEAM (Tab switch)',w),1),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
+      const i=chatTop+n, step=steps.get(t.task)
       const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
       const dot=['running','checking'].includes(t.state)?paint('●',36):['done','passed','pass'].includes(t.state)?paint('✓',32):
         attention(t)?paint('!',33):paint('○',2)
       const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
       const name=fit(t.task,Math.max(4,w-(tree?6:5)))
       const label=i===index?paint(name.trimEnd(),7)+name.slice(name.trimEnd().length):name
-      return (i===index?'›':' ')+badge+branch+dot+' '+label
+      const row=(i===index?'›':' ')+badge+branch+dot+' '+label
+      return step?[row,paint(fit('     '+step,w),2)]:[row]
     })]
     return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ',2))
   }

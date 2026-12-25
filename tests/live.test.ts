@@ -290,7 +290,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   await second.see('Live · running')
   second.type('then this\r')
   // A message nobody has read yet waits below the turn in progress. A chat with no plan is not a demand.
-  const busy=await second.see('[queued]')
+  const busy=await second.see('You · waiting')
   assert.ok(busy.indexOf('Live · running')<busy.indexOf('then this'),busy)
   assert.match(busy,/no plan yet/)
   second.type('\x03')
