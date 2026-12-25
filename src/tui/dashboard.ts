@@ -339,6 +339,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const active=!liveLeader?.stream.streaming && data.tasks.some((t:Fields)=>inProgress(t.state))
     timer=setTimeout(()=>{refresh();scheduleRefresh()},active?400:2000)
   }
+  /** Have the leader take up what is waiting for it, through its live session when there is one. */
+  function nudge() {
+    if (liveLeader?.connected) liveLeader.pump()
+    else background(dir,'wake')
+  }
+  let reported=''
   function refresh() {
     if (page || confirm || input) return
     if (!dir) {draw();return}
@@ -349,7 +355,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index]?.task))
       data = next
       if (notice.startsWith('Stale:')) notice = ''
-      liveLeader?.pump()
+      // Something that died without reporting is news for the leader. It hears of it when it next wakes.
+      const dead=next.tasks.filter(t=>t.stale && t.task!=='leader').map(t=>t.task+':'+t.attempt).join()
+      if (dead && dead!==reported && state.leader && cmd==='tui') nudge()
+      else liveLeader?.pump()
+      reported=dead
     } catch(e) {if (!(e instanceof Error)) throw e; notice = 'Stale: '+clean(e) }
     draw()
   }
@@ -464,10 +474,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (row.task==='leader') chatSendLeader(dir,text,{transferId:row.transferId??null})
     else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
     thisChat().scroll.scrollToEnd()
-    if (row.task==='leader') {
-      if (liveLeader?.connected) liveLeader.pump()
-      else background(dir,'wake')
-    }
+    if (row.task==='leader') nudge()
     scheduleRefresh()
     refresh()
   }

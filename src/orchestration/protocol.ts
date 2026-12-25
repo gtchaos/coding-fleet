@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {need,text} from '../governance/git.ts'
 import {edit,read,task} from '../store/store.ts'
 import {ownCommand,autoAllow} from '../governance/approval.ts'
-import {exited} from '../agents/agents.ts'
+import {exited,answering,stalled} from '../agents/agents.ts'
 
 export function actor(s:Fleet) {
   const who=process.env.FLEET_ROLE
@@ -52,6 +52,17 @@ export function post(s:Fleet,from:string,to:string,body:string,attempt?:string,k
     type:kind,at:new Date().toISOString(),status:'queued',...fields}
   ;(s.mail??=[]).push(m)
   return m
+}
+
+/** A process that died without reporting leaves the leader one event, so the work does not wait for a person to notice. */
+export function noteStalled(s:Fleet) {
+  for (const t of s.tasks.filter(stalled)) {
+    const key='stalled:'+answering(t)!.id
+    if (s.mail?.some(m=>m.key===key)) continue
+    post(s,t.id,'leader',t.checking
+      ?'Checks stopped before they finished and recorded nothing. Run fleet recover '+t.id+', then fleet finish '+t.id+' and wait for its result.'
+      :'The process exited without reporting. Run fleet recover '+t.id+' and inspect fleet diff '+t.id+' before resuming.',undefined,'stalled',{key})
+  }
 }
 
 /** What the leader has yet to take up, oldest first. */

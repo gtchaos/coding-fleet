@@ -195,8 +195,13 @@ test('abandoned dispatch, checks and audit return local guidance without message
   assert.deepEqual(r.call('history').mail,s.mail)
   delete worker.dispatch
   worker.state='passed'
-  worker.checking={owner:dead,pid:dead}
+  worker.checking={id:'lost-checks',owner:dead,pid:dead}
   save()
+  // Checks whose process died are flagged like any other attempt that stopped without reporting.
+  const row=r.call('status','api').tasks[0]
+  assert.equal(row.state,'stale')
+  assert.match(row.attention,/fleet recover api/)
+  assert.doesNotMatch(row.error,/fleet stop/)
   assert.match(r.call('recover','api').next,/fleet finish api/)
   assert.equal(r.call('history').tasks[0].checking,undefined)
   delete worker.checking

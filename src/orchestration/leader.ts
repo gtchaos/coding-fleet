@@ -7,7 +7,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
-import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission,waiting} from './protocol.ts'
+import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission,waiting,noteStalled} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task} from '../store/store.ts'
 import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns,asked,mayTurn} from '../store/rules.ts'
@@ -272,7 +272,7 @@ export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false)
     'Do not call fleet run, approve or wake. Never self-approve protected edits.',
     'Use dispatch TASK to start ready CLI workers. It reserves the worktree. Claim only native tasks. Do not wait or poll. Return a short progress report.',
     'For host_change_required wait for a user to confirm the new native assignment. Never bind a session from another host.',
-    'Do not run git commit or git merge for worker output. fleet finish TASK commits what an external worker left and brings the accepted commit into the integration branch. Use Git yourself only when finish returns integrated false, to resolve that conflict.',
+    'Do not run git commit or git merge for worker output. fleet finish TASK commits what an external worker left and brings the accepted commit into the integration branch. For a verify task it runs the checks and returns their result: wait for it, never start it in the background or end your turn while it runs. Use Git yourself only when finish returns integrated false, to resolve that conflict.',
     'Use native delegation only when the host supports it. No recursive leaders. Do not publish or merge without explicit authorization.',
     s.autoPublish
       ?'The user authorized publication for this Run at startup. After gate, run fleet pr create'+(s.autoPublish==='draft'?' --draft. Only a draft is authorized.':'.')+' Never bypass via Git or gh. End your report with the verified clickable PR URL. Never auto-merge.'
@@ -358,6 +358,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         }
         if (exhausted) c.turnLimit=idleTurns(c)+1
       } else if (c.state==='running'||c.state==='blocked') return
+      noteStalled(s)
       const pending=waiting(s)
       if (retryWake) need(pending.length,'No pending events to resume')
       if (!resume && !pending.length) return

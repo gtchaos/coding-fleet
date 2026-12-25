@@ -726,6 +726,25 @@ test('a leader turn that moves the work clears the idle count',async t=>{
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,7)
 })
 
+test('the leader hears once about checks that died, without anyone running a command',async t=>{
+  const r=repo(t)
+  const plan=r.file({name:'demo',branch:'integration',base:r.base,checks:{unit:['node','--version']},
+    tasks:[{id:'api',agent:{tool:'native',provider:'anthropic'},goal:'build',paths:['api']}],reviewer:{tool:'native',provider:'anthropic'}})
+  mock(r,'claude',[
+    "if(events().some(e=>e.kind==='objective'))call('init',"+JSON.stringify(plan)+")",
+    "fs.appendFileSync('seen',events().map(e=>e.kind+':'+e.from).join()+'\\n')",
+    "emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})"
+  ].join('\n'))
+  r.call('run','start','--agent','claude','-f','demo')
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  edit(dir,s=>{s.tasks[0].checking={id:'lost',owner:99999999,startedAt:new Date().toISOString(),checks:[]}})
+  r.call('-f','demo','wake')
+  await until(()=>state(r).leader.runs.length===2 && state(r).leader.state!=='running')
+  r.call('-f','demo','wake')
+  assert.equal(state(r).leader.runs.length,2)
+  assert.deepEqual(fs.readFileSync(path.join(r.cwd,'seen'),'utf8').trim().split('\n'),['objective:user','stalled:api'])
+})
+
 test('leader worker instructions and a person\'s message both clear the idle count',async t=>{
   const r=repo(t)
   const plan=r.file({name:'demo',branch:'integration',base:r.base,checks:{unit:['node','--version']},
