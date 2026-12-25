@@ -13,7 +13,7 @@ import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
-import {attached,identified,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
+import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,vendorList} from '../agents/agents.ts'
 
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
@@ -114,6 +114,58 @@ export function background(dir:string,cmd:string,...args:string[]) {
     {detached:true,stdio:'ignore',env:cleanEnv(),cwd:s.root})
   child.unref()
   return child.pid
+}
+
+function latestIdentifiedRun(c:Fields):Run|undefined {
+  for (let i=c.runs.length-1; i>=0; i--) {
+    const r=c.runs[i]
+    if (r.agent && (r.agent.tool!==c.agent.tool || r.agent.vendor!==c.agent.vendor)) break
+    if (identified(r)) return r
+    if (r.handoff) break
+  }
+}
+
+/** Returns why a paused/blocked leader cannot be resumed directly by typing in TUI Chat, if any. */
+export function leaderBlockReason(row:Fields):string|undefined {
+  if (row.task!=='leader') return
+  const phase=row.phase??row.state
+  if (phase!=='blocked' && row.state!=='stale') return
+  if (row.failure==='login_required') return 'Sign in locally · then resume'
+  if (row.failure==='quota_exhausted') return 'Quota exhausted · fleet handoff leader'
+  if (row.budgetExhausted) return 'Turn budget exhausted · fleet resume leader --once'
+  if (row.evidence==='mismatch' || row.unexpectedModel) return 'Session conflict · inspect history'
+  if (row.gate) return 'Decision pending · Esc then g'
+}
+
+/** Human-only TUI Chat send: settles a stale attempt or unblocks a paused leader unless hard-blocked. */
+export function chatSendLeader(dir:string,body:string,{transferId}:Fields={}) {
+  return edit(dir,s=>{
+    need(!process.env.FLEET_ROLE,'Only a user can continue a paused leader')
+    const c=s.leader
+    need(c,'No managed leader. Use the original host.')
+    need(!attached(c),'Session already attached')
+    if (transferId!==undefined) need(transferId===(c.runs.findLast((r:Run)=>r.handoff)?.id??null),
+      'Leader changed. Reopen the conversation.')
+    need(idleTurns(c)<turnLimit(c),'Turn budget exhausted. Authorize --once.')
+    const last=c.runs.at(-1)
+    if (c.state==='running' && last?.owner && exited(last)) {
+      observe(c.agent.tool,last)
+      last.state='interrupted'
+      settle(s,last)
+      c.state='blocked'
+    }
+    if (c.state==='blocked') {
+      need(last?.failure!=='login_required','Sign in locally first, then run fleet resume leader.')
+      need(last?.failure!=='quota_exhausted','Quota exhausted. Use fleet handoff leader.')
+      need(last?.evidence!=='mismatch' && !last?.unexpectedModel,'Session conflict. Inspect fleet history before continuing.')
+      need(!c.gate,'Resolve the pending decision first.')
+      delete c.userStopped
+      delete c.error
+      delete c.preflight
+      c.state='idle'
+    }
+    return post(s,'user','leader',body,undefined,'message')
+  })
 }
 
 export function send(dir:string,to:string,body:string,{asking,expected,transferId,replyId,key,required=false}:Fields={}) {
@@ -309,7 +361,9 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       if (!resume && !pending.length) return
       if (idleTurns(c)>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
-        const run:Run={...invocation(replacement??c.agent,replacement||retryStart||retryHandoff?undefined:last,false,s.permissions!=='ask'),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
+        const prior=replacement||retryStart||retryHandoff?undefined:
+          resume || !last || resumable(last) || last.evidence==='mismatch' || last.unexpectedModel ? last : latestIdentifiedRun(c)
+        const run:Run={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask'),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
         if (!last || replacement) run.startDigest=cleanStart(s.root)
         delete c.userStopped
