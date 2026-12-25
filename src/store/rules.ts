@@ -61,7 +61,9 @@ export function independent(tasks:Task[],reviewer:{vendor:string}) {
 /** A task or review in one of these states has work under way. */
 export const inProgress=(state:unknown)=>['running','checking','queued','dispatching'].includes(state as string)
 /** Nothing is under way and nothing waits for the leader, so the next move is the user's. */
-export const quiet=(s:Fleet)=>s.leader?.state!=='running' && !s.tasks.some(t=>inProgress(t.state)) &&
+/** Whether a task has work under way: an attempt, or the checks that follow one. */
+export const busy=(t:Fields)=>!!t.checking || inProgress(t.state)
+export const quiet=(s:Fleet)=>s.leader?.state!=='running' && !s.tasks.some(busy) &&
   s.audits.at(-1)?.state!=='running' && !(s.mail??[]).some(m=>m.to==='leader' && m.status==='queued' && !m.turn && !m.ack)
 export const slots=(s:Fleet)=>s.limit-s.tasks.filter(t=>t.worktree && t.state!=='done').length
 export function budgetExhausted(t:Fields) {

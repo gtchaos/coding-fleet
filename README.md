@@ -269,6 +269,8 @@ Add `--once` to a transfer only when the budget is exhausted. Pass `--attempt ID
 
 #### Recover locally, then decide whether to resume
 
+A worker attempt or a run of checks whose process exited without reporting shows as `stale` under **Needs You**. A managed leader is told once, on its next wake, and decides what to do after `fleet recover`. Nothing waits for you to notice.
+
 **`fleet recover` makes no model calls and spends no tokens.** It checks that the recorded processes have exited, reconciles local evidence and returns a `next` suggestion. It never starts a worker, wakes the leader, queues a completion or dispatch failure for a later turn, or retries checks or audits. Existing processes and unrelated mail continue independently. Token counts can increase when Fleet reads usage already recorded by the interrupted process.
 
 **`fleet resume` can spend model quota.** Use it directly when Fleet has already recorded an interruption. If a dead process still appears to be running, reconcile it first.

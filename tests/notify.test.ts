@@ -8,7 +8,7 @@ import {lastSeen,watch} from '../src/store/presence.ts'
 import http from 'node:http'
 import {channels} from '../src/orchestration/channels.ts'
 import {configure,events,listen,news} from '../src/orchestration/notify.ts'
-import {post} from '../src/orchestration/protocol.ts'
+import {post,noteStalled} from '../src/orchestration/protocol.ts'
 import {away} from '../src/tui/thread.ts'
 
 const until=async(done:()=>boolean,ms=5000)=>{
@@ -93,6 +93,29 @@ test('the away summary covers what changed since the run was last on screen',t=>
   assert.ok(opened>=now-1000)
   leave()
   assert.ok(lastSeen(dir)!>=opened)
+})
+
+test('checks under way are work in progress, and ones that died are reported to the leader once',t=>{
+  const {dir}=run(t), now=Date.now()
+  edit(dir,s=>{
+    s.tasks[0].state='passed'
+    s.tasks[0].checking={id:'checks-1',owner:process.pid,startedAt:new Date().toISOString(),checks:[]}
+    post(s,'leader','user','checks are running')
+  })
+  const block=away(now-2*3600000,read(dir),now+1000)!
+  assert.match(block.body,/Working\s+api/)
+  assert.doesNotMatch(block.body,/Nothing is running/)
+  edit(dir,s=>{
+    noteStalled(s)
+    assert.equal(s.mail!.some(m=>m.kind==='stalled'),false)
+    s.tasks[0].checking.owner=99999999
+    noteStalled(s)
+    noteStalled(s)
+  })
+  const told=read(dir).mail!.filter(m=>m.kind==='stalled')
+  assert.equal(told.length,1)
+  assert.deepEqual([told[0].from,told[0].to],['api','leader'])
+  assert.match(told[0].body,/fleet recover api, then fleet finish api/)
 })
 
 test('a finished task is announced, and the user chooses which events are',t=>{

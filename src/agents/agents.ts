@@ -74,6 +74,14 @@ export function exited(run:Partial<Run>) {
   return rebooted(run.startedAt) || !alive(run.owner,run.startedAt) && (!run.pid || !alive(-run.pid,run.startedAt))
 }
 
+/** The process that answers for what a task is doing now: its checks while they run, otherwise its attempt in progress. */
+export const answering=(t:Fields):Partial<Run>|undefined=>t.checking??(t.state==='running'?t.runs.at(-1):undefined)
+/** Whether that process is gone without having reported. */
+export function stalled(t:Fields) {
+  const at=answering(t)
+  return !!at?.owner && exited(at)
+}
+
 export function identified(run:Partial<Run>|undefined) {
   return !!run?.session && (run.resuming
     ? run.evidence==='confirmed' && run.requested===run.session

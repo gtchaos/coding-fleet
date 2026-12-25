@@ -2,7 +2,7 @@ import type {Fields,Fleet,Message,Run} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {verification} from '../store/view.ts'
-import {inProgress,quiet} from '../store/rules.ts'
+import {busy,quiet} from '../store/rules.ts'
 import {clean} from './format.ts'
 import type {Block} from './chat.ts'
 import {heading} from './words.ts'
@@ -100,7 +100,7 @@ export function away(since:number|undefined,s:Fleet,now=Date.now()):Block|undefi
     ['Leader',s.leader && [s.leader.state,s.leader.state==='blocked' && s.leader.error,replies && (replies>1?replies+' replies':'1 reply')+' above']
       .filter(Boolean).join(' · ')],
     ['Reported',s.tasks.filter(t=>reported.has(t.id)).map(t=>t.id+' '+t.state.replaceAll('_',' ')).join(' · ')],
-    ['Working',s.tasks.filter(t=>inProgress(t.state)).map(t=>t.id).join(' · ')],
+    ['Working',s.tasks.filter(busy).map(t=>t.id).join(' · ')],
     ['Review',audit && audit.state.replaceAll('_',' ')+' on '+String(audit.commit).slice(0,8)],
     ['Needs you',gates>0 && gates+(gates>1?' decisions':' decision')+' · press !'],
     ['Next',!gates && quiet(s) && 'Nothing is running. Your move.']]

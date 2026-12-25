@@ -1,7 +1,7 @@
 import type {Run,Fields,Task,Fleet} from '../types.ts'
 import path from 'node:path'
 import {commit,need} from '../governance/git.ts'
-import {observe,originalHost,recovery,exited} from '../agents/agents.ts'
+import {observe,originalHost,recovery,stalled} from '../agents/agents.ts'
 import {read,optionalRun} from './store.ts'
 import {designExhausted,needsDesign,integrated,blockers,turnLimit,idleTurns,runLimit,strikes,slots,budgetExhausted} from './rules.ts'
 
@@ -30,11 +30,11 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
   const total=counts.reduce((n,x)=>n+x,0)
   const current:Partial<Run>=['pending','claimed','dispatching','dispatch_failed','superseded'].includes(t.state)?{}:run
   // Status never repairs state. It only says that nothing is running any more.
-  const stale=t.state==='running' && !t.checking && !!last?.owner && exited(last)
+  const stale=stalled(t)
   const limit=t.id==='leader'?turnLimit(t):t.type?runLimit(t):undefined
   const remaining=limit===undefined?undefined:Math.max(0,limit-(t.id==='leader'?idleTurns(t):strikes(t)))
   const exhausted=t.id==='leader'?remaining===0:budgetExhausted(t)
-  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:t.checking?'checking':stale?'stale':t.state,stale,vendor:(icons[vendor]??'•')+' '+vendor,tool,
+  return {task:t.id,limit,remaining,left:limit?remaining+'/'+limit:'—',transport:t.agent.transport??(tool==='native'?'host':'cli'),type:t.type,goal:t.goal,state:stale?'stale':t.checking?'checking':t.state,stale,vendor:(icons[vendor]??'•')+' '+vendor,tool,
     unexpectedModel:current.unexpectedModel,model:current.actual??(model?'~'+model:'?'),effort:current.actualEffort??(effort?'~'+effort:'?'),
     tokens:counts.length?total.toLocaleString('en-US')+(partial?' (partial)':''):'?',
     reportedTokens:counts.length?total:null,tokensByVendor,partial,session:current.session??null,evidence:current.evidence,
@@ -42,7 +42,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     failure:current.failure,resumable:!exhausted && recovery(current).canResume &&
       (t.preflight===current.id && !!current.id || ['failed','timed_out','interrupted','no_output'].includes(current.state??"")),
     attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
-    commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id+' or fleet stop '+t.id:t.dispatchError??verification(t)?.error??current.error}
+    commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id+(t.checking?'':' or fleet stop '+t.id):t.dispatchError??verification(t)?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.
 export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
@@ -109,7 +109,7 @@ function attention(s:Fleet,summary:ReturnType<typeof progress>,head:string,t:Fie
 
 export function view(dir:string,selected?:string,s=read(dir)) {
   // A controller records its result and then exits. A snapshot taken just before can look stale, so read once more.
-  if ([s.leader,...s.tasks].some(t=>t?.state==='running' && !t.checking && t.runs.at(-1)?.owner && exited(t.runs.at(-1)))) s=read(dir)
+  if ([s.leader,...s.tasks].some(t=>t && stalled(t))) s=read(dir)
   const head=s.ref?commit(s.root,s.ref):s.base
   const summary=progress(s,head)
   const rows=s.tasks.map(t=>{
@@ -158,7 +158,7 @@ function tokenCounts(runs:Partial<Run>[]) {
 export function summaries(home:string,list:string[]) {
   return list.map(name=>{
     let s=optionalRun(path.join(home,name))
-    const gone=(x:typeof s)=>x?.leader?.state==='running' && x.leader.runs.at(-1)?.owner && exited(x.leader.runs.at(-1))
+    const gone=(x:typeof s)=>!!x?.leader && stalled(x.leader)
     if (gone(s)) s=optionalRun(path.join(home,name))
     if (!s) return {fleet:name,state:'unavailable',updated:'',tokens:null,partial:true,done:0,tasks:0,objective:'Unreadable run',pr:undefined}
     const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]

@@ -5,10 +5,10 @@ import {randomUUID} from 'node:crypto'
 import {instructions} from '../governance/brief.ts'
 import {edit,read} from '../store/store.ts'
 import {asked,mayTurn} from '../store/rules.ts'
-import {attached,identified} from '../agents/agents.ts'
+import {attached,identified,stalled} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,cleanEnv,leaderPrompt} from './leader.ts'
-import {confirm,post,report,reserve,settle,waiting} from './protocol.ts'
+import {confirm,post,report,reserve,settle,waiting,noteStalled} from './protocol.ts'
 
 export interface LiveStreamState {
   streaming:boolean
@@ -106,9 +106,13 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     busy=true
     try {
       for (;!closed;) {
-        const snap=read(dir)
+        let snap=read(dir)
         const c=snap.leader
         if (!c || c.state==='running' || c.state==='blocked' || attached(c)) return
+        if (snap.tasks.some(stalled)) {
+          edit(dir,noteStalled)
+          snap=read(dir)
+        }
         const pending=waiting(snap)
         if (!pending.length) return
         if (!mayTurn(c,pending)) {
