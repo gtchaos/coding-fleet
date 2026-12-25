@@ -11,7 +11,8 @@ export function actor(s:Fleet) {
   const who=process.env.FLEET_ROLE
   if (!who) return 'user'
   const t=who==='leader'?s.leader:task(s,who)
-  need(t?.state==='running' && t.runs.at(-1)?.id===process.env.FLEET_TURN,'Stale sender or inbox')
+  const last=t?.runs.at(-1)
+  need(t?.state==='running' && !!process.env.FLEET_TURN && (last?.id===process.env.FLEET_TURN || last?.live===process.env.FLEET_TURN),'Stale sender or inbox')
   return who
 }
 

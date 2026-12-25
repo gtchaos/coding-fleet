@@ -5,6 +5,7 @@ import {emitKeypressEvents} from 'node:readline'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
 import {recent,liveActivity} from '../orchestration/logs.ts'
+import {createLiveLeader,type LiveLeaderController} from '../orchestration/live-leader.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
@@ -14,16 +15,30 @@ import {view} from '../store/view.ts'
 
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,resolveAttach?:(dir:string,target:string)=>{task:string,tool:string,cwd:string,argv:string[]},startInChat=false) {
   let refreshing=false
-  let snapshot=read(dir), data=view(dir,undefined,snapshot), input:Fields|null=null
+  let liveLeader:LiveLeaderController|undefined
+  let draftAgent=dir?undefined:choose(repo,options)
+  const emptyView=(agent:Fields)=>({fleet:'new',head:'        ',pr:undefined,slots:0,audit:'reserved',
+    progress:{nextAction:'ready',running:[],stopped:[],exhausted:[],login:[],ready:[],blocked:[],input:[],inspect:[],integrate:[],unacked:0},
+    tasks:[{task:'leader',vendor:'• '+agent.vendor,tool:agent.tool,model:agent.model?'~'+agent.model:'?',effort:agent.effort?'~'+agent.effort:'?',state:'ready',tokens:'?',goal:'Enter a message to start a new Run'}]})
+  let snapshot:Fields=dir?read(dir):{name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent:draftAgent,runs:[],state:'ready'}},
+    data:Fields=dir?view(dir,undefined,snapshot):emptyView(draftAgent!), input:Fields|null=null
   const drafts=new Map<string,string>()
   const cursors=new Map<string,number>()
   const positions=new Map<string,number>()
   let chat=startInChat && data.tasks[0]?channel(data.tasks[0]):'', detailKey='', folded=false
-  let unread=unreadMail(dir,snapshot.mail??[])
+  let unread=dir?unreadMail(dir,snapshot.mail??[]):new Map<string,string>()
   const attention=(t:Fields):string|undefined=>t.attention
   function openChat(next:number) {
     index=next
     chat=channel(data.tasks[index])
+  }
+  function bindLive() {
+    liveLeader?.close()
+    liveLeader=undefined
+    if (cmd==='tui' && dir && snapshot.leader) {
+      liveLeader=createLiveLeader(dir,()=>refresh())
+      liveLeader.pump()
+    }
   }
   const readOnly=(row:Fields)=>row.task==='review' || row.task==='leader' && row.state==='blocked' ||
     ['done','passed','superseded','host_change_required','checking','verification_failed',
@@ -38,7 +53,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard',
     ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Tab / Shift+Tab switch',
-      'n           New objective','g           Decide · type the option or its number','a           Attach native interactive CLI session','r / s       Resume / stop with confirmation',
+      'n           New objective','g           Decide · type the option or its number','a / Ctrl+O  Attach native interactive CLI session','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR']:[])
   ].join('\n')
   function wrap(line:string,width:number) {
@@ -80,12 +95,18 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const splitChat=!!chat && w>=110
       const sideW=splitChat?26:0
       const bodyW=splitChat?Math.max(20,w-sideW-3):w
-      const activity=chat && row.state==='running'?liveActivity(snapshot,row.task,6):[]
-      const liveBlock=chat && (row.state==='running'||row.state==='queued')
-        ? ['',activity.length?'Live · '+row.state:'Live · '+row.state+' (starting agent...)',...activity] : []
-      const rawBody=page || (row.task==='review'
-        ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
-        : [transcript(snapshot.mail??[],row.task),...liveBlock].join('\n'))
+      const ls=row.task==='leader'?liveLeader?.stream:undefined
+      const isLive=!!(ls?.streaming)
+      const activity=chat && !isLive && row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      const liveBlock=chat && isLive
+        ? ['','Live · '+(ls!.phase||'streaming'),...ls!.tools,...(ls!.text?[ls!.text+'▍']:[])]
+        : chat && (row.state==='running'||row.state==='queued')
+          ? ['',activity.length?'Live · '+row.state:'Live · '+row.state+' (starting agent...)',...activity] : []
+      const rawBody=page || (!dir
+        ? 'Coding Fleet · '+row.tool+' · enter objective to start\n\nType any message below and press Enter to begin.\nUse Tab to switch between leader and workers once tasks start.'
+        : row.task==='review'
+          ? outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'
+          : [transcript(snapshot.mail??[],row.task),...liveBlock].join('\n'))
       const content=rawBody.split('\n').flatMap(line=>wrap(line,bodyW))
       if (chat) {
         const changed=chat!==channel(row)
@@ -99,9 +120,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
             unread.delete(row.task)
           } catch { notice='Could not save read marker' }
         }
-        const disabled=changed || readOnly(row)
-        const mode=changed?'Target changed · Esc to reopen':disabled?'Read only':
-          row.task==='leader'?'Send may wake leader':'Async · worker reads inbox'
+        const disabled=changed || (!!dir && readOnly(row))
+        const mode=!dir?'Ready · Enter starts a new Run':changed?'Target changed · Esc to reopen':disabled?'Read only':
+          row.task==='leader'?(isLive?'Streaming · Ctrl+C quit':'Live session · Tab switch · Ctrl+O attach'):'Async · worker reads inbox'
         const history=content.slice(top,top+h)
         const draft=drafts.get(chat)??''
         const chars=Array.from(draft)
@@ -109,7 +130,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const maxVis=Math.max(4,Math.floor((bodyW-4)/2))
         const sliceStart=Math.max(0,cur-maxVis)
         const shownDraft=chars.slice(sliceStart,cur).join('')+'▏'+chars.slice(cur,sliceStart+maxVis+4).join('')
-        const hintLine=paint(fit(notice||(bodyW<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Esc roster'),bodyW),notice?33:2)
+        const hintLine=paint(fit(notice||(bodyW<51?'Esc back · Tab switch':(disabled?'':'Enter send · ')+'Tab switch · ↑↓ scroll · Ctrl+O attach · Esc roster'),bodyW),notice?33:2)
         const inputLine=fit(disabled?'':'> '+shownDraft,bodyW)
         if (splitChat) {
           const tree=data.tasks[0]?.task==='leader'
@@ -196,24 +217,28 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let timer:NodeJS.Timeout|undefined
   function scheduleRefresh() {
     clearTimeout(timer)
-    const active=data.tasks.some(t=>['running','checking','queued','dispatching'].includes(t.state))
+    const active=!!liveLeader?.stream.streaming || data.tasks.some((t:Fields)=>['running','checking','queued','dispatching'].includes(t.state))
     timer=setTimeout(()=>{refresh();scheduleRefresh()},active?400:2000)
   }
   function refresh() {
     if (page || confirm || input) return
+    if (!dir) {draw();return}
     try {
       const state=read(dir), next=view(dir,undefined,state)
       unread=unreadMail(dir,state.mail??[])
       snapshot=state
-      index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index].task))
+      index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index]?.task))
       data = next
       if (notice.startsWith('Stale:')) notice = ''
+      liveLeader?.pump()
     } catch(e) {if (!(e instanceof Error)) throw e; notice = 'Stale: '+clean(e) }
     draw()
   }
+  bindLive()
   scheduleRefresh()
   function restore() {
     clearTimeout(timer)
+    liveLeader?.close()
     stdin.setRawMode(false)
     stdin.pause()
     stdout.write('\x1b[?25h\x1b[?1049l')
@@ -243,11 +268,30 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (body) {drafts.set(chat,body);cursors.set(chat,Math.max(0,Math.min(nextChars.length,nextCur)))}
           else {drafts.delete(chat);cursors.delete(chat)}
         }
-        if (k==='escape') { chat=''; return refresh() }
+        if (k==='escape') { if (dir) {chat=''; return refresh()} else return quit() }
+        if (key.ctrl && k==='o' && dir && resolveAttach) {
+          liveLeader?.close()
+          const target=resolveAttach(dir,row.task)
+          clearTimeout(timer)
+          stdin.setRawMode(false)
+          stdin.pause()
+          stdout.write('\x1b[?25h\x1b[?1049l')
+          try {
+            spawnSync(target.argv[0],target.argv.slice(1),{cwd:target.cwd,stdio:'inherit'})
+          } finally {
+            stdout.write('\x1b[?1049h\x1b[?25l')
+            stdin.setRawMode(true)
+            stdin.resume()
+            notice='Returned from '+target.tool
+            bindLive()
+            scheduleRefresh()
+          }
+          return refresh()
+        }
         if (k==='tab') {folded=false; openChat((index+(key.shift?-1:1)+data.tasks.length)%data.tasks.length)}
         else if (k==='up'||k==='down') positions.set(chat,Math.max(0,(positions.get(chat)??bottom)+(k==='up'?-1:1)))
         else if (chat!==channel(row)) throw Error('Target changed. Esc to reopen.')
-        else if (readOnly(row)) notice='Read only · Esc back'
+        else if (dir && readOnly(row)) notice='Read only · Esc back'
         else if (k==='left') cursors.set(chat,Math.max(0,cur-1))
         else if (k==='right') cursors.set(chat,Math.min(chars.length,cur+1))
         else if (k==='home' || (key.ctrl && k==='a')) cursors.set(chat,0)
@@ -266,11 +310,28 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           if (cur<chars.length) setDraft([...chars.slice(0,cur),...chars.slice(cur+1)],cur)
         }
         else if (k==='return' && draft.trim()) {
+          if (!dir) {
+            const nextDir=bootstrap(repo,{...options,fleet:undefined},draft.trim(),draftAgent)
+            drafts.clear()
+            cursors.clear()
+            positions.clear()
+            dir=nextDir
+            snapshot=read(dir)
+            data=view(dir,undefined,snapshot)
+            index=0
+            chat=channel(data.tasks[0])
+            bindLive()
+            scheduleRefresh()
+            return refresh()
+          }
           send(dir,row.task,draft,{expected:row.attempt??null,transferId:row.transferId??null})
           drafts.delete(chat)
           cursors.delete(chat)
           positions.delete(chat)
-          if (row.task==='leader') background(dir,'wake')
+          if (row.task==='leader') {
+            if (liveLeader) liveLeader.pump()
+            else background(dir,'wake')
+          }
           scheduleRefresh()
           return refresh()
         } else if (ch && !key.ctrl && !key.meta) {
@@ -293,8 +354,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
             positions.clear()
             folded=false
             dir=nextDir
+            snapshot=read(dir)
+            data=view(dir,undefined,snapshot)
             index=0
-            background(dir,'wake')
+            chat=channel(data.tasks[0])
+            bindLive()
+            scheduleRefresh()
             return refresh()
           } else if (body.trim() && gate) {
             // A number picks the option in that position, unless an option is that very text.
@@ -331,6 +396,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       } else if (!confirm && !page && cmd==='tui' && k==='m') {
         openChat(index)
       } else if (!confirm && !page && cmd==='tui' && k==='a' && resolveAttach) {
+        liveLeader?.close()
         const target=resolveAttach(dir,row.task)
         clearTimeout(timer)
         stdin.setRawMode(false)
@@ -343,6 +409,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           stdin.setRawMode(true)
           stdin.resume()
           notice='Returned from '+target.tool
+          bindLive()
           scheduleRefresh()
         }
         return refresh()

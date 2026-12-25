@@ -122,7 +122,7 @@ test('TUI starts on an empty repo and sends text in the same conversation',
     child.stdout.on('data',chunk=>{
       out+=chunk
       if(step===0 && out.includes('enter objective')) {step++;child.stdin.write('make queue\r')}
-      if(step===1 && out.includes('echo make queue')) {step++;child.stdin.write('mquestion 2\r')}
+      if(step===1 && out.includes('echo make queue')) {step++;child.stdin.write('question 2\r')}
       if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('question 3\r')}
       if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x1b')}
       if(step===4 && out.slice(out.lastIndexOf('CODING FLEET')).includes('m chat')) {step++;child.stdin.write('q')}
