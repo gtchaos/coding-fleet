@@ -347,13 +347,14 @@ Choose where they go with `/notify` in the dashboard or `fleet notify` in a shel
 | `fleet notify dingtalk URL` | Send to a DingTalk robot webhook |
 | `fleet notify wecom URL` | Send to a WeCom (WeChat Work) group robot webhook |
 | `fleet notify slack URL` | Send to a Slack incoming webhook |
+| `fleet notify telegram URL` | Send through a Telegram bot. The address is `https://api.telegram.org/botTOKEN/sendMessage?chat_id=ID` |
 | `fleet notify desktop` | Desktop notifications: `osascript` on macOS, `notify-send` on Linux when installed. This is the default |
 | `fleet notify command COMMAND` | Run a shell command that reads `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO` |
 | `fleet notify off` | Send nothing |
 | `fleet notify events decision,done` | Announce only the events listed |
 | `fleet notify test` | Send a test notification |
 
-Choosing a channel sends a test at once and shows the answer, because a bot that requires a keyword or a signature refuses a message without telling the sender. Webhooks that require a signature are not supported. If your bot requires a keyword, use `Fleet`: every notification starts with it.
+Choosing a channel sends a test at once and shows the answer, because a bot that requires a keyword or a signature refuses a message without telling the sender. Webhooks that require a signature are not supported. Webhook channels honor `HTTPS_PROXY` and `NO_PROXY`. If your bot requires a keyword, use `Fleet`: every notification starts with it.
 
 The choice is saved for your user in `~/.coding-fleet/settings.json`, readable only by you. It applies to all your repositories and is never written to one, since a webhook address is a secret. `FLEET_NOTIFY` overrides the channel for one shell: `off`, `desktop`, a channel with its address such as `feishu:URL`, or a shell command. A notification can quote an agent's reply, so a webhook or command sends that text to the service you chose.
 
