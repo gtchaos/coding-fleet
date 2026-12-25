@@ -341,6 +341,12 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 
 ## Terminal controls
 
+Chat keeps one title line for the participant, provider and session state. The footer shows the model or CLI, effort, reported tokens and branch as space permits. A leading `~` marks a requested setting and a trailing `+` means usage is incomplete. The footer uses the integration branch once a plan exists, otherwise the checkout branch at startup. Type `/help` for commands.
+
+Your messages start with **❯** and agent replies with **●**. Chat hides routine receipts after a successful turn. Waiting messages, uncertain delivery and outstanding confirmation requests stay visible. Use `fleet history` for the full record.
+
+During a turn, watch the phase, elapsed time when known and latest activity. Press **Ctrl+T** to expand or collapse recent steps without leaving your draft. Use the roster for logs. At 111 columns or more, a team appears beside the thread. In smaller terminals **Tab** and **Shift+Tab** switch participants in place. **Needs You** flags decisions. Press **Esc**, then **!** to select a flagged task and **g** to answer a gate.
+
 The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Only status labels use semantic colors. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
 
 At 110 columns and 12 rows the roster and live preview sit side by side. Smaller panes keep one list with a summary below it. The roster uses about 42% of the width. Compact rows keep provider icons, task names, state and tokens. Larger panes add the full vendor column. Long previews wrap. Press **Space** to fold or expand a managed team. Move with **j/k** to see the leader’s report, changed files, recorded check counts and failures, or the reviewer’s verdict and findings. **Enter** opens the full evidence. The preview labels a superseded review or a different HEAD and keeps old findings in Enter. During a verification retry the old result is hidden. New verification records carry the worker attempt ID. Managed runs group workers and review under the leader. Host-managed runs keep a flat list.
