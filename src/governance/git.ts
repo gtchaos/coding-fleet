@@ -17,12 +17,19 @@ export function gitResult(repo:string, args:string[], env :NodeJS.ProcessEnv= pr
   if (p.error) throw p.error
   return p
 }
+const notRepository='This folder is not a Git repository. Run fleet inside your project, or run git init and make a first commit.'
 export function git(repo:string, ...args:string[]) {
-  const p = gitResult(repo,args)
-  need(p.status === 0, p.stderr.toString().trim() || 'Git failed: '+args[0])
+  const p = gitResult(repo,args), said = p.stderr.toString().trim()
+  // Say what to do about the one failure every newcomer meets. Any other is reported in Git's own words.
+  need(p.status === 0, /not a git repository/i.test(said) ? notRepository : said || 'Git failed: '+args[0])
   return new TextDecoder('utf8',{fatal:true}).decode(p.stdout)
 }
-export const commit = (repo:string,ref:string) => git(repo,'rev-parse','--verify','--end-of-options',ref+'^{commit}').trim()
+export function commit(repo:string,ref:string) {
+  // HEAD names a commit in every repository that has one.
+  need(ref!=='HEAD' || gitResult(repo,['rev-parse','--verify','--quiet','HEAD^{commit}']).status!==1,
+    'This repository has no commits yet. Make a first commit, then run fleet again.')
+  return git(repo,'rev-parse','--verify','--end-of-options',ref+'^{commit}').trim()
+}
 export const ancestor = (repo:string,base:string,head:string) => gitResult(repo,['merge-base','--is-ancestor',base,head]).status === 0
 const records = (raw:string) => raw.split('\0').filter(Boolean)
 const policyName = '.coding-fleet.json'

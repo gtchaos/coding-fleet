@@ -146,3 +146,22 @@ test('a lock marker from before this boot is reclaimed although its PID is in us
   r.call('claim','api')
   assert.ok(Date.now()-started<5000)
 })
+
+test('a first run that cannot start says what to do',t=>{
+  const r=repo(t)
+  const run=(cwd:string,...args:string[])=>
+    JSON.parse(spawnSync(process.execPath,[cli,...args,'--json'],{cwd,env:r.env,encoding:'utf8'}).stdout)
+  // No agent is installed in this test's PATH.
+  assert.match(r.fail('run','fix the login bug').message,/No coding agent found\. Install .* fleet doctor/)
+  // A sentence is not run by itself, and the message says how to start work.
+  for (const typed of ['修复登录','fix the login bug','stauts'])
+    assert.match(r.fail(typed).message,/Unknown command\. Use fleet --help, or fleet run "GOAL" to start work\./)
+  const plain=path.join(r.tmp,'plain'), empty=path.join(r.tmp,'empty')
+  for (const dir of [plain,empty]) fs.mkdirSync(dir)
+  assert.match(run(plain,'status').message,/^This folder is not a Git repository\. Run fleet inside your project/)
+  r.git(empty,'init','-q')
+  r.stub('codex','process.exit(0)')
+  assert.match(run(empty,'run','hello').message,/^This repository has no commits yet\. Make a first commit/)
+  // Any other failure is still reported in Git's own words.
+  assert.match(r.fail('verify','--base','no-such-ref','--head','HEAD').message,/no-such-ref|revision|fatal/)
+})

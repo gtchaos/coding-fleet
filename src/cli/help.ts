@@ -113,7 +113,8 @@ const options=Object.fromEntries([...globals,...new Set(flags),...[...fileText].
   multiple:many.has(k),...(k==='help'?{short:'h'}:k==='version'?{short:'V'}:k==='run'?{short:'f'}:{})
 }]))
 function lookup(name:string,sub?:string) {
-  need(Object.hasOwn(commands,name),'Unknown command. Use fleet --help')
+  // A sentence is never run as an objective by itself: a mistyped command must not start paid work.
+  need(Object.hasOwn(commands,name),'Unknown command. Use fleet --help, or fleet run "GOAL" to start work.')
   const c=commands[name]
   if (!sub) return c
   need(c.children && Object.hasOwn(c.children,sub),'Unknown action. Use fleet '+name+' --help')
