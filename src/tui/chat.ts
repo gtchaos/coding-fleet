@@ -1,5 +1,5 @@
 import {CombinedAutocompleteProvider,Container,Editor,HStack,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
-  truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type TUI} from '@earendil-works/pi-tui'
+  truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
 import {channels} from '../orchestration/channels.ts'
 
@@ -35,6 +35,7 @@ export const slashCommands=[
   {name:'attach',description:'Open the native CLI session'},
   {name:'team',description:'Tasks, logs, diffs and decisions'},
   {name:'decide',description:'Answer a decision you set aside'},
+  {name:'resume',description:'Open another run in this repository'},
   {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
   {name:'help',description:'Show commands'},
   {name:'quit',description:'Leave the dashboard'}]
@@ -47,10 +48,10 @@ export function panel(lines:(width:number)=>string[]):Component {
 
 /** A late block is a message nobody has read yet. It is shown below the live reply. */
 export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean}
-/** Something only a person can settle. With options it is a choice. Without, the answer is typed. */
-export interface Decision {id:string,from:string,question:string,options:string[]}
+/** Something to pick, shown where the person types. With no items the answer is typed in the editor. */
+export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
-  editable:()=>boolean,submit:(text:string)=>void,decide:(decision:Decision,answer:string)=>void}
+  editable:()=>boolean,submit:(text:string)=>void}
 
 // Draw inside pi-tui's padding so its IME cursor, wrapping and completion menu stay aligned.
 class Composer extends Editor {
@@ -67,9 +68,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   for (const part of [log,live,waiting]) stream.addChild(part)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const editor=new Composer(tui,{borderColor:dim,selectList:listTheme},{paddingX:2})
-  // A decision waits where the person types: its choices take the editor's place until one is picked or it is set aside.
+  // A choice waits where the person types: its list takes the editor's place until one is picked or it is set aside.
   const asking=new Container()
-  let asked:Decision|undefined, choices:SelectList|undefined
+  let asked:Choice|undefined, choices:SelectList|undefined
   editor.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
   editor.onSubmit=parts.submit
   const root=new VStack([
@@ -93,20 +94,20 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   return {root,editor,scroll,
     /** The list of choices, while one is shown. It takes the keyboard. */
     get choices() {return choices},
-    ask(decision?:Decision) {
-      if (decision?.id===asked?.id) return
-      asked=decision
+    ask(choice?:Choice) {
+      if (choice?.id===asked?.id) return
+      asked=choice
       choices=undefined
       asking.clear()
-      if (!decision) return
-      asking.addChild(new Text(yellow('◆ ')+bold(prose(decision.from)+' needs your decision'),0,0))
-      asking.addChild(new Text(prose(decision.question),2,0))
-      if (decision.options.length) {
-        choices=new SelectList(decision.options.map((option,i)=>({value:option,label:(i+1)+'. '+prose(option)})),9,listTheme)
-        choices.onSelect=item=>parts.decide(decision,item.value)
+      if (!choice) return
+      asking.addChild(new Text(yellow('◆ ')+bold(prose(choice.title)),0,0))
+      if (choice.detail) asking.addChild(new Text(prose(choice.detail),2,0))
+      if (choice.items.length) {
+        choices=new SelectList(choice.items.map((item,i)=>({...item,label:(i+1)+'. '+prose(item.label)})),9,listTheme)
+        choices.onSelect=item=>choice.pick(item.value)
         asking.addChild(choices)
       }
-      asking.addChild(new Text(dim(decision.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later'),2,0))
+      asking.addChild(new Text(dim(choice.hint),2,0))
     },
     sync(blocks:Block[]) {
       const next=new Map<string,{block:Block,box:Container}>()

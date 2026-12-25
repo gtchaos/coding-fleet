@@ -1,6 +1,6 @@
 import type {Fields,Fleet,Route} from '../types.ts'
 import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component} from '@earendil-works/pi-tui'
-import {conversation,paint,panel,slashCommands,tint,type Block,type Conversation,type Decision} from './chat.ts'
+import {conversation,paint,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
@@ -18,8 +18,8 @@ import {away,channel,outcome,thread,transcript,unreadMail,markRead} from './thre
 import {lastSeen,watch} from '../store/presence.ts'
 import {mark,nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
-import {read} from '../store/store.ts'
-import {view} from '../store/view.ts'
+import {location,read} from '../store/store.ts'
+import {summaries,view} from '../store/view.ts'
 
 interface View extends Fields {tasks:Fields[]}
 interface Prompt {field:Input,to?:string,gate?:string,options?:string[]}
@@ -81,7 +81,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
-    'Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ also scroll a one-line draft']:[]
+    'Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -148,7 +148,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
     if (later.size && decisions().length && !deciding()) return [paint(fit('◆ Decision pending · /decide',w),33)]
-    if (row.attention && locked() && !deciding()) return [paint(fit(row.attention,w),33)]
+    if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),33)]
     return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
       usage,ref,data.tasks.length>1?'Tab switch':'/help',
       !dir?'Enter send':data.tasks.length>1?'Ctrl+T team':'']),2)]
@@ -185,6 +185,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
   // Without an editor there is nothing else to do in the thread, so a decision cannot be set aside there.
+  interface Decision {id:string,from:string,question:string,options:string[]}
   const later=new Set<string>()
   function decisions():Decision[] {
     const row=data.tasks[index]
@@ -201,12 +202,26 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     notice='Decision recorded for '+from
     refresh()
   }
+  // What stands in the editor's place: a list the person asked for, otherwise a decision that is waiting.
+  let menu:Choice|undefined
+  function choice():Choice|undefined {
+    const open=deciding()
+    return menu??(open && {id:open.id,title:open.from+' needs your decision',detail:open.question,
+      items:open.options.map(option=>({value:option,label:option})),
+      hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
+      pick:guard((answer:string)=>decide(open,answer))})
+  }
   const parts={sideWidth,get splitAt(){return data.tasks.length>1?111:Infinity},
     title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
-    editable:()=>!locked(),submit,decide:guard(decide)}
+    editable:()=>!locked(),submit}
   function thisChat() {
     let found=conversations.get(chat)
-    if (!found) conversations.set(chat,found=conversation(tui,repo,parts))
+    if (!found) {
+      conversations.set(chat,found=conversation(tui,repo,parts))
+      // What this person already sent here is one Up away, in this session and the next.
+      const to=data.tasks[index]?.task
+      for (const m of snapshot.mail??[]) if (m.from==='user' && m.to===to && ['objective','message'].includes(m.kind)) found.editor.addToHistory(m.body)
+    }
     return found
   }
   function blocks(row:Fields):Block[] {
@@ -230,7 +245,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function syncChat() {
     const row=data.tasks[index], talk=thisChat()
     if (!changed()) talk.sync(blocks(row))
-    talk.ask(deciding())
+    talk.ask(choice())
     const live=row.task==='leader'?liveLeader?.stream:undefined
     if (live?.streaming || dir && ['running','queued','checking'].includes(row.state)) {
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
@@ -327,7 +342,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function draw() {
     const talk=chat?syncChat():undefined
     tui.setLayoutRoot(talk?.root??board)
-    const target=talk?(talk.choices??(locked() && !deciding()?lockedChat:talk.editor)):input?.field??board
+    const target=talk?(talk.choices??(locked() && !choice()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
   }
@@ -392,6 +407,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     liveLeader?.detach()
     leave()
     tui.stop({preserveScreen:true})
+    // Leave the conversation's last word in the terminal, so closing the dashboard does not take the answer with it.
+    const said=dir?(snapshot.mail??[]).findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')?.body:undefined
+    if (said) {
+      const lines=said.split('\n').map(clean)
+      stdout.write(paint('● '+data.fleet,1)+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
+    }
     if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
@@ -422,12 +443,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
-    const nextDir=bootstrap(repo,{...opts,multiline:true},goal,agent)
+    return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent))
+  }
+  /** Put another Run on screen, on its leader's conversation. */
+  function openRun(next:string) {
+    menu=undefined
+    later.clear()
     expanded=false
     conversations.clear()
     positions.clear()
     folded=false
-    dir=nextDir
+    dir=next
     snapshot=read(dir)
     data=view(dir,undefined,snapshot)
     index=0
@@ -457,7 +483,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function submit(text:string) {
     // The editor clears itself first. Put the text back when it could not be sent.
-    try {if (text) sendChat(text)} catch(e) {
+    try {
+      if (text) sendChat(text)
+      if (text && chat) thisChat().editor.addToHistory(text)
+    } catch(e) {
       if (!(e instanceof Error)) throw e
       thisChat().editor.setText(text)
       notice=clean(e)
@@ -484,6 +513,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         later.clear()
         return refresh()
       }
+      if (name==='resume') {
+        const {home,list}=location(repo)
+        const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && r.fleet!==data.fleet)
+        if (!runs.length) throw Error('No other runs in this repository')
+        menu={id:'resume',title:'Open a run',hint:'↑↓ choose · Enter open · Esc cancel',
+          items:runs.map(r=>({value:r.fleet,label:clean(r.objective??r.fleet),
+            description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet].filter(Boolean).join(' · ')})),
+          pick:guard((name:string)=>openRun(location(repo,name).dir!))}
+        return draw()
+      }
       if (name==='help') {
         // A page opened from a conversation closes back into it.
         page=['Commands',...slashCommands.map(c=>('/'+c.name).padEnd(12)+c.description+(c.argumentHint?' · '+c.argumentHint:'')),'',...chatHelp,'',...teamHelp].join('\n')
@@ -498,7 +537,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (!dir) return startNewRun(text,draftAgent,false)
     // A decision with no listed options is answered in the person's own words.
-    const open=deciding()
+    const open=menu?undefined:deciding()
     if (open) return decide(open,text)
     if (row.task==='leader') chatSendLeader(dir,text,{transferId:row.transferId??null})
     else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
@@ -541,15 +580,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (k==='ctrl+o') {expanded=!expanded;return true}
     if (k==='ctrl+t') {leaveChat();return true}
     if (editor.isShowingAutocomplete()) return false
-    // A decision on screen takes Escape to set aside what is pending and a digit to pick that choice. Its list takes the rest.
-    const open=deciding()
-    if (open && k==='escape' && !locked()) {
-      for (const d of decisions()) later.add(d.id)
+    // A choice on screen takes Escape to close it or set aside what is pending, and a digit to pick. Its list takes the rest.
+    const open=choice()
+    if (open && k==='escape' && (menu || !locked())) {
+      if (menu) menu=undefined
+      else for (const d of decisions()) later.add(d.id)
       return true
     }
     if (open && thisChat().choices) {
-      const picked=/^[1-9]$/.test(raw)?open.options[Number(raw)-1]:undefined
-      if (picked) {decide(open,picked);return true}
+      const picked=/^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
+      if (picked) {open.pick(picked.value);return true}
       if (k!=='tab' && k!=='shift+tab' && k!=='escape') return false
     }
     // Escape stops or steps back, and never opens another screen: it interrupts the leader's turn, reopens a thread
@@ -568,9 +608,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       openChat((index+(k==='tab'?1:-1)+data.tasks.length)%data.tasks.length)
       return true
     }
-    // Up and Down move inside a draft that spans several rows, otherwise they scroll the thread.
-    const draft=editor.getText(), width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
-    if ((k==='up' || k==='down') && (locked() || !draft.includes('\n') && measure(draft)<width-2*editor.getPaddingX())) {
+    // Up and Down belong to the editor: they move through a draft and recall what was sent before.
+    // With no editor on screen they scroll the thread, as PgUp and PgDn always do.
+    if ((k==='up' || k==='down') && locked()) {
       scroll.scrollBy(k==='up'?-1:1)
       return true
     }

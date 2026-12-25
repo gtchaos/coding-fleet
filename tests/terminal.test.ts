@@ -216,7 +216,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   await s.see('├─')
   s.type('jm')
   await s.see('Which schema?')
-  s.type('\x1b[A'.repeat(6))
+  s.type('\x1b[5~')
   assert.doesNotMatch(await s.see('line 17'),/Which schema/)
   s.type('\t')
   await s.see('Read only')
@@ -342,6 +342,41 @@ test('a pending decision is answered in the conversation, by choice or in words'
   assert.equal(await s.exited,0)
   const answers=r.call('history').mail.filter((m:{kind:string,to:string})=>m.kind==='decision_resolved' && m.to!=='leader')
   assert.deepEqual(answers.map((m:{to:string,body:string})=>[m.to,m.body]),[['api','object'],['web','sqlite for now']])
+})
+
+test('/resume opens another run, Up recalls what was sent there, and quitting leaves the last reply',
+  {skip:!typesKeys,timeout:40000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'report for this run'}}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  r.call('run','tidy the parser','--agent','codex','-f','one')
+  r.call('run','speed up login','--agent','codex','-f','two')
+  const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('❯ speed up login')
+  s.type('/resume\r')
+  // Runs are listed by what was asked, not by their generated names.
+  assert.match(await s.see('Open a run'),/→ 1\. tidy the parser\s+.*one/)
+  s.type('\r')
+  await s.see('❯ tidy the parser')
+  await s.see(/CODING FLEET {2}\/ {2}one/)
+  // Up recalls what was sent to this leader, also from an earlier session.
+  s.type('\x1b[A')
+  await s.see(/❯ tidy the parser\s*\n─/)
+  // The editor puts the cursor at the start of a recalled message. Ctrl+E moves to its end.
+  s.type('\x05 again\r')
+  const dir=path.join(r.cwd,'.git/fleet-node/one')
+  const leader=()=>JSON.parse(fs.readFileSync(path.join(dir,'state.json'),'utf8')).leader
+  while (leader().runs.length<2 || leader().state!=='idle') await new Promise(resolve=>setTimeout(resolve,50))
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  assert.match(s.raw().split('\x1b[?1049l').at(-1)!,/● one\r?\nreport for this run/)
+  const sent=r.call('history','-f','one').mail.filter((m:{from:string})=>m.from==='user').map((m:{body:string})=>m.body)
+  assert.deepEqual(sent,['tidy the parser','tidy the parser again'])
 })
 
 test('liveActivity extracts sanitized progress steps from active logs without leaking output',async t=>{
