@@ -11,6 +11,7 @@ export interface LiveHooks {
   onSession?: (sid:string)=>void
   onDelta?: (text:string)=>void
   onTool?: (label:string)=>void
+  onPhase?: (phase:string)=>void
   onLog?: (event:Fields)=>void
 }
 
@@ -124,8 +125,14 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
     const method=msg.method, params=msg.params??{}
     if (!activeTurn || typeof method!=='string') return
     activeTurn.hooks.onLog?.(msg)
-    if (method==='turn/started' && typeof params.turn?.id==='string') activeTurnId=params.turn.id
-    else if (method==='item/agentMessage/delta' && typeof params.delta==='string') {
+    if (method==='turn/started' && typeof params.turn?.id==='string') {
+      activeTurnId=params.turn.id
+      activeTurn.hooks.onPhase?.('thinking')
+    } else if (method==='mcpServer/startupStatus/updated' && typeof params.name==='string') {
+      if (params.status==='starting') activeTurn.hooks.onPhase?.('starting MCP '+params.name)
+    } else if ((method==='item/reasoning/summaryTextDelta'||method==='item/reasoning/textDelta') && typeof params.delta==='string') {
+      activeTurn.hooks.onPhase?.('reasoning')
+    } else if (method==='item/agentMessage/delta' && typeof params.delta==='string') {
       activeTurn.streamed+=params.delta
       activeTurn.hooks.onDelta?.(params.delta)
     } else if (method==='item/started' && (params.item?.type==='commandExecution'||params.item?.type==='command_execution') && typeof params.item?.command==='string') {

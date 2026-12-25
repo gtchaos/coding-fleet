@@ -13,32 +13,75 @@ import {confirm,post,reserve,settle} from './protocol.ts'
 export interface LiveStreamState {
   streaming:boolean
   phase:string
+  startedAt:number
   text:string
   tools:string[]
 }
 
 export interface LiveLeaderController {
   readonly stream:LiveStreamState
+  warm():void
   pump():void
   interrupt():void
   close():void
 }
 
 /** Keeps one warm persistent leader process while the TUI is open for instant, token-by-token streaming. */
-export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderController {
+export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=onStream):LiveLeaderController {
   let session:LiveSession|undefined
+  let opening:Promise<LiveSession|undefined>|undefined
   let busy=false, fallback=false, closed=false, sessionKey=''
-  const stream:LiveStreamState={streaming:false,phase:'',text:'',tools:[]}
-  let flushTimer:NodeJS.Timeout|undefined
-  const notify=(immediate=false)=>{
-    if (immediate) {clearTimeout(flushTimer);flushTimer=undefined;onUpdate();return}
-    if (!flushTimer) flushTimer=setTimeout(()=>{flushTimer=undefined;onUpdate()},30)
+  const stream:LiveStreamState={streaming:false,phase:'',startedAt:0,text:'',tools:[]}
+  let flushTimer:NodeJS.Timeout|undefined, tickTimer:NodeJS.Timeout|undefined
+  const notifyStream=(immediate=false)=>{
+    if (immediate) {clearTimeout(flushTimer);flushTimer=undefined;onStream();return}
+    if (!flushTimer) flushTimer=setTimeout(()=>{flushTimer=undefined;onStream()},30)
+  }
+  const setStreaming=(active:boolean,phase='')=>{
+    stream.streaming=active
+    stream.phase=phase
+    stream.startedAt=active?Date.now():0
+    clearInterval(tickTimer)
+    tickTimer=active?setInterval(()=>{if(stream.streaming && !stream.text) onStream()},1000):undefined
+    tickTimer?.unref()
   }
 
   function dropSession() {
     session?.close()
     session=undefined
     sessionKey=''
+  }
+
+  async function ensureSession(silent=false):Promise<LiveSession|undefined> {
+    if (closed || fallback) return
+    const snap=read(dir), c=snap.leader
+    if (!c || c.state==='blocked' || attached(c) || !supportsLive(c.agent)) return
+    const last=c.runs.at(-1)
+    const old=last && identified(last)?last.session??undefined:undefined
+    const key=JSON.stringify([c.agent.tool,c.agent.model,c.agent.effort,c.agent.transport,snap.permissions!=='ask',old??'new'])
+    if (session && !session.closed && (!sessionKey || sessionKey===key || session.sessionId===old)) return session
+    if (session) dropSession()
+    if (opening) return opening
+    if (!silent) {setStreaming(true,'connecting '+c.agent.tool); stream.text=''; stream.tools=[]; notifyStream(true)}
+    const token=randomUUID()
+    opening=(async()=>{
+      try {
+        const opened=await openLiveSession(c.agent,snap.root,
+          {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:token,FLEET_NAME:snap.name},
+          {old,auto:snap.permissions!=='ask',token})
+        if (closed) {opened.close();return}
+        session=opened
+        sessionKey=key
+        return opened
+      } catch {
+        // Older CLI or test stub without persistent protocol: fall back seamlessly to wake().
+        fallback=true
+        return
+      } finally {
+        opening=undefined
+      }
+    })()
+    return opening
   }
 
   async function runLoop() {
@@ -53,36 +96,21 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
         if (!pending.length) return
         if (idleTurns(c)>=turnLimit(c)) {
           edit(dir,s=>{s.leader.state='blocked';s.leader.error='Turn budget exhausted'})
-          notify(true)
+          onState()
           return
         }
         if (fallback || !supportsLive(c.agent)) {
           background(dir,'wake')
           return
         }
-        const last=c.runs.at(-1)
-        const old=last && identified(last)?last.session??undefined:undefined
-        const key=JSON.stringify([c.agent.tool,c.agent.model,c.agent.effort,c.agent.transport,snap.permissions!=='ask',old??'new'])
-        if (session && (session.closed || (sessionKey && sessionKey!==key && session.sessionId!==old))) dropSession()
-        if (!session) {
-          stream.streaming=true; stream.phase='connecting '+c.agent.tool+'...'; stream.text=''; stream.tools=[]
-          notify(true)
-          const token=randomUUID()
-          try {
-            session=await openLiveSession(c.agent,snap.root,
-              {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:token,FLEET_NAME:snap.name},
-              {old,auto:snap.permissions!=='ask',token})
-            sessionKey=key
-          } catch {
-            // Older CLI or test stub without persistent protocol: fall back seamlessly to wake().
-            stream.streaming=false; stream.phase=''
-            fallback=true
-            notify(true)
-            background(dir,'wake')
-            return
-          }
-        }
+        const live=await ensureSession(false)
         if (closed) return
+        if (!live) {
+          setStreaming(false)
+          onState()
+          background(dir,'wake')
+          return
+        }
         const rules=instructions('Leader')
         const claimed=edit(dir,s=>{
           const leader=s.leader
@@ -92,9 +120,10 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
           if (idleTurns(leader)>=turnLimit(leader)) {leader.state='blocked';leader.error='Turn budget exhausted';return}
           const batch=waiting.slice(0,8)
           const prev=leader.runs.at(-1)
-          const sid=session!.sessionId??(prev && identified(prev)?prev.session:null)
+          const old=prev && identified(prev)?prev.session??undefined:undefined
+          const sid=live.sessionId??old??null
           const run:Run={
-            id:randomUUID(),live:session!.token,owner:process.pid,pid:session!.pid,
+            id:randomUUID(),live:live.token,owner:process.pid,pid:live.pid,
             agent:leader.agent,argv:[leader.agent.binary??leader.agent.tool,'live'],
             transport:leader.agent.transport,session:sid,requested:sid,resuming:!!old,
             evidence:sid?(old?'confirmed':'observed'):'unknown',
@@ -110,32 +139,36 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
           run.briefed=!briefed || undefined
           run.mark=leader.actions??0
           leader.runs.push(run)
-          return {run,batch,timeout:(leader.timeout??900)*1000,input:leaderPrompt(s,batch,rules,briefed)}
+          return {run,timeout:(leader.timeout??900)*1000,input:leaderPrompt(s,batch,rules,briefed)}
         })
-        if (!claimed) {stream.streaming=false;stream.phase='';notify(true);return}
-        const {run,batch,timeout,input}=claimed
-        stream.streaming=true; stream.phase='thinking'; stream.text=''; stream.tools=[]
-        notify(true)
+        if (!claimed) {setStreaming(false);onState();return}
+        const {run,timeout,input}=claimed
+        setStreaming(true,'thinking')
+        stream.text=''; stream.tools=[]
+        onState()
         const fd=fs.openSync(run.log,'wx',0o600)
         const writeLog=(ev:Fields)=>{try{fs.writeSync(fd,JSON.stringify(ev)+'\n')}catch{}}
         if (run.session) writeLog({type:'session',sid:run.session})
         let result
         try {
-          result=await session.turn(input,{
+          result=await live.turn(input,{
             onSession(sid) {
               run.session=sid
               run.evidence=run.resuming?'confirmed':'observed'
             },
+            onPhase(phase) {
+              if (!stream.text) {stream.phase=phase;notifyStream(true)}
+            },
             onDelta(chunk) {
               stream.phase='streaming'
               stream.text+=chunk
-              notify(false)
+              notifyStream(false)
             },
             onTool(label) {
               stream.phase='running tool'
               stream.tools=[...stream.tools.slice(-5),label]
               writeLog({type:'item.started',item:{type:'command_execution',command:label.replace(/^\$\s*/,'')}})
-              notify(true)
+              notifyStream(true)
             },
             onLog(ev) {writeLog(ev)}
           },timeout)
@@ -152,7 +185,7 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
         if (result.failure) run.failure=result.failure
         if (result.error) run.error=result.error
         if (result.answer) run.answer=result.answer.slice(-8000)
-        if (!result.ok && session.closed) dropSession()
+        if (!result.ok && live.closed) dropSession()
         edit(dir,s=>{
           const current=s.leader
           if (!current || current.runs.at(-1)?.id!==run.id) return
@@ -173,23 +206,26 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
           if (run.answer && run.evidence!=='mismatch')
             post(s,'leader','user',run.answer.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,4000)||'(empty)')
         })
-        stream.streaming=false; stream.phase=''; stream.text=''; stream.tools=[]
-        notify(true)
+        setStreaming(false)
+        stream.text=''; stream.tools=[]
+        onState()
         if (!result.ok) return
       }
     } finally {
       busy=false
-      if (stream.streaming) {stream.streaming=false;stream.phase='';notify(true)}
+      if (stream.streaming) {setStreaming(false);onState()}
     }
   }
 
   return {
     stream,
+    warm() {if (!closed && !busy) void ensureSession(true)},
     pump() {if (!closed) void runLoop()},
     interrupt() {session?.interrupt()},
     close() {
       closed=true
       clearTimeout(flushTimer)
+      clearInterval(tickTimer)
       dropSession()
     }
   }
