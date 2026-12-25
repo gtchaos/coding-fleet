@@ -230,6 +230,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       (options.publish?'\nPR publication enabled · '+options.publish:'')}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
+    // A worker's thread opens with what it was asked to do, so it is never an empty screen.
+    if (row.task!=='leader' && row.goal)
+      mail.unshift({id:'goal',head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
     if (row.task!=='leader' && ['passed','done','failed','verification_failed'].includes(row.state)) {
       // The worker's completion message already contains its report.
       const result=outcome(snapshot,row.task,data.head,true).filter(line=>!line.startsWith('Agent report · ')).slice(0,3)
