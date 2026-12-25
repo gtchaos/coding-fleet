@@ -4,11 +4,11 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {instructions} from '../governance/brief.ts'
 import {edit,read} from '../store/store.ts'
-import {idleTurns,turnLimit} from '../store/rules.ts'
+import {asked,mayTurn} from '../store/rules.ts'
 import {attached,identified} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,cleanEnv,leaderPrompt} from './leader.ts'
-import {confirm,post,report,reserve,settle} from './protocol.ts'
+import {confirm,post,report,reserve,settle,waiting} from './protocol.ts'
 
 export interface LiveStreamState {
   streaming:boolean
@@ -109,9 +109,9 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         const snap=read(dir)
         const c=snap.leader
         if (!c || c.state==='running' || c.state==='blocked' || attached(c)) return
-        const pending=(snap.mail??[]).filter((m:Message)=>m.to==='leader' && !m.turn && !m.ack)
+        const pending=waiting(snap)
         if (!pending.length) return
-        if (idleTurns(c)>=turnLimit(c)) {
+        if (!mayTurn(c,pending)) {
           edit(dir,s=>{s.leader.state='blocked';s.leader.error='Turn budget exhausted'})
           onState()
           return
@@ -132,10 +132,10 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         const claimed=edit(dir,s=>{
           const leader=s.leader
           if (!leader || leader.state==='running' || leader.state==='blocked' || attached(leader)) return
-          const waiting=(s.mail??[]).filter((m:Message)=>m.to==='leader' && !m.turn && !m.ack)
-          if (!waiting.length) return
-          if (idleTurns(leader)>=turnLimit(leader)) {leader.state='blocked';leader.error='Turn budget exhausted';return}
-          const batch=waiting.slice(0,8)
+          const due=waiting(s)
+          if (!due.length) return
+          if (!mayTurn(leader,due)) {leader.state='blocked';leader.error='Turn budget exhausted';return}
+          const batch=due.slice(0,8)
           const prev=leader.runs.at(-1)
           const old=latestSession(leader)
           const sid=live.sessionId??old??null
@@ -147,6 +147,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             startedAt:new Date().toISOString(),state:'running',log:path.join(dir,randomUUID()+'.log')
           }
           reserve(batch,run.id)
+          run.asked=asked(batch) || undefined
           leader.state='running'
           delete leader.preflight
           delete leader.error
@@ -233,7 +234,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           settle(s,run)
           current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
           current.error=current.userStopped?'user_stopped':run.error
-          if (run.state==='passed' && idleTurns(current)>=turnLimit(current)) {
+          if (run.state==='passed' && !mayTurn(current,waiting(s))) {
             current.state='blocked'
             current.error='Turn budget exhausted'
           }

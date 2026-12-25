@@ -248,7 +248,7 @@ The design follows Orca’s [mailbox transactions](https://github.com/stablyai/o
 
 The roster’s **LEFT** column shows remaining / allowed turns for the leader and attempts for each worker. `fleet status --json` exposes `remaining` and `limit` per row. External review has a separate budget. Each Run allows two external reviewer launches per integration SHA across all pinned reviewers. After that, only a human can grant one extra launch at a time with `fleet audit --once`. Changing reviewers preserves the count. A new SHA gets its own budget. Submitting native review evidence and failed checks before review do not spend it. After an explicit quota failure, agents must change to another authorized reviewer or wait for the user.
 
-A message to the leader, a worker question or a managed worker exit (except an explicit stop) triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **Eight leader turns per fleet by default** include the initial objective and follow-ups. A worker stops after three failures in a row. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
+A message to the leader, a worker question or a managed worker exit (except an explicit stop) triggers a short-lived wake command. While the leader is busy, incoming events wait for the next batch. Only one turn can own the session. Each turn handles up to eight events. **The leader pauses after eight turns in a row that nobody asked for and that changed nothing.** Your own messages and decisions never count, so a conversation does not run out, and any message from you continues a leader that paused this way. A worker stops after three failures in a row. These are invocation limits, not token or cost ceilings. No model calls occur on dashboard refresh. No daemon is required.
 
 **Manual stop.** `fleet stop api` keeps the interrupted attempt and worktree locally. Its exit sends no completion and schedules no leader wake. Previously queued messages and independent workers can still wake the leader.
 
@@ -259,7 +259,7 @@ A message to the leader, a worker question or a managed worker exit (except an e
 | Leader CLI missing before a wake | Restore the same executable, then run `fleet resume leader` to drain pending events in the confirmed session |
 | New leader rejected at login before session creation | Sign in to that CLI, inspect the checkout and use `fleet resume leader` for one guarded retry of the handoff |
 | Login expired | Sign in with the original CLI, then `fleet resume leader` with verified identity |
-| No turns left | `fleet resume leader --once` grants and consumes exactly one additional turn in the same session |
+| No turns left | Send the leader a message, or `fleet resume leader --once` to grant and consume exactly one additional turn in the same session |
 | Structured quota exhaustion | `fleet handoff leader --agent claude` starts a fresh session with another authorized vendor |
 | Other blocked leader | Try Resume First. A human may explicitly override with `fleet handoff leader --agent claude --reason "Original tool unavailable"` |
 
@@ -345,7 +345,7 @@ Chat keeps one title line for the participant, provider and session state. The f
 
 Your messages start with **❯** and agent replies with **●**. Chat hides routine receipts after a successful turn. Waiting messages, uncertain delivery and outstanding confirmation requests stay visible. Use `fleet history` for the full record.
 
-During a turn, watch the phase, elapsed time when known and latest activity. Press **Ctrl+T** to expand or collapse recent steps without leaving your draft. Use the roster for logs. At 111 columns or more, a team appears beside the thread. In smaller terminals **Tab** and **Shift+Tab** switch participants in place. **Needs You** flags decisions. Press **Esc**, then **!** to select a flagged task and **g** to answer a gate.
+During a turn, watch the phase, elapsed time when known and latest activity. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. Press **Ctrl+T** for the team view with logs and diffs. At 111 columns or more, a team appears beside the thread. In smaller terminals **Tab** and **Shift+Tab** switch participants in place. **Needs You** flags decisions. Press **Ctrl+T**, then **!** to select a flagged task and **g** to answer a gate.
 
 The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Only status labels use semantic colors. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
 
@@ -383,13 +383,13 @@ The choice is saved for your user in `~/.coding-fleet/settings.json`, readable o
 
 When you reopen a Run after more than a minute away, the leader chat ends with a short summary: how long you were away, what the workers reported, what is still running, the latest review and whether a decision waits for you. It disappears when you send a message.
 
-An interactive `fleet run` opens the leader chat. Press **Esc** for the roster and **n** for a new objective. The new Run starts without the previous Run’s publication permission or idempotency key. Resuming the same Run preserves its publication policy.
+An interactive `fleet run` opens the leader chat. Type `/new` and an objective to start another Run. The new Run starts without the previous Run’s publication permission or idempotency key. Resuming the same Run preserves its publication policy.
 
-To continue directly in a supported provider CLI, press **a** on the roster or use `fleet attach` for the leader and `fleet attach TASK` for a worker. Add `--json` to preview the command without launching it. Only users can attach. Fleet requires a confirmed session for the current assignment and the original working directory. After a handoff, wait for the new session. A missing worker checkout never falls back to the project root.
+To continue directly in a supported provider CLI, type `/attach` in a chat, press **a** in the team view or use `fleet attach` for the leader and `fleet attach TASK` for a worker. Add `--json` to preview the command without launching it. Only users can attach. Fleet requires a confirmed session for the current assignment and the original working directory. After a handoff, wait for the new session. A missing worker checkout never falls back to the project root.
 
 While attached, Fleet holds the session for you. Pending messages can wake an idle leader after you exit. Interactive work does not count as a managed turn. If you change an unfinished worker’s checkout, inspect the diff and hand off the changes before finishing.
 
-Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. **Shift+Enter** starts a new line (use **Alt+Enter** or **Ctrl+J** where the terminal cannot tell it from Enter). A multi-line paste stays one message, and a paste over ten lines collapses to a marker until you send it. A message holds up to 4,000 characters. Type **/** for commands. Agent replies render as Markdown. Use **Tab** or **Shift+Tab** to switch participants, **PgUp/PgDn** to scroll and **Esc** to return to the roster. **↑↓** also scroll, unless the draft spans several rows. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
+Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. **Shift+Enter** starts a new line (use **Alt+Enter** or **Ctrl+J** where the terminal cannot tell it from Enter). A multi-line paste stays one message, and a paste over ten lines collapses to a marker until you send it. A message holds up to 4,000 characters. Type **/** for commands. Agent replies render as Markdown. Use **Tab** or **Shift+Tab** to switch participants and **PgUp/PgDn** to scroll. **Esc** interrupts the leader’s turn and its session stays, so your next message continues it. From a worker’s thread **Esc** returns to the leader. **Ctrl+C** backs out one step at a time: it clears the draft, then interrupts the turn, then leaves on a second press. **Ctrl+D** leaves when the draft is empty. **↑↓** also scroll, unless the draft spans several rows. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
 
 - Sending to a managed leader can spend a turn. Switching views, reading history and typing are local. An open chat never starts another worker.
 - Worker messages are asynchronous. The worker reads its inbox at checkpoints and can answer with `fleet send user --message TEXT`. A queued message has no guarantee of a reply before exit. Chat always sends an ordinary message, even while a worker awaits a leader reply. Only an explicit reply answers that question. Use **g** for human decisions. Native subagents rely on the host to relay messages.
@@ -402,19 +402,18 @@ Press **Enter** on a roster row or run `fleet status review` or `fleet status te
 | ↑ ↓ or j k | Select a task or scroll |
 | Space | Fold or expand a managed team |
 | ! | Jump to the next flagged task |
-| n | Start a new objective |
 | a | Attach to the selected provider session |
-| m | Open the selected conversation. Use Tab to switch and Esc to leave. |
+| m | Open the selected conversation. Use Tab to switch and Ctrl+T to come back. |
 | i | Read event history and receipt status |
 | u | Refresh GitHub status once |
 | p | Open the linked GitHub PR |
 | g | Answer the selected task’s pending human decision |
 | Enter | Inspect results and session details, or send inside a chat |
 | l / d | Read recent output or inspect changes |
-| Esc | Return to the roster |
+| Esc | Close a detail view, or return to the conversation |
 | r / s | Request resume or stop for this managed CLI attempt |
 | y / n | Confirm or cancel |
-| q / Ctrl+C | Leave the dashboard. The leader and workers keep running. |
+| q / Ctrl+D | Leave the dashboard. The leader and workers keep running. Ctrl+C asks once before leaving. |
 
 Concurrent writers publish a lock directory with a unique owner marker. After a crash, contenders remove only the dead owner’s marker and compete to replace the empty directory.
 

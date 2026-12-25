@@ -25,12 +25,21 @@ export const needsDesign=(s:Fleet)=>!!s.design && !s.designApproval
 export const designExhausted=(s:Fleet)=>s.audits.filter(a=>a.plan).length>=2
 export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
 export const turnLimit=(leader:Fields):number=>leader.turnLimit??8
-// The leader's limit counts turns in a row that changed nothing. Any change to the work clears it.
+// The leader's limit counts turns in a row that nobody asked for and that changed nothing. A person's message or
+// any change to the work clears it, so it bounds what the leader does by itself and never a conversation.
 export function idleTurns(leader:Fields):number {
   let n=0
-  for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed;i--) n++
+  for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed && !leader.runs[i].asked;i--) n++
   return n
 }
+// What a person sends the leader in their own words or as their own decision. The notes Fleet writes for a
+// resume or a handoff are not among them, so an extra turn granted with --once stays exactly one turn.
+const personal=new Set(['objective','message','decision_resolved','publication_allowed'])
+type Event={from:string,kind:string}
+/** Whether a person is behind any of these events. */
+export const asked=(batch:Event[])=>batch.some(m=>m.from==='user' && personal.has(m.kind))
+/** Whether the leader may take another turn: it has turns left, or a person is among those waiting for it. */
+export const mayTurn=(leader:Fields,waiting:Event[])=>asked(waiting) || idleTurns(leader)<turnLimit(leader)
 // Commands by which a leader moves the work. Reading, acknowledging, asking and chatting with the user are not among them.
 export const leaderWork=(cmd:string,sub?:string,target?:string)=>
   ['init','repair','claim','dispatch','finish','cleanup','bind','handoff','audit','gate','reply'].includes(cmd) ||

@@ -17,7 +17,7 @@ import {githubStatus} from '../src/integrations/github.ts'
 import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
 import {attach,attachTarget} from '../src/orchestration/attach.ts'
 import {discover,vendorList} from '../src/agents/agents.ts'
-import {bootstrap,start,choose,background,wake,send,ask,reply,leaderBlockReason} from '../src/orchestration/leader.ts'
+import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
 import {delivery} from '../src/orchestration/delivery.ts'
 import {prLink,prSummary,clean,fit} from '../src/tui/format.ts'
@@ -334,10 +334,8 @@ async function main() {
   }
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
-  const snap=read(dir), leaderRow=view(dir,undefined,snap).tasks[0]
-  const openInChat=chatFirst && leaderRow?.task==='leader' && (!['blocked','stale'].includes(leaderRow.state) ||
-    (!!leaderRow.userStopped || !!leaderRow.stale) && !leaderBlockReason(leaderRow))
-  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,openInChat)
+  // A Run with a leader opens on its conversation, whatever state the leader is in. The thread says what stopped it.
+  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,chatFirst && !!read(dir).leader)
 }
 
 main().then(()=>{
