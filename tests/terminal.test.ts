@@ -113,7 +113,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   t.after(()=>screen.child.kill())
   const steps:[string|RegExp,string][]=[
     ['running','mfirst\t'],['manager  🟢','unused\t'],['Read only','\t'],
-    [/^first\s*$/m,'\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
+    [/^❯ first\s*$/m,'\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
     ['answer second','\x1b'],['m chat','q']
   ]
   for (const [pattern,keys] of steps) {
@@ -415,14 +415,14 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
   `)
   const s=openScreen('node "'+cli+'"',120,30,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
-  await s.see('enter objective')
+  await s.see('Ask a question')
   s.type('\x1b[200~第一行\rsecond line\r/quit\x1b[201~')
   await s.see('second line')
   assert.equal(r.call('list').length,0)
   s.type('你')
-  // The input method follows the real cursor: solo chat starts at column zero, followed by "/quit你".
+  // The input method follows the real cursor: the prompt occupies two columns, followed by "/quit你".
   await s.see('/quit你')
-  assert.equal(s.cursor().col,7)
+  assert.equal(s.cursor().col,9)
   s.type('\x7f\r')
   // The live activity shows the raw report on one line first. Wait for the rendered reply.
   const shown=await s.see('Use one parser.',25000)
@@ -455,7 +455,7 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
   r.call('run','start','--agent','codex','-f','demo')
   const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
-  await s.see('Live session')
+  await s.see('Leader only')
   s.type('unsent')
   await s.see('unsent')
   s.type('\x0f')
@@ -468,4 +468,54 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
   s.type('\x03')
   assert.equal(await s.exited,0)
   assert.equal(r.call('history').leader.attachment,undefined)
+})
+
+for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps the IME cursor after the prompt',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'**检查完成**'}}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  const s=openScreen('node "'+cli+'"',width,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  const start=await s.see('Ask a question')
+  assert.match(start,/codex · integration · \/help/)
+  assert.doesNotMatch(start,/TEAM|Ctrl\+O|no plan yet/)
+  s.type('你好')
+  await s.see('❯ 你好')
+  assert.equal(s.cursor().col,6)
+  s.type('\r')
+  const done=await s.see(/● leader\s+检查完成/)
+  assert.match(done,/❯ 你好/)
+  assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet/)
+  s.type('/quit\r')
+  assert.equal(await s.exited,0)
+})
+
+for (const width of [60,120]) test('active tools toggle with the draft intact at '+width+' columns', {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "for(const command of ['git status','npm test']) console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command}}))",
+    "setTimeout(()=>{},20000)"
+  ].join('\n'))
+  r.init({tasks:[task('api',{tool:'codex'})]})
+  r.call('dispatch','api','--timeout','25')
+  const s=openScreen('node "'+cli+'" tui',width,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  t.after(()=>{s.child.kill();r.invoke('stop','api')})
+  await s.see('running')
+  s.type('m草稿')
+  const folded=await s.see('Ctrl+T +1')
+  assert.equal(folded.includes('TEAM (Tab switch)'),width===120)
+  assert.match(folded,/\$ npm test/)
+  assert.doesNotMatch(folded,/\$ git status/)
+  s.type('\x14')
+  assert.match(await s.see('$ git status'),/❯ 草稿/)
+  s.type('\x14')
+  assert.doesNotMatch(await s.see('Ctrl+T +1'),/\$ git status/)
+  s.type('\x03')
+  assert.equal(await s.exited,0)
 })

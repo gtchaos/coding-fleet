@@ -5,6 +5,7 @@ import {channels} from '../orchestration/channels.ts'
 
 export const paint=(text:string,code:string|number)=>'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
 const style=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env ? text : '\x1b['+on+'m'+text+'\x1b['+off+'m'
+const reverse=style(7,27)
 const plain=(text:string)=>text, bold=style(1,22), dim=style(2,22), cyan=style(36,39)
 // Print link targets: agent text must not hide where a link goes.
 const theme:MarkdownTheme={heading:bold,link:cyan,linkUrl:dim,code:cyan,codeBlock:plain,codeBlockBorder:dim,quote:dim,
@@ -27,17 +28,26 @@ export function panel(lines:(width:number)=>string[]):Component {
 }
 
 /** A late block is a message nobody has read yet. It is shown below the live reply. */
-export interface Block {id:string,head:string,body:string,markdown?:boolean,late?:boolean}
-export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,header:Component,hint:Component,
+export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean}
+export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
   editable:()=>boolean,submit:(text:string)=>void}
+
+// Draw inside pi-tui's padding so its IME cursor, wrapping and completion menu stay aligned.
+class Composer extends Editor {
+  override render(width:number) {
+    const lines=super.render(width)
+    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=bold('❯ ')+lines[1].slice(2)
+    return lines
+  }
+}
 
 /** One thread with its own draft and reading position, which survive switching to another participant. */
 export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const log=new Container(), live=new Container(), waiting=new Container(), stream=new Container()
   for (const part of [log,live,waiting]) stream.addChild(part)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
-  const editor=new Editor(tui,{borderColor:dim,
-    selectList:{selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}})
+  const editor=new Composer(tui,{borderColor:dim,
+    selectList:{selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}},{paddingX:2})
   editor.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
   editor.onSubmit=parts.submit
   const root=new VStack([
@@ -45,10 +55,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     {component:new HStack([
       {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
       {component:new VStack([
-        {component:parts.header,shrink:0},
         {component:scroll,basis:0,grow:1,minSize:1},
-        {component:parts.hint,shrink:0},
-        {component:editor,shrink:1,minSize:1,visible:parts.editable}
+        {component:editor,shrink:1,minSize:1,visible:parts.editable},
+        {component:parts.hint,shrink:0}
       ]),basis:0,grow:1}
     ]),basis:0,grow:1,minSize:1}])
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
@@ -64,11 +73,11 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       for (const [i,block] of blocks.entries()) {
         if (before[i]!==block.id) changed=true
         const old=shown.get(block.id)
-        if (old && old.block.head===block.head && old.block.body===block.body) {next.set(block.id,old);continue}
+        if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late) {next.set(block.id,old);continue}
         changed=true
         const box=new Container()
-        if (block.head) box.addChild(new Text(dim(prose(block.head)),0,0))
-        box.addChild(block.markdown?markdown(prose(block.body)):new Text(prose(block.body),0,0))
+        if (block.head) box.addChild(new Text(block.markdown?bold('● '+prose(block.head)):dim(prose(block.head)),0,0))
+        box.addChild(block.markdown?markdown(prose(block.body)):new Text(block.mine?reverse('❯')+' '+bold(prose(block.body)):prose(block.body),0,0))
         box.addChild(new Spacer(1))
         next.set(block.id,{block,box})
       }
@@ -79,7 +88,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       for (const {block,box} of next.values()) (block.late?waiting:log).addChild(box)
     },
     setLive(lines:string[],text='') {
-      liveHead.setText(lines.map(prose).join('\n'))
+      liveHead.setText(lines.map(line=>dim(prose(line))).join('\n'))
       // Keep the reply apart from a message waiting below it.
       liveText.setText(prose(text)+(text && waiting.children.length?'\n':''))
     }}

@@ -4,6 +4,8 @@ import {conversation,paint,panel,slashCommands,type Block,type Conversation} fro
 import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
+import {basename,resolve} from 'node:path'
+import {git} from '../governance/git.ts'
 import {cli} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
 import {recent,liveActivity} from '../orchestration/logs.ts'
@@ -53,6 +55,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   present(true)
   function openChat(next:number) {
+    expanded=false
     index=next
     chat=channel(data.tasks[index])
   }
@@ -112,20 +115,52 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return lines
   }
 
+  // Keep Git off the streaming redraw path.
+  const project=basename(resolve(snapshot.root??repo))
+  const branch=git(repo,'rev-parse','--abbrev-ref','HEAD').trim()
+  let expanded=false
+  function compact(width:number,items:string[]) {
+    let line=''
+    for (const item of items) {
+      if (!item) continue
+      const next=line?line+' · '+item:item
+      if (!line || measure(next)<=width) line=next
+    }
+    return fit(line,width)
+  }
+  function chatTitle(w:number) {
+    const row=data.tasks[index], pending=data.tasks.filter(attention)
+    const action=pending.length?'! Needs You '+pending.length:''
+    const label=w>=88 && dir?'CODING FLEET  /  '+data.fleet:'Fleet'
+    const participant=data.tasks.length>1?row.task+'  '+row.vendor:row.vendor
+    const lines=[paint(compact(w,[label,participant,action,mode(),project]),pending.length?33:1)]
+    if (data.pr && rowCount()>=9) lines.push(prLink(data.pr,fit(prSummary(data.pr),w).trimEnd()))
+    return lines
+  }
+  function footer(w:number) {
+    if (notice) return [paint(fit(notice,w),33)]
+    const row=data.tasks[index]
+    const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
+    const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
+    if (row.attention && (row.gate || locked())) return [paint(fit((row.gate?'Esc → g · ':'')+row.attention,w),33)]
+    const help=data.tasks.length>1?'Tab switch':'/help'
+    return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
+      usage,ref,help,dir?'Esc roster':'Enter send']),2)]
+  }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
   const locked=()=>changed() || (!!dir && readOnly(data.tasks[index]))
   function mode() {
     const row=data.tasks[index]
-    return !dir?'Ready · Enter starts a new Run':changed()?'Target changed · Esc to reopen':
+    return !dir?'New chat':changed()?'Target changed · Esc to reopen':
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
-      row.task!=='leader'?'Async · worker reads inbox':liveLeader?.stream.streaming?'Streaming · Ctrl+C quit':
+      row.task!=='leader'?row.state+' · Async':liveLeader?.stream.streaming?'Streaming':
       row.state==='stale'?'Interrupted · Enter message to continue':
-      row.state==='blocked'?'Paused · Enter message to continue':data.tasks.length===1?'Leader only · Live session · Ctrl+O attach':'Live session · Tab switch · Ctrl+O attach'
+      row.state==='blocked'?'Paused · Enter message to continue':data.tasks.length===1?'Leader only':'Live session'
   }
   const sideWidth=29
   function sideLines() {
-    const w=sideWidth-3, tree=data.tasks[0]?.task==='leader', rows=Math.max(1,rowCount()-titleLines(80,rowCount(),false).length)
+    const w=sideWidth-3, tree=data.tasks[0]?.task==='leader', rows=Math.max(1,rowCount()-chatTitle(80).length)
     chatTop=windowStart(chatTop,Math.max(1,rows-1),data.tasks.length)
     // With room to spare, each participant at work elsewhere shows its latest step. The open chat shows its own.
     const busy=data.tasks.filter((t,i)=>i!==index && t.state==='running')
@@ -144,14 +179,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ',2))
   }
   const parts={sideWidth,get splitAt(){return data.tasks.length>1?111:Infinity},
-    title:panel(w=>titleLines(w,rowCount(),false)),
-    side:panel(sideLines),
-    header:panel(w=>{
-      const row=data.tasks[index]
-      return [paint(fit(row.task+'  '+row.vendor+'  '+row.state+'  '+mode(),w),1)]
-    }),
-    hint:panel(w=>[paint(fit(notice||(w<51?'Esc back · /quit exit':
-      (locked()?'':'Enter send · Shift+Enter new line · ')+(data.tasks.length>1?'Tab switch · ':'')+'/quit exit · Ctrl+O attach · Esc roster'),w),notice?33:2)]),
+    title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
     editable:()=>!locked(),submit}
   function thisChat() {
     let found=conversations.get(chat)
@@ -159,9 +187,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return found
   }
   function blocks(row:Fields):Block[] {
-    if (!dir) return [{id:'welcome',head:'',body:'Coding Fleet · '+row.tool+' · enter objective to start\n\nAsk a question or describe a task. The leader decides when to bring in workers.\nUse Tab to switch between leader and workers once tasks start.'}]
+    if (!dir) return [{id:'welcome',head:'',body:'Ask a question or describe a task.'+
+      (options.publish?'\nPR publication enabled · '+options.publish:'')}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
+    if (row.task!=='leader' && ['passed','done','failed','verification_failed'].includes(row.state)) {
+      // The worker's completion message already contains its report.
+      const result=outcome(snapshot,row.task,data.head,true).filter(line=>!line.startsWith('Agent report · ')).slice(0,3)
+      if (!result.length && row.error) result.push(clean(row.error))
+      if (result.length) mail.push({id:'result',head:'Result · '+row.state,body:result.join('\n')})
+    }
     if (absent && row.task==='leader') mail.push(absent)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
@@ -169,12 +204,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index], talk=thisChat()
     if (!changed()) talk.sync(blocks(row))
     const live=row.task==='leader'?liveLeader?.stream:undefined
-    if (live?.streaming) {
-      const elapsed=live.startedAt?Math.max(0,Math.floor((Date.now()-live.startedAt)/1000)):0
-      talk.setLive(['Live · '+(live.phase||'streaming')+(!live.text && elapsed?' ('+elapsed+'s)':''),...live.tools],live.text?live.text+'▍':'')
-    } else if (dir && ['running','queued'].includes(row.state)) {
-      const activity=row.state==='running'?liveActivity(snapshot,row.task,6):[]
-      talk.setLive(['Live · '+row.state+(activity.length?'':' (starting agent...)'),...activity])
+    if (live?.streaming || dir && ['running','queued','checking'].includes(row.state)) {
+      const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
+      const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??owner?.runs.at(-1)?.startedAt)
+      const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
+      const tools=live?.streaming?live.tools:row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      const phase=live?.streaming?live.phase||'Thinking':row.state
+      const more=tools.length>1?' · Ctrl+T '+(expanded?'collapse':'+'+(tools.length-1)):''
+      const status='◐◓◑◒'[seconds%4]+' '+phase+(start?' · '+seconds+'s':'')+more
+      const width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
+      const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
+      talk.setLive([status,...steps],live?.text?live.text+'▍':'')
     } else talk.setLive([])
     const marker=unread.get(row.task)
     if (!changed() && talk.scroll.isFollowingEnd && marker) {
@@ -345,6 +385,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
     const nextDir=bootstrap(repo,{...opts,multiline:true},goal,agent)
+    expanded=false
     conversations.clear()
     positions.clear()
     folded=false
@@ -361,6 +402,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function resetComposer() {
     liveLeader?.detach()
     liveLeader=undefined
+    expanded=false
     conversations.clear()
     positions.clear()
     folded=false
@@ -441,6 +483,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
     const {editor,scroll}=thisChat(), k=parseKey(raw)
+    if (k==='ctrl+t') {expanded=!expanded;return true}
     if (k==='ctrl+o' && dir) {attachSession(data.tasks[index]);return true}
     if (editor.isShowingAutocomplete()) return false
     if (k==='escape') {leaveChat();return true}
@@ -451,7 +494,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     // Up and Down move inside a draft that spans several rows, otherwise they scroll the thread.
     const draft=editor.getText(), width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
-    if ((k==='up' || k==='down') && (locked() || !draft.includes('\n') && measure(draft)<width)) {
+    if ((k==='up' || k==='down') && (locked() || !draft.includes('\n') && measure(draft)<width-2*editor.getPaddingX())) {
       scroll.scrollBy(k==='up'?-1:1)
       return true
     }

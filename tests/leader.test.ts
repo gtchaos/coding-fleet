@@ -123,7 +123,7 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if(step===0 && out.includes('enter objective')) {step++;child.stdin.write('what is a queue?\r')}
+      if(step===0 && out.includes('Ask a question')) {step++;child.stdin.write('what is a queue?\r')}
       if(step===1 && out.includes('echo what is a queue?')) {step++;child.stdin.write('question 2\r')}
       if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('question 3\r')}
       if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x1b')}
@@ -834,7 +834,7 @@ test('a blank /new opens a solo draft and clears the prior publication grant',
   await s.see('Leader only')
   await until(()=>state(r).leader.state==='idle')
   s.type('/new\r')
-  assert.doesNotMatch(await s.see('enter objective'),/TEAM \(Tab switch/)
+  assert.doesNotMatch(await s.see('Ask a question'),/TEAM \(Tab switch/)
   assert.equal(r.call('list').length,1)
   s.type('another question\r')
   await s.see('CODING FLEET  /  run-')

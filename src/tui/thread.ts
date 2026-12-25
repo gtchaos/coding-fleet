@@ -25,7 +25,8 @@ export function transcript(mail:Message[],name:string,runs:Run[]=[]):Block[] {
     return {m,i,at:String(turn??m.at??''),moved:turn?1:0,late:mine && !m.turn && m.status==='queued'}
   })
   if (name==='leader') list.sort((a,b)=>Number(a.late)-Number(b.late) || (a.at<b.at?-1:a.at>b.at?1:0) || a.moved-b.moved || a.i-b.i)
-  return list.map(({m,late})=>({id:m.id,body:m.body,markdown:m.from!=='user',late,head:heading(m,name)}))
+  return list.map(({m,late})=>({id:m.id,body:m.body,markdown:m.from!=='user',mine:m.from==='user',late,
+    head:m.from==='user' && (m.status==='processed' || m.status==='unconfirmed' && !m.required)?'':heading(m,name)}))
 }
 
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.
