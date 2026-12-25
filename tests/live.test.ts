@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawnSync} from 'node:child_process'
+import {setTimeout as wait} from 'node:timers/promises'
 import {repo,sid,cli,typesKeys,openTerminal,openScreen} from './helpers.ts'
 import {openLiveSession} from '../src/agents/live.ts'
 import {observe,route} from '../src/agents/agents.ts'
@@ -223,7 +224,7 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
       } else if (step===1 && out.includes('resumed-ok')) {
         step++
         clearTimeout(timer)
-        child.stdin.write('\x03')
+        child.stdin.write('\x04')
       }
     })
     child.on('exit',code=>{clearTimeout(timer);code===0?resolve():reject(Error(out.slice(-500)))})
@@ -277,7 +278,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   await first.see('Ask a question')
   first.type('build it\r')
   await first.see('working on it')
-  first.type('\x03')
+  first.type('\x04')
   assert.equal(await first.exited,0)
   assert.match(first.raw(),/The leader keeps working/)
   const name=r.call('list')[0].fleet, dir=path.join(r.cwd,'.git/fleet-node',name)
@@ -293,7 +294,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const busy=await second.see('You · waiting')
   assert.ok(busy.indexOf('running · ')<busy.indexOf('then this'),busy)
   assert.doesNotMatch(busy,/no plan yet/)
-  second.type('\x03')
+  second.type('\x04')
   assert.equal(await second.exited,0)
   assert.deepEqual([read(dir).leader.state,read(dir).leader.runs.length],['running',1])
 
@@ -319,7 +320,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.match(done,/While you were away · 2h 0m/)
   assert.match(done,/Leader\s+idle · 2 replies above/)
   assert.match(done,/Nothing is running\. Your move\./)
-  third.type('\x03')
+  third.type('\x04')
   assert.equal(await third.exited,0)
 })
 
@@ -332,7 +333,7 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   await s.see('Ask a question')
   s.type('build it\r')
   await s.see('working on it')
-  s.type('\x03')
+  s.type('\x04')
   await s.exited
   const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
   const {owner}=read(dir).leader.runs[0]
@@ -343,6 +344,46 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   assert.equal(leader.runs[0].state,'interrupted')
   r.call('wake')
   assert.equal(read(dir).leader.runs.length,1)
+})
+
+test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next message',
+  {skip:!typesKeys,timeout:40000},async t=>{
+  const r=repo(t), starts=path.join(r.tmp,'starts')
+  r.stub('codex',slowCodex(starts,path.join(r.tmp,'go')))
+  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask a question')
+  s.type('build it\r')
+  assert.match(await s.see('working on it'),/Esc interrupt/)
+  const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
+  s.type('\x1b')
+  // The conversation stays on screen with its editor. Nothing asks the person to act.
+  const stopped=await s.see('Interrupted · send a message to continue')
+  assert.match(stopped,/❯ build it/)
+  assert.doesNotMatch(stopped,/Needs You|m chat/)
+  await until(()=>read(dir).leader.state==='blocked')
+  assert.deepEqual([read(dir).leader.userStopped,read(dir).leader.runs[0].state],[true,'interrupted'])
+  // Esc with nothing running does nothing, and the next message continues the same session.
+  s.type('\x1b')
+  await wait(200) // Typed at once, Esc and a letter would read as Alt and that letter.
+  s.type('go on\r')
+  await s.see('❯ go on')
+  await until(()=>read(dir).leader.runs.length===2 && read(dir).leader.state==='running')
+  await until(()=>fs.readFileSync(starts,'utf8').trim().split('\n').length===2)
+  s.type('half a thought')
+  await s.see('half a thought')
+  // Ctrl+C backs out one step at a time: the draft, then the turn, then the dashboard.
+  s.type('\x03')
+  await s.see(/❯\s*$/m)
+  assert.equal(read(dir).leader.state,'running')
+  s.type('\x03')
+  await s.see('Interrupted · send a message to continue')
+  await until(()=>read(dir).leader.state==='blocked')
+  s.type('\x03')
+  await s.see('Press Ctrl+C again to quit')
+  s.type('\x03')
+  assert.equal(await s.exited,0)
+  assert.equal(read(dir).leader.runs[1].session,read(dir).leader.runs[0].session)
 })
 
 test('attaching in the middle of a turn ends it before the native CLI takes the session',
@@ -356,12 +397,12 @@ test('attaching in the middle of a turn ends it before the native CLI takes the 
   await s.see('working on it')
   const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
   const {owner,pid}=read(dir).leader.runs[0]
-  s.type('\x0f')
+  s.type('/attach\r')
   // This stub has no interactive mode, so the handover itself reports its exit code.
   await s.see('codex exited with 9')
   const {leader}=read(dir)
   assert.deepEqual([leader.runs[0].state,leader.attachment],['interrupted',undefined])
   await until(()=>!running(owner) && !running(pid))
-  s.type('\x03')
+  s.type('\x04')
   assert.equal(await s.exited,0)
 })

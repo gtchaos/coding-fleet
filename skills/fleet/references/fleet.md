@@ -84,7 +84,7 @@ For other hosts, verify repository, base and head before using native Git and ho
 
 ## Task conversations and results
 
-Use `m` in the roster to open a conversation, Tab to switch and Esc to return. At meaningful checkpoints read `fleet inbox --take`, answer user questions with `fleet send user --message TEXT` and acknowledge processed messages. Relay native worker replies through the host. Never poll, restart a worker for chat or treat chat as approval. Inspect `fleet status TASK` and `fleet status review` for recorded results. Distinguish worker claims from check exit codes and independent review findings.
+Use `m` in the team view to open a conversation, Tab to switch and Ctrl+T to return. At meaningful checkpoints read `fleet inbox --take`, answer user questions with `fleet send user --message TEXT` and acknowledge processed messages. Relay native worker replies through the host. Never poll, restart a worker for chat or treat chat as approval. Inspect `fleet status TASK` and `fleet status review` for recorded results. Distinguish worker claims from check exit codes and independent review findings.
 
 ## Recover and resume
 
@@ -98,7 +98,7 @@ Use an explicit `--agent` for ambiguous model names. Auto selection deprioritize
 
 If a wake failed before launch, ask the user to restore the exact CLI and run `fleet resume leader` for the pending events. After a confirmed pre-session login rejection during handoff, the user may sign in and retry that unchanged batch once with the same command. Do not restart the fleet.
 
-Read the leader row's remaining turns. Only the user can grant `fleet resume leader --once` at zero or explicitly transfer a blocked leader with `fleet handoff leader --agent TOOL`. Quota exhaustion permits transfer. Login expiry requires signing back in and resuming. Other failures require a human override reason for transfer. On takeover, inspect objective, plan, pending and uncertain events, worktrees, existing worker sessions, gates and current PR before acting. Do not replay work or reuse publication grants. Omit the Run selector on list, discover, doctor, update and verify.
+Read the leader row's remaining turns: those nobody asked for that changed nothing. Only the user can continue the leader at zero, with a message or `fleet resume leader --once`, or explicitly transfer a blocked leader with `fleet handoff leader --agent TOOL`. Quota exhaustion permits transfer. Login expiry requires signing back in and resuming. Other failures require a human override reason for transfer. On takeover, inspect objective, plan, pending and uncertain events, worktrees, existing worker sessions, gates and current PR before acting. Do not replay work or reuse publication grants. Omit the Run selector on list, discover, doctor, update and verify.
 
 ## Optional live smoke
 

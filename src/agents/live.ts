@@ -279,8 +279,9 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
       const done=activeTurn
       activeTurn=undefined
       const tokens=extractTokens(msg.usage)
-      const answer=typeof msg.result==='string' && msg.result?msg.result:done.streamed
       const ok=!msg.is_error
+      // On failure the result is the CLI's error notice, not the model's reply.
+      const answer=ok && typeof msg.result==='string' && msg.result?msg.result:done.streamed
       const detail=ok?'':String(msg.result??msg.error??'Claude turn failed')
       done.resolve({ok,session:sessionId??requested,answer,tokens,error:ok?undefined:detail,failure:ok?undefined:classifyFailure(detail)})
     }

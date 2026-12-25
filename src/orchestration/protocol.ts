@@ -54,6 +54,9 @@ export function post(s:Fleet,from:string,to:string,body:string,attempt?:string,k
   return m
 }
 
+/** What the leader has yet to take up, oldest first. */
+export const waiting=(s:Fleet)=>(s.mail??[]).filter(m=>m.to==='leader' && !m.turn && !m.ack)
+
 export function reserve(messages:Message[],turn:string) {
   for (const m of messages) {
     m.turn=turn

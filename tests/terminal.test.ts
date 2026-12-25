@@ -171,7 +171,7 @@ for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at 
   t.after(()=>s.child.kill())
   const first=await s.see('q quit'), raw=s.raw()
   s.type('?')
-  await s.see('Navigation')
+  await s.see('Fold / expand')
   s.type('q')
   assert.equal(await s.exited,0)
   assert.match(first,/0\/2 done/)
@@ -226,7 +226,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   assert.doesNotMatch(await s.see('line 17'),/Which schema/)
   s.type('progress?\r')
   await s.see(/You · (waiting|being read)/)
-  s.type('\x03')
+  s.type('\x04')
   assert.equal(await s.exited,0)
   const mail=r.call('history').mail
   assert.equal(mail.at(-1).kind,'message')
@@ -248,7 +248,8 @@ test('a blocked leader is flagged under Needs You',{skip:!hasTerminal,timeout:15
     const timer=setTimeout(()=>reject(Error('No Needs You: '+out.slice(-400))),10000)
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if (out.includes('Needs You 1') && out.includes('fleet resume leader')) {clearTimeout(timer);resolve()}
+      // The run opens on the conversation, which says what stopped the leader.
+      if (out.includes('Needs You 1') && out.includes('Leader stopped')) {clearTimeout(timer);resolve()}
     })
   })
   // End the terminal and wait for it, so nothing is written or read after the test.
@@ -378,7 +379,7 @@ test('the side column shows what a worker is doing while another chat is open',
   s.type('jm')
   const shown=await s.see(/^.{0,26}\$ npm test/m)
   assert.match(shown,/api\s+│/)
-  s.type('\x03')
+  s.type('\x04')
   assert.equal(await s.exited,0)
   // The stub ends by itself if the test fails before this line.
   r.invoke('stop','api')
@@ -393,7 +394,7 @@ test('split chat keeps the selected participant visible across both ends of a lo
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='',i=0
   const expected=[/q quit/,/›[^\r\n│]*review\s+│/,/›[^\r\n│]*t1\s+│/,/›[^\r\n│]*review\s+│/]
-  const keys=['\x1b[Fm','\t','\x1b[Z','\x03']
+  const keys=['\x1b[Fm','\t','\x1b[Z','\x04']
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',c=>{
       out+=c
@@ -458,13 +459,23 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
   await s.see('Leader only')
   s.type('unsent')
   await s.see('unsent')
-  s.type('\x0f')
+  // The team view attaches, so the draft is never typed over.
+  s.type('\x14')
+  await s.see('q quit')
+  s.type('a')
   assert.doesNotMatch(await s.see('native session'),/CODING FLEET/)
   s.type('x')
-  assert.match(await s.see('Returned from codex'),/unsent/)
+  await s.see('Returned from codex')
   assert.match(s.raw(),/native got x/)
+  s.type('\x1b')
+  await s.see('unsent')
   s.type(' draft')
   await s.see('unsent draft')
+  // Ctrl+C backs out a step at a time: first the draft, then the dashboard on a second press.
+  s.type('\x03')
+  assert.doesNotMatch(await s.see(/❯\s*$/m),/unsent draft/)
+  s.type('\x03')
+  await s.see('Press Ctrl+C again to quit')
   s.type('\x03')
   assert.equal(await s.exited,0)
   assert.equal(r.call('history').leader.attachment,undefined)
@@ -504,18 +515,23 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   ].join('\n'))
   r.init({tasks:[task('api',{tool:'codex'})]})
   r.call('dispatch','api','--timeout','25')
+  // The worker's output shows before its attempt is recorded. A thread opened in between would be for no attempt yet.
+  while (!r.call('status','api').tasks[0].attempt) await new Promise(resolve=>setTimeout(resolve,50))
   const s=openScreen('node "'+cli+'" tui',width,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
   t.after(()=>{s.child.kill();r.invoke('stop','api')})
   await s.see('running')
   s.type('m草稿')
-  const folded=await s.see('Ctrl+T +1')
+  const folded=await s.see('Ctrl+O +1')
   assert.equal(folded.includes('TEAM (Tab switch)'),width===120)
   assert.match(folded,/\$ npm test/)
   assert.doesNotMatch(folded,/\$ git status/)
-  s.type('\x14')
+  s.type('\x0f')
   assert.match(await s.see('$ git status'),/❯ 草稿/)
-  s.type('\x14')
-  assert.doesNotMatch(await s.see('Ctrl+T +1'),/\$ git status/)
-  s.type('\x03')
+  s.type('\x0f')
+  assert.doesNotMatch(await s.see('Ctrl+O +1'),/\$ git status/)
+  // Ctrl+D leaves only an empty draft alone.
+  s.type('\x04')
+  await s.see('❯ 草稿')
+  s.type('\x15\x04')
   assert.equal(await s.exited,0)
 })

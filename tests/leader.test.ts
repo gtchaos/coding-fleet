@@ -7,6 +7,8 @@ import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys} from './helpers.ts'
 import {edit} from '../src/store/store.ts'
+import {post} from '../src/orchestration/protocol.ts'
+import {chatSendLeader} from '../src/orchestration/leader.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -126,7 +128,7 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
       if(step===0 && out.includes('Ask a question')) {step++;child.stdin.write('what is a queue?\r')}
       if(step===1 && out.includes('echo what is a queue?')) {step++;child.stdin.write('question 2\r')}
       if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('question 3\r')}
-      if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x1b')}
+      if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x14')}
       if(step===4 && out.slice(out.lastIndexOf('CODING FLEET')).includes('m chat')) {step++;child.stdin.write('q')}
     })
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
@@ -144,35 +146,68 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
 })
 
 
-test('last successful direct tool wins and only eight turns may run',async t=>{
+// An event nobody typed, such as a worker's report. Turns spent on these are the ones the limit counts.
+const report=(r:ReturnType<typeof repo>,body:string,name='demo')=>{
+  edit(path.join(r.cwd,'.git/fleet-node',name),s=>{post(s,'api','leader',body)})
+  r.call('-f',name,'wake')
+}
+
+test('last successful direct tool wins and only eight turns nobody asked for may run',async t=>{
   const r=repo(t)
   mock(r,'claude',"emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})")
   mock(r,'codex',"fs.writeFileSync('unexpected','bad')")
   r.call('run','initial','--agent','claude','-f','prior')
   r.call('run','next','-f','demo')
   assert.equal(state(r).leader.agent.tool,'claude')
-  for (let i=2;i<=8;i++) {
-    r.call('-f','demo','send','leader','--message','turn '+i)
+  for (let i=2;i<=9;i++) {
+    report(r,'report '+i)
     await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
   }
   assert.equal(state(r).leader.state,'blocked')
-  r.fail('-f','demo','send','leader','--message','ninth turn')
-  r.call('-f','demo','wake')
-  assert.equal(state(r).leader.runs.length,8)
+  report(r,'one more report')
+  assert.equal(state(r).leader.runs.length,9)
   const row=r.call('-f','demo','status','leader').tasks[0]
   assert.equal(row.remaining,0)
+  assert.match(row.attention,/Paused after 8 turns without progress/)
   const args=['-f','demo','resume','leader','--attempt',row.attempt]
   r.fail(...args)
   const extended=r.call(...args,'--once')
   assert.equal(extended.lastTurn,'passed')
   assert.equal(extended.remaining,0)
-  assert.equal(extended.turns,9)
+  assert.equal(extended.turns,10)
   r.fail(...args,'--once')
   r.call('-f','demo','wake')
   const runs=state(r).leader.runs
-  assert.equal(runs.length,9)
-  assert.equal(runs[8].session,runs[7].session)
+  assert.equal(runs.length,10)
+  assert.equal(runs[9].session,runs[8].session)
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
+})
+
+test('a conversation never runs out of turns and a message restarts a leader that ran out by itself',async t=>{
+  const r=repo(t)
+  mock(r,'claude',"emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})")
+  r.call('run','start','--agent','claude','-f','demo')
+  const settled=(n:number)=>until(()=>state(r).leader.runs.length===n && state(r).leader.state!=='running')
+  for (let i=2;i<=11;i++) {
+    r.call('-f','demo','send','leader','--message','question '+i)
+    await settled(i)
+  }
+  assert.equal(state(r).leader.state,'idle')
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
+  for (let i=12;i<=19;i++) {
+    report(r,'report '+i)
+    await settled(i)
+  }
+  assert.equal(state(r).leader.state,'blocked')
+  // What a person sends while the leader is paused is what resumes it, and it is answered ahead of the limit.
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  chatSendLeader(dir,'carry on')
+  r.call('-f','demo','wake')
+  await settled(20)
+  const leader=state(r).leader
+  assert.equal(leader.state,'idle')
+  assert.equal(leader.runs[19].asked,true)
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
 })
 
 test('worker mail is task-scoped and worker replies stay in private history',t=>{
@@ -675,19 +710,23 @@ test('a leader turn that moves the work clears the idle count',async t=>{
     r.call('-f','demo','send','leader','--message',text)
     await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
   }
-  for (let i=2;i<=7;i++) await turn(i,'turn '+i)
+  const idle=async (i:number)=>{
+    report(r,'report '+i)
+    await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
+  }
+  for (let i=2;i<=8;i++) await idle(i)
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,1)
-  await turn(8,'plan now')
+  await turn(9,'plan now')
   const l=state(r).leader
-  assert.equal(l.runs[7].progressed,true)
+  assert.equal(l.runs[8].progressed,true)
   assert.equal(l.state,'idle')
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
-  await turn(9,'turn 9')
+  await idle(10)
   assert.equal(state(r).leader.state,'idle')
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,7)
 })
 
-test('leader worker instructions clear the idle count while user chat alone does not',async t=>{
+test('leader worker instructions and a person\'s message both clear the idle count',async t=>{
   const r=repo(t)
   const plan=r.file({name:'demo',branch:'integration',base:r.base,checks:{unit:['node','--version']},
     tasks:[{id:'api',agent:{tool:'native',provider:'anthropic'},goal:'build',paths:['api']}],reviewer:{tool:'native',provider:'anthropic'}})
@@ -704,11 +743,17 @@ test('leader worker instructions clear the idle count while user chat alone does
     r.call('-f','demo','send','leader','--message',text)
     await until(()=>state(r).leader.runs.length===i && state(r).leader.state!=='running')
   }
-  await turn(2,'chat only')
-  assert.equal(state(r).leader.runs[1].progressed,false)
+  report(r,'report')
+  await until(()=>state(r).leader.runs.length===2 && state(r).leader.state!=='running')
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,7)
-  await turn(3,'guide worker')
-  assert.equal(state(r).leader.runs[2].progressed,true)
+  await turn(3,'chat only')
+  assert.deepEqual([state(r).leader.runs[2].progressed,state(r).leader.runs[2].asked],[false,true])
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
+  report(r,'report again')
+  await until(()=>state(r).leader.runs.length===4 && state(r).leader.state!=='running')
+  assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,7)
+  await turn(5,'guide worker')
+  assert.equal(state(r).leader.runs[4].progressed,true)
   assert.equal(r.call('-f','demo','status','leader').tasks[0].remaining,8)
 })
 
@@ -721,10 +766,9 @@ test('interactive run starts in chat and a new objective drops publication permi
   const s=openScreen('node "'+cli+'" run one --agent codex -f demo --publish ready',120,24,
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  for (const [pattern,keys] of [['Esc roster','\x1b'],['m chat','n'],['New ·','second\r']]) {
-    await s.see(pattern)
-    s.type(keys)
-  }
+  await s.see('Leader only')
+  await until(()=>state(r).leader.state==='idle')
+  s.type('/new second\r')
   await s.see('CODING FLEET  /  run-')
   const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
   // Leaving interrupts a turn, so let the new leader finish first.

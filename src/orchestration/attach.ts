@@ -6,6 +6,7 @@ import {attachArgs,attached,identified} from '../agents/agents.ts'
 import {need,snapshot} from '../governance/git.ts'
 import {edit,task} from '../store/store.ts'
 import {background} from './leader.ts'
+import {waiting} from './protocol.ts'
 
 export function attachTarget(s:Fleet,target:string,expected?:string|null) {
   need(!process.env.FLEET_ROLE,'Only a user can attach interactively')
@@ -43,7 +44,7 @@ export function attach(dir:string,name:string,expected?:string|null) {
       const owner=name==='leader'?s.leader:task(s,name)
       if (owner.attachment?.pid!==process.pid) return
       delete owner.attachment
-      if (name==='leader') return owner.state==='idle' && s.mail.some(m=>m.to==='leader' && !m.turn && !m.ack)
+      if (name==='leader') return owner.state==='idle' && waiting(s).length>0
       // Interactive edits are not evidence from a managed turn.
       if (owner.state==='done') return
       const run=owner.runs.at(-1)

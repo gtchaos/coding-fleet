@@ -7,10 +7,10 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
-import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission} from './protocol.ts'
+import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission,waiting} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task} from '../store/store.ts'
 import {progress} from '../store/view.ts'
-import {turnLimit,idleTurns} from '../store/rules.ts'
+import {turnLimit,idleTurns,asked,mayTurn} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
 import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,turnEnv,vendorList} from '../agents/agents.ts'
@@ -133,9 +133,8 @@ export function leaderBlockReason(row:Fields):string|undefined {
   if (phase!=='blocked' && row.state!=='stale') return
   if (row.failure==='login_required') return 'Sign in locally · then resume'
   if (row.failure==='quota_exhausted') return 'Quota exhausted · fleet handoff leader'
-  if (row.budgetExhausted) return 'Turn budget exhausted · fleet resume leader --once'
   if (row.evidence==='mismatch' || row.unexpectedModel) return 'Session conflict · inspect history'
-  if (row.gate) return 'Decision pending · Esc then g'
+  if (row.gate) return 'Decision pending · Ctrl+T then g'
 }
 
 /** Human-only TUI Chat send: settles a stale attempt or unblocks a paused leader unless hard-blocked. */
@@ -147,7 +146,6 @@ export function chatSendLeader(dir:string,body:string,{transferId}:Fields={}) {
     need(!attached(c),'Session already attached')
     if (transferId!==undefined) need(transferId===(c.runs.findLast((r:Run)=>r.handoff)?.id??null),
       'Leader changed. Reopen the conversation.')
-    need(idleTurns(c)<turnLimit(c),'Turn budget exhausted. Authorize --once.')
     const last=c.runs.at(-1)
     if (c.state==='running' && last?.owner && exited(last)) {
       observe(c.agent.tool,last)
@@ -195,7 +193,7 @@ export function send(dir:string,to:string,body:string,{asking,expected,transferI
       need(s.leader,'No managed leader. Use the original host.')
       if (transferId!==undefined) need(transferId===(s.leader.runs.findLast((r:Run)=>r.handoff)?.id??null),
         'Leader changed. Reopen the conversation.')
-      need(s.leader.state!=='blocked' && idleTurns(s.leader)<turnLimit(s.leader),'Leader paused or turn budget exhausted. Inspect fleet history.')
+      need(s.leader.state!=='blocked' && mayTurn(s.leader,[{from,kind}]),'Leader paused or turn budget exhausted. Inspect fleet history.')
     }
     else if (to!=='user') {
       const t=task(s,to)
@@ -360,10 +358,10 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         }
         if (exhausted) c.turnLimit=idleTurns(c)+1
       } else if (c.state==='running'||c.state==='blocked') return
-      const pending=s.mail.filter(m=>m.to==='leader'&&!m.turn&&!m.ack)
+      const pending=waiting(s)
       if (retryWake) need(pending.length,'No pending events to resume')
       if (!resume && !pending.length) return
-      if (idleTurns(c)>=turnLimit(c)) {c.state='blocked';c.error='Turn budget exhausted';return}
+      if (!mayTurn(c,pending)) {c.state='blocked';c.error='Turn budget exhausted';return}
       try {
         const prior=replacement||retryStart||retryHandoff?undefined:
           resume || !last || resumable(last) || last.evidence==='mismatch' || last.unexpectedModel ? last : latestIdentifiedRun(c)
@@ -385,6 +383,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         } else if (resume && !retryWake) batch.unshift(post(s,'user','leader',
           'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
         reserve(batch,run.id)
+        run.asked=asked(batch) || undefined
         c.state='running'
         delete c.preflight
         delete c.error
@@ -435,7 +434,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       settle(state,run)
       current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
       current.error=run.error
-      if (run.state==='passed' && idleTurns(current)>=turnLimit(current)) {
+      if (run.state==='passed' && !mayTurn(current,waiting(state))) {
         current.state='blocked'
         current.error='Turn budget exhausted'
       }

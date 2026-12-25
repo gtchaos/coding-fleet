@@ -95,10 +95,11 @@ function attention(s:Fleet,summary:ReturnType<typeof progress>,head:string,t:Fie
   if (t.stale) return 'Process exited · fleet recover '+t.task
   if (summary.login.includes(t.task)) return 'Sign in locally · login required'
   if (t.originalHost) return 'Confirm native host change'
-  if (summary.exhausted.includes(t.task) || t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
-    return 'Attempt limit reached · inspect before authorizing more work'
-  // A blocked leader moves nothing until a person resumes or hands it off.
-  if (t.task==='leader' && (t.phase??t.state)==='blocked') {
+  if (t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
+    return 'Paused after '+t.limit+' turns without progress · send a message to continue'
+  if (summary.exhausted.includes(t.task)) return 'Attempt limit reached · inspect before authorizing more work'
+  // A blocked leader moves nothing until a person resumes or hands it off. One they stopped themselves is no news to them.
+  if (t.task==='leader' && (t.phase??t.state)==='blocked' && !t.userStopped) {
     const action=t.failure==='quota_exhausted'?'fleet handoff leader':'fleet resume leader'
     return (t.error||'Leader blocked')+' · '+action
   }

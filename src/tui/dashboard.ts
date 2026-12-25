@@ -22,7 +22,7 @@ import {read} from '../store/store.ts'
 import {view} from '../store/view.ts'
 
 interface View extends Fields {tasks:Fields[]}
-interface Prompt {field:Input,to?:string,agent?:Route,gate?:string,options?:string[]}
+interface Prompt {field:Input,to?:string,gate?:string,options?:string[]}
 
 export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false) {
   function windowStart(first:number,height:number,count:number) {
@@ -73,16 +73,19 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
-  let index=0, offset=0, page='', notice='', confirm='', top=0, shown=1
+  let index=0, offset=0, page='', notice='', confirm='', top=0, shown=1, resume:number|undefined
   const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
     verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
-  const help=[
-    'Navigation','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
-    'i           Inbox · • new direct message','!           Next task needing you','Esc         Return to roster','q           Quit the dashboard · agents keep working',
-    ...(cmd==='tui'?['','Actions','m           Chat · Enter sends · Shift+Enter new line · Tab switch · / commands',
-      'n / /new    New objective','g           Decide · type the option or its number','a / Ctrl+O  Attach native interactive CLI session','r / s       Resume / stop with confirmation',
-      'p / u       Open / refresh PR']:[])
-  ].join('\n')
+  // Each view's keys. Help shows the view it was opened from first.
+  const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
+    'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
+    'Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ also scroll a one-line draft']:[]
+  const teamHelp=[
+    'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
+    'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
+    ...(cmd==='tui'?['g           Decide · type the option or its number','a           Attach native interactive CLI session','r / s       Resume / stop with confirmation',
+      'p / u       Open / refresh PR','m           Chat with the selected participant']:[])
+  ]
   function wrap(line:string,width:number) {
     const parts=[]
     while (line) {
@@ -142,10 +145,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
-    if (row.attention && (row.gate || locked())) return [paint(fit((row.gate?'Esc → g · ':'')+row.attention,w),33)]
-    const help=data.tasks.length>1?'Tab switch':'/help'
+    if (row.attention && (row.gate || locked())) return [paint(fit((row.gate?'Ctrl+T → g · ':'')+row.attention,w),33)]
+    const busy=row.task==='leader' && leaderBusy()
     return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
-      usage,ref,help,dir?'Esc roster':'Enter send']),2)]
+      usage,ref,busy?'Esc interrupt':data.tasks.length>1?'Tab switch':'/help',
+      !dir?'Enter send':data.tasks.length>1?'Ctrl+T team':'']),2)]
   }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
@@ -197,6 +201,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (!result.length && row.error) result.push(clean(row.error))
       if (result.length) mail.push({id:'result',head:'Result · '+row.state,body:result.join('\n')})
     }
+    // The thread itself says why the leader stopped, unless the person stopped it.
+    if (row.task==='leader' && (row.phase??row.state)==='blocked' && row.error && !row.userStopped)
+      mail.push({id:'stopped',head:'Leader stopped',body:clean(row.error)})
     if (absent && row.task==='leader') mail.push(absent)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
@@ -210,7 +217,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
       const tools=live?.streaming?live.tools:row.state==='running'?liveActivity(snapshot,row.task,6):[]
       const phase=live?.streaming?live.phase||'Thinking':row.state
-      const more=tools.length>1?' · Ctrl+T '+(expanded?'collapse':'+'+(tools.length-1)):''
+      const more=tools.length>1?' · Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''
       const status='◐◓◑◒'[seconds%4]+' '+phase+(start?' · '+seconds+'s':'')+more
       const width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
@@ -293,7 +300,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const lockedChat:Component={...panel(()=>[]),handleInput:onKey(()=>{
     if (changed()) throw Error('Target changed. Esc to reopen.')
     const row=data.tasks[index]
-    notice=(row.task==='leader' && leaderBlockReason(row) || 'Read only')+' · Esc back'
+    notice=row.task==='leader' && leaderBlockReason(row) || 'Read only · Esc back to the leader'
   })}
   let focused:Component|undefined
   function draw() {
@@ -440,10 +447,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (!arg) {
       if (['quit','exit','q'].includes(name)) return quit()
-      if (['roster','back'].includes(name)) return leaveChat()
+      if (name==='team') return leaveChat()
       if (name==='help') {
-        notice='Commands: '+slashCommands.map(c=>'/'+c.name+(c.argumentHint?' '+c.argumentHint:'')).join(' ')
-        return
+        // A page opened from a conversation closes back into it.
+        page=['Commands',...slashCommands.map(c=>('/'+c.name).padEnd(12)+c.description+(c.argumentHint?' · '+c.argumentHint:'')),'',...chatHelp,'',...teamHelp].join('\n')
+        resume=index
+        chat=''
+        return refresh()
       }
       if (name==='attach') {
         if (!dir) throw Error('No active session to attach yet')
@@ -462,16 +472,27 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     refresh()
   }
   function leaveChat() {
-    if (!dir) return quit()
+    if (!dir) throw Error('No team yet. Send a message to start.')
     chat=''
     refresh()
   }
+  /** Whether the leader has a turn under way that a person can stop. One they already stopped is on its way out. */
+  const leaderBusy=()=>!!dir && data.tasks[0]?.task==='leader' && !data.tasks[0].userStopped &&
+    (!!liveLeader?.stream.streaming || data.tasks[0].state==='running')
+  /** Stop one participant's running attempt. Its session stays, so a message or a resume continues it. */
+  function stop(row:Fields) {
+    // A live turn may be answering before the Run records it as running. Then only the live session has anything to stop.
+    const live=row.task==='leader' && row.state!=='running' && !!liveLeader?.stream.streaming
+    const result=live?undefined:control(dir,row.task,{attempt:row.attempt},'stop')
+    if (row.task==='leader') liveLeader?.interrupt()
+    notice=row.task==='leader'?'Interrupted · send a message to continue':
+      typeof result==='string'?result:result?.next??row.task+' stopped'
+    refresh()
+  }
   function answer(body:string) {
-    const {agent,to,gate,options:offered}=input!
+    const {to,gate,options:offered}=input!
     input=undefined
-    if (!body.trim()) return
-    if (agent) return startNewRun(body,agent,true)
-    if (!gate) return
+    if (!body.trim() || !gate) return
     // A number picks the option in that position, unless an option is that very text.
     const choices=offered??[], typed=body.trim()
     const chosen=!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed)-1] || body
@@ -483,10 +504,20 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
     const {editor,scroll}=thisChat(), k=parseKey(raw)
-    if (k==='ctrl+t') {expanded=!expanded;return true}
-    if (k==='ctrl+o' && dir) {attachSession(data.tasks[index]);return true}
+    if (k==='ctrl+o') {expanded=!expanded;return true}
+    if (k==='ctrl+t') {leaveChat();return true}
     if (editor.isShowingAutocomplete()) return false
-    if (k==='escape') {leaveChat();return true}
+    // Escape stops or steps back, and never opens another screen: it interrupts the leader's turn, reopens a thread
+    // whose participant changed, and returns from a worker to the leader.
+    if (k==='escape') {
+      const row=data.tasks[index], leader=data.tasks[0]?.task==='leader'
+      if (changed()) openChat(index)
+      else if (row.task==='leader') {if (leaderBusy()) stop(row)}
+      else if (leader) openChat(0)
+      else leaveChat()
+      return true
+    }
+    if (k==='ctrl+d' && !editor.getText()) {quit();return true}
     if (k==='tab' || k==='shift+tab') {
       folded=false
       openChat((index+(k==='tab'?1:-1)+data.tasks.length)%data.tasks.length)
@@ -500,11 +531,28 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     return false
   }
+  // Ctrl+C backs out one step at a time: the draft, then the leader's turn, then the dashboard on a second press.
+  let leaving=false
+  function cancel(again:boolean) {
+    const editor=chat?thisChat().editor:undefined
+    if (editor?.getText()) editor.setText('')
+    else if (chat && data.tasks[index].task==='leader' && !changed() && leaderBusy()) stop(data.tasks[index])
+    else if (again) quit()
+    else {
+      leaving=true
+      notice='Press Ctrl+C again to quit · agents keep working'
+    }
+  }
   tui.addInputListener(raw=>{
     if (isKeyRelease(raw)) return
-    if (parseKey(raw)==='ctrl+c') quit()
     if (attaching) return {consume:true}
+    const again=leaving
+    leaving=false
     notice=''
+    if (parseKey(raw)==='ctrl+c') {
+      guard(()=>cancel(again))()
+      return {consume:true}
+    }
     if (!chat) return
     let taken=true
     guard(()=>{taken=chatKey(raw)})()
@@ -512,7 +560,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   })
   function boardKey(k:string,ch:string) {
     const row=data.tasks[index]
-    if (k==='q') return quit()
+    if (k==='q' || k==='ctrl+d') return quit()
+    if (!confirm && !page && cmd==='tui' && (k==='escape' || k==='ctrl+t')) return openChat(index)
     if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
       refreshing=true
       notice='Refreshing PR'
@@ -527,9 +576,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } else if (!confirm && !page && cmd==='tui' && k==='p' && data.pr) {
       background(dir,'pr','open')
       notice='Opening '+data.pr.url
-    } else if (!confirm && !page && cmd==='tui' && k==='n') {
-      const agent=choose(repo,options)
-      ask('New · '+agent.tool,{agent})
     } else if (!confirm && !page && cmd==='tui' && k==='g') {
       if (!row.gate) throw Error('No decision pending')
       const choices:string[]=(snapshot.mail??[]).find(m=>m.id===row.gate)?.options??[]
@@ -548,7 +594,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (target>=0) {folded=false; index=target}
       else notice='No pending decisions'
     } else if (!confirm && !page && ch==='?') {
-      page=help
+      page=[...teamHelp,'',...chatHelp].join('\n')
     } else if (!confirm && !page && k==='i') {
       page=messages().reverse().join('\n')||'(no messages)'
     } else if (confirm) {
@@ -557,9 +603,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (k==='y' && row.attempt) {
         const target = [cli,action,row.task,'--repo',repo,'-f',data.fleet,'--attempt',row.attempt]
         if (action==='stop') {
-          const res=control(dir,row.task,{attempt:row.attempt},'stop')
-          if (row.task==='leader') liveLeader?.interrupt()
-          notice=typeof res==='string'?res:(row.task==='leader'?'Leader stopped · press m to continue':(res?.next??row.task+' stopped'))
+          return stop(row)
         }
         else {
           const child = spawn(process.execPath,target,{stdio:['ignore','ignore','pipe'], detached:true})
@@ -574,7 +618,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (detailKey) positions.set(detailKey,offset)
       detailKey=page=''
       offset=0
-      return refresh()
+      const from=resume
+      resume=undefined
+      return from===undefined?refresh():openChat(from)
     }
     else if (['down','j','up','k','pageDown','pageUp','home','end'].includes(k)) {
       const step=k==='pageDown'||k==='pageUp'?Math.max(1,shown-1):k==='home'||k==='end'?Infinity:1
