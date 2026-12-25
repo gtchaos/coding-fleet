@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import {parseArgs} from 'node:util'
 import {need} from '../governance/git.ts'
 import type {Fields} from '../types.ts'
+import {channels} from '../orchestration/channels.ts'
 
 // Like Orca's CommandSpec, one path owns both flag validation and help.
 type CommandSpec={summary:string,arg:string,flags:string[],children?:Record<string,CommandSpec>}
@@ -38,11 +39,9 @@ export const commands:Record<string,CommandSpec>={
   }),
   discover:spec('Find installed agents or query model catalogs','','models agent transport'),
   doctor:spec('Check Git and native agents or explicitly probe ACP','','agent transport'),
-  notify:spec('Show or choose how Fleet notifies you','','',{
-    feishu:spec('Send to a Feishu or Lark bot webhook, then test it','URL'),
-    desktop:spec('Use desktop notifications, then test them'),
-    command:spec('Run a shell command for each notification, then test it','COMMAND'),
-    off:spec('Send nothing'),
+  // One action per channel, straight from the table that delivers them.
+  notify:spec('Show or choose how Fleet notifies you. A new channel is tested at once.','','',{
+    ...Object.fromEntries(Object.entries(channels).map(([name,channel])=>[name,spec(channel.summary,channel.needs)])),
     events:spec('Choose what is announced: decision, blocked, done, waiting','LIST'),
     test:spec('Send a test notification')}),
   update:spec('Install the latest stable GitHub Release'),
@@ -78,7 +77,7 @@ const examples:Record<string,string[]>={
     'fleet resume leader --once','fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
   doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
-  notify:['fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN','fleet notify events decision,done'],
+  notify:['fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN','fleet notify slack https://hooks.slack.com/services/T000/B000/TOKEN','fleet notify events decision,done'],
   discover:['fleet discover --models --agent pi'],
   status:['fleet status --ready','fleet status --watch','fleet status api --json'],
   attach:['fleet attach','fleet attach api   Open the worker session directly in its native CLI'],

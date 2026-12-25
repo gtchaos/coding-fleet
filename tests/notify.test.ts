@@ -6,7 +6,8 @@ import {repo,task} from './helpers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {lastSeen,watch} from '../src/store/presence.ts'
 import http from 'node:http'
-import {configure,listen,news} from '../src/orchestration/notify.ts'
+import {channels} from '../src/orchestration/channels.ts'
+import {configure,events,listen,news} from '../src/orchestration/notify.ts'
 import {post} from '../src/orchestration/protocol.ts'
 import {away} from '../src/tui/thread.ts'
 
@@ -122,7 +123,7 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   t.after(()=>{stop();server.close();process.env.FLEET_NOTIFY='off'})
 
   await assert.rejects(configure(['feishu','not an address']),/Use: notify feishu URL/)
-  await assert.rejects(configure(['pager','x']),/Channels: desktop, feishu, command, off/)
+  await assert.rejects(configure(['pager','x']),/Channels: desktop, feishu, dingtalk, wecom, slack, command, off/)
   assert.equal(await configure(['feishu',url]),'Saved. Test sent through feishu. Answer: {"code":0,"msg":"success"}')
   assert.deepEqual(got[0],{method:'POST',type:'application/json',
     body:{msg_type:'text',content:{text:'Fleet · Test notification\nNotifications from Fleet reach you here.'}}})
@@ -150,4 +151,24 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   // The same settings from the command line. FLEET_NOTIFY in a shell wins over what is saved.
   assert.match(r.invoke('notify').stdout,/^Notifications: off \(FLEET_NOTIFY\)/)
   assert.match(r.invoke('notify','--help').stdout,/fleet notify feishu URL/)
+})
+
+test('each chat service gets the message in the shape its webhook expects',t=>{
+  const r=repo(t), notice={title:'Fleet · demo: api finished',body:'passed'}, text='Fleet · demo: api finished\npassed'
+  const sent=(name:string)=>{
+    const delivery=channels[name].deliver(notice,'https://example.invalid/hook?key=secret')!
+    assert.equal(delivery.env!.FLEET_WEBHOOK_URL,'https://example.invalid/hook?key=secret')
+    // The address is a secret. It must not appear in the argument list, which other users can read.
+    assert.ok(delivery.args.every(arg=>!arg.includes('secret')))
+    return JSON.parse(delivery.env!.FLEET_WEBHOOK_BODY)
+  }
+  assert.deepEqual(sent('feishu'),{msg_type:'text',content:{text}})
+  assert.deepEqual(sent('dingtalk'),{msgtype:'text',text:{content:text}})
+  assert.deepEqual(sent('wecom'),{msgtype:'text',text:{content:text}})
+  assert.deepEqual(sent('slack'),{text})
+  // Help lists a command for every channel without a second list to keep in step.
+  const help=r.invoke('notify','--help').stdout
+  for (const [name,channel] of Object.entries(channels)) assert.ok(help.includes('fleet notify '+name+' '+(channel.needs??'')),name)
+  // The event names in help are written out. This catches a new event that help does not mention.
+  assert.ok(help.includes(Object.keys(events).join(', ')))
 })
