@@ -89,7 +89,7 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
   let closed=false, seq=0, threadId:string|undefined, activeTurnId:string|undefined
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeTurn:{
-    hooks:LiveHooks,streamed:string,finalText?:string,tokens?:number,
+    hooks:LiveHooks,streamed:string,finalText?:string,ended?:boolean,tokens?:number,
     resolve:(r:LiveTurnResult)=>void,timer:NodeJS.Timeout
   }|undefined
   const send=(frame:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify(frame)+'\n')}
@@ -146,12 +146,16 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
     } else if ((method==='item/reasoning/summaryTextDelta'||method==='item/reasoning/textDelta') && typeof params.delta==='string') {
       activeTurn.hooks.onPhase?.('reasoning')
     } else if (method==='item/agentMessage/delta' && typeof params.delta==='string') {
-      activeTurn.streamed+=params.delta
-      activeTurn.hooks.onDelta?.(params.delta)
+      // Each message the agent finishes is a paragraph of its own, so a preamble does not run into the answer.
+      const delta=(activeTurn.ended && activeTurn.streamed?'\n\n':'')+params.delta
+      activeTurn.ended=false
+      activeTurn.streamed+=delta
+      activeTurn.hooks.onDelta?.(delta)
     } else if (method==='item/started' && (params.item?.type==='commandExecution'||params.item?.type==='command_execution') && typeof params.item?.command==='string') {
       activeTurn.hooks.onTool?.('$ '+unwrapShell(params.item.command))
     } else if (method==='item/completed' && (params.item?.type==='agentMessage'||params.item?.type==='agent_message') && typeof params.item?.text==='string') {
       activeTurn.finalText=params.item.text
+      activeTurn.ended=true
       if (!activeTurn.streamed) activeTurn.hooks.onDelta?.(params.item.text)
     } else if (method==='thread/tokenUsage/updated') {
       const count=extractTokens(params.tokenUsage?.last??params.tokenUsage?.total??params.usage)

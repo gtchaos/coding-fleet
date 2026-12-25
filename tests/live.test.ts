@@ -30,8 +30,13 @@ test('codex app-server live session stays warm across two turns and streams toke
         send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
         send({method:'turn/started',params:{threadId:${JSON.stringify(sid)},turn:{id,status:'inProgress'}}})
         send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',command:"/bin/zsh -lc 'git status'"}}})
+        if(turn===2){
+          send({method:'item/agentMessage/delta',params:{turnId:id,delta:'Checking.'}})
+          send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'Checking.'}}})
+        }
         send({method:'item/agentMessage/delta',params:{turnId:id,delta:'Re:'}})
         send({method:'item/agentMessage/delta',params:{turnId:id,delta:' '+text}})
+        if(turn===2) send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'Re: '+text}}})
         send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:42*turn}}}})
         send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
       }
@@ -52,7 +57,9 @@ test('codex app-server live session stays warm across two turns and streams toke
   const deltas2:string[]=[]
   const r2=await session.turn('second',{onDelta:d=>deltas2.push(d)},5000)
   assert.equal(r2.ok,true)
-  assert.deepEqual(deltas2,['Re:',' second'])
+  // A preamble the agent finished is kept apart from the answer that follows, and the answer is the last message.
+  assert.deepEqual(deltas2,['Checking.','\n\nRe:',' second'])
+  assert.equal(r2.answer,'Re: second')
   assert.equal(r2.tokens,84)
   // Both turns ran inside the exact same warm process (zero cold restart).
   assert.equal(fs.readFileSync(starts,'utf8').trim().split('\n').length,1)
