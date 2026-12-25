@@ -111,10 +111,11 @@ test('agent override and missing ID never trigger fallback or replay',t=>{
   assert.ok(!fs.existsSync(path.join(r.cwd,'unexpected')))
 })
 
-test('TUI starts on an empty repo and sends text in the same conversation',
+test('bare fleet keeps multi-turn questions in leader chat without workers, branches or worktrees',
   {skip:!typesKeys,timeout:35000},async t=>{
   const r=repo(t)
-  mock(r,'codex',"emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)")
+  const branches=r.git(r.cwd,'branch','--list')
+  mock(r,'codex',"if(!prompt.includes('reply directly') || process.env.FLEET_ROLE!=='leader')process.exit(12);emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)")
   const child=openTerminal('stty rows 26 cols 124; node "'+cli+'"',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null)child.kill()})
@@ -122,8 +123,8 @@ test('TUI starts on an empty repo and sends text in the same conversation',
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',chunk=>{
       out+=chunk
-      if(step===0 && out.includes('enter objective')) {step++;child.stdin.write('make queue\r')}
-      if(step===1 && out.includes('echo make queue')) {step++;child.stdin.write('question 2\r')}
+      if(step===0 && out.includes('enter objective')) {step++;child.stdin.write('what is a queue?\r')}
+      if(step===1 && out.includes('echo what is a queue?')) {step++;child.stdin.write('question 2\r')}
       if(step===2 && out.includes('echo question 2')) {step++;child.stdin.write('question 3\r')}
       if(step===3 && out.includes('echo question 3')) {step++;child.stdin.write('\x1b')}
       if(step===4 && out.slice(out.lastIndexOf('CODING FLEET')).includes('m chat')) {step++;child.stdin.write('q')}
@@ -131,7 +132,15 @@ test('TUI starts on an empty repo and sends text in the same conversation',
     child.on('exit',code=>code===0?resolve():reject(Error(out)))
   })
   assert.equal(step,5)
-  assert.equal(r.call('history').leader.runs.length,3)
+  assert.doesNotMatch(out,/TEAM \(Tab switch/)
+  assert.deepEqual(r.call('history').mail.filter((m:Message)=>m.from==='user').map((m:Message)=>m.body),['what is a queue?','question 2','question 3'])
+  const history=r.call('history')
+  assert.equal(history.leader.runs.length,3)
+  assert.deepEqual(history.tasks,[])
+  assert.deepEqual(history.audits,[])
+  assert.equal(history.ref,undefined)
+  assert.equal(r.git(r.cwd,'branch','--list'),branches)
+  assert.equal(r.git(r.cwd,'worktree','list','--porcelain').split('worktree ').length,2)
 })
 
 
@@ -712,7 +721,7 @@ test('interactive run starts in chat and a new objective drops publication permi
   const s=openScreen('node "'+cli+'" run one --agent codex -f demo --publish ready',120,24,
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  for (const [pattern,keys] of [['Tab switch','\x1b'],['m chat','n'],['New ·','second\r']]) {
+  for (const [pattern,keys] of [['Esc roster','\x1b'],['m chat','n'],['New ·','second\r']]) {
     await s.see(pattern)
     s.type(keys)
   }
@@ -757,4 +766,82 @@ test('worker attach rejects stale routes and missing worktrees and flags interac
   fs.renameSync(worker.worktree+'-moved',worker.worktree)
   r.call('handoff','api','--agent','codex','--summary','inspect changes')
   assert.match(r.fail('attach','api').message,/Assignment changed/)
+})
+
+test('leader-selected complex development requires an independent design review before dispatch',t=>{
+  const r=repo(t)
+  r.stub('codex',completed)
+  r.call('run','migrate API and UI','-f','demo')
+  const tasks=['api','ui'].map(id=>task(id,{tool:'codex'}))
+  const plan={tasks,reviewer:{tool:'codex'},complexity:'complex'}
+  assert.throws(()=>r.init(plan),/one-line design/)
+  assert.deepEqual(r.init({...plan,design:'Migrate API and UI together'}).tasks,['api','ui','tests'])
+  assert.match(r.fail('dispatch','api').message,/audit --design/)
+  assert.match(r.fail('dispatch','ui','--wait').message,/audit --design/)
+  const peer=(session:string)=>r.stub('codex',[
+    "const fs=require('fs'), prompt=process.argv.at(-1)",
+    "const input=JSON.parse(fs.readFileSync(fs.readdirSync('.').find(n=>n.startsWith('.review-'))))",
+    "if(!prompt.includes('proposed design')||input.tasks.length!==3||input.design!=='Migrate API and UI together')process.exit(4)",
+    "const emit=e=>console.log(JSON.stringify(e))",
+    "emit({type:'thread.started',thread_id:'"+session+"'})",
+    "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({commit:input.base,coverage:'design',verdict:'pass',findings:[],simplicity:{reuse:'existing',dependencies:'none',complexity:'direct'}})}})",
+    "emit({type:'turn.completed'})"
+  ].join('\n'))
+  peer(sid)
+  assert.match(r.fail('audit','--design').error,/Leader session/)
+  peer('32345678-1234-1234-1234-123456789abc')
+  assert.equal(r.call('audit','--design').state,'pass')
+  assert.deepEqual(r.call('status').progress.ready,['api','ui'])
+  assert.equal(r.call('claim','api').state,'claimed')
+  assert.match(r.fail('claim','tests').message,/Dependencies/)
+})
+
+test('discussion can become delegated work in the same confirmed leader session',async t=>{
+  const r=repo(t)
+  const plan=r.file({name:'demo',base:r.base,branch:'integration',complexity:'standard',
+    checks:{unit:['true']},tasks:[task('api',{tool:'claude'})],reviewer:{tool:'codex'}})
+  mock(r,'claude',[
+    "fs.writeFileSync('api','implemented')",
+    "emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'implemented'})"
+  ].join('\n'))
+  mock(r,'codex',[
+    "emit({type:'thread.started',thread_id:sid})",
+    "if(events()[0].kind!=='worker_done'&&(!prompt.includes('discussion only')||!prompt.includes('explicit user requests to delegate')))process.exit(4)",
+    "if(events()[0].kind==='objective')answer('proposal')",
+    "else if(events()[0].body==='Start a team'){",
+    "if(!process.argv.includes('resume')||!process.argv.includes(sid))process.exit(5)",
+    "call('init',"+JSON.stringify(plan)+");call('dispatch','api');answer('assigned')",
+    "}else answer('worker reported')"
+  ].join('\n'))
+  assert.equal(r.call('run','Discuss only','-f','demo').answer,'proposal')
+  assert.equal(state(r).tasks.length,0)
+  r.call('send','leader','--message','Start a team')
+  await until(()=>state(r).tasks[0]?.state==='passed' && state(r).leader.runs.length===3 && state(r).leader.state==='idle')
+  const s=state(r)
+  assert.equal(s.leader.runs[1].session,sid)
+  assert.equal(s.tasks[0].runs.length,1)
+  assert.equal(s.tasks[1].type,'verify')
+  assert.equal(s.tasks[1].runs.length,0)
+})
+
+test('a blank /new opens a solo draft and clears the prior publication grant',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',completed)
+  const s=openScreen('node "'+cli+'" run first --agent codex -f demo --publish ready',120,24,
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('Leader only')
+  await until(()=>state(r).leader.state==='idle')
+  s.type('/new\r')
+  assert.doesNotMatch(await s.see('enter objective'),/TEAM \(Tab switch/)
+  assert.equal(r.call('list').length,1)
+  s.type('another question\r')
+  await s.see('CODING FLEET  /  run-')
+  const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
+  await until(()=>state(r,name).leader.state==='idle')
+  assert.equal(state(r,name).autoPublish,undefined)
+  assert.equal(state(r).autoPublish,'ready')
+  s.type('/quit\r')
+  assert.equal(await s.exited,0)
 })

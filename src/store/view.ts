@@ -3,7 +3,7 @@ import path from 'node:path'
 import {commit,need} from '../governance/git.ts'
 import {observe,originalHost,recovery,exited} from '../agents/agents.ts'
 import {read,optionalRun} from './store.ts'
-import {integrated,blockers,turnLimit,idleTurns,runLimit,strikes,slots,budgetExhausted} from './rules.ts'
+import {designExhausted,needsDesign,integrated,blockers,turnLimit,idleTurns,runLimit,strikes,slots,budgetExhausted} from './rules.ts'
 
 // The read-only projection of a Run that status and the dashboard show.
 const icons:Record<string,string>={openai:'🟢',anthropic:'🟠',google:'✨',deepseek:'🐋',moonshotai:'🌙',zhipuai:'🔷',minimax:'🟣',bedrock:'☁'}
@@ -54,12 +54,13 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
     else if (!['pending','claimed','dispatch_failed','dispatching'].includes(t.state) && t.runs.at(-1)?.failure==='login_required') login.push(t.id)
     else if (t.state==='done') {if (!integrated(s,t,head)) integrate.push(t.id)}
     else if (t.checking || ['running','dispatching','native'].includes(t.state)) running.push(t.id)
-    else if (t.state==='pending' && (slots(s)<=0 || blockers(s,t,head).length)) blocked.push(t.id)
+    else if (t.state==='pending' && (needsDesign(s) || slots(s)<=0 || blockers(s,t,head).length)) blocked.push(t.id)
     else if (['claimed','pending'].includes(t.state)) ready.push(t.id)
     else inspect.push(t.id)
   }
   const audit=s.audits.at(-1)
   const unacked=(s.mail??[]).filter(m=>m.required && !m.ack).length
+  if (needsDesign(s) && audit?.state!=='running' && designExhausted(s)) exhausted.push('review')
   if (s.leader?.userStopped) stopped.push('leader')
   if (s.leader?.gate) input.push('leader')
   if (s.leader?.runs.at(-1)?.failure==='login_required') login.push('leader')
@@ -68,7 +69,8 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   const delivery=pr?.state==='MERGED'?'merged':pr?.state==='CLOSED'?'pr_closed':
     pr?.review==='CHANGES_REQUESTED'?'changes_requested':pr?.ci==='failed'?'ci_failed':
     pr?.ci==='pending'?'ci_pending':pr?.draft?'draft':pr?.review==='APPROVED'?'approved':'awaiting_review'
-  const nextAction=stopped.length?'user_stopped':exhausted.length?'budget_exhausted':login.length?'login_required':!s.ref?'planning_required':ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
+  const nextAction=stopped.length?'user_stopped':exhausted.length?'budget_exhausted':login.length?'login_required':!s.ref?'planning_required':
+    needsDesign(s)?(audit?.state==='running'?'reviewing_design':'design_review_required'):ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
     integrate.length?'integration_required':input.length?'input_required':running.length?'running':
     unacked?'ack_required':blocked.length?'blocked':audit?.state==='running'?'reviewing':
     audit?.commit!==head?'review_required':audit.state==='fail'?'repair_required':
@@ -113,7 +115,7 @@ export function view(dir:string,selected?:string,s=read(dir)) {
     const item=row(t)
     if (t.state!=='done') item.originalHost=originalHost(s,t.agent)
     if (t.state==='pending') {
-      item.blocked=blockers(s,t,head)
+      item.blocked=needsDesign(s)?['design review']:blockers(s,t,head)
       item.state=summary.blocked.includes(t.id)?'blocked':'ready'
       if (item.state==='blocked' && !item.blocked.length) item.error='Concurrency limit reached'
     }
@@ -128,7 +130,7 @@ export function view(dir:string,selected?:string,s=read(dir)) {
     return item
   })
   const audit=s.audits.at(-1)
-  const status=audit?(audit.commit===head?audit.state:'stale'):'reserved'
+  const status=audit?.plan?'design_'+audit.state:audit?(audit.commit===head?audit.state:'stale'):'reserved'
   if (s.leader) {
     const item:Fields={...row(s.leader),transferId:s.leader.runs.findLast((r:Run)=>r.handoff)?.id,error:s.leader.error}
     const q=s.leader.gate && s.mail.find(m=>m.id===s.leader.gate)

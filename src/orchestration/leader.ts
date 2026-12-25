@@ -248,10 +248,13 @@ export function reply(dir:string,question:string,body:string) {
 export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
   const prefix='Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name])
   const failure='If a fleet command fails, do only what its message or next field says. Never retry it unchanged, with another ID or key, or by another route. If it names no step, report it and stop.'
+  const conversation='Decide from context whether to assemble a team. For ordinary chat, simple questions or discussion only, reply directly without init, branches or workers. Honor explicit user requests to delegate within authorization. Keep local reads in this session unless asked for a separate agent. Delegate independent reviews and parallel changes to separate sessions. Explain roles briefly. Report workers as started only after checking fleet status. If blocked, say why.'
+  const planning='For a managed change set complexity in fleet init. Choose small for focused fixes (developer and independent review), standard for features (Fleet adds verification after implementation), or complex for risky changes. As planner include a one-line design for complex work covering approach, risks and tests. Only for complex work, run fleet audit --design before dispatch (native reviewers require fleet brief review then --review FILE). On findings revise with fleet init FILE and review once more. Stop on repeated failure. Finish ready tasks and verification, then run a separate fleet audit and fleet gate.'
   if (briefed) return [
     'You coordinate Fleet '+s.name+'. Your first turn in this session holds the full rules and they still apply. Reread '+workflow+' when unsure.',
     prefix,failure,
-    'Progress is below; skip fleet status unless you need task details. For direct user conversation or questions, reply directly without running extra commands. Do not wait or poll. Return a concise reply.',
+    s.ref?'Use the current assignments.':conversation+' For requested work follow the original planning rules at base '+s.base+'.',
+    'Progress is below. Skip fleet status unless you need task details. Do not wait or poll. Return a concise reply.',
     'Progress: '+JSON.stringify(progress(s)),
     'Incoming events: '+JSON.stringify(batch)
   ].join('\n')
@@ -260,7 +263,7 @@ export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false)
     'You coordinate Fleet '+s.name+'. Reference workflow (read only if unsure): '+workflow+'.',
     prefix,failure,
     s.ref?'Continue the existing plan. Check status before acting.':
-      'For a read-only question or code review with no requested edits, inspect the repo directly and reply concisely without running fleet init or creating a branch. '+
+      conversation+' '+planning+' '+
       'For code changes, plan now with a dedicated integration branch at base '+s.base+
       ' (fleet init creates it if missing; do not run git branch or switch checkouts) using fleet init FILE with name '+s.name+' exactly.',
     'Installed local agents: '+(installed.join(', ')||'none')+'. Do not run fleet doctor or fleet discover unless you need model IDs.',

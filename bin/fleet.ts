@@ -73,7 +73,7 @@ function overview(rows:ReturnType<typeof summaries>) {
 let acted:{dir:string,cmd:string,sub?:string,name?:string}|undefined
 async function main() {
   const tty=!!(stdin.isTTY && stdout.isTTY && process.env.TERM!=='dumb')
-  const {a,cmd,name,sub,usage}=parseCommand(tty)
+  const {a,cmd,name,sub,usage,chatFirst}=parseCommand(tty)
   if (usage) return console.log(usage)
   const panel=cmd==='tui'||a.watch
   need(!panel || (tty && !a.json && !name),'Interactive display requires a terminal and no task filter')
@@ -239,7 +239,6 @@ async function main() {
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
   }
   const {home,list}=location(repo)
-  const bareTui=cmd==='tui' && !process.argv.slice(2).includes('tui')
   if (cmd==='tui' && !a.fleet && !list.length) {
     const {dashboard}=await import('../src/tui/dashboard.ts')
     return dashboard('',repo,'tui',roster,format,fit,a,true)
@@ -336,7 +335,7 @@ async function main() {
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
   const snap=read(dir), leaderRow=view(dir,undefined,snap).tasks[0]
-  const openInChat=bareTui && leaderRow?.task==='leader' && (!['blocked','stale'].includes(leaderRow.state) ||
+  const openInChat=chatFirst && leaderRow?.task==='leader' && (!['blocked','stale'].includes(leaderRow.state) ||
     (!!leaderRow.userStopped || !!leaderRow.stale) && !leaderBlockReason(leaderRow))
   dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,openInChat)
 }

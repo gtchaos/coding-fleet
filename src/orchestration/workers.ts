@@ -6,12 +6,13 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
 import {git,gitResult,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected,integrate} from '../governance/git.ts'
-import {independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
+import {needsDesign,independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
 import {task,edit,read} from '../store/store.ts'
 import {report as tidy,post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
 import {attached,alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
+  need(!needsDesign(s),'Design review required. Run fleet audit --design')
   const t=task(s,name)
   need(!attached(t),'Session already attached')
   need(!t.checking,'Checks in progress')
