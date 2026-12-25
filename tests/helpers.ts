@@ -4,6 +4,7 @@ import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {spawn,spawnSync,execFileSync,type SpawnOptionsWithoutStdio} from 'node:child_process'
 import assert from 'node:assert/strict'
+import headless from '@xterm/headless'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
 export const cli=path.join(root,'bin/fleet.ts')
@@ -22,6 +23,29 @@ export function openTerminal(command:string,options:SpawnOptionsWithoutStdio={})
   // On macOS the child is a shell with a pipeline behind it. End the whole group.
   if (mac) child.kill=()=>{try {return process.kill(-child.pid!)} catch {return false}}
   return child
+}
+/** Runs a command in a terminal and reads what a person would see. The dashboard redraws only changed rows,
+ *  so its raw output cannot say what is on the screen. */
+export function openScreen(command:string,cols:number,rows:number,options:SpawnOptionsWithoutStdio={}) {
+  const term=new headless.Terminal({cols,rows,allowProposedApi:true})
+  const child=openTerminal('stty rows '+rows+' cols '+cols+'; '+command,options)
+  let raw=''
+  child.stdout.on('data',chunk=>{raw+=chunk;term.write(chunk)})
+  child.stdin.on('error',()=>{})
+  const exited=new Promise<number|null>(resolve=>child.once('exit',resolve))
+  const text=()=>Array.from({length:rows},(_,i)=>term.buffer.active.getLine(i)?.translateToString(true)??'').join('\n')
+  return {child,text,raw:()=>raw,exited,
+    cursor:()=>({row:term.buffer.active.cursorY,col:term.buffer.active.cursorX}),
+    type:(keys:string)=>{child.stdin.write(keys)},
+    /** Wait until the screen shows the pattern, then return the screen. */
+    async see(pattern:string|RegExp,ms=15000) {
+      for (const end=Date.now()+ms;;) {
+        const now=text()
+        if (typeof pattern==='string'?now.includes(pattern):pattern.test(now)) return now
+        if (Date.now()>end || child.exitCode!==null) throw Error('Never saw '+pattern+' on:\n'+now)
+        await new Promise(resolve=>setTimeout(resolve,20))
+      }
+    }}
 }
 export const native={tool:'native',provider:'openai'}
 export const sid='12345678-1234-1234-1234-123456789abc'

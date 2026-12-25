@@ -7,7 +7,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
-import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,reserve,settle,permission} from './protocol.ts'
+import {validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task} from '../store/store.ts'
 import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns} from '../store/rules.ts'
@@ -99,7 +99,7 @@ export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),
   const leader={id:'leader',agent,goal,runs:[],state:'queued',timeout:a.timeout}
   const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader,
     permissions:a.permissions??'auto',autoPublish:a.publish}
-  post(state as Fleet,'user','leader',goal,undefined,'objective')
+  post(state as Fleet,'user','leader',goal,undefined,'objective',{},!!a.multiline)
   fs.mkdirSync(home,{recursive:true,mode:0o700})
   if (!startRequest && !location(repo).list.length) requestIndex(home)
   fs.mkdirSync(dir,{mode:0o700})
@@ -164,11 +164,11 @@ export function chatSendLeader(dir:string,body:string,{transferId}:Fields={}) {
       delete c.preflight
       c.state='idle'
     }
-    return post(s,'user','leader',body,undefined,'message')
+    return post(s,'user','leader',body,undefined,'message',{},true)
   })
 }
 
-export function send(dir:string,to:string,body:string,{asking,expected,transferId,replyId,key,required=false}:Fields={}) {
+export function send(dir:string,to:string,body:string,{asking,expected,transferId,replyId,key,required=false,multiline=false}:Fields={}) {
   return edit(dir,s=>{
     const from=actor(s)
     const kind=asking?'question':replyId?'reply':'message'
@@ -204,7 +204,7 @@ export function send(dir:string,to:string,body:string,{asking,expected,transferI
       need(expected===undefined || expected===(attempt??null),'Task attempt changed')
     }
     if (asking) need(!['user','leader'].includes(from),'Only workers can ask')
-    return post(s,from,to,body,attempt,kind,{key,reply:replyId,required})
+    return post(s,from,to,body,attempt,kind,{key,reply:replyId,required},multiline)
   })
 }
 
@@ -371,7 +371,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         if (retryHandoff) {
           for (const m of batch) (m.previousTurns??=[]).push(last.id)
         } else if (retryStart) {
-          batch.unshift(post(s,'user','leader',c.goal,last.id,'objective'))
+          batch.unshift(post(s,'user','leader',c.goal,last.id,'objective',{},true))
         } else if (resume && replacement) {
           batch.unshift(post(s,'user','leader','Continue the existing objective. Inspect status, history, gates and diffs. Preserve worker sessions and reconcile uncertain effects before acting.',
             last.id,'handoff',{goal:c.goal,fromVendor:c.agent.vendor,toVendor:replacement.vendor,reason:resume.reason??last.failure,summary:resume.summary}))
@@ -435,7 +435,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         current.state='blocked'
         current.error='Turn budget exhausted'
       }
-      if (run.answer && run.evidence!=='mismatch') post(state,'leader','user',run.answer.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,4000)||'(empty)')
+      if (run.answer && run.evidence!=='mismatch') post(state,'leader','user',report(run.answer).trim().slice(0,4000)||'(empty)',undefined,'message',{},true)
     })
     replacement=undefined
     resume=undefined

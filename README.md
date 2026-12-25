@@ -16,7 +16,7 @@ Give your coding agent one objective. It chooses the team, models and reasoning 
 | **Minimize complexity.** | [Ponytail](https://github.com/DietrichGebert/ponytail) asks what existing code can do before adding more. | Fleet includes [reuse and simplicity rules](skills/fleet/references/roles.md) at launch, on resume and after handoff. Authors explain why a new library is worth its cost. An independent reviewer checks for duplication and unnecessary abstractions. |
 | **Verify delivery.** | [ECC](https://github.com/affaan-m/ECC) uses hooks and rules to enforce engineering standards. | Fleet applies this idea at [audit and delivery](src/governance/audit.ts). `fleet audit` runs pinned checks and records independent review. `fleet gate` checks that evidence against the current commit. A managed agent also needs [human authorization](#github-delivery) to publish. |
 
-These projects inform the design. None is a runtime dependency.
+These projects inform the design. None is a runtime dependency. The terminal UI is built on [pi-tui](https://github.com/earendil-works/pi/tree/main/packages/tui), the only runtime dependency. The CLI, orchestration, store and governance code never import it.
 
 ### Why Coding Fleet?
 
@@ -340,7 +340,7 @@ To continue directly in a supported provider CLI, press **a** on the roster or u
 
 While attached, Fleet holds the session for you. Pending messages can wake an idle leader after you exit. Interactive work does not count as a managed turn. If you change an unfinished worker’s checkout, inspect the diff and hand off the changes before finishing.
 
-Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. Use **Tab** or **Shift+Tab** to switch participants, **↑↓** to scroll and **Esc** to return to the roster. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
+Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. **Shift+Enter** starts a new line (use **Alt+Enter** or **Ctrl+J** where the terminal cannot tell it from Enter). A multi-line paste stays one message, and a paste over ten lines collapses to a marker until you send it. A message holds up to 4,000 characters. Type **/** for commands. Agent replies render as Markdown. Use **Tab** or **Shift+Tab** to switch participants, **PgUp/PgDn** to scroll and **Esc** to return to the roster. **↑↓** also scroll, unless the draft spans several rows. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
 
 - Sending to a managed leader can spend a turn. Switching views, reading history and typing are local. An open chat never starts another worker.
 - Worker messages are asynchronous. The worker reads its inbox at checkpoints and can answer with `fleet send user --message TEXT`. A queued message has no guarantee of a reply before exit. Chat always sends an ordinary message, even while a worker awaits a leader reply. Only an explicit reply answers that question. Use **g** for human decisions. Native subagents rely on the host to relay messages.
@@ -494,7 +494,7 @@ The interface borrows command discovery and machine-readable output from [Orca](
 
 ## Development
 
-The CLI, terminal dashboard, adapters and tests use TypeScript, like the [Orca CLI](https://github.com/stablyai/orca/tree/main/src/cli). Node 24 executes erasable TypeScript directly. The compiler and Node declarations are development-only dependencies. CI checks strict types before running the suite.
+The CLI, terminal dashboard, adapters and tests use TypeScript, like the [Orca CLI](https://github.com/stablyai/orca/tree/main/src/cli). Node 24 executes erasable TypeScript directly. The compiler, Node declarations and the headless terminal used by the tests are development-only dependencies. `src/tui` uses pi-tui at an exact version, because its minor releases can break the API. The release archive includes the locked runtime packages, so installing never runs npm. CI checks strict types before running the suite.
 
 ```sh
 npm ci --ignore-scripts

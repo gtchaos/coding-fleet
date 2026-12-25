@@ -316,7 +316,7 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{ol
     if (msg.method) {
       if (msg.id!==undefined) {
         if (msg.method==='session/request_permission') {
-          const allow=opts.auto?autoAllow(msg.params,'leader',true):undefined
+          const allow=opts.auto?autoAllow(msg.params):undefined
           send({id:msg.id,result:{outcome:allow?{outcome:'selected',optionId:allow}:{outcome:'cancelled'}}})
         } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
       } else if (msg.method==='session/update' && activeHooks) {

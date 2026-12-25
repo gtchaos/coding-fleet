@@ -4,6 +4,10 @@ import {stdout} from 'node:process'
 export function clean(value:unknown) {
   return String(value ?? '—').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, ' ')
 }
+/** Sanitized text that keeps its line breaks and indentation. */
+export function prose(value:unknown) {
+  return String(value ?? '').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').split('\n').map(clean).join('\n')
+}
 // Measure by what the terminal draws as one glyph. An emoji joined by ZWJ or carrying a skin tone
 // is one wide cell pair. A symbol such as ☁ is narrow unless U+FE0F asks for its emoji form.
 const graphemes=new Intl.Segmenter(undefined,{granularity:'grapheme'})
