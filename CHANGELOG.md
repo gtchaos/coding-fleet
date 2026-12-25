@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `fleet notify` and `/notify` to choose how Fleet notifies you. `fleet notify feishu URL` sends to a Feishu or Lark bot webhook. The choice is saved for your user, outside any repository, and is tested as soon as you make it.
+- Add `fleet notify` and `/notify` to choose how Fleet notifies you. `fleet notify feishu URL` sends to a Feishu or Lark bot webhook, and `dingtalk`, `wecom` and `slack` work the same way. The choice is saved for your user, outside any repository, and is tested as soon as you make it.
 - Announce a task that finished or failed. `fleet notify events LIST` chooses which events are announced.
 - Run only the tests a pull request can affect. A change to prose runs none, a changed test file runs alone, and any other change runs them all. A release still runs everything.
 ## v0.3.0 — 2026-12-25

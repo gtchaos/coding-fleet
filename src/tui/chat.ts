@@ -1,6 +1,7 @@
 import {CombinedAutocompleteProvider,Container,Editor,HStack,Markdown,ScrollView,Spacer,Text,VStack,
   truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
+import {channels} from '../orchestration/channels.ts'
 
 export const paint=(text:string,code:string|number)=>'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
 const style=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env ? text : '\x1b['+on+'m'+text+'\x1b['+off+'m'
@@ -15,7 +16,7 @@ export const slashCommands=[
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
   {name:'attach',description:'Open the native CLI session'},
   {name:'roster',description:'Back to the team list'},
-  {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'[feishu URL|desktop|off|events LIST|test]'},
+  {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
   {name:'help',description:'Show commands'},
   {name:'quit',description:'Leave the dashboard'}]
 
