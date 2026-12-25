@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {instructions} from '../governance/brief.ts'
 import {edit,read} from '../store/store.ts'
 import {idleTurns,turnLimit} from '../store/rules.ts'
-import {identified} from '../agents/agents.ts'
+import {attached,identified} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,cleanEnv,leaderPrompt} from './leader.ts'
 import {confirm,post,reserve,settle} from './protocol.ts'
@@ -48,7 +48,7 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
       for (;!closed;) {
         const snap=read(dir)
         const c=snap.leader
-        if (!c || c.state==='running' || c.state==='blocked') return
+        if (!c || c.state==='running' || c.state==='blocked' || attached(c)) return
         const pending=(snap.mail??[]).filter((m:Message)=>m.to==='leader' && !m.turn && !m.ack)
         if (!pending.length) return
         if (idleTurns(c)>=turnLimit(c)) {
@@ -86,7 +86,7 @@ export function createLiveLeader(dir:string,onUpdate:()=>void):LiveLeaderControl
         const rules=instructions('Leader')
         const claimed=edit(dir,s=>{
           const leader=s.leader
-          if (!leader || leader.state==='running' || leader.state==='blocked') return
+          if (!leader || leader.state==='running' || leader.state==='blocked' || attached(leader)) return
           const waiting=(s.mail??[]).filter((m:Message)=>m.to==='leader' && !m.turn && !m.ack)
           if (!waiting.length) return
           if (idleTurns(leader)>=turnLimit(leader)) {leader.state='blocked';leader.error='Turn budget exhausted';return}

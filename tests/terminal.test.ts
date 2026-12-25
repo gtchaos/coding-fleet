@@ -335,3 +335,23 @@ test('liveActivity extracts sanitized progress steps from active logs without le
   assert.deepEqual(lines,['· Checking lock recovery','$ git status'])
   assert.ok(lines.every(l=>!l.includes('SECRET_OUT')))
 })
+
+test('split chat keeps the selected participant visible across both ends of a long team',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.init({tasks:Array.from({length:30},(_,i)=>task('t'+(i+1)))})
+  const child=openTerminal('stty rows 16 cols 120; node "'+cli+'" tui',
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let out='',i=0
+  const expected=[/q quit/,/›[^\r\n│]*review\s+│/,/›[^\r\n│]*t1\s+│/,/›[^\r\n│]*review\s+│/]
+  const keys=['\x1b[Fm','\t','\x1b[Z','\x03']
+  await new Promise<void>((resolve,reject)=>{
+    child.stdout.on('data',c=>{
+      out+=c
+      if(expected[i]?.test(out)) {child.stdin.write(keys[i++]);out=''}
+    })
+    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  })
+  assert.equal(i,keys.length)
+})

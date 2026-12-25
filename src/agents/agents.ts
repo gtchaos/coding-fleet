@@ -113,6 +113,11 @@ export function invocation(agent:Route,previous?:Partial<Run>,review=false,auto=
   return {agent,argv,transport,acp,session,requested:session,resuming:!!old,evidence}
 }
 
+export function attached(owner:Fields) {
+  const a=owner.attachment
+  return !!a && alive(a.pid,a.startedAt)
+}
+
 export function attachArgs(agent:Route,session:string) {
   const {tool}=agent, binary=discover()[tool]
   need(binary && (!agent.binary || binary===agent.binary),'CLI unavailable or changed')
