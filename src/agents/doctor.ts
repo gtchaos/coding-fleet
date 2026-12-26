@@ -1,9 +1,12 @@
 import type {Route,Fields,Tool} from '../types.ts'
-import {spawnSync} from 'node:child_process'
+import {spawnSync,execFile} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import {commit,git,need} from '../governance/git.ts'
-import {location} from '../store/store.ts'
+import {need} from '../governance/git.ts'
+import {gitSupport,workspace,workspaceHead} from '../store/workspace.ts'
+import {loadPty} from '../terminal/pty.ts'
+import {githubStatus} from '../integrations/github.ts'
+import {authStatus} from './auth.ts'
 import os from 'node:os'
 import {adapters} from './adapters.ts'
 import {discover,capabilities,execute} from './agents.ts'
@@ -22,36 +25,80 @@ function probe(paths:Record<string,string>,fs:typeof import('node:fs'),path:type
   return 'ok'
 }
 
-export function doctor(repo:string,tool?:string,probeCodex=true) {
-  const {root,home}=location(repo)
-  commit(root,'HEAD')
-  const tools=discover(), common=path.dirname(home)
-  const paths={'Fleet state':home,'Git refs':path.join(common,'refs','heads'),
-    'Git worktrees':path.join(common,'worktrees'),'Worktree parent':root+'-fleet'}
-  const local=probe(paths,fs,path)
-  let codex
-  if (probeCodex && tools.codex && (!tool || tool==='codex')) {
-    const script='process.stdout.write(('+probe.toString()+')(JSON.parse(process.argv[1]),require("node:fs"),require("node:path")))'
-    const r=spawnSync(tools.codex,['sandbox','-c','sandbox_mode="workspace-write"','--',
-      process.execPath,'-e',script,JSON.stringify(paths)],{cwd:root,encoding:'utf8',timeout:6000,maxBuffer:65536})
-    codex=r.status===0 && r.stdout==='ok'?'ok':
-      r.status===0 && Object.keys(paths).some(k=>r.stdout===k+': write denied')?r.stdout:'sandbox probe unavailable'
-  }
-  // Integration uses git merge-tree --write-tree, which older Git rejects only at finish.
-  const found=/(\d+)\.(\d+)/.exec(git(root,'--version'))
-  const recent=!!found && (Number(found[1])>2 || Number(found[1])===2 && Number(found[2])>=38)
-  return {root,tools,local,codex,git:recent?'ok':'Git 2.38 or newer required. Found '+(found?.[0]??'an unknown version'),agents:capabilities(tools)}
+function sandboxArgs(paths:Record<string,string>) {
+  const script='process.stdout.write(('+probe.toString()+')(JSON.parse(process.argv[1]),require("node:fs"),require("node:path")))'
+  return ['sandbox','-c','sandbox_mode="workspace-write"','--',process.execPath,'-e',script,JSON.stringify(paths)]
+}
+const sandboxOptions={encoding:'utf8',timeout:6000,maxBuffer:65536,killSignal:'SIGKILL'} as const
+function sandboxResult(output:string,paths:Record<string,string>) {
+  return output==='ok' || Object.keys(paths).some(k=>output===k+': write denied')?output:'sandbox probe unavailable'
 }
 
+// Startup only needs the Run store and the selected agent. Never poll accounts or load a PTY here.
 export function checkStart(repo:string,agent:Route,auto=true) {
-  const {local,codex,git:version}=doctor(repo,agent.tool,!auto)
-  need(version==='ok',version)
+  const {root,home}=workspace(repo)
+  const local=probe({'Fleet state':home},fs,path)
   need(local==='ok',local+'. Run fleet doctor.')
-  if (agent.tool==='codex' && !auto) need(codex==='ok','Codex: '+(codex??'unavailable')+
-    '. Run fleet doctor. Use the fleet skill in an authorized host or choose another approved agent.')
+  if (agent.tool==='codex' && !auto) {
+    const paths={Workspace:root}
+    const binary=discover().codex
+    need(binary && binary===agent.binary,'Codex unavailable or changed')
+    const r=spawnSync(binary,sandboxArgs(paths),{...sandboxOptions,cwd:root})
+    const result=sandboxResult(r.status===0?r.stdout:'',paths)
+    need(result==='ok','Codex: '+result+'. Run fleet doctor. Use the fleet skill in an authorized host or choose another approved agent.')
+  }
 }
 
-export async function probeAcp({tools,root}:Pick<ReturnType<typeof doctor>,'tools'|'root'>,tool:string,catalog=false) {
+export async function doctor(repo:string,tool?:string) {
+  const ws=workspace(repo), {root,home}=ws
+  const tools=discover()
+  if (tool) {
+    need(Object.hasOwn(tools,tool),'Agent not installed')
+    for (const name of Object.keys(tools)) if (name!==tool) delete tools[name]
+  }
+  const mode=!ws.repository?'folder':workspaceHead(ws)?'git':'unborn'
+  const paths:Record<string,string>={'Fleet state':home}
+  if (mode==='git') {
+    const common=path.dirname(home)
+    paths['Git refs']=path.join(common,'refs','heads')
+    paths['Git worktrees']=path.join(common,'worktrees')
+    paths['Worktree parent']=root+'-fleet'
+  }
+  const git=gitSupport(root)
+  const local=probe(paths,fs,path)
+  let pty='ok'
+  try {loadPty()} catch(error) {pty=(error as Error).message}
+  const sandbox=tools.codex?new Promise<string>(resolve=>{
+    const targets=mode==='git'?paths:{Workspace:root}
+    execFile(tools.codex,sandboxArgs(targets),{...sandboxOptions,cwd:root},
+      (err,out)=>resolve(sandboxResult(err?'':out,targets))).stdin?.end()
+  }):undefined
+  const [github,codex,agents]=await Promise.all([githubStatus(root),sandbox,
+    Promise.all(capabilities(tools).filter(c=>!tool || c.tool===tool).map(async c=>{
+      if (!c.installed) return c
+      const id=c.tool as Tool
+      const authorization=adapters[id].auth?.provider?'Per provider':await authStatus(root,id)
+      const next=authorization==='Signed out'||authorization==='Not ready'?'/login '+id:undefined
+      return {...c,authorization,next}
+    }))])
+  return {root,tools,mode,local,pty,codex,github,git,agents}
+}
+
+export type Diagnosis=Awaited<ReturnType<typeof doctor>>
+export function checks(d:Diagnosis) {
+  return [
+    ['Git',d.git],
+    ['Project',d.mode==='git'?'ok':d.mode==='unborn'?'No commits · make a first commit for team work':'Folder mode · open a Git repository for team work'],
+    ['Workspace',d.local],['PTY',d.pty],['GitHub',d.github],
+    ...(d.codex?[['Codex ask',d.codex]]:[])
+  ]
+}
+export function agentStatus(agent:Diagnosis['agents'][number]) {
+  if (!agent.installed) return 'Not installed'
+  return [agent.authorization,'next' in agent?agent.next:undefined].filter(Boolean).join(' · ')
+}
+
+export async function probeAcp({tools,root}:Pick<Diagnosis,'tools'|'root'>,tool:string,catalog=false) {
   need(Object.hasOwn(tools,tool) && adapters[tool as keyof typeof adapters]?.acp,'No installed ACP adapter for '+tool)
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fleet-acp-'))
   try {

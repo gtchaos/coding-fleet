@@ -29,7 +29,7 @@ Worktrees separate edits. They still share the machine, credentials and Git hist
 
 ## What survives when you leave?
 
-Fleet keeps task records, messages and session IDs under `fleet-node/` in Git's common directory. Managed agents can continue after the dashboard closes.
+Repositories share Run records across worktrees under `fleet-node/` in Git’s common directory. Other folders use `~/.coding-fleet/workspaces/<path-hash>/`, keyed by the real directory path. Fleet also looks there after `git init`. A chat started without a base commit stays a chat. Managed agents can continue after the dashboard closes.
 
 A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 

@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {git,commit,inside,text,need,unique,pinnedChecks,gitResult} from '../governance/git.ts'
 import {route,capabilities,discover} from '../agents/agents.ts'
-import {id,location,requestIndex,save,edit} from './store.ts'
+import {id,location,requestIndex,save,edit,read} from './store.ts'
+import {requireProject} from './workspace.ts'
 import {independent} from './rules.ts'
 
 // What a plan may contain, and how a trusted plan becomes a Run.
@@ -36,8 +37,12 @@ export function planTasks(list:PlannedTask[]) {
 
 export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permissions?:string,autoPublish?:string}={}) {
   const {name,base,branch,limit=3}=plan
-  const {root,dir}=location(repo,id(name))
+  const ws=location(repo,id(name))
+  requireProject(ws)
+  const {root,dir}=ws
   need(dir,"Missing fleet directory")
+  need(path.dirname(dir)===ws.home && (!fs.existsSync(path.join(dir,'state.json')) || read(dir).base),
+    'This Run started in folder mode. Start a new Run for team work.')
   need(text(branch) && text(base),'Supply a trusted base and integration branch')
   need(!branch.startsWith('fleet/'),'Name the integration branch outside fleet/, which holds task branches')
   git(root,'check-ref-format','--branch',branch)

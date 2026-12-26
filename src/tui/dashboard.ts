@@ -6,13 +6,14 @@ import {adopt,paint} from './theme.ts'
 import {clean,prLink} from './format.ts'
 import {alive,capabilities,vendorList} from '../agents/agents.ts'
 import {authStatus,authenticate} from '../agents/auth.ts'
-import {authPicker,diagnostics,modelPicker,agentPicker} from './agent-controls.ts'
+import {authPicker,diagnostics,usageView,modelPicker,agentPicker} from './agent-controls.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {terminalPanes} from './panes.ts'
 import {attach,attachMode,newFork} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {resolve} from 'node:path'
+import {workspace,workspaceHead} from '../store/workspace.ts'
 import {git} from '../governance/git.ts'
 import {historyBlocks,updateLive,welcome} from './conversation-view.ts'
 import {cli} from '../paths.ts'
@@ -110,7 +111,8 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
   // Keep Git off the streaming redraw path.
   const root=resolve(snapshot.root??repo)
   const directory=root.startsWith(homedir()+'/')?'~'+root.slice(homedir().length):root
-  const branch=git(repo,'rev-parse','--abbrev-ref','HEAD').trim()
+  const ws=workspace(repo)
+  const branch=workspaceHead(ws)?git(repo,'rev-parse','--abbrev-ref','HEAD').trim():'Folder mode'
   const chatWidth=()=>Math.max(1,stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0))
   const panes=terminalPanes({
     root, tools:()=>localTools().map(t=>t.tool),
@@ -169,7 +171,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     return footerLines(Math.max(1,width-2),{
       row, notice, directory,
       mode:footerMode(quiet),
-      ref:snapshot.ref?.replace(/^refs\/heads\//,'')??branch,
+      ref:snapshot.base===''?'Folder mode':snapshot.ref?.replace(/^refs\/heads\//,'')??branch,
       title:dir?clean(snapshot.title??row.goal??'').trim():'',
       small:rowCount()<18, tokenStats,
       target:quiet?undefined:footerTarget(), pull:data.pr,
@@ -646,7 +648,17 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     if (name==='usage' || name==='doctor' || name==='model') {
       if (arg) throw Error('Use /'+name+' without arguments')
       if (name==='model') pickModel()
-      else diagnostics(repo,data.tasks,name==='usage',show,draw)
+      else if (name==='usage') show(usageView(data.tasks))
+      else {
+        const request=inputSequence
+        notice='Checking local environment…'
+        void diagnostics(repo).then(result=>{
+          if (request!==inputSequence) return
+          notice=''
+          show(result)
+          draw()
+        },error=>{if (request===inputSequence) {notice=clean(error);draw()}})
+      }
       return true
     }
     if (name==='ps' || name==='stop') {
@@ -694,8 +706,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
         refresh()
       },
       resume() {
-        const {home,list}=location(repo)
-        const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
+        const runs=summaries(location(repo)).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
         if (!runs.length) throw Error('No other runs in this repository')
         show({id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
           items:runs.map(r=>({value:r.fleet,label:clean(r.title??r.objective??r.fleet),

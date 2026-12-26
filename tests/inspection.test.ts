@@ -285,7 +285,7 @@ test('status asks Git a fixed number of questions however many tasks depend on e
   assert.ok(calls>0 && calls<=12,calls+' git calls')
 })
 
-test('doctor and startup name a Git that is too old to integrate',t=>{
+test('old Git limits integration but allows chat',t=>{
   const r=repo(t)
   fs.writeFileSync(path.join(r.bin,'git'),'#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--version" ]; then echo "git version 2.31.1"; exit 0; fi; done\nexec /usr/bin/git "$@"\n',{mode:0o755})
   r.stub('claude','')
@@ -293,13 +293,16 @@ test('doctor and startup name a Git that is too old to integrate',t=>{
   assert.equal(old.status,1)
   assert.equal(JSON.parse(old.stdout).git,'Git 2.38 or newer required. Found 2.31')
   assert.match(r.invoke('doctor').stdout,/Git      Git 2\.38 or newer required/)
-  assert.match(r.invoke('run','Plan it','--agent','claude').stderr,/Git 2\.38 or newer required/)
+  assert.match(r.invoke('init',r.file({name:'demo'})).stderr,/Git 2\.38 or newer required/)
+  r.stub('claude',`console.log(JSON.stringify({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'Hello'}))`)
+  assert.equal(r.call('run','Plan it','--agent','claude').answer,'Hello')
   fs.unlinkSync(path.join(r.bin,'git'))
   const ok=r.invoke('doctor')
   assert.equal(ok.status,0)
   assert.match(ok.stdout,/Environment\n  ✓ Git      ok\n/)
-  assert.match(ok.stdout,/Agents \(1\)\n  claude     cli       effort: yes\n/)
-  assert.match(ok.stdout,/Login and quota are not checked/)
+  assert.match(ok.stdout,/Agents \(1\)\n  claude     Unknown\n/)
+  assert.match(ok.stdout,/Quota is not checked/)
+  assert.match(ok.stdout,/✓ PTY +ok|! PTY +Embedded terminal unavailable/)
   assert.doesNotMatch(ok.stdout,/ \[\d+m/)
   assert.equal(r.call('doctor').git,'ok')
 })

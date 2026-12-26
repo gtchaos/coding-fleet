@@ -112,13 +112,13 @@ export function capabilities(found=discover()) {
   }))
 }
 
-export function invocation(agent:Route,previous?:Partial<Run>,review=false,auto=false) {
+export function invocation(agent:Route,previous?:Partial<Run>,review=false,auto=false,folder=false) {
   const {tool,binary,transport}=agent, adapter=adapters[tool as Tool]
   need(binary && discover()[tool]===binary,'CLI unavailable or changed')
   const old=previous?.session??undefined
   if (previous) need(resumable(previous),'Missing or mismatched session evidence')
   const session=old ?? (!review && adapter.assign?randomUUID():null)
-  const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch!({...agent,binary},old,session,review,auto)
+  const argv=transport==='acp'?[binary,...adapter.acp!]:adapter.launch!({...agent,binary,folder},old,session,review,auto)
   const acp=transport==='acp' ? {old,model:agent.model,effort:agent.effort,env:adapter.env}:undefined
   const evidence:Run["evidence"]=session?"requested":"unknown"
   return {agent,argv,transport,acp,session,requested:session,resuming:!!old,evidence}

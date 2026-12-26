@@ -10,6 +10,7 @@ import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
 import {agentMessages,autoReceipt,validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission,waiting,noteStalled} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task} from '../store/store.ts'
+import {workspaceHead,requireProject} from '../store/workspace.ts'
 import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns,asked,mayTurn} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
@@ -25,7 +26,7 @@ export const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(
 export function choose(repo:string,a:Fields):Route
 export function choose(repo:string,a:Fields,draft:true):Route|undefined
 export function choose(repo:string,a:Fields,draft=false) {
-  const {home,list}=location(repo)
+  const {runDir,list}=location(repo)
   const found=discover()
   const tool=a.agent
   if (!tool || tool==='auto') {
@@ -36,7 +37,7 @@ export function choose(repo:string,a:Fields,draft=false) {
       (c.vendor==='backend'?a.provider && a.model:!a.provider || a.provider===c.vendor) &&
       (!allowed.length || allowed.includes(c.vendor==='backend'?vendorList(a.provider)[0]:c.vendor)))
     const prior=list.flatMap(n=>{
-      const s=optionalRun(path.join(home,n))
+      const s=optionalRun(runDir(n))
       if (!s?.leader) return []
       const runs:Run[]=s.leader.runs
       return runs.flatMap(r=>r?.agent && (r.state==='passed'||r.failure)
@@ -100,13 +101,16 @@ export function start(repo:string,a:Fields,goal:string) {
 export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),startRequest?:{key:string,request:string},images?:DraftImage[]) {
   need(!process.env.FLEET_ROLE,'Agents cannot recursively start leaders')
   const name=id(a.fleet??'run-'+randomUUID().slice(0,8))
-  const {root,dir,home}=location(repo,name)
+  const ws=location(repo,name)
+  if (a.publish) requireProject(ws)
+  const {root,dir,home}=ws
+  need(!dir || path.dirname(dir)===home,'Run already exists in folder history. Choose a new name.')
   need(dir,"Missing fleet directory")
   const vendors=vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor),'Leader outside authorized vendors')
   if (!startRequest) checkStart(root,agent,a.permissions!=='ask')
   const leader={id:'leader',agent,goal,runs:[],state:'queued',timeout:a.timeout}
-  const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader,
+  const state:Fields={name,root,startRequest,vendors,base:workspaceHead(ws),tasks:[],limit:0,audits:[],leader,
     permissions:a.permissions??'auto',autoPublish:a.publish}
   const first=post(state as Fleet,'user','leader',goal,undefined,'objective',{},!!a.multiline)
   fs.mkdirSync(home,{recursive:true,mode:0o700})
@@ -260,7 +264,16 @@ export function reply(dir:string,question:string,body:string) {
 // Like Orca's short guide: a session that already holds the full brief gets only what changed.
 export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
   const live=!!s.leader.runs.at(-1)?.live
-  const events=agentMessages(batch,live)
+  const events=agentMessages(batch,live || s.base==='')
+  if (s.base==='') {
+    return [
+      'Folder mode. Answer directly. Respect scope and approvals. Use your native tools and local skills.',
+      'Fleet teams, worktrees, forks and delivery require a Git repository with a commit and a new Run.',
+      'Fleet confirms ordinary user messages on success.',
+      events.some(m=>m.action!=='auto')?cliPrefix(s)+' Reply to questions and ack required messages.':'',
+      'Incoming events: '+JSON.stringify(events)
+    ].filter(Boolean).join('\n')
+  }
   const lines=[
     briefed?'Turn one holds the full rules.':rules,
     cliPrefix(s),
@@ -334,7 +347,7 @@ export function finishLeaderTurn(s:Fleet,run:Run) {
     run.success=false
     run.error='user_stopped'
   }
-  if (run.live && run.state==='passed') {
+  if ((run.live || s.base==='') && run.state==='passed') {
     for (const m of s.mail??[]) if (m.turn===run.id && !m.ack && autoReceipt(m)) confirm(m,'leader')
   }
   // Successful work commands count even if the agent later fails in the same turn.
@@ -425,9 +438,9 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       try {
         const prior=replacement||retryStart||retryHandoff?undefined:
           resume || !last || resumable(last) || last.evidence==='mismatch' || last.unexpectedModel ? last : latestIdentifiedRun(c)
-        const run:Run={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask'),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
+        const run:Run={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask',s.base===''),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
-        if (!last || replacement) run.startDigest=cleanStart(s.root)
+        if (s.base && (!last || replacement)) run.startDigest=cleanStart(s.root)
         const writer=claimSession(dir,'leader',run.agent!,run.session,{fresh:!run.resuming})
         delete c.userStopped
         const batch=retryHandoff??pending.slice(0,resume && !retryWake?7:8)

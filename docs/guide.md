@@ -4,7 +4,7 @@
 
 ## Start a conversation
 
-[Install Fleet](../README.md#install) and sign in to a coding agent. Run these commands in a trusted Git repository with at least one commit.
+[Install Fleet](../README.md#install) and open any trusted folder. You can check your setup and open native agents without Git. Sign in to a coding agent to chat.
 
 ```sh
 fleet doctor
@@ -15,7 +15,9 @@ Try a question first.
 
 > Why can clicking Pay twice create two orders? Explain only.
 
-Your main agent is the **leader**. Give it a goal when you’re ready.
+Your main agent is the **leader**. In folder mode, return to the same directory and use `/resume` or `fleet --resume ID` to continue a chat.
+
+For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new`. Earlier chats remain available as conversations.
 
 > Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
 
@@ -40,7 +42,7 @@ Type `/` in Fleet to browse commands. Use **↑↓** to choose and **Enter** to 
 | `/login claude`, `/logout claude` | Start native sign-in or sign-out. Omit the agent to pick one. |
 | `/model` | Choose Auto or set the leader, model and supported reasoning effort for a new chat. |
 | `/usage` | See each participant’s reported token use in this Run. |
-| `/doctor` | Check installed tools, sign-in and workspace access. |
+| `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
 | `/help` | Show commands and keyboard shortcuts. |
 | `/quit` | Leave Fleet. Managed work can continue. Aliases include `/exit` and `/q`. |
 
@@ -199,7 +201,7 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | `fleet` or `fleet --agent claude --permissions ask` | Open a blank chat with automatic or explicit agent selection. |
 | `fleet --resume 1234abcd` | Reopen a saved chat by Run name, full ID or eight hex digits. |
 | `fleet tui` | Open the roster, using the latest available Run when several exist. |
-| `fleet doctor` | Check Git, local agents and GitHub access. Add `--agent agy --transport acp` to probe ACP. |
+| `fleet doctor` | Show the same diagnostics as `/doctor`, including GitHub access. Add `--agent agy --transport acp` to probe ACP. |
 | `fleet discover` | List agents. Use `fleet discover --models --agent pi` for a model catalog. |
 | `fleet notify` | Inspect [channels and event filters](#notifications). |
 | `fleet update` | Install the latest stable release. |

@@ -6,6 +6,8 @@ Follow the [source setup](../README.md#development) first.
 
 ## Test locally
 
+PRs and merges to `main` use local test results. Include the commands and results in your PR. Release builds run the full suite on Linux and macOS before publishing.
+
 Run `npm run typecheck` and [choose tests for the change](../AGENTS.md#choose-tests-by-impact). For example, use `node --test tests/live.test.ts` for live session behavior. Run `npm test` for the full offline suite.
 
 Tests use temporary Git repositories and simulated agents. On macOS, enable keyboard tests with `export FLEET_TEST_PTY_PYTHON="$(command -v python3)"` using Python 3.9 or later.

@@ -284,14 +284,16 @@ test('reserved participant IDs, bad routes and missing binaries fail before laun
 test('doctor runs the local probe without a model and denies a blocked leader before bootstrap',t=>{
   const r=repo(t)
   const unexpected="require('fs').writeFileSync('unexpected','model')"
-  r.stub('codex',unexpected,"const a=process.argv.slice(process.argv.indexOf('--')+1);require('child_process').execFileSync(a.shift(),a,{stdio:'inherit'});process.exit(0)")
+  const checked="if (process.argv.slice(2).join(' ')==='login status') {console.log('Logged in using ChatGPT');process.exit(0)};"+unexpected
+  r.stub('codex',checked,"const a=process.argv.slice(process.argv.indexOf('--')+1);require('child_process').execFileSync(a.shift(),a,{stdio:'inherit'});process.exit(0)")
   r.stub('gh',"process.exit(process.argv.slice(2).join(' ')==='auth status --hostname github.com'?0:1)")
   const d=r.call('doctor')
   assert.equal(d.codex,'ok')
   assert.equal(d.github,'ok')
+  assert.equal(d.agents.find((a:{tool:string})=>a.tool==='codex').authorization,'Signed in')
   r.stub('gh','process.exit(1)')
   assert.match(r.call('doctor').github,/auth status/)
-  r.stub('codex',unexpected,"process.stdout.write('Git refs: write denied');process.exit(0)")
+  r.stub('codex',checked,"process.stdout.write('Git refs: write denied');process.exit(0)")
   assert.match(r.call('doctor').codex,/Git refs/)
   assert.match(r.fail('run','add feature','--agent','codex','--permissions','ask').message,/fleet doctor/)
   r.stub('codex',unexpected,"process.exit(1)")

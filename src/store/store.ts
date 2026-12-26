@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
-import {git,need,json,text} from '../governance/git.ts'
+import {workspace,folderHome} from './workspace.ts'
+import {need,json,text} from '../governance/git.ts'
 
 // Where a Run lives on disk, and the lock every writer takes. No rule about the work is decided here.
 export const id = (value:unknown) => {
@@ -11,11 +12,20 @@ export const id = (value:unknown) => {
   return value
 }
 export function location(repo:string,name?:string) {
-  const root=fs.realpathSync(git(repo,'rev-parse','--show-toplevel').trimEnd())
-  const common=fs.realpathSync(git(root,'rev-parse','--path-format=absolute','--git-common-dir').trimEnd())
-  const home=path.join(common,'fleet-node')
-  const list=fs.existsSync(home)?fs.readdirSync(home).filter(n=>fs.existsSync(path.join(home,n,'state.json'))).sort():[]
-  return {root,home,list,dir:name?path.join(home,id(name)):null}
+  const ws=workspace(repo)
+  const runs=new Map<string,string>()
+  function collect(home:string) {
+    if (!fs.existsSync(home)) return
+    for (const key of fs.readdirSync(home)) {
+      const dir=path.join(home,key)
+      if (!runs.has(key) && fs.existsSync(path.join(dir,'state.json'))) runs.set(key,dir)
+    }
+  }
+  collect(ws.home)
+  // After git init, retain access to local conversations without copying or promoting their evidence.
+  if (ws.repository) collect(folderHome(ws.root))
+  const runDir=(key:string)=>runs.get(key)??path.join(ws.home,key)
+  return {...ws,list:[...runs.keys()].sort(),runDir,dir:name?runDir(id(name)):null}
 }
 export function read(dir:string):Fleet {
   return json(path.join(dir,'state.json'))
