@@ -72,7 +72,7 @@ export function panel(lines:(width:number)=>string[]):Component {
 /** A late block is a message nobody has read yet. It is shown below the live reply.
  *  A framed block is Fleet's own notice, with its head as the title. A quiet block records work done, and stays
  *  in the background. */
-export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean}
+export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
@@ -123,7 +123,25 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   loader.stop()
   let working=false
   live.addChild(liveText.component)
-  return {root,editor,scroll,
+  const expanded=new Set<string>()
+  return {root,editor,scroll,expanded,
+    toggleSteps(width:number,active?:string) {
+      // At the prompt target the newest turn. When reading back, target the first visible recap.
+      let target=scroll.isFollowingEnd?active:undefined
+      if (!target) {
+        let y=0
+        for (const {block,box} of shown.values()) {
+          if (block.late) continue
+          if (y>=scroll.scrollTop+scroll.viewportHeight) break
+          y+=box.render(width).length
+          if (y<=scroll.scrollTop || !block.foldableRun) continue
+          target=block.foldableRun
+          if (!scroll.isFollowingEnd) break
+        }
+      }
+      target??=active
+      if (target && !expanded.delete(target)) expanded.add(target)
+    },
     /** The choice on screen. */
     get asked() {return asked},
     /** The list of choices, while one is shown. It takes the keyboard. */
@@ -181,7 +199,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       for (const [i,block] of blocks.entries()) {
         if (before[i]!==block.id) changed=true
         const old=shown.get(block.id)
-        if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late) {next.set(block.id,old);continue}
+        if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late && old.block.foldableRun===block.foldableRun) {next.set(block.id,old);continue}
         changed=true
         const box=new Container()
         const said=block.markdown?reply(prose(block.body)).component:

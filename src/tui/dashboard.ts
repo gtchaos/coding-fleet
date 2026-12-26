@@ -9,7 +9,7 @@ import {basename,resolve} from 'node:path'
 import {git} from '../governance/git.ts'
 import {cli,version} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
-import {recent,liveActivity,record} from '../orchestration/logs.ts'
+import {recent,liveActivity,record,activity} from '../orchestration/logs.ts'
 import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
@@ -58,7 +58,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function openChat(next:number) {
     // A thread left behind stops animating.
     conversations.get(chat)?.setLive()
-    expanded=false
     index=next
     chat=channel(data.tasks[index])
   }
@@ -124,7 +123,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keep Git off the streaming redraw path.
   const project=basename(resolve(snapshot.root??repo))
   const branch=git(repo,'rev-parse','--abbrev-ref','HEAD').trim()
-  let expanded=false
+  const chatWidth=()=>Math.max(1,stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0))
   function compact(width:number,items:string[]) {
     let line=''
     for (const item of items) {
@@ -243,7 +242,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     // A finished turn leaves what it did in the thread. The turn under way shows its steps as they happen.
     const runs=(row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task))?.runs??[]
-    const mail=transcript(snapshot.mail??[],row.task,runs,run=>working(row) && run===runs.at(-1)?'':recap(record(run),expanded))
+    const expanded=thisChat().expanded
+    const mail=transcript(snapshot.mail??[],row.task,runs,run=>{
+      if (working(row) && run===runs.at(-1)) return ''
+      const work=record(run)
+      return {body:recap(work,expanded.has(run.id)),foldable:work.calls.length>1}
+    })
     // A worker's thread opens with what it was asked to do, so it is never an empty screen.
     if (row.task!=='leader' && row.goal)
       mail.unshift({id:'goal',head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
@@ -270,15 +274,19 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
       const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??owner?.runs.at(-1)?.startedAt)
       const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
-      const tools=live?.streaming?live.tools:row.state==='running'?liveActivity(snapshot,row.task,6):[]
+      const run=owner?.runs.at(-1)
+      const current=row.state==='running' && run?activity(run,!!live?.streaming):undefined
+      const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
+      const expanded=!!run && talk.expanded.has(run.id)
+      const usage=current?.tokens===undefined?'':'last '+current.tokens.toLocaleString('en-US')+' tokens'
       const phase=live?.streaming?live.phase||'Thinking':row.state
       // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
       const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
-      const notes=[start?seconds+'s':'',others?others+(others>1?' workers':' worker')+' active':'',
+      const notes=[start?seconds+'s':'',usage,others?others+(others>1?' workers':' worker')+' active':'',
         row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
         tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
       // A step folded to one line leaves room for the margin and for the branch it hangs on.
-      const width=Math.max(1,stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)-6)
+      const width=Math.max(1,chatWidth()-6)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
       talk.setLive(phase,notes,hung(steps),live?.text?live.text+'▍':'')
     } else talk.setLive()
@@ -472,7 +480,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function openRun(next:string) {
     menu=undefined
     later.clear()
-    expanded=false
     conversations.clear()
     positions.clear()
     folded=false
@@ -489,7 +496,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function resetComposer() {
     liveLeader?.detach()
     liveLeader=undefined
-    expanded=false
     conversations.clear()
     positions.clear()
     folded=false
@@ -608,7 +614,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
     const talk=thisChat(), {scroll}=talk, k=parseKey(raw)
-    if (k==='ctrl+o') {expanded=!expanded;return true}
+    if (k==='ctrl+o') {
+      const row=data.tasks[index]
+      const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
+      talk.toggleSteps(chatWidth(),working(row)?owner?.runs.at(-1)?.id:undefined)
+      return true
+    }
     if (k==='ctrl+t') {leaveChat();return true}
     if (talk.field.isShowingAutocomplete()) return false
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
