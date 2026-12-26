@@ -2,6 +2,7 @@ import {createInterface} from 'node:readline'
 import {spawn,spawnSync} from 'node:child_process'
 import {turnEnv,killGroup,classifyFailure,extractTokens,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
 import path from 'node:path'
+import {version} from '../paths.ts'
 import {need} from '../governance/git.ts'
 import type {Adapter,Fields} from '../types.ts'
 
@@ -16,7 +17,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     ...turnEnv.flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[]),
     ...(agent.effort?['-c','model_reasoning_effort='+JSON.stringify(agent.effort)]:[])
   ]
-  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']})
+  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']})
   const onAbort=()=>killGroup(child.pid)
   opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, seq=0, threadId:string|undefined, activeTurnId:string|undefined
@@ -120,7 +121,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     }
   })
   try {
-    await request('initialize',{clientInfo:{name:'coding_fleet',title:'Coding Fleet',version:'0.3.0'},capabilities:{experimentalApi:true}},8000)
+    await request('initialize',{clientInfo:{name:'coding_fleet',title:'Coding Fleet',version:version()},capabilities:{experimentalApi:true}},8000)
     send({method:'initialized'})
     const policy={cwd,sandbox:opts.auto?'danger-full-access':'workspace-write',approvalPolicy:opts.auto?'never':'on-request',...(agent.model?{model:agent.model}:{})}
     const opened=opts.old

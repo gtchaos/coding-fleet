@@ -1,3 +1,4 @@
+import {once} from 'node:events'
 import {createInterface} from 'node:readline'
 import {spawn,spawnSync} from 'node:child_process'
 import {killGroup,classifyFailure,extractTokens,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
@@ -35,7 +36,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
   const args=['--print','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages',
     ...(agent.model?['--model',agent.model]:[]),...(agent.effort?['--effort',agent.effort]:[]),
     ...(opts.auto?['--permission-mode','bypassPermissions']:[]),...(opts.old?['--resume',opts.old]:['--session-id',requested])]
-  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']})
+  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']})
   const onAbort=()=>killGroup(child.pid)
   opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, sessionId:string|undefined=opts.old
@@ -55,9 +56,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
   child.once('error',e=>cleanup(e.message))
   child.once('exit',code=>cleanup('Claude stream-json exited ('+(code??'signal')+')'))
   child.stdin.on('error',()=>cleanup('Claude stdin closed'))
-  // Give mock stubs a brief window to fail/exit before committing to the persistent path.
-  await new Promise(r=>setTimeout(r,120))
-  if (closed) throw Error('Claude stream-json exited during startup')
+  await once(child,'spawn')
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
   const calls=new Map<unknown,{name:string,json:string,id?:string}>()
   lines.on('line',line=>{

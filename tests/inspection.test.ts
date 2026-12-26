@@ -183,7 +183,8 @@ test('rebuild the key index once without replaying a previous request',t=>{
 test('command paths reject typos, misplaced flags and duplicate selectors before startup',t=>{
   const r=repo(t)
   r.stub('codex',"require('fs').writeFileSync('unexpected','yes')")
-  assert.equal(Object.keys(commands).length,36)
+  assert.match(r.invoke('fork','--help').stdout,/fleet fork \[TASK\]/)
+  assert.equal(r.invoke('fork','api','web').status,2)
   assert.equal(r.invoke('-V').stdout,r.invoke('--version').stdout)
   assert.match(r.invoke('pr','checks','--help').stdout,/fleet pr checks/)
   for(const args of [['status api'],['修复登录'],['run','Goal','--run','a','-f','b'],

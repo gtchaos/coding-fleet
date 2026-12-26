@@ -16,7 +16,7 @@ export function supportsLive(agent?:Route) {
 async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:LiveOptions):Promise<LiveSession> {
   const adapter=adapters[agent.tool as Tool], binary=discover()[agent.tool]
   need(binary && adapter?.acp && (!agent.binary || binary===agent.binary),'ACP CLI unavailable')
-  const child=spawn(binary,adapter.acp,{cwd,env:adapter.env?{...env,...adapter.env}:env,detached:true,stdio:['pipe','pipe','pipe']})
+  const child=spawn(binary,adapter.acp,{cwd,env:adapter.env?{...env,...adapter.env}:env,detached:true,stdio:['pipe','pipe','ignore']})
   const onAbort=()=>killGroup(child.pid)
   opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, seq=0, sessionId:string|undefined, acceptsImages=false
