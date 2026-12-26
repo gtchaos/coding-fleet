@@ -17,7 +17,7 @@ export const commands:Record<string,CommandSpec>={
   run:spec('Start a team','GOAL',launch+' key'),
   list:spec('List local runs'),
   status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
-  tui:spec('Open the roster (bare fleet opens chat)','',launch),
+  tui:spec('Open the roster (bare fleet starts a fresh chat)','',launch),
   attach:spec('Open a confirmed session in its native interactive CLI','[TASK]'),
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),

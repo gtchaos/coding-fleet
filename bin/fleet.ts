@@ -183,7 +183,7 @@ async function main() {
     let timer:NodeJS.Timeout|undefined, seenLog='', offset=0
     if (live) {
       const s=read(dir), tool=resume?.agent && resume.agent!=='auto'?resume.agent:s.leader?.agent?.tool
-      process.stderr.write(paint('▸ ',36)+paint(s.name,1)+paint(' · '+(tool??'leader')+' · running (open `fleet` in another pane for dashboard)\n',2))
+      process.stderr.write(paint('▸ ',36)+paint(s.name,1)+paint(' · '+(tool??'leader')+' · running (open `fleet --run '+s.name+'` in another pane for dashboard)\n',2))
       const poll=()=>{
         try {
           const run=read(dir).leader?.runs.at(-1)
@@ -226,7 +226,8 @@ async function main() {
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
   }
   const {home,list}=location(repo)
-  if (cmd==='tui' && !a.fleet && !list.length) {
+  // Bare interactive startup is a blank composer. Only the explicit roster infers a Run.
+  if (cmd==='tui' && !a.fleet && (chatFirst || !list.length)) {
     const {dashboard}=await import('../src/tui/dashboard.ts')
     return dashboard('',repo,'tui',roster,format,fit,a,true)
   }

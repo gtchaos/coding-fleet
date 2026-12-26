@@ -569,7 +569,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const lines=reply.body.split('\n').map(clean)
       stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
     }
-    if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
+    if (working) stdout.write('The leader keeps working. Run fleet --run '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
   function requireClosed() {
@@ -624,7 +624,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     data=view(dir,undefined,snapshot)
     index=0
     chat=channel(data.tasks[0])
-    present()
+    present(true)
     bindLive()
     scheduleRefresh()
     return refresh()
@@ -713,7 +713,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       },
       resume() {
         const {home,list}=location(repo)
-        const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && r.fleet!==data.fleet)
+        const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
         if (!runs.length) throw Error('No other runs in this repository')
         menu={id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
           items:runs.map(r=>({value:r.fleet,label:clean(r.objective??r.fleet),

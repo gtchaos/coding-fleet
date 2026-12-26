@@ -19,7 +19,7 @@ Fleet acts as a local agent gateway. It connects your terminal to installed codi
 - **TUI First.** The conversation is the main place to start work, follow progress and make decisions.
 - **CLI Internal.** Subcommands primarily serve agents, scripts, diagnostics and recovery. Existing CLI workflows remain supported.
 - **Native Agent First.** Your coding agent handles reasoning, tools and context. Fleet coordinates sessions, workers and delivery checks.
-- **Runtime Independent.** You can close the dashboard while a turn runs and reopen `fleet` to see the result.
+- **Runtime Independent.** You can close the dashboard while a turn runs and use `/resume` later to see the result.
 
 | Principle | Inspiration | How Coding Fleet applies it |
 | --- | --- | --- |
@@ -111,7 +111,7 @@ The default suite uses local protocol fixtures. To include a real handshake in a
 
 Open `fleet` and type a message such as “Explain how login works” or “Fix the login redirect, add a regression test and request independent review.” Your local agent must already be signed in. Sending a message may use paid quota. Review the [permission settings](#how-the-leader-chooses-a-team) before you begin.
 
-Returning opens the most recent available Run. Use `/resume` to choose another or `/new` to start fresh. Host-managed work and blocked sessions may open on the roster. See [Terminal controls](#terminal-controls) for navigation and shortcuts.
+Each interactive `fleet` launch opens a blank chat. Fleet creates a Run when you send your first message. Use `/resume` to choose an existing Run, `fleet --run NAME` to open one directly, or `/new` to clear the current view and start fresh. Background tasks continue independently. See [Terminal controls](#terminal-controls) for navigation and shortcuts.
 
 ### CLI for agents and automation
 
@@ -351,7 +351,7 @@ Your existing coding agent can lead the fleet. The [installer](#install) links t
 
 The leader breaks down the request, chooses models and reasoning effort, and writes a plan with pinned checks. It forwards [role instructions](#automatic-role-instructions) to native subagents, answers worker questions, unblocks dependent tasks and sends review findings back for fixes. Fleet records progress and enforces the delivery gate. Only authorize providers allowed to see this repository. Detection only checks executable paths. It cannot confirm accounts, licenses or remaining quota.
 
-From another pane in the same repository, run `fleet`. A single fleet is selected automatically. With several, run `fleet list` then `fleet --run pagination`. Use `--repo PATH` from elsewhere. Each repository keeps its own fleets.
+From another pane in the same repository, run `fleet --run pagination`. Find the Run name with `fleet list` or select the task from `/resume` in Fleet. Use `--repo PATH` from elsewhere. Each repository keeps its own fleets.
 
 | Task | Vendor | Model | Effort | Session ID / host reference | Tokens | State |
 | --- | --- | --- | --- | --- | ---: | --- |
@@ -435,7 +435,7 @@ The roster uses **•** for unread direct messages across dashboard restarts. Fl
 
 Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
 
-Closing the dashboard, or starting another objective from it, never interrupts the leader. A separate process owns its session, finishes the turn and any waiting messages, then exits. Later worker events wake the leader as usual. Reopen `fleet` to see tool activity and the result. Text streams live only in the dashboard that started the turn. Use `fleet stop leader` to stop it. Attaching to the leader still ends its current turn first.
+Closing the dashboard, or starting another objective from it, never interrupts the leader. A separate process owns its session, finishes the turn and any waiting messages, then exits. Later worker events wake the leader as usual. Use `/resume` or `fleet --run NAME` to see tool activity and the result. Text streams live only in the dashboard that started the turn. Use `fleet stop leader` to stop it. Attaching to the leader still ends its current turn first.
 
 **Notifications.** When no dashboard has a Run open, Fleet tells you what happened to it. Four events are announced: a decision is needed (`decision`), the leader is blocked (`blocked`), a task finished or failed (`done`), and a reply arrived with nothing left running (`waiting`). One change to a Run sends at most one notification.
 

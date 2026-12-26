@@ -201,7 +201,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   }
 })
 
-test('bare fleet opens a user-stopped leader directly in editable chat and continues on Enter',
+test('fleet --run opens a user-stopped leader directly in editable chat and continues on Enter',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t)
   r.stub('codex',String.raw`
@@ -229,7 +229,7 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
   edit(dir,s=>{s.leader.state='blocked';s.leader.userStopped=true;s.leader.error='user_stopped'})
 
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --run demo',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0
@@ -470,7 +470,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   {skip:!typesKeys,timeout:45000},async t=>{
   const r=repo(t), starts=path.join(r.tmp,'starts'), go=path.join(r.tmp,'go')
   r.stub('codex',slowCodex(starts,go))
-  const open=()=>openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const open=(args='')=>openScreen('node "'+cli+'"'+args,120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   const first=open()
   t.after(()=>first.child.kill())
   await first.see('Ask a question')
@@ -483,9 +483,17 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const {owner,pid,id}=read(dir).leader.runs[0]
   assert.equal(read(dir).leader.state,'running')
 
-  // A second dashboard watches the same turn and must not open the session again.
+  // A new dashboard must not claim the running turn until the user resumes it.
+  assert.ok(first.raw().includes('fleet --run '+name+' to return'))
   const second=open()
   t.after(()=>second.child.kill())
+  const blank=await second.see('Ask a question')
+  assert.doesNotMatch(blank,/build it|working on it|Working \(/)
+  assert.equal(r.call('list').length,1)
+  assert.equal(read(dir).leader.runs[0].owner,owner)
+  second.type('/resume\r')
+  await second.see('Open a run')
+  second.type('\r')
   await second.see('Working (')
   second.type('then this\r')
   // A message nobody has read yet waits below the turn in progress. A chat with no plan is not a demand.
@@ -518,7 +526,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
 
   // The second message was sent before the first reply. Each reply still follows what it answers.
   fs.writeFileSync(path.join(dir,'seen'),new Date(Date.now()-2*3600000-5000).toISOString())
-  const third=open()
+  const third=open(' --run '+name)
   t.after(()=>third.child.kill())
   const done=await third.see('finished turn-2')
   const order=['build it','finished turn-1','then this','finished turn-2'].map(text=>done.indexOf(text))
