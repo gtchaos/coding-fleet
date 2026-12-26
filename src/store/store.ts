@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
-import {git,need,json} from '../governance/git.ts'
+import {git,need,json,text} from '../governance/git.ts'
 
 // Where a Run lives on disk, and the lock every writer takes. No rule about the work is decided here.
 export const id = (value:unknown) => {
@@ -113,6 +113,13 @@ export function edit<T>(dir:string,fn:(s:Fleet)=>T) {
   // Observers run after the lock is released. What one of them does cannot undo or fail the write.
   if (change) for (const observer of observers) try {observer(dir,...change)} catch {}
   return result
+}
+
+// A display title never changes the Run directory, task goals or native sessions.
+export function renameRun(dir:string,value:string) {
+  const title=value.trim()
+  need(text(title) && !/[\u0080-\u009f\u2028-\u202e\u2066-\u2069]/u.test(title),'Use a nonempty, single-line title')
+  return edit(dir,s=>s.title=title)
 }
 
 export function task(state:Fleet,name:string) {

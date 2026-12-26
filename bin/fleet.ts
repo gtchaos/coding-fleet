@@ -65,9 +65,9 @@ function roster(view:Fields, width:number, style?:(key:string,value:string,row:F
 }
 
 function overview(rows:ReturnType<typeof summaries>) {
-  return ['RUN               STATE                TASKS    TOKENS       PR       OBJECTIVE',
+  return ['RUN               STATE                TASKS    TOKENS       PR       TITLE / OBJECTIVE',
     ...rows.map(r=>[fit(r.fleet,Math.max(17,r.fleet.length)),fit(r.state,20),fit(r.done+'/'+r.tasks,8),
-      fit(r.tokens===null?'?':r.tokens+(r.partial?'+':''),12),fit(r.pr?'#'+r.pr:'—',8),fit(r.objective,60).trimEnd()].join(' '))].join('\n')
+      fit(r.tokens===null?'?':r.tokens+(r.partial?'+':''),12),fit(r.pr?'#'+r.pr:'—',8),fit(r.title??r.objective,60).trimEnd()].join(' '))].join('\n')
 }
 
 // Set once a Run is selected, to credit a leader's successful work command to its turn.

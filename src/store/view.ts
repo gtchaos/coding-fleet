@@ -147,7 +147,7 @@ export function view(dir:string,selected?:string,s=read(dir)) {
   const tasks=rows.filter(r=>!selected||selected===r.task)
   need(tasks.length,'Unknown task')
   const pr=s.pr && {...s.pr,stale:s.pr.head!==head,follow:s.follow}
-  return {fleet:s.name,head,pr,progress:summary,slots:slots(s),audit:status,tasks}
+  return {fleet:s.name,title:s.title,head,pr,progress:summary,slots:slots(s),audit:status,tasks}
 }
 
 function tokenCounts(runs:Partial<Run>[]) {
@@ -168,7 +168,7 @@ export function summaries(home:string,list:string[]) {
     if (!['running','blocked','queued'].includes(state)) {
       try {state=progress(s).nextAction} catch {state='unavailable'}
     }
-    return {fleet:name,objective:s.leader?.goal??s.tasks[0]?.goal,state,done:s.tasks.filter(t=>t.state==='done').length,
+    return {fleet:name,title:s.title,objective:s.leader?.goal??s.tasks[0]?.goal,state,done:s.tasks.filter(t=>t.state==='done').length,
       tasks:s.tasks.length,tokens:counts.length?counts.reduce((a,b)=>a+b,0):null,
       partial:counts.length<runs.length || runs.some(r=>r.state==='running'),pr:s.pr?.number,updated:s.updated}
   }).sort((a,b)=>b.updated.localeCompare(a.updated))

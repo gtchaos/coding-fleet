@@ -25,7 +25,7 @@ import {lastSeen,watch} from '../store/presence.ts'
 import {Sidebar,sidebarStatus,sideWidth} from './sidebar.ts'
 import {nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
-import {location,read} from '../store/store.ts'
+import {location,read,renameRun} from '../store/store.ts'
 import {summaries,view} from '../store/view.ts'
 
 interface View extends Fields {tasks:Fields[]}
@@ -296,7 +296,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const hint=quiet || !dir || local?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
     if (small) return [withTail(paint(compact(room,[local,state,jobs,usage,participant,model,hint,ref]),'muted'))]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
-    const subject=participant || (dir && row.goal?clean(row.goal).trim():'')
+    const subject=participant || (dir?clean(snapshot.title??row.goal??'').trim():'')
     const fields:[string,Role][]=[[model,'warn'],[path,'ok'],[ref,'accent'],[usage,'muted']]
     let line='',used=0
     for (const [value,role] of fields) {
@@ -505,7 +505,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           !talk.field.isShowingAutocomplete() && !locked()) {
         if (tools.length>1) shortcut=['Ctrl+O',expanded?'collapse tool details':'expand tool details']
         else if (seconds>=8 && canInterrupt() && !talk.shell.running)
-          shortcut=talk.shell.history.length || talk.editor.getText()?['Ctrl+R','search previous prompts']:['!','run a local command, e.g. !ls']
+          shortcut=talk.shell.history.length || talk.editor.getText()?['Ctrl+R','search previous prompts']:
+            row.task==='leader' && !snapshot.title && owner.runs.length%2===0?['/rename <name>','find this thread later']:['!','run a local command, e.g. !ls']
       }
       const notes=[seconds>=1?lasted(seconds*1000):'',pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
         tools.length>1 && !shortcut?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
@@ -897,7 +898,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         renderedRow=undefined
         talk.scroll.scrollToEnd()
       } else if (text) sendChat(text,images)
-      if (text && chat && !recipient.test(text)) thisChat().editor.addToHistory(text)
+      if (text && chat && !recipient.test(text) && !/^\/rename(?:\s|$)/i.test(text)) thisChat().editor.addToHistory(text)
     } catch(e) {
       if (!(e instanceof Error)) throw e
       thisChat().editor.setText(text)
@@ -913,6 +914,19 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (name==='ps' || name==='stop') {
       if (arg) throw Error('Use /'+name+' without arguments to select a terminal')
       terminalMenu(name==='stop')
+      return true
+    }
+    if (name==='rename') {
+      if (!dir) throw Error('Start or resume a thread before renaming it')
+      const save=(value:string)=>{
+        snapshot.title=renameRun(dir,value)
+        menu=undefined
+        notice='Renamed thread to '+snapshot.title
+      }
+      if (arg) save(arg)
+      else menu={id:'rename',title:'Rename thread',items:[],hint:'Enter save · Esc cancel',
+        initial:clean(snapshot.title??snapshot.leader?.goal??snapshot.tasks[0]?.goal??data.fleet).trim(),
+        pick:guard(save)}
       return true
     }
     if (name==='fork') {
@@ -947,8 +961,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
         if (!runs.length) throw Error('No other runs in this repository')
         menu={id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
-          items:runs.map(r=>({value:r.fleet,label:clean(r.objective??r.fleet),
-            description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet].filter(Boolean).join(' · ')})),
+          items:runs.map(r=>({value:r.fleet,label:clean(r.title??r.objective??r.fleet),
+            description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet,r.title && r.objective?clean(r.objective):''].filter(Boolean).join(' · ')})),
           pick:guard((name:string)=>openRun(location(repo,name).dir!))}
         draw()
       },

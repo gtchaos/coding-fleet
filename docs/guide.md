@@ -75,6 +75,8 @@ Image paste uses the clipboard on the machine running Fleet. Sent images stay in
 
 ## Leave and return
 
+Use `/rename Parser cleanup` to name the current thread, or `/rename` to edit its title. Press Enter to save or Esc to cancel. Search by title, original goal or Run ID in `/resume`. Renaming leaves the Run ID and agent sessions unchanged.
+
 Use `/quit` to leave managed work running. A new `fleet` opens a blank chat. Type `/resume` to pick a saved Run, or use `fleet list` and `fleet --resume ID` from the shell. Use `/notify` to choose how to hear about decisions and completed work.
 
 **Reopening a Run doesn't restart a stopped agent.** If a worker looks stuck, inspect it first. Replace `backend` with its task name. Add `--run ID` to select a specific Run.
