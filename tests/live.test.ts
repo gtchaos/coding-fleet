@@ -30,6 +30,13 @@ test('codex app-server live session stays warm across two turns and streams toke
         send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
         send({method:'turn/started',params:{threadId:${JSON.stringify(sid)},turn:{id,status:'inProgress'}}})
         send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',command:"/bin/zsh -lc 'git status'"}}})
+        if(turn===1){
+          const item={type:'agentMessage',phase:'commentary',id:'progress'}
+          send({method:'item/started',params:{turnId:id,item}})
+          send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:'Checking.'}})
+          send({method:'item/completed',params:{turnId:id,item:{...item,text:'Checking.'}}})
+          send({method:'item/started',params:{turnId:id,item:{type:'agentMessage',phase:'final_answer'}}})
+        }
         if(turn===2){
           send({method:'item/agentMessage/delta',params:{turnId:id,delta:'Checking.'}})
           send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'Checking.'}}})
@@ -46,10 +53,11 @@ test('codex app-server live session stays warm across two turns and streams toke
   t.after(()=>{process.env.PATH=prev})
   const session=await openLiveSession(route({tool:'codex'}),r.cwd,{...r.env,FLEET_ROLE:'leader',FLEET_TURN:'live-tok',FLEET_NAME:'demo'},{auto:true,token:'live-tok'})
   t.after(()=>session.close())
-  const deltas1:string[]=[], tools1:string[]=[]
-  const r1=await session.turn('first',{onDelta:d=>deltas1.push(d),onTool:x=>tools1.push(x)},5000)
+  const deltas1:string[]=[], progress:string[]=[], tools1:string[]=[]
+  const r1=await session.turn('first',{onProgress:p=>progress.push(p),onDelta:d=>deltas1.push(d),onTool:x=>tools1.push(x)},5000)
   assert.equal(r1.ok,true)
   assert.equal(r1.session,sid)
+  assert.deepEqual(progress,['Checking.'])
   assert.deepEqual(deltas1,['Re:',' first'])
   assert.deepEqual(tools1,['$ git status'])
   assert.equal(r1.answer,'Re: first')
@@ -264,7 +272,10 @@ const slowCodex=(starts:string,go:string)=>String.raw`
     const id='turn-'+(++n)
     fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
-    send({method:'item/agentMessage/delta',params:{turnId:id,delta:'working on it'}})
+    const item={type:'agentMessage',phase:'commentary',id:'progress'}
+    send({method:'item/started',params:{turnId:id,item}})
+    send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:'working on it'}})
+    send({method:'item/completed',params:{turnId:id,item:{...item,text:'working on it'}}})
     const timer=setInterval(()=>{
       if(!fs.existsSync(${JSON.stringify(go)})) return
       clearInterval(timer)
@@ -280,6 +291,23 @@ async function until(check:()=>unknown,ms=15000) {
 }
 const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
 
+test('live commentary gives way to one reply in the same chat',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('check it\r')
+  assert.match(await screen.see('working on it'),/· working on it/)
+  fs.writeFileSync(go,'')
+  const reply=await screen.see('finished turn-1')
+  assert.doesNotMatch(reply,/working on it/)
+  assert.equal(reply.match(/finished turn-1/g)?.length,1)
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
 test('closing the dashboard leaves the leader working through its turn and the messages after it',
   {skip:!typesKeys,timeout:45000},async t=>{
   const r=repo(t), starts=path.join(r.tmp,'starts'), go=path.join(r.tmp,'go')
@@ -289,7 +317,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   t.after(()=>first.child.kill())
   await first.see('Ask a question')
   first.type('build it\r')
-  await first.see('working on it')
+  assert.match(await first.see('working on it'),/· working on it/)
   first.type('\x04')
   assert.equal(await first.exited,0)
   assert.match(first.raw(),/The leader keeps working/)
@@ -382,7 +410,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   // The conversation stays on screen with its editor. Nothing asks the person to act.
   const stopped=await s.see('Interrupted · send a message to continue')
   assert.match(stopped,/❯ build it/)
-  assert.doesNotMatch(stopped,/Needs You|m chat/)
+  assert.doesNotMatch(stopped,/Needs You|m chat|working on it/)
   await until(()=>read(dir).leader.state==='blocked')
   assert.deepEqual([read(dir).leader.userStopped,read(dir).leader.runs[0].state],[true,'interrupted'])
   // Esc with nothing running does nothing, and the next message continues the same session.

@@ -12,6 +12,8 @@ import {confirm,post,report,reserve,settle,waiting,noteStalled} from './protocol
 
 export interface LiveStreamState {
   streaming:boolean
+  runId?:string
+  progress?:string
   phase:string
   startedAt:number
   text:string
@@ -43,6 +45,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
   }
   const setStreaming=(active:boolean,phase='')=>{
     stream.streaming=active
+    stream.runId=active?activeRunId:''
+    stream.progress=''
     stream.phase=phase
     stream.startedAt=active?Date.now():0
     clearInterval(tickTimer)
@@ -191,7 +195,12 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             onPhase(phase) {
               if (!stream.text) {stream.phase=phase;notifyStream(true)}
             },
+            onProgress(text) {
+              stream.progress=text.slice(0,512)
+              notifyStream(false)
+            },
             onDelta(chunk) {
+              stream.progress=''
               stream.phase='streaming'
               stream.text+=chunk
               notifyStream(false)

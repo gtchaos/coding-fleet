@@ -9,6 +9,7 @@ import {need} from '../governance/git.ts'
 
 export interface LiveHooks {
   onSession?: (sid:string)=>void
+  onProgress?: (text:string)=>void
   onDelta?: (text:string)=>void
   onTool?: (label:string,id?:string)=>void
   onPhase?: (phase:string)=>void
@@ -89,7 +90,7 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
   let closed=false, seq=0, threadId:string|undefined, activeTurnId:string|undefined
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeTurn:{
-    hooks:LiveHooks,streamed:string,finalText?:string,ended?:boolean,tokens?:number,
+    hooks:LiveHooks,streamed:string,commentary?:string,finalText?:string,ended?:boolean,tokens?:number,
     resolve:(r:LiveTurnResult)=>void,timer:NodeJS.Timeout
   }|undefined
   const send=(frame:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify(frame)+'\n')}
@@ -145,7 +146,15 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
       if (params.status==='starting') activeTurn.hooks.onPhase?.('starting MCP '+params.name)
     } else if ((method==='item/reasoning/summaryTextDelta'||method==='item/reasoning/textDelta') && typeof params.delta==='string') {
       activeTurn.hooks.onPhase?.('reasoning')
+    } else if (method==='item/started' && params.item?.type==='agentMessage') {
+      activeTurn.commentary=params.item.phase==='commentary'?'':undefined
     } else if (method==='item/agentMessage/delta' && typeof params.delta==='string') {
+      // Codex marks progress separately. Never promote it to an answer on interrupt.
+      if (activeTurn.commentary!==undefined) {
+        activeTurn.commentary+=params.delta
+        activeTurn.hooks.onProgress?.(activeTurn.commentary)
+        return
+      }
       // Each message the agent finishes is a paragraph of its own, so a preamble does not run into the answer.
       const delta=(activeTurn.ended && activeTurn.streamed?'\n\n':'')+params.delta
       activeTurn.ended=false
@@ -154,6 +163,11 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
     } else if (method==='item/started' && (params.item?.type==='commandExecution'||params.item?.type==='command_execution') && typeof params.item?.command==='string') {
       activeTurn.hooks.onTool?.('$ '+unwrapShell(params.item.command),params.item.id)
     } else if (method==='item/completed' && (params.item?.type==='agentMessage'||params.item?.type==='agent_message') && typeof params.item?.text==='string') {
+      if (params.item.phase==='commentary' || (activeTurn.commentary!==undefined && !params.item.phase)) {
+        if (activeTurn.commentary!==params.item.text) activeTurn.hooks.onProgress?.(params.item.text)
+        activeTurn.commentary=undefined
+        return
+      }
       activeTurn.finalText=params.item.text
       activeTurn.ended=true
       if (!activeTurn.streamed) activeTurn.hooks.onDelta?.(params.item.text)

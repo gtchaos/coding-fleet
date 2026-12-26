@@ -195,7 +195,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     return !dir?'New chat':changed()?'Target changed · Esc to reopen':
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
-      row.task!=='leader'?row.state+' · Async':liveLeader?.stream.streaming?'Streaming':
+      row.task!=='leader'?row.state+' · Async':liveFor(row)?.streaming?'Streaming':
       row.state==='stale'?'Interrupted · Enter message to continue':
       row.state==='blocked'?'Paused · Enter message to continue':data.tasks.length===1?'Leader only':'Live session'
   }
@@ -312,13 +312,23 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
   /** Whether a participant's latest run is still taking steps. */
-  const working=(row:Fields)=>!!dir && (row.state==='running' || row.task==='leader' && !!liveLeader?.stream.streaming)
+  function liveFor(row:Fields) {
+    if (row.task!=='leader' || row.userStopped) return
+    const live=liveLeader?.stream
+    // The persisted reply can arrive before the host's final stream update.
+    if (live?.runId) {
+      const run=snapshot.leader?.runs.at(-1)
+      if (run?.id!==live.runId || run.state!=='running') return
+    }
+    return live
+  }
+  const working=(row:Fields)=>!!dir && (row.state==='running' || !!liveFor(row)?.streaming)
   function syncChat() {
     const row=data.tasks[index], talk=thisChat()
     if (!changed()) talk.sync(blocks(row))
     talk.ask(choice())
-    const live=row.task==='leader'?liveLeader?.stream:undefined
-    if (live?.streaming || dir && ['running','queued','checking'].includes(row.state)) {
+    const live=liveFor(row)
+    if (!row.userStopped && (live?.streaming || dir && ['running','queued','checking'].includes(row.state))) {
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
       const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??owner?.runs.at(-1)?.startedAt)
       const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
@@ -338,7 +348,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       // A step folded to one line leaves room for the margin and for the branch it hangs on.
       const width=Math.max(1,chatWidth()-6)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
-      talk.setLive(action,notes,expanded?hung(steps):steps.map(line=>'▸ '+line),live?.text?live.text+'▍':'')
+      const details=expanded?hung(steps):steps.map(line=>'▸ '+line)
+      if (live?.progress) details.unshift('· '+fit(clean(live.progress),width).trimEnd())
+      talk.setLive(action,notes,details,live?.text?live.text+'▍':'')
     } else talk.setLive()
     const marker=unread.get(row.task)
     if (!changed() && talk.scroll.isFollowingEnd && marker) {
