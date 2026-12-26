@@ -2,6 +2,8 @@ import {isDeepStrictEqual} from 'node:util'
 import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,TruncatedText,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {LocalShell} from './shell.ts'
+import {imageMarker,readPaste} from './clipboard.ts'
+import type {DraftImage} from '../store/images.ts'
 import {clean,prose} from './format.ts'
 import {roles,surface,subdued,selectedCommand} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
@@ -73,7 +75,10 @@ export function panel(lines:(width:number)=>string[]):Component {
 /** A late block is a message nobody has read yet. It is shown below the live reply.
  *  A framed block is Fleet's own notice, with its head as the title. A quiet block records work done, and stays
  *  in the background. */
-export interface Block {id:string,head:string,body:string,shell?:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string,error?:boolean}
+export interface Block {id:string,head:string,body:string,images?:number[],shell?:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string,error?:boolean}
+function highlightImages(text:string,indices?:number[]) {
+  return indices?.length?text.replace(/\[Image #(\d+)\]/g,(marker,n)=>indices.includes(Number(n))?accent(marker):marker):text
+}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
@@ -115,12 +120,43 @@ class SearchPicker extends Input {
 // Pi handles selection, paging and truncation. Keep command completion synchronous
 // so a fast Enter cannot submit a partial command before suggestions arrive.
 class Composer extends Editor {
+  private images:DraftImage[]=[]
+  private pendingPaste?:Promise<void>
+  async paste() {
+    const previous=this.pendingPaste
+    this.disableSubmit=true
+    const next=this.pendingPaste=(async()=>{
+      if (previous) await previous.catch(()=>{})
+      if (!this.focused) return
+      const data=await readPaste()
+      if (!this.focused || this.shellMode) return
+      if (typeof data==='string') return this.insertTextAtCursor(prose(data))
+      const text=this.getText()
+      let index=(this.images.at(-1)?.index??0)+1
+      while (text.includes(imageMarker(index))) index++
+      this.images.push({...data,index})
+      const {line,col}=this.getCursor()
+      const afterName=!line && /^@[a-z0-9-]+$/i.test(text.slice(0,col))
+      this.insertTextAtCursor((afterName?' ':'')+imageMarker(index))
+    })()
+    try {
+      await next
+    } finally {
+      if (this.pendingPaste===next) {this.pendingPaste=undefined;this.disableSubmit=false}
+    }
+  }
+  attachments(text:string) {
+    return this.images.filter(image=>text.includes(imageMarker(image.index)))
+      .sort((a,b)=>text.indexOf(imageMarker(a.index))-text.indexOf(imageMarker(b.index)))
+  }
   placeholder='Ask Fleet anything'
   fitsBelow?:(width:number,rows:number)=>boolean
   agents?:()=>SelectItem[]
   private commands?:SelectList
   private confirmQuit=false
   override onChange=(text:string)=>{
+    // Pi clears the editor immediately before calling onSubmit. Let submission claim the images first.
+    if (this.images.length) queueMicrotask(()=>{this.images=this.images.filter(i=>this.getText().includes(imageMarker(i.index)))})
     this.commands=undefined
     const token=text.slice(1).toLowerCase()
     this.confirmQuit=false
@@ -146,6 +182,17 @@ class Composer extends Editor {
   override get capturesViewportInput() {return !!this.menu() || super.capturesViewportInput}
   override isShowingAutocomplete() {return !!this.menu() || super.isShowingAutocomplete()}
   override handleInput(raw:string) {
+    const key=parseKey(raw)
+    if (this.images.length && (key==='backspace' || key==='delete')) {
+      const {line,col}=this.getCursor()
+      const text=this.getLines()[line]
+      const image=this.images.find(i=>key==='backspace'?text.slice(0,col).endsWith(imageMarker(i.index)):
+        text.startsWith(imageMarker(i.index),col))
+      if (image) {
+        for (const _ of imageMarker(image.index)) super.handleInput(raw)
+        return
+      }
+    }
     // A large paste can hide a command behind Pi's paste marker. Reveal it before execution.
     if (this.agents && parseKey(raw)==='enter' && !this.shellMode) {
       const expanded=this.getExpandedText()
@@ -182,7 +229,9 @@ class Composer extends Editor {
       const hint=truncateToWidth(this.placeholder,width-4,'…')
       lines[1]=lines[1].slice(0,-(width-3))+muted(hint)+' '.repeat(width-3-visibleWidth(hint))
     }
-    const shaded=lines.map(this.focused?surface:subdued)
+    const indices=this.images.map(i=>i.index)
+    const shade=this.focused?surface:subdued
+    const shaded=lines.map(line=>shade(highlightImages(line,indices)))
     // Use Pi's below-editor placement while there is space. At the bottom
     // of the screen open upward so the IME cursor stays on the prompt.
     const menu=this.menu()
@@ -378,7 +427,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         } else {
           const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
             block.markdown?markdown(prose(block.body)):
-            block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
+            block.mine?band(marked(strong('❯'),new Text(highlightImages(prose(block.body),block.images),2,0))):
             block.quiet?new Text(faint(block.body),4,0):new Text(prose(block.body),0,0)
           if (block.frame) box.addChild(framed(prose(block.head),said))
           else {

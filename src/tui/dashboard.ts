@@ -1,3 +1,4 @@
+import type {DraftImage} from '../store/images.ts'
 import type {Fields,Fleet,Route} from '../types.ts'
 import {HStack,getKeybindings,wrapTextWithAnsi,visibleWidth,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
@@ -224,7 +225,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
     if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','!command run locally · Ctrl+C interrupt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
-      'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','F2 view Needs You or active agents when shown','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
+      'Ctrl+V paste image · Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','F2 view Needs You or active agents when shown','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
     const row=data.tasks[index]
@@ -679,11 +680,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     // pi-tui 1.11 never draws again if a frame was waiting when it stopped. A forced frame clears that.
     tui.requestRender(true)
   }
-  function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
+  function startNewRun(goal:string,agent:Route|undefined,fresh=false,images?:DraftImage[]) {
     requireClosed()
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
     const draft=!dir && !fresh?conversations.get(chat):undefined
-    return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent),draft)
+    return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent,undefined,images),draft)
   }
   /** Put another Run on screen, on its leader's conversation. */
   function openRun(next:string,draft?:Conversation) {
@@ -793,6 +794,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function submit(text:string) {
     // The editor clears itself first. Put the text back when it could not be sent.
     try {
+      const images=thisChat().editor.attachments(text)
+      if (images.length && /^[!/]/.test(text)) throw Error('Send images in a chat message, not a command')
       if (text.startsWith('!')) {
         const talk=thisChat()
         talk.shell.run(text,repo,()=>{
@@ -803,7 +806,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         })
         renderedRow=undefined
         talk.scroll.scrollToEnd()
-      } else if (text) sendChat(text)
+      } else if (text) sendChat(text,images)
       if (text && chat && !recipient.test(text)) thisChat().editor.addToHistory(text)
     } catch(e) {
       if (!(e instanceof Error)) throw e
@@ -867,7 +870,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return true
   }
   const recipient=/^@([a-z0-9-]+)(?:\s+([\s\S]*))?$/i
-  function sendChat(text:string) {
+  function sendChat(text:string,images:DraftImage[]) {
     if (command(text)) return
     if (text.trim()==='@') throw Error('Type @ followed by an agent name')
     const address=recipient.exec(text)
@@ -886,18 +889,18 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         checkDrafts()
         if (options.model || options.provider) throw Error('Start fleet --agent '+name+' with compatible model settings')
         if (cli.requiresModel) throw Error('Start fleet --agent '+name+' with explicit model settings')
-        return startNewRun(body,choose(repo,{...options,agent:name}),!!dir)
+        return startNewRun(body,choose(repo,{...options,agent:name}),!!dir,images)
       }
     }
     const row=data.tasks[target]
     if (address && !body.trim()) return selectAgent(target)
-    if (!dir) return startNewRun(body,draftAgent,false)
+    if (!dir) return startNewRun(body,draftAgent,false,images)
     if (address && readOnly(row)) throw Error('@'+row.task+' is read only · ask the leader about this task')
     const worker=address && snapshot.tasks.find(t=>t.id===row.task)
     let delivery='queued'
-    if (row.task==='leader') chatSendLeader(dir,body,{transferId:row.transferId??null})
-    else if (worker) delivery=directWorker(dir,worker,body,options.timeout??900)
-    else send(dir,row.task,body,{expected:row.attempt??null,multiline:true})
+    if (row.task==='leader') chatSendLeader(dir,body,{transferId:row.transferId??null,images})
+    else if (worker) delivery=directWorker(dir,worker,body,options.timeout??900,images)
+    else send(dir,row.task,body,{expected:row.attempt??null,multiline:true,images})
     absent=undefined
     if (address) {
       conversations.get(channel(row))?.editor.addToHistory(body)
@@ -963,6 +966,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
       talk.toggleSteps(chatWidth(),working(row)?owner?.runs.at(-1)?.id:undefined)
       renderedRow=undefined
+      return true
+    }
+    if (k==='ctrl+v' && !talk.asked && !locked() && !talk.editor.shellMode) {
+      void talk.editor.paste().catch(error=>{if (activeChat===talk) notice=clean(error)}).finally(()=>draw())
       return true
     }
     if (k==='ctrl+r') {

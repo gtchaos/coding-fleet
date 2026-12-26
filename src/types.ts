@@ -69,7 +69,9 @@ export interface Task extends Fields {
   contracts:string[]
   runs:Run[]
 }
+export interface ImageFile {index:number,path:string,mimeType:string}
 export interface Message extends Fields {
+  images?:ImageFile[]
   id:string
   attempt?:string
   required?:boolean

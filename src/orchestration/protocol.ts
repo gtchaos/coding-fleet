@@ -74,6 +74,7 @@ export function agentMessages(batch:Message[],live=false) {
     const {id,source,kind,from,to,task,attempt,body,required,reply}=m
     const action=kind==='question'?'reply':live && autoReceipt(m)?'auto':'ack'
     const event={id,source,type:kind,kind,from,to,task,attempt,body,action,reply,
+      ...(from==='user' && m.images?.length?{images:m.images}:{}),
       required:required || undefined,redelivered:m.previousTurns?.length?true:undefined}
     switch (kind) {
       case 'worker_done':

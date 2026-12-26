@@ -414,6 +414,14 @@ The footer uses Pi-style token counts. In `↑1.2k ↓456 R2.0k W80`, the arrows
 
 Fleet uses a native session total when available. **turn** marks a single turn and **last** marks a single model request. If only totals are available, the footer shows a compact count. A **+** means the reported total is incomplete. Narrow terminals omit details to keep the editor in place.
 
+### Paste screenshots
+
+Copy an image, then press **Ctrl+V** in Fleet chat. On macOS, use **Control+Shift+Command+4** to capture a selection to the clipboard. Each paste inserts a numbered marker like `[Image #1]` at the cursor. Add text or more images, then press **Enter**. **Backspace** after a marker or **Delete** before it removes the attachment.
+
+Fleet uses Pi's native clipboard on the host running Fleet. A remote SSH host may have no access to your local clipboard. When only text is available, **Ctrl+V** inserts text. Native terminal panes keep their own shortcuts.
+
+Images stay in the draft until you send them. Fleet saves sent files in the private Run directory. Live Codex and Claude leaders receive native image inputs, as do ACP leaders that advertise image support. Other routes and workers receive local file references and need permission to read them. Recalling a prompt from history restores the text only.
+
 ### Run a local shell command
 
 Type `!ls` or `!git status` at an editable Fleet prompt. The prompt changes to a yellow **$**. Press **Enter** to run the command, or **Esc** to discard it. Each command runs in a new noninteractive shell in Fleet's project directory, including when you are chatting with a worker. A command can modify local files. Use it only for commands you trust.

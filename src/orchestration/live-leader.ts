@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {instructions} from '../governance/brief.ts'
+import {turnImages} from '../store/images.ts'
 import {edit,read} from '../store/store.ts'
 import {mayTurn} from '../store/rules.ts'
 import {attached,identified,stalled} from '../agents/agents.ts'
@@ -153,10 +154,10 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             evidence:sid?(old?'confirmed':'observed'):'unknown',
             startedAt:new Date().toISOString(),state:'running',log:path.join(dir,randomUUID()+'.log')
           }
-          return {run,timeout:(leader.timeout??900)*1000,input:beginLeaderTurn(s,run,batch,rules)}
+          return {run,batch,timeout:(leader.timeout??900)*1000,input:beginLeaderTurn(s,run,batch,rules)}
         })
         if (!claimed) {setStreaming(false);onState();return}
-        const {run,timeout,input}=claimed
+        const {run,batch,timeout,input}=claimed
         activeRunId=lastRun=run.id
         setStreaming(true,'thinking')
         stream.text=''; stream.tools=[]
@@ -200,7 +201,9 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
               notifyStream(true)
             },
             onLog(ev) {writeLog(ev)}
-          },timeout)
+          },timeout,turnImages(dir,batch))
+        } catch (error) {
+          result={ok:false,answer:'',error:String(error)}
         } finally {
           clearInterval(stopTimer)
           activeRunId=''
