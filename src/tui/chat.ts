@@ -57,6 +57,7 @@ export const slashCommands=[
   {name:'agents',description:'Switch agent or open a new chat'},
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
   {name:'attach',description:'Open the native CLI session'},
+  {name:'sidebar',description:'Show or hide the team sidebar · F2'},
   {name:'team',description:'Tasks, logs, diffs and decisions'},
   {name:'decide',description:'Answer a decision you set aside'},
   {name:'resume',description:'Open another run in this repository'},

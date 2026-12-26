@@ -86,6 +86,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
+    'F2          Toggle sidebar · Ctrl+B when the prompt is empty',
     '←           Switch agents with an empty prompt','Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
@@ -149,10 +150,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return lines
   }
   // The line under the prompt starts where the prompt's text does.
-  let shortcutsOpen=false
+  let shortcutsOpen=false, sidebarHidden=false
+  const sidebarMin=111
+  function toggleSidebar() {
+    if (stdout.columns<sidebarMin) {notice='Sidebar needs '+sidebarMin+' columns · ← agents';return}
+    sidebarHidden=!sidebarHidden
+  }
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
-    if (shortcutsOpen) return ['← agents · Tab next · Shift+Tab previous','/ commands · Ctrl+T team · Ctrl+O activity',
+    const sidebar=stdout.columns>=sidebarMin?'F2 '+(sidebarHidden?'show':'hide')+' sidebar':''
+    if (shortcutsOpen) return ['F2 sidebar · Ctrl+B with empty prompt','← agents · Tab next · Shift+Tab previous','/ commands · Ctrl+T team · Ctrl+O activity',
       '↑↓ history · PgUp/PgDn scroll · Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -166,8 +173,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),'warn')]
     const model=[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort].filter(Boolean).join(' ')
-    const shortcuts=data.tasks.length>1?'← for agents · ? for shortcuts · Tab switch · Ctrl+T team':'← for agents · ? for shortcuts'
-    if (rowCount()<18) return [paint(compact(w,[model,'← agents','? shortcuts',usage,ref,'/help']),'muted')]
+    const shortcuts=['← for agents · ? for shortcuts',sidebar,data.tasks.length>1?'Tab switch · Ctrl+T team':'']
+    if (rowCount()<18) return [paint(compact(w,[model,'← agents','? shortcuts',usage,ref,'/help',sidebar]),'muted')]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
     const fields:[string,Role][]=[[model,'warn'],[usage,'muted'],[path,'ok'],[ref,'accent']]
     let line='',used=0
@@ -178,7 +185,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       line+=(line?paint(' · ','muted'):'')+paint(clean(value),role)
       used+=size
     }
-    return [line,paint(compact(w,[shortcuts,dir?row.task+' · '+data.fleet:'Enter send']),'muted')]
+    return [line,paint(compact(w,[...shortcuts,dir?row.task+' · '+data.fleet:'Enter send']),'muted')]
   }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
@@ -262,7 +269,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
-  const parts={sideWidth,splitAt:111,
+  const parts={sideWidth,get splitAt(){return sidebarHidden?Infinity:sidebarMin},
     title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
     editable:()=>!locked(),submit}
   function thisChat() {
@@ -612,7 +619,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (arg) return false
     const run:Record<string,()=>void>={
-      quit,exit:quit,q:quit,team:leaveChat,agents:switchAgent,
+      quit,exit:quit,q:quit,team:leaveChat,agents:switchAgent,sidebar:toggleSidebar,
       decide() {
         if (!decisions().length) throw Error('No pending decisions')
         later.clear()
@@ -690,6 +697,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       shortcutsOpen=false
       if (raw==='?' || k==='escape') return true
     } else if (raw==='?' && !talk.asked && !talk.field.getText()) {shortcutsOpen=true;return true}
+    if (k==='f2' || (k==='ctrl+b' && !talk.asked && !talk.field.getText())) {
+      toggleSidebar()
+      return true
+    }
     if (k==='ctrl+o') {
       const row=data.tasks[index]
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
