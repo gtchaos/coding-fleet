@@ -8,6 +8,8 @@ Ask one coding agent a question or let it split a task across your local agents.
 
 ![Fleet startup screen with three blue jets in formation and an empty prompt on the main branch](docs/images/welcome.png)
 
+*Preview from main. The latest release may have a different interface. See [Unreleased](CHANGELOG.md#unreleased).*
+
 ## Install
 
 On macOS or Linux, you'll need Node.js 24+, Git 2.38+, curl, tar and one signed-in [coding agent](#components). Run these commands in a trusted Git repository with at least one commit.
@@ -20,7 +22,7 @@ fleet
 
 The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). To try the interface shown above, [run from source](#development).
 
-**Before sending a task**, review [permissions](docs/guide.md#permissions). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Start with `fleet --permissions ask` for more control.
+**Before sending a task**, review [permissions](docs/guide.md#permissions). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Use trusted code and agents. See [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
 
 ## Work with your team
 

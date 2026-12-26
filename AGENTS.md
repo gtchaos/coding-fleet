@@ -14,6 +14,7 @@ Coding Fleet is a terminal workspace for native coding agents. Treat Fleet as a 
 | Owner | Responsibility |
 | --- | --- |
 | TUI (`src/tui`) | Translate keystrokes and slash commands into actions. Render snapshots and events. Keep drafts, selection and scrolling local. |
+| Native terminals (`src/terminal`) | Own the PTY, socket and screen. Keep pane selection and layout in `src/tui`. |
 | CLI (`bin/fleet.ts`, `src/cli`) | Parse flags, validate command syntax and format text, JSON and exit codes for callers. |
 | Shared runtime (`src/orchestration`, `src/store`) | Own business validation, state transitions, persistence, retries, wake-up policy and message delivery. |
 | Governance (`src/governance`, `src/orchestration/delivery.ts`) | Enforce authorization and evidence requirements regardless of entry point. |
