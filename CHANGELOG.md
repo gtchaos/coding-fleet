@@ -191,7 +191,7 @@ First public preview of Fleet. Start with a development request and let your cod
 
 - CLI discovery does not establish account access. Session recovery and model reporting vary by CLI version. A matching session ID alone cannot prove recall.
 - Worktrees share the host and Git metadata. Authorize providers before sharing code. Fleet does not merge or deploy.
-- Automated tests use simulated CLIs. The [optional live tests](README.md#optional-live-smoke-test) require authorized accounts and may consume quota.
+- Automated tests use simulated CLIs. The [optional live tests](docs/guide.md#optional-live-smoke-test) require authorized accounts and may consume quota.
 
 ### Install or upgrade
 

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="410" viewBox="0 0 1120 410" role="img" aria-labelledby="title desc">
+  <title id="title">How a Fleet task reaches a pull request</title>
+  <desc id="desc">The interactive terminal and automation CLI share a local runtime. The native leader delegates tasks through Fleet to agents in separate Git worktrees. Fleet checks and reviews the integrated commit before authorized publication.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10Z" fill="#8599b5"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #e3eaf4; font-size: 21px; font-weight: 600 }
+      .label { font-size: 15px; letter-spacing: 2px; fill: #98acc6 }
+      .detail { font-size: 18px; font-weight: 400; fill: #afbed3 }
+      .node { fill: #1a2332; stroke: #34445b }
+      .wire { fill: none; stroke: #8599b5; stroke-width: 2; marker-end: url(#arrow) }
+      .mint { fill: #80e2c4 }
+      .amber { fill: #f6c782 }
+    </style>
+  </defs>
+  <rect x=".5" y=".5" width="1119" height="409" rx="16" fill="#101621" stroke="#303a48"/>
+  <text x="30" y="39" class="label">ENTRY POINTS</text>
+  <text x="338" y="39" class="label mint">SHARED RUNTIME</text>
+  <text x="736" y="39" class="label">NATIVE AGENTS</text>
+  <g class="wire">
+    <path d="M267 99H329"/><path d="M267 201H329"/>
+    <path d="M669 98H728" marker-start="url(#arrow)"/>
+    <path d="M669 200H728" marker-start="url(#arrow)"/>
+    <path d="M499 242V307"/>
+  </g>
+  <rect x="30" y="58" width="237" height="82" rx="10" class="node"/>
+  <text x="51" y="92">Fleet TUI</text>
+  <text x="51" y="119" class="detail">Chat and decisions</text>
+  <rect x="30" y="160" width="237" height="82" rx="10" class="node"/>
+  <text x="51" y="194">Fleet CLI</text>
+  <text x="51" y="221" class="detail">Agents and scripts</text>
+  <rect x="338" y="58" width="323" height="184" rx="10" fill="#142e31" stroke="#438977"/>
+  <text x="362" y="98" class="mint" style="font-size:25px">Coding Fleet</text>
+  <path d="M362 118H636" stroke="#315658"/>
+  <text x="362" y="150" class="detail">Session tracking and inboxes</text>
+  <text x="362" y="180" class="detail">Task scopes and dependencies</text>
+  <text x="362" y="210" class="detail">Git worktrees and audit records</text>
+  <rect x="736" y="58" width="354" height="82" rx="10" class="node"/>
+  <text x="759" y="92">Leader</text>
+  <text x="759" y="119" class="detail">Answers directly or assigns work</text>
+  <rect x="736" y="160" width="354" height="82" rx="10" class="node"/>
+  <text x="759" y="194">Workers</text>
+  <text x="759" y="221" class="detail">Run in separate Git worktrees</text>
+  <text x="30" y="289" class="label amber">DELIVERY</text>
+  <rect x="30" y="313" width="1060" height="68" rx="10" fill="#24242a" stroke="#51473d"/>
+  <text x="52" y="355">Integrated commit</text>
+  <text x="303" y="355" class="amber">Checks + independent review</text>
+  <text x="674" y="355">Authorization</text>
+  <text x="915" y="355" class="mint">GitHub PR</text>
+  <g class="wire">
+    <path d="M248 347H282"/><path d="M619 347H653"/><path d="M860 347H894"/>
+  </g>
+</svg>
