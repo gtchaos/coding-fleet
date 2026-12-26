@@ -2,7 +2,7 @@ import type {Fields,Fleet,Route} from '../types.ts'
 import {HStack,getKeybindings,wrapTextWithAnsi,visibleWidth,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
-import {clean,hung,measure,prLink,prSummary} from './format.ts'
+import {clean,hung,measure,prLink,prSummary,tokenCount,tokenLabel} from './format.ts'
 import {capabilities,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {terminalScreen} from './terminal.ts'
@@ -13,7 +13,7 @@ import {basename,resolve} from 'node:path'
 import {git} from '../governance/git.ts'
 import {cli,version} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
-import {recent,liveActivity,record,activity} from '../orchestration/logs.ts'
+import {recent,liveActivity,record,activity,recordedUsage,type TokenUsage} from '../orchestration/logs.ts'
 import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
@@ -218,6 +218,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     side.blur()
     sidebarPinned=!showSidebar()
   }
+  let tokenStats:TokenUsage|undefined
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
@@ -227,12 +228,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
     const row=data.tasks[index]
-    const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
     const talk=thisChat(), quiet=quietFooter(talk)
     const target=quiet?undefined:footerTarget()
     const small=rowCount()<18
     const model=[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort].filter(Boolean).join(' ')
+    const usage=tokenStats?tokenLabel(tokenStats,w-measure(model)-3):
+      row.reportedTokens==null?'':tokenCount(row.reportedTokens)+(row.partial?'+':'')+' tokens'
     const participant=row.task!=='leader'?row.task+'  '+row.vendor:''
     const pr=!quiet && !small && !target && data.pr
     const right=target?paint(target.label,target.pending?'warn':'muted')+paint(' · ','muted')+paint('F2','strong')+paint(' to view','muted'):
@@ -256,7 +258,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       talk.editor.shellMode?(room<42?'Shell · Enter run locally':'Shell · Enter run locally · Ctrl+R history'):''
     const jobs=talk.showingLoader?'':terminalHint(room-[local,state].reduce((n,s)=>n+(s?measure(s)+3:0),0))
     const hint=quiet || !dir || local?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
-    if (small) return [withTail(paint(compact(room,[local,state,jobs,participant,model,hint,usage,ref]),'muted'))]
+    if (small) return [withTail(paint(compact(room,[local,state,jobs,usage,participant,model,hint,ref]),'muted'))]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
     const subject=participant || (dir && row.goal?clean(row.goal).trim():'')
     const fields:[string,Role][]=[[model,'warn'],[path,'ok'],[ref,'accent'],[usage,'muted']]
@@ -264,14 +266,15 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     for (const [value,role] of fields) {
       if (!value) continue
       const size=measure(value)+(line?3:0)
-      if (line && used+size>w) continue
+      const reserve=tokenStats && (role==='ok' || role==='accent')?measure(usage)+3:0
+      if (line && used+size+reserve>w) continue
       line+=(line?paint(' · ','muted'):'')+paint(clean(value),role)
       used+=size
     }
     if (subject && used+7<=w) line+=paint(' · ','muted')+paint(truncateToWidth(subject,w-used-3,'…'),'accent')
     if (side.focused) return [paint(fit([model,path,ref,subject].filter(Boolean).join(' · '),w),'muted'),'']
     if (quiet) return [line,'']
-    const keys=compact(room,[local,state,jobs,hint]).split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
+    const keys=compact(room,[local,state,jobs,hint]).split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter|esc(?= to interrupt))/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
     return [line,withTail(keys)]
   }
   // Chat
@@ -334,7 +337,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
   const parts={sideWidth,get splitAt(){return showSidebar() || side.focused?sidebarMin:Infinity},
-    side:panel(sideLines),hint:panel(footer),terminalHint,
+    side:panel(sideLines),hint:panel(footer),terminalHint,canInterrupt,
     agents:()=>{
       const team=dir?data.tasks.map(t=>({value:'@'+t.task,label:'@'+t.task,
         description:clean([t.tool,nextLabel(t.state),t.goal].filter(Boolean).join(' · '))})):[]
@@ -439,33 +442,32 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function syncLive(row:Fields,talk:Conversation) {
     const live=liveFor(row)
+    const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
+    const run=owner?.runs.at(-1)
+    tokenStats=run?.state==='running'?undefined:recordedUsage(run)
     // A warm leader can still be idle between accepting a message and claiming it.
     const pendingTurn=row.task==='leader' && row.state==='idle' &&
       snapshot.mail?.findLast(m=>m.from==='user' && m.to==='leader')?.status==='queued'
     if (!row.userStopped && (live?.streaming || dir && (pendingTurn || ['running','queued','checking'].includes(row.state)))) {
-      const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
-      const run=owner?.runs.at(-1)
       const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??(run?.state==='running'?run.startedAt:''))
       const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
       const current=row.state==='running' && run?activity(run,!!live?.streaming):undefined
+      if (current) tokenStats=current.stats
       const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
       const expanded=!!run && talk.expanded.has(run.id)
-      const usage=current?.tokens===undefined?'':'last '+current.tokens.toLocaleString('en-US')+' tokens'
       const phase=live?.streaming?live.phase:pendingTurn?'queued':row.state
       const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
       // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
       const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
       const pending=talk.queued
-      const canInterrupt=row.task==='leader' && leaderBusy()
       let shortcut:[string,string]|undefined
       if (rowCount()>=20 && chatWidth()>=68 && !live?.text && !reading && !talk.asked && !side.focused &&
           !talk.field.isShowingAutocomplete() && !locked()) {
         if (tools.length>1) shortcut=['Ctrl+O',expanded?'collapse tool details':'expand tool details']
-        else if (seconds>=8 && canInterrupt && !talk.shell.running && !talk.editor.shellMode)
+        else if (seconds>=8 && canInterrupt() && !talk.shell.running)
           shortcut=talk.shell.history.length || talk.editor.getText()?['Ctrl+R','search previous prompts']:['!','run a local command, e.g. !ls']
       }
-      const notes=[start?lasted(seconds*1000):'',usage,pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
-        canInterrupt?'Esc to interrupt':'',
+      const notes=[seconds>=1?lasted(seconds*1000):'',pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
         tools.length>1 && !shortcut?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
       // A step folded to one line leaves room for the margin and for the branch it hangs on.
       const width=Math.max(1,chatWidth()-10)
@@ -915,6 +917,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   /** Whether the leader has a turn under way that a person can stop. One they already stopped is on its way out. */
   const leaderBusy=()=>!!dir && data.tasks[0]?.task==='leader' && !data.tasks[0].userStopped &&
     (!!liveLeader?.stream.streaming || data.tasks[0].state==='running')
+  function canInterrupt():boolean {
+    if (data.tasks[index].task!=='leader' || !leaderBusy() || changed() || reading || shortcutsOpen || chord) return false
+    const talk=thisChat()
+    return !quietFooter(talk) && !talk.editor.shellMode
+  }
   /** Stop one participant's running attempt. Its session stays, so a message or a resume continues it. */
   function stop(row:Fields) {
     // A live turn may be answering before the Run records it as running. Then only the live session has anything to stop.
@@ -995,7 +1002,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (k==='escape') {
       const row=data.tasks[index], leader=data.tasks[0]?.task==='leader'
       if (changed()) openChat(index)
-      else if (row.task==='leader') {if (leaderBusy()) stop(row)}
+      else if (row.task==='leader') {if (canInterrupt()) stop(row)}
       else if (leader) openChat(0)
       else leaveChat()
       return true

@@ -79,6 +79,7 @@ export interface Block {id:string,head:string,body:string,shell?:string,markdown
 export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {side:Component,sideWidth:number,splitAt:number,hint:Component,
   terminalHint?:(room:number)=>string,
+  canInterrupt?:()=>boolean,
   agents?:()=>SelectItem[],editable:()=>boolean,submit:(text:string)=>void}
 
 // Like Pi's model selector, keep the search field focused while arrows move through matches.
@@ -212,14 +213,21 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   live.addChild(liveSteps)
   // Saved messages end with a spacer. Live output needs the loader's own gap.
   let working=false, hasProgress=false, tip='', inlineStatus=''
+  let detail=''
+  // Pi updates editor focus and completion after the key listener. Check Esc at render time.
+  function statusDetail() {
+    const text=parts.canInterrupt?.()?[detail,'esc to interrupt'].filter(Boolean).join(' · '):detail
+    return text?' ('+text+')':''
+  }
   // A streaming answer takes the loader's place with the same trailing spacer as a saved reply.
   live.addChild(panel(()=>inlineStatus?['']:[]))
   const status=panel(width=>{
     if (!working) return []
     const rows=loader.render(width).slice(hasProgress?0:1,2)
     const line=rows.length-1
-    const hint=parts.terminalHint?.(width-visibleWidth(rows[line].trimEnd())-3)
-    if (hint) rows[line]=rows[line].trimEnd()+muted(' · '+hint)
+    rows[line]=rows[line].trimEnd()+statusDetail().split(/(esc)(?= to interrupt)/).map((part,i)=>i%2?strong(part):muted(part)).join('')
+    const hint=parts.terminalHint?.(width-visibleWidth(rows[line])-3)
+    if (hint) rows[line]+=muted(' · '+hint)
     if (tip && visibleWidth(tip)<=width) rows.push(tip)
     return [...rows,'']
   })
@@ -276,7 +284,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   let shown=new Map<string,{block:Block,box:Container}>()
   const expanded=new Set<string>()
   return {root,editor,scroll,expanded,shell,
-    get inlineStatus() {return inlineStatus},
+    get inlineStatus() {return inlineStatus && inlineStatus+statusDetail()},
     get showingLoader() {return working},
     get queued() {return queued},
     toggleSteps(width:number,active?:string) {
@@ -405,12 +413,11 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       commentary.setText(prose(progress))
       liveSteps.setText(steps.length?faint(steps.join('\n')):'')
       tip=shortcut?muted('  └ ')+strong(roles.tip('Tip:'))+muted(' Press ')+roles.ok(shortcut[0])+muted(' to '+shortcut[1]+'.'):''
-      const label=prose(now)+(notes.length?' ('+notes.map(prose).join(' · ')+')':'')
+      detail=notes.map(prose).join(' · ')
+      const label=prose(now)
       inlineStatus=text && !hasProgress?label:''
       const showLoader=!!now && !inlineStatus
-      if (showLoader) {
-        loader.setMessage(label.split(/(Esc)(?= to interrupt)/).map((part,i)=>i%2?strong(part):muted(part)).join(''))
-      }
+      if (showLoader) loader.setMessage(muted(label))
       if (showLoader===working) return
       working=showLoader
       if (working) loader.start()

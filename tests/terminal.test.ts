@@ -823,7 +823,7 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   const r=repo(t)
   r.stub('codex',[
     "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
-    "console.log(JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:1234}}}}))",
+    "console.log(JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{inputTokens:1000,cachedInputTokens:500,outputTokens:234},total:{inputTokens:3200,cachedInputTokens:2000,outputTokens:456},modelContextWindow:10000}}}))",
     "for(const command of ['git status','npm test']) console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command}}))",
     "setTimeout(()=>{},20000)"
   ].join('\n'))
@@ -838,9 +838,10 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   const hint=width===60?'Ctrl+O +1':'└ Tip: Press Ctrl+O to expand tool details.'
   const folded=await s.see(hint)
   if (width===60) assert.doesNotMatch(folded,/Tip:/)
-  else assert.match(folded,/Working .*\n +└ Tip: .*\n *\n *\n❯ 草稿/)
+  else assert.match(folded,/Working.*\n +└ Tip: .*\n *\n *\n❯ 草稿/)
   assert.doesNotMatch(folded,/Command Center/)
-  assert.match(folded,/Working \(\d+s · last 1,234 tokens/)
+  assert.match(folded,/❯ 草稿\s+[^\n]*↑1\.2k ↓456 R2\.0k CH50\.0% 12\.3%\/10k/)
+  assert.doesNotMatch(folded,/Working.*(tokens|↑)|esc to interrupt|Working \(0s\b/)
   assert.doesNotMatch(folded,/for agents|for shortcuts|Tab to queue/)
   const activity=folded.split('\n').find(line=>line.includes('1 active · F2 to view'))!
   assert.equal(activity.trimEnd().length,width)
@@ -949,6 +950,7 @@ test('tool results follow their IDs out of order and never echo arbitrary output
 
 test('live token snapshots include Claude cache reads and replace cumulative deltas',async t=>{
   const {activity}=await import('../src/orchestration/logs.ts')
+  const {tokenLabel}=await import('../src/tui/format.ts')
   const log=path.join(repo(t).tmp,'usage.log'), run={log} as any
   const append=(event:object)=>fs.appendFileSync(log,JSON.stringify({type:'stream_event',event})+'\n')
   assert.equal(activity(run).tokens,undefined)
@@ -957,8 +959,32 @@ test('live token snapshots include Claude cache reads and replace cumulative del
   append({type:'message_delta',usage:{output_tokens:4}})
   append({type:'message_delta',usage:{output_tokens:7}})
   assert.equal(activity(run).tokens,24)
+  assert.equal(tokenLabel(activity(run).stats!,80),'last ↑10 ↓7 R7 CH41.2%')
+  fs.appendFileSync(log,JSON.stringify({type:'result',usage:{input_tokens:30,cache_read_input_tokens:14,cache_creation_input_tokens:9,output_tokens:12}})+'\n')
+  assert.equal(tokenLabel(activity(run).stats!,80),'turn ↑30 ↓12 R14 W9 CH41.2%')
   fs.appendFileSync(log,JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:33},total:{totalTokens:300}}}}))
   assert.equal(activity(run).tokens,33)
+  assert.equal(tokenLabel(activity(run).stats!,80),'300 tokens')
+})
+
+test('Pi message usage accumulates once and Codex session snapshots replace previous totals',async t=>{
+  const {recordedUsage}=await import('../src/orchestration/logs.ts')
+  const {tokenLabel}=await import('../src/tui/format.ts')
+  const log=path.join(repo(t).tmp,'usage.log'), run={log,state:'running'} as any
+  const label=(width=80)=>tokenLabel(recordedUsage(run)!,width)
+  const message={role:'assistant',usage:{input:300,output:50,cacheRead:700,cacheWrite:0}}
+  for (let i=0;i<2;i++) {
+    for (const type of ['message_start','message_end']) fs.appendFileSync(log,JSON.stringify({type,message})+'\n')
+  }
+  assert.equal(label(),'turn ↑600 ↓100 R1.4k CH70.0%')
+  assert.equal(label(16),'turn ↑600 ↓100')
+  const event={method:'thread/tokenUsage/updated',params:{tokenUsage:{
+    last:{inputTokens:2000,cachedInputTokens:1500,outputTokens:500},modelContextWindow:10000,
+    total:{inputTokens:1200000,cachedInputTokens:200000,outputTokens:12000,reasoningOutputTokens:8000}}}}
+  fs.appendFileSync(log,(JSON.stringify(event)+'\n').repeat(2))
+  assert.equal(label(),'↑1.0M ↓12k R200k CH75.0% 25.0%/10k')
+  run.state='passed'
+  assert.equal(label(11),'↑1.0M ↓12k')
 })
 
 test('typing and status updates leave unchanged streaming Markdown cached',async t=>{
