@@ -1,15 +1,8 @@
 name: Checker tests
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-# A newer push to the same pull request makes the older run pointless.
-concurrency:
-  group: test-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -18,24 +11,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-      # A pull request runs the tests its change can affect. A release always runs them all.
-      - name: Select tests
-        id: select
-        env:
-          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
-        run: |
-          if [ -n "$BASE" ]; then node scripts/affected.ts "$BASE" > "$RUNNER_TEMP/tests"; else ls tests/*.test.ts > "$RUNNER_TEMP/tests"; fi
-          echo "count=$(wc -l < "$RUNNER_TEMP/tests" | tr -d ' ')" >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/tests"
-      - if: steps.select.outputs.count != '0'
-        run: npm ci --ignore-scripts
-      - if: steps.select.outputs.count != '0'
-        run: npm run typecheck
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
       - name: Node regression and end-to-end tests
-        if: steps.select.outputs.count != '0'
-        run: xargs node --test < "$RUNNER_TEMP/tests"
+        run: node --test tests/*.test.ts

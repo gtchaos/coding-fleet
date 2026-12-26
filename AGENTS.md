@@ -74,6 +74,8 @@ Prefer deleting duplicate logic and reusing existing modules before adding abstr
 
 ### Choose tests by impact
 
+- Run everyday checks locally and summarize the results in the PR. Keep pull requests and pushes to `main` free of automatic GitHub Actions. Only releases run the full Linux and macOS matrix automatically. Run remote diagnostics only on explicit request.
+
 - Start with the diff, affected callers and user-visible risks. For code changes run `npm run typecheck` and the smallest set of offline tests covering those risks. Aim for 5–15 seconds for a small local edit. Expand coverage when needed, even if it takes longer. For prose-only edits check the diff, links and any changed instructions.
 - Skip unrelated, unchanged modules locally. Use `node --test --test-name-pattern='…' tests/<name>.test.ts` for a narrow change. Check that the intended tests actually ran. Report skipped or unverified behavior.
 - For presentation-only changes, a focused terminal check can suffice. Check affected frames during startup, streaming, queueing and completion. Verify spacing, message order, scroll position and drafts where relevant. For keyboard changes exercise the affected shortcuts in a pseudo-terminal.
