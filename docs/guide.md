@@ -27,7 +27,7 @@ Your main agent is the **leader**. Give it a task when you’re ready.
 
 > Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
 
-Fleet saves the conversation and its tasks as a **Run**. Type `/new` to start another one.
+Fleet saves the conversation and its tasks as a **Run**. Type `/new` for a blank chat. Your first message creates a new Run. The leader and each newly dispatched worker start separate sessions, even if you reuse a name like `@backend`. Use `/resume` to continue earlier work.
 
 ## Work with agents
 
@@ -46,7 +46,9 @@ An existing teammate takes priority over a tool with the same name.
 
 A standalone CLI like `@claude` keeps running when you quit Fleet. Reopen Fleet in the same checkout on the same machine, then type `@claude` again or select it with **←** or `/ps`. Only one Fleet window can control it at a time.
 
-Use `/stop` or exit the CLI to end it. An attached worker still needs to be released before quitting.
+An embedded Claude worker stays reserved for its original Run. Reopen it with `fleet --resume ID` and select the worker with **←** or `/ps`. In the team list, select the worker and press **a**.
+
+Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s files on release and flags changes for inspection.
 
 ## Find your way around
 

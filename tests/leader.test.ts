@@ -928,22 +928,45 @@ test('discussion can become delegated work in the same confirmed leader session'
   assert.equal(s.tasks[1].runs.length,0)
 })
 
-test('a blank /new opens a solo draft and clears the prior publication grant',
+test('a blank /new isolates leader and same-name worker sessions and clears the publication grant',
   {skip:!typesKeys,timeout:30000},async t=>{
   const r=repo(t)
-  r.stub('codex',completed)
-  const s=openScreen('node "'+cli+'" run first --agent codex -f demo --publish ready',120,24,
+  r.stub('claude',`
+    const session_id=process.argv[process.argv.indexOf('--session-id')+1]
+    const done=()=>console.log(JSON.stringify({type:'result',session_id,is_error:false,result:'finished'}))
+    if (process.env.FLEET_ROLE==='leader') require('readline').createInterface({input:process.stdin}).on('line',done)
+    else {require('fs').writeFileSync('api','managed');done()}
+  `)
+  async function dispatch(name:string) {
+    await until(()=>state(r,name).leader.state==='idle')
+    const agent={tool:'claude'}
+    r.init({name,tasks:[task('api',agent)],reviewer:agent})
+    r.call('dispatch','api','--wait','-f',name)
+    await until(()=>state(r,name).leader.runs.length===2 && state(r,name).leader.state==='idle')
+  }
+  const s=openScreen('node "'+cli+'" run first --agent claude -f demo --publish ready',120,24,
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   await s.see('Ask Fleet anything')
-  await until(()=>state(r).leader.state==='idle')
+  await dispatch('demo')
   s.type('/new\r')
   assert.doesNotMatch(await s.see('Ask a question'),/TEAM \(Tab switch/)
   assert.equal(r.call('list').length,1)
   s.type('another question\r')
   await s.see('❯ another question')
   const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
-  await until(()=>state(r,name).leader.state==='idle')
+  await dispatch(name)
+  const sessions=new Set<string>()
+  for (const run of [state(r),state(r,name)]) {
+    const [leader,followup]=run.leader.runs
+    assert.equal(followup.session,leader.session)
+    for (const attempt of [leader,run.tasks[0].runs[0]]) {
+      assert.equal(attempt.state,'passed')
+      assert.ok(attempt.session && !attempt.resuming)
+      sessions.add(attempt.session)
+    }
+  }
+  assert.equal(sessions.size,4)
   assert.equal(state(r,name).autoPublish,undefined)
   assert.equal(state(r).autoPublish,'ready')
   s.type('/quit\r')

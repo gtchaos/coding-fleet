@@ -1362,8 +1362,7 @@ test('leading @ routes only to the chosen task and dispatches an eligible assign
   assert.equal(state.tasks[2].runs.length,0)
 })
 
-test('a Claude pane keeps its PTY and draft across chat, focus and worker switches',
-  {skip:!typesKeys,timeout:35000},async t=>{
+function dispatchedClaudeWorker(t:Parameters<typeof repo>[0]) {
   const r=repo(t)
   r.stub('claude',String.raw`
     const fs=require('fs')
@@ -1373,6 +1372,7 @@ test('a Claude pane keeps its PTY and draft across chat, focus and worker switch
       console.log(JSON.stringify({type:'result',subtype:'success',session_id:sid,result:'finished'}))
       return
     }
+    setTimeout(()=>process.exit(),45000).unref()
     process.stdin.setRawMode(true)
     const out=s=>process.stdout.write(s)
     out('\x1b[2J\x1b[H\x1b[?2004h\x1b[32mClaude 中文\x1b[0m '+process.pid+' '+process.argv[3]+'\r\n')
@@ -1388,6 +1388,12 @@ test('a Claude pane keeps its PTY and draft across chat, focus and worker switch
   const host={tool:'native',provider:'anthropic'}
   r.init({tasks:[task('web',host),task('api',{tool:'claude'})],reviewer:host})
   r.call('dispatch','api','--wait')
+  return r
+}
+
+test('a Claude worker keeps its exclusive PTY across quit, reconnect and abrupt dashboard loss',
+  {skip:!typesKeys,timeout:50000},async t=>{
+  const r=dispatchedClaudeWorker(t)
   const attempt=r.call('history').tasks[1].runs[0]
   const s=openScreen('node "'+cli+'" tui',132,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
@@ -1419,15 +1425,89 @@ test('a Claude pane keeps its PTY and draft across chat, focus and worker switch
   s.type('\x18f')
   await s.see('q quit')
   s.type('q')
-  await s.see('Exit the native terminal in @api first')
-  s.type('m\x18j')
-  await s.see('Claude 中文 '+pid)
-  s.type('\x04')
-  await s.see('native terminal closed')
+  assert.equal(await s.exited,0)
+  const owner=r.call('history').tasks[1].attachment
+  assert.ok(owner?.pid)
+  assert.match(r.fail('dispatch','api').message,/already attached/)
+  assert.match(r.fail('finish','api').message,/already attached/)
+  assert.match(r.fail('attach','api').message,/already attached/)
+
+  const reopen=async()=>{
+    const window=openScreen('echo $$ > dashboard-pid; exec node "'+cli+'" --resume demo',120,26,
+      {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+    t.after(()=>window.child.kill())
+    await window.see('q quit')
+    window.type('m')
+    await window.see('Ask Fleet anything')
+    return window
+  }
+  const second=await reopen()
+  second.type('/ps\r')
+  await second.see('Worker terminal · reconnect')
+  second.type('\r')
+  const rejoined=await second.see('Claude 中文 '+pid)
+  assert.match(rejoined,/你好<paste>粘贴中文<\/paste>/)
+  assert.ok(rejoined.includes(attempt.session))
+  const secondPid=Number(fs.readFileSync(path.join(r.cwd,'dashboard-pid'),'utf8'))
+  const third=await reopen()
+  third.type('@api\r')
+  await third.see('open in another Fleet window')
+  second.type('still attached')
+  await second.see('still attached')
+  process.kill(secondPid,'SIGKILL')
+  await second.exited
+  assert.deepEqual(r.call('history').tasks[1].attachment,owner)
+  assert.match(r.fail('send','api','--message','another instruction').message,/already attached/)
+  third.type('\x18j')
+  assert.ok((await third.see('still attached')).includes('Claude 中文 '+pid))
+  third.type('\x04')
+  await third.see('native terminal closed')
   const worker=r.call('history').tasks[1]
   assert.equal(worker.attachment,undefined)
   assert.equal(worker.state,'inspection_required')
   assert.equal(worker.runs.length,1)
+  third.type('\x04')
+  assert.equal(await third.exited,0)
+})
+
+test('a detached worker belongs to its Run and releases unchanged on /stop',
+  {skip:!typesKeys,timeout:35000},async t=>{
+  const r=dispatchedClaudeWorker(t)
+  const before=r.call('history').tasks[1]
+  const start=()=>openScreen('node "'+cli+'" --resume demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  const first=start()
+  t.after(()=>first.child.kill())
+  await first.see('q quit')
+  first.type('m@api\r')
+  const label=(await first.see(/Claude 中文 \d+/)).match(/Claude 中文 \d+/)![0]
+  first.type('\x18f')
+  await first.see('q quit')
+  first.type('q')
+  await first.exited
+  const s=start()
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('\x1b[Ba')
+  await s.see(label)
+  s.type('\x18a\x1b[A\r')
+  await s.see('Ask Fleet anything')
+  s.type('/new\r')
+  await s.see('Ask a question')
+  s.type('/ps\r')
+  await s.see('No background terminals')
+  assert.ok(r.call('history').tasks[1].attachment)
+  s.type('/resume\r')
+  await s.see('Open a run')
+  s.type('\r')
+  await s.see('Command Center')
+  s.type('/stop\r')
+  await s.see('Worker terminal · reconnect')
+  s.type('\x1b[B\r')
+  await s.see('@api · native terminal closed')
+  const after=r.call('history').tasks[1]
+  assert.equal(after.attachment,undefined)
+  assert.equal(after.state,before.state)
+  assert.deepEqual(after.runs,before.runs)
   s.type('\x04')
   assert.equal(await s.exited,0)
 })
