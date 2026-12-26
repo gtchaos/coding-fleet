@@ -417,6 +417,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   assert.doesNotMatch(await s.see('answer recorded'),/original message/)
   s.type('\x04')
   assert.equal(await s.exited,0)
+  assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● run-|answer recorded/)
   const runs=r.call('list')
   assert.equal(runs.length,2)
   const name=runs.find((run:{fleet:string})=>run.fleet!=='saved').fleet
@@ -460,7 +461,7 @@ test('--resume prefers an exact custom name over a generated short ID',
   }
 })
 
-test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new replies',
+test('/resume scopes Up and Ctrl+R to the open run and quitting never reprints replies',
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
   r.stub('codex',[
@@ -494,10 +495,10 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   while (leader().runs.length<2 || leader().state!=='idle') await new Promise(resolve=>setTimeout(resolve,50))
   s.type('\x04')
   assert.equal(await s.exited,0)
-  assert.match(s.raw().split('\x1b[?1049l').at(-1)!,/● one\r?\nreport for this run/)
+  assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run|The leader keeps working/)
   const reopened=openScreen('node "'+cli+'" --resume one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>reopened.child.kill())
-  await reopened.see('report for this run')
+  assert.match(await reopened.see('report for this run'),/^  report for this run *$/m)
   reopened.type('草稿\x12')
   const history=await reopened.see('Prompt history')
   assert.match(history,/→ tidy the parser again/)
@@ -514,7 +515,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   await reopened.see(/❯ tidy the parser *\n *\n +codex/)
   reopened.type('\x15\x04')
   assert.equal(await reopened.exited,0)
-  assert.doesNotMatch(reopened.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run/)
+  assert.doesNotMatch(reopened.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run|The leader keeps working/)
   const sent=r.call('history','-f','one').mail.filter((m:{from:string})=>m.from==='user').map((m:{body:string})=>m.body)
   assert.deepEqual(sent,['tidy the parser','tidy the parser again'])
 })
@@ -622,11 +623,11 @@ test('what the leader did stays in the conversation after its turn, and Ctrl+O u
   r.call('run','check it','--agent','codex','-f','demo')
   const s=openScreen('node "'+cli+'" --resume demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  const folded=await s.see('● all green')
-  assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
+  const folded=await s.see('  all green')
+  assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n  all green/)
   assert.doesNotMatch(folded,/\$ npm test/)
   s.type('\x0f')
-  assert.match(await s.see('$ npm test'),/▾ 2 tool calls · \d+s · Ctrl\+O to collapse\s*\n    ├ \$ git status\s*\n    └ \$ npm test\s*\n\s*\n● all green/)
+  assert.match(await s.see('$ npm test'),/▾ 2 tool calls · \d+s · Ctrl\+O to collapse\s*\n    ├ \$ git status\s*\n    └ \$ npm test\s*\n\s*\n  all green/)
   s.type('\x0f')
   assert.doesNotMatch(await s.see('Ctrl+O to expand'),/\$ npm test/)
   s.type('\x04')
@@ -809,12 +810,13 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
     assert.equal(s.cursor().col,4)
   }
   s.type('\r')
-  const done=await s.see(/● 检查完成/)
+  const done=await s.see(/^  检查完成/m)
   assert.match(done,/❯ 你好/)
   assert.match(done,/← agents · \? shortcuts/)
   assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet/)
   s.type('/quit\r')
   assert.equal(await s.exited,0)
+  assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● run-|检查完成/)
 })
 
 for (const width of [60,120]) test('active tools toggle with the draft intact at '+width+' columns', {skip:!typesKeys,timeout:30000},async t=>{
@@ -886,7 +888,7 @@ test('your own message stands on a shade of the terminal background, once the te
     }
   }
   await s.see('❯ start')
-  await s.see('● done')
+  await s.see('  done')
   // Until the terminal has said, nothing is drawn in a colour of Fleet's own choosing.
   assert.doesNotMatch(s.raw(),/\x1b\[(?:38|48);/)
   // The shade is a step from the background toward the text, on a dark theme and on a light one.
@@ -899,7 +901,7 @@ test('your own message stands on a shade of the terminal background, once the te
   await shaded('224;224;224')
   // Both the prompt and the message have a surface. Agent replies remain unshaded.
   assert.match(s.raw(),/\x1b\[48;2;224;224;224m[^\n]*Ask Fleet anything/)
-  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m● done/)
+  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m  done/)
   s.type('\x04')
   assert.equal(await s.exited,0)
 })
@@ -1444,6 +1446,7 @@ test('installed @tools open native panes without a Run and reuse their original 
   for (const tool of ['codex','claude','pi']) r.stub(tool,`
     if (process.argv.length!==2 || !process.stdin.isTTY) process.exit(42)
     process.stdin.setRawMode(true)
+    process.stdout.write('earlier output\\r\\n'+'line\\r\\n'.repeat(30))
     process.stdout.write('${tool} native '+process.pid+'\\r\\n')
     process.stdin.on('data',b=>{
       if (b[0]===4) process.exit(0)
@@ -1462,6 +1465,11 @@ test('installed @tools open native panes without a Run and reuse their original 
   assert.ok(pid)
   assert.match(screen,/Command Center/)
   assert.match(screen,/Ready 2[\s\S]*@codex[\s\S]*Interactive · Native CLI/)
+  assert.doesNotMatch(screen,/earlier output/)
+  s.type('\x1b[<64;55;5M'.repeat(15))
+  await s.see('earlier output')
+  s.type('\x1b[<65;55;5M'.repeat(15))
+  await s.see('codex native '+pid)
   s.type('\x18a\x07')
   const grouped=await s.see('codex 2')
   assert.match(grouped,/○ leader[\s\S]*› ○ @codex[\s\S]*Interactive · Native CLI/)

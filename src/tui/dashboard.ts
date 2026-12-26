@@ -52,10 +52,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const attention=(t:Fields):string|undefined=>t.attention
   // While a dashboard has the run open, nobody needs a notification about it.
   let leave=()=>{}, absent:Block|undefined
-  const lastReply=(state:Fleet)=>state.mail?.findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')
-  let initialReply:string|undefined
   function present(returning=false) {
-    initialReply=dir?lastReply(snapshot)?.id:undefined
     leave()
     leave=()=>{}
     absent=undefined
@@ -146,7 +143,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   ]
   const keys=getKeybindings()
   keys.setUserBindings({...keys.getUserBindings(),'tui.altScreen.search':['f3',...keys.getKeys('tui.altScreen.search')]})
-  const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:false})
+  // In the alternate screen, disabling mouse reporting turns wheel gestures into ↑↓ on
+  // some terminals. Let Pi route wheel events to the ScrollView and keep ↑↓ for history.
+  const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:true,wheelScrollLines:'auto'})
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet
@@ -238,7 +237,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return [withTail(paint(fit(next && measure(prompt)>room?'◆ Clear draft to answer':prompt,room),'warn'))]
     }
     if (row.attention && locked() && !choice()) return [withTail(paint(fit(row.attention,room),'warn'))]
-    const state=mode()
+    const state=mode() || (quiet?'':talk.inlineStatus)
     const local=quiet?'':talk.shell.running?'Local shell · Ctrl+C interrupt':
       talk.editor.shellMode?(room<42?'Shell · Enter run locally':'Shell · Enter run locally · Ctrl+R history'):''
     const hint=quiet || !dir || local?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
@@ -457,7 +456,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const width=Math.max(1,chatWidth()-10)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
       const details=expanded?hung(steps):steps.map(line=>'▸ '+line)
-      talk.setLive(action,notes,{steps:details,text:live?.text?live.text+'▍':'',progress:live?.progress,shortcut})
+      talk.setLive(action,notes,{steps:details,text:live?.text,progress:live?.progress,shortcut})
     } else talk.setLive()
   }
 
@@ -530,15 +529,21 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     notice=row.task==='leader' && leaderBlockReason(row) || 'Read only · Esc back to the leader'
   })}
+  const terminalPane=panel(width=>{
+    const screen=pane()
+    if (!screen) return []
+    const keys=native.startsWith('@')?(chord?'A agents · F Fleet':'^X F Fleet · ^X A agents'):
+      chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
+    return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+screen.task,'muted')]
+  })
+  terminalPane.handleMouse=event=>{
+    if (event.type!=='wheel' || !event.wheelDelta) return
+    pane()?.scroll(event.wheelDelta)
+    return {handled:true,render:false}
+  }
   const terminalLayout=new HStack([
     {component:parts.side,basis:sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
-    {component:panel(width=>{
-      const screen=pane()
-      if (!screen) return []
-      const keys=native.startsWith('@')?(chord?'A agents · F Fleet':'^X F Fleet · ^X A agents'):
-        chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
-      return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+screen.task,'muted')]
-    }),basis:0,grow:1}
+    {component:terminalPane,basis:0,grow:1}
   ])
   let focused:Component|undefined
   function draw() {
@@ -612,18 +617,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function restore() {
     for (const talk of conversations.values()) talk.shell.stop(true)
     clearTimeout(timer)
-    const working=!!dir && (liveLeader?.stream.streaming || data.tasks[0]?.task==='leader' && data.tasks[0].state==='running')
+    // A completed turn may already be on disk while its last stream frame is still visible.
+    let working=leaderBusy()
+    if (working) try {working=read(dir).leader?.state==='running'} catch { /* keep the last known state */ }
     liveLeader?.detach()
     leave()
     tui.stop({preserveScreen:true})
-    // Reopening a thread should not copy the same reply into the terminal on every exit.
-    // A reply can reach disk between the last redraw and Ctrl+D.
-    let reply=dir?lastReply(snapshot):undefined
-    if (dir) try {reply=lastReply(read(dir))} catch { /* keep the last visible reply */ }
-    if (reply?.body && reply.id!==initialReply) {
-      const lines=reply.body.split('\n').map(clean)
-      stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --resume '+data.fleet+' shows the rest':'')+'\n\n')
-    }
     if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }

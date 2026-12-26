@@ -33,16 +33,19 @@ export function terminalScreen(child:IPty,redraw:()=>void) {
   term.onData(reply=>{if (!closed) child.write(reply)})
   child.onData(chunk=>term.write(chunk,()=>{if (!closed) redraw()}))
   child.onExit(()=>{closed=true;term.dispose()})
+  function scroll(lines:number) {
+    if (closed || term.buffer.active.type!=='normal' || !term.buffer.active.baseY) return false
+    term.scrollLines(lines)
+    redraw()
+    return true
+  }
   return {
+    scroll,
     stop() {if (!closed) child.kill()},
     input(raw:string) {
       if (closed) return
       const key=parseKey(raw), buffer=term.buffer.active
-      if (buffer.type==='normal' && buffer.baseY && (key==='pageUp' || key==='pageDown')) {
-        term.scrollLines((key==='pageUp'?-1:1)*Math.max(1,term.rows-1))
-        redraw()
-        return
-      }
+      if ((key==='pageUp' || key==='pageDown') && scroll((key==='pageUp'?-1:1)*Math.max(1,term.rows-1))) return
       if (buffer.viewportY!==buffer.baseY) term.scrollToBottom()
       if (raw.startsWith('\x1b[200~') && raw.endsWith('\x1b[201~') && !term.modes.bracketedPasteMode)
         raw=raw.slice(6,-6)
