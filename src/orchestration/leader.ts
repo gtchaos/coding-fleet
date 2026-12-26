@@ -146,6 +146,11 @@ export function leaderBlockReason(row:Fields):string|undefined {
   if (row.gate) return 'Decision pending'
 }
 
+export const chatReadOnly=(row:Fields)=>row.interactive || (row.task==='leader' ? !!leaderBlockReason(row) :
+  row.task==='review' || row.state==='stale' ||
+  ['done','passed','superseded','host_change_required','checking','verification_failed',
+    'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state))
+
 /** Human-only TUI Chat send: settles a stale attempt or unblocks a paused leader unless hard-blocked. */
 export function chatSendLeader(dir:string,body:string,{transferId,images}:Fields={}) {
   return edit(dir,s=>{

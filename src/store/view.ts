@@ -1,6 +1,6 @@
 import type {Run,Fields,Task,Fleet} from '../types.ts'
 import path from 'node:path'
-import {commit,need} from '../governance/git.ts'
+import {commit,need,pollCommit} from '../governance/git.ts'
 import {attached,observe,originalHost,recovery,stalled} from '../agents/agents.ts'
 import {read,optionalRun} from './store.ts'
 import {designExhausted,needsDesign,integrated,blockers,turnLimit,idleTurns,runLimit,strikes,slots,budgetExhausted} from './rules.ts'
@@ -107,10 +107,24 @@ function attention(s:Fleet,summary:ReturnType<typeof progress>,head:string,t:Fie
   if (t.task==='review' && summary.nextAction==='approval_required') return 'Owner approval required'
 }
 
-export function view(dir:string,selected?:string,s=read(dir)) {
+function current(dir:string,s:Fleet) {
   // A controller records its result and then exits. A snapshot taken just before can look stale, so read once more.
-  if ([s.leader,...s.tasks].some(t=>t && stalled(t))) s=read(dir)
-  const head=s.ref?commit(s.root,s.ref):s.base
+  return [s.leader,...s.tasks].some(t=>t && stalled(t))?read(dir):s
+}
+
+export function view(dir:string,selected?:string,s=read(dir)) {
+  s=current(dir,s)
+  return project(s,s.ref?commit(s.root,s.ref):s.base,selected)
+}
+
+export async function pollView(dir:string) {
+  const initial=read(dir)
+  const head=initial.ref?await pollCommit(initial.root,initial.ref):initial.base
+  const state=current(dir,initial)
+  return {state,next:project(state,head)}
+}
+
+function project(s:Fleet,head:string,selected?:string) {
   const summary=progress(s,head)
   const rows=s.tasks.map(t=>{
     const item=row(t)

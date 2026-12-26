@@ -1,5 +1,6 @@
 import type {Task,Fleet,Checks} from '../types.ts'
-import {spawnSync} from 'node:child_process'
+import {promisify} from 'node:util'
+import {execFile,spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -10,9 +11,10 @@ export const json = (file:string) => JSON.parse(fs.readFileSync(file, 'utf8'))
 export const inside = (p:string, scope:string) => p === scope || p.startsWith(scope+'/')
 export const unique = <T>(items:T[]) => [...new Set(items)]
 export const text = (s:unknown):s is string => typeof s === 'string' && !!s.trim() && !/[\x00-\x1f\x7f]/.test(s)
+const gitArgs=(repo:string,args:string[])=>['--no-replace-objects','--no-optional-locks','-C',repo,
+  '-c','core.fsmonitor=false','-c','core.whitespace=blank-at-eol,blank-at-eof,space-before-tab',...args]
 export function gitResult(repo:string, args:string[], env :NodeJS.ProcessEnv= process.env) {
-  const p = spawnSync('git', ['--no-replace-objects','--no-optional-locks','-C',repo,'-c','core.fsmonitor=false',
-    '-c','core.whitespace=blank-at-eol,blank-at-eof,space-before-tab',...args],
+  const p = spawnSync('git',gitArgs(repo,args),
     {env, maxBuffer:32*1024*1024})
   if (p.error) throw p.error
   return p
@@ -24,11 +26,18 @@ export function git(repo:string, ...args:string[]) {
   need(p.status === 0, /not a git repository/i.test(said) ? notRepository : said || 'Git failed: '+args[0])
   return new TextDecoder('utf8',{fatal:true}).decode(p.stdout)
 }
+const revision=(ref:string)=>['rev-parse','--verify','--end-of-options',ref+'^{commit}']
+const execGit=promisify(execFile)
+/** Read-only status polling must leave the terminal event loop free to process input. */
+export async function pollCommit(repo:string,ref:string) {
+  const {stdout}=await execGit('git',gitArgs(repo,revision(ref)),{timeout:5000})
+  return stdout.trim()
+}
 export function commit(repo:string,ref:string) {
   // HEAD names a commit in every repository that has one.
   need(ref!=='HEAD' || gitResult(repo,['rev-parse','--verify','--quiet','HEAD^{commit}']).status!==1,
     'This repository has no commits yet. Make a first commit, then run fleet again.')
-  return git(repo,'rev-parse','--verify','--end-of-options',ref+'^{commit}').trim()
+  return git(repo,...revision(ref)).trim()
 }
 export const ancestor = (repo:string,base:string,head:string) => gitResult(repo,['merge-base','--is-ancestor',base,head]).status === 0
 const records = (raw:string) => raw.split('\0').filter(Boolean)

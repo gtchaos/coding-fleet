@@ -32,6 +32,48 @@ test('real terminal renders, navigates and restores cursor without launching wor
   assert.equal(r.call('history').tasks[1].runs.length,0)
 })
 
+test('the board stays interactive during Git polling and remembers detail scroll per task',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.init({tasks:[task(),task('web')]})
+  const s=openScreen('node "'+cli+'" --resume demo',86,12,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('Enter details')
+  // Hold the next revision lookup until we have navigated the board.
+  const pending=path.join(r.tmp,'polling')
+  const wrapper=path.join(r.bin,'git')
+  fs.writeFileSync(wrapper,[
+    '#!/bin/sh',
+    'case " $* " in *" rev-parse "*) touch "$HOME/polling" ;; esac',
+    'while test -f "$HOME/polling"; do sleep 0.05; done',
+    'exec /usr/bin/git "$@"'
+  ].join('\n'),{mode:0o755})
+  try {
+    for (let i=0;i<300 && !fs.existsSync(pending);i++) await new Promise(resolve=>setTimeout(resolve,25))
+    assert.ok(fs.existsSync(pending),'expected a background revision lookup')
+    s.type('\r')
+    await s.see('Esc back',3000)
+  } finally {
+    fs.unlinkSync(wrapper)
+    fs.rmSync(pending,{force:true})
+  }
+  s.type('\x1b[F')
+  await s.see('originalHost')
+  s.type('\x1b')
+  await s.see('Enter details')
+  s.type('j\r')
+  await s.see('Implement web')
+  await s.see('Esc back')
+  s.type('\x1b')
+  await s.see('Enter details')
+  s.type('k\r')
+  await s.see('originalHost')
+  s.type('\x1b[H')
+  await s.see('Implement api')
+  s.type('q')
+  assert.equal(await s.exited,0)
+})
+
 for (const tool of ['codex','claude','agy','gemini','pi','opencode']) {
   test(tool+' selects exact session and rejects drift',t=>{
     const r=repo(t)
@@ -1547,7 +1589,7 @@ test('a detached worker belongs to its Run and releases unchanged on /stop',
 
 test('the worker viewport scrolls, clips colors and wide text, and resizes the native PTY',
   {skip:!hasTerminal,timeout:10000},async t=>{
-  const {terminalScreen}=await import('../src/tui/terminal.ts')
+  const {terminalScreen}=await import('../src/terminal/screen.ts')
   const {CURSOR_MARKER,visibleWidth}=await import('@earendil-works/pi-tui')
   const pty=(await import('@lydell/node-pty')).default
   const child=pty.spawn(process.execPath,['-e',String.raw`

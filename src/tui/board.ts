@@ -1,0 +1,185 @@
+import {ScrollView,VStack,wrapTextWithAnsi,type Input,type Component} from '@earendil-works/pi-tui'
+import type {Fields,Fleet} from '../types.ts'
+import {liveActivity,recent} from '../orchestration/logs.ts'
+import {diff} from '../orchestration/workers.ts'
+import {panel,slashCommands,tint} from './chat.ts'
+import {clean,fit,format,prLink,prSummary,roster} from './format.ts'
+import {paint,type Role} from './theme.ts'
+import {channel,outcome,thread} from './thread.ts'
+import {nextLabel} from './words.ts'
+
+export interface View extends Fields {tasks:Fields[]}
+interface BoardState {
+  dir:string
+  data:View
+  snapshot:Fleet
+  index:number
+  unread:ReadonlyMap<string,string>
+  notice:string
+  confirm:string
+  input?:{field:Input}
+  rows:number
+}
+
+const attention=(row:Fields)=>row.attention
+const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
+
+/** The roster keeps selection visible. Pi owns scrolling and reflow inside a detail page. */
+export function teamBoard(cmd:string,state:()=>BoardState,handleInput:(raw:string)=>void) {
+  let folded=false, top=0, shown=1
+  let page:VStack|undefined, scroll:ScrollView|undefined
+  let resume:number|undefined
+  const details=new Map<string,ScrollView>()
+  const colors:Record<string,Role>={running:'accent',native:'accent',done:'ok',passed:'ok',pass:'ok',failed:'bad',fail:'bad',
+    verification_failed:'bad',interrupted:'warn',stale:'warn',blocked:'warn',input_required:'warn',timed_out:'warn'}
+  // Each view's keys. Help shows the view it was opened from first.
+  const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
+    'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
+    '!command    Run locally · Ctrl+C interrupt · Ctrl+R history',
+    'F2          View Needs You or active agents when shown','/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
+    'Ctrl+X J    Worker terminal / chat · Ctrl+X F Fleet',
+    '@agent      Open a teammate or installed CLI · add a message to assign work','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+  const teamHelp=[
+    'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
+    'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
+    ...(cmd==='tui'?['g           Decide · type the option or its number','a           Reconnect, observe or resume','r / s       Resume / stop with confirmation',
+      'p / u       Open / refresh PR','m           Chat with the selected participant']:[])
+  ]
+  function titleLines(data:View,w:number,rows:number,spacious:boolean) {
+    const title='CODING FLEET  /  '+data.fleet
+    const lines=[paint(fit(title+'   '+nextLabel(data.progress.nextAction),w),'strong')]
+    if (spacious) {
+      const pending=data.tasks.filter(attention)
+      const tasks=data.tasks.filter(t=>t.type)
+      const counts=data.tasks.filter(t=>t.reportedTokens!=null)
+      const sum=counts.reduce((n,t)=>n+t.reportedTokens,0)
+      const tokens=counts.length?sum.toLocaleString('en-US')+(data.tasks.some(t=>t.partial)?'+':''):'?'
+      const stats=[...(pending.length?['Needs You '+pending.length+' (!)']:[]),tasks.filter(t=>t.state==='done').length+'/'+tasks.length+' done',
+        data.progress.running.length+' active',tokens+' tokens']
+      while (stats.length>1 && stats.join('  ·  ').length>w) stats.pop()
+      lines.push(fit(stats.join('  ·  '),w))
+    }
+    if (data.pr && rows>=9) {
+      const label=prSummary(data.pr)+(cmd==='tui'?' · p open · u refresh':'')+'  '+data.pr.url
+      lines.push(prLink(data.pr,fit(label,w).trimEnd()))
+    }
+    return lines
+  }
+
+  const table:Component={...panel(width=>{
+    const {rows,data,index,snapshot,input,notice,confirm,unread}=state()
+    const w=Math.max(1,width-1), row=data.tasks[index]
+    const spacious=rows>=12
+    const screen=titleLines(data,w,rows,spacious)
+    const rule=()=>paint('─'.repeat(w),'muted')
+    const h=Math.max(1,rows-screen.length-(spacious?6:4))
+    const split=spacious && w>=109
+    const tree=data.tasks[0].task==='leader'
+    const prefix=tree?6:4
+    const left=split?Math.max(47,Math.floor(w*0.42)):w
+    const list=folded?{...data,tasks:data.tasks.slice(0,1)}:data
+    const [,header,...lines]=roster(list,Math.max(0,left-prefix),(key,cell,t)=>{
+      const role=key==='task' && t===row?'selected':key==='state'?colors[t.state]:undefined
+      const value=cell.trimEnd()
+      return role?paint(value,role)+cell.slice(value.length):cell
+    })
+    // Move the window only when the selection leaves it, so one step up does not shift every row.
+    shown=h
+    top=Math.max(0,Math.min(Math.max(top,index-h+1),index,list.tasks.length-h))
+    const start=top
+    if (spacious) screen.push(rule())
+    const last=thread(snapshot.mail??[],row.task).at(-1)
+    const hint=attention(row)||row.error
+    const result=outcome(snapshot,row.task,data.head,true)
+    const info=row.vendor+'  '+row.model+' / '+row.effort
+    const summary=hint||result.join(' · ')||row.note||(last && describe(last))||row.goal
+    const activity=split?liveActivity(snapshot,row.task,row.state==='running'?6:3):[]
+    const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal,...activity]
+    if (row.commit) detail.push('Commit · '+row.commit)
+    const preview=split?detail.flatMap(line=>wrapTextWithAnsi(clean(line),w-left-3)):[]
+    const side=(i:number)=>split?paint(' │ ','muted')+fit(preview[i]??'',w-left-3):''
+    screen.push(paint(' '.repeat(prefix)+header,'strong')+side(0))
+    for(let i=0;i<h;i++) {
+      const n=start+i,t=list.tasks[n]
+      const marker=(t && attention(t)?'!':' ')+(t && unread.has(t.task)?'•':' ')
+      const branch=!tree?'':folded?'▸ ':n===0?'  ':n===lines.length-1?'└─':'├─'
+      const line=t?(n===index?'› ':'  ')+marker+branch+lines[n]:' '.repeat(left)
+      screen.push(line+side(i+1))
+    }
+    if (spacious) screen.push(rule())
+    screen.push(fit(row.task+'  ·  '+(split?row.note||last?.body||row.state:summary),w),
+      fit(info+(w>=72?'   Session '+(row.session??'?'):''),w))
+    // Say where the selection is once the roster no longer fits on the screen.
+    const place=!folded && data.tasks.length>shown && w>=(row.gate?90:80)?(index+1)+'/'+data.tasks.length+'  ':''
+    const keys=
+      w<(row.gate?60:49)?(cmd==='watch'?'Enter details  ? help  q quit':'m chat  ? help  q quit'):
+      place+'↑↓ select  Enter details  '+(cmd==='watch'?'':'m chat  ')+(w>=(row.gate?80:70)?'l log  d diff  ':'')+'? help  q quit'
+    while (screen.length<rows-1) screen.push('')
+    screen.length=Math.max(0,rows-1)
+    screen.push(input?input.field.render(w)[0]:
+      paint(fit(confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys,w),notice||confirm?'warn':'strong'))
+    return screen
+  }),capturesViewportInput:true,handleInput}
+
+  let content='', patch=false
+  function show(text:string, key?:string, isPatch=false) {
+    content=text
+    patch=isPatch
+    scroll=(key && details.get(key)) || new ScrollView(panel(width=>
+      content.split('\n').flatMap(line=>wrapTextWithAnsi(clean(line),width)).map(line=>patch?tint(line):line)
+    ),{primary:true,scrollbar:'hidden'})
+    if (key) details.set(key,scroll)
+    page=new VStack([
+      {component:panel(width=>{const {data,rows}=state();return titleLines(data,width,rows,false)})},
+      {component:scroll,basis:0,grow:1},
+      {component:panel(()=>[paint('Esc back   ↑↓ scroll   q quit','strong')])}
+    ])
+  }
+  return {
+    get root() {return page??table},
+    get focus() {return table},
+    get reading() {return !!page},
+    get folded() {return folded},
+    expand() {folded=false},
+    toggle() {folded=!folded},
+    reset() {
+      folded=false
+      top=0
+      details.clear()
+      this.close()
+    },
+    close() {
+      const from=resume
+      resume=page=scroll=undefined
+      content=''
+      return from
+    },
+    move(k:string) {
+      const step=k==='pageDown'||k==='pageUp'?Math.max(1,(scroll?.viewportHeight??shown)-1):
+        k==='home'||k==='end'?Number.MAX_SAFE_INTEGER:1
+      const delta=['down','j','pageDown','end'].includes(k)?step:-step
+      const {index,data}=state()
+      if (scroll) scroll.scrollBy(delta)
+      else if (!folded) return Math.max(0,Math.min(data.tasks.length-1,index+delta))
+      return index
+    },
+    commands(index:number) {
+      resume=index
+      show(['Commands',...slashCommands.map(c=>('/'+c.name).padEnd(12)+c.description+(c.argumentHint?' · '+c.argumentHint:'')),'',...chatHelp,'',...teamHelp].join('\n'))
+    },
+    help() {show([...teamHelp,'',...chatHelp].join('\n'))},
+    inbox() {
+      const messages=(state().snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
+      show(messages.reverse().join('\n')||'(no messages)')
+    },
+    details() {
+      const {data,snapshot,index}=state(), row=data.tasks[index]
+      const key=channel(row)+':'+(row.task==='review'?snapshot.audits.at(-1)?.id:row.attempt)
+      show([...outcome(snapshot,row.task,data.head),format(row)].join('\n'),key)
+    },
+    output(patch:boolean) {
+      const {dir,data,index}=state()
+      show(format((patch?diff:recent)(dir,data.tasks[index].task))||'(empty)',undefined,patch)
+    }
+  }
+}
