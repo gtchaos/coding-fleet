@@ -1,11 +1,12 @@
 import type {Fields,Fleet,Route} from '../types.ts'
-import {getKeybindings,wrapTextWithAnsi,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
+import {HStack,getKeybindings,wrapTextWithAnsi,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary} from './format.ts'
 import {capabilities,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
-import {attach} from '../orchestration/attach.ts'
+import {terminalScreen} from './terminal.ts'
+import {attach,workerTerminal} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
@@ -63,9 +64,39 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leave=watch(dir)
   }
   present(true)
+  const terminals=new Map<string,ReturnType<typeof terminalScreen>&{task:string}>()
+  let native=false, exiting=false
+  const pane=()=>native?terminals.get(chat):undefined
   function openChat(next:number) {
+    native=false
     index=next
     chat=channel(data.tasks[index])
+  }
+  function enterTerminal() {
+    const row=data.tasks[index], key=chat
+    if (!terminals.has(key)) {
+      if (!row.type || row.tool!=='claude') throw Error('Embedded terminals currently support Claude workers')
+      if (changed() || !row.attempt || row.gate || row.state==='done') throw Error('Select a confirmed, unfinished worker session')
+      const child=workerTerminal(dir,row.task,row.attempt,chatWidth(),Math.max(1,rowCount()-1),message=>{
+        terminals.delete(key)
+        if (chat===key) native=false
+        if (exiting) {if (!terminals.size) process.exit();return}
+        notice=clean(message)
+        refresh()
+      })
+      terminals.set(key,{task:row.task,...terminalScreen(child,()=>{if (native && chat===key) tui.requestRender()})})
+    }
+    native=true
+    refresh()
+  }
+  function selectAgent(next:number) {
+    openChat(next)
+    const row=data.tasks[next]
+    // A running protocol turn is observable but has no interactive PTY to join.
+    if (terminals.has(chat) || !row.interactive && row.type && row.tool==='claude' && row.attempt && !row.gate &&
+        ['passed','failed','interrupted','timed_out','no_output'].includes(row.state)) {
+      try {enterTerminal()} catch(e) {notice=clean(e)}
+    }
   }
   function bindLive() {
     liveLeader?.detach()
@@ -81,10 +112,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       },refresh)
     }
   }
-  const readOnly=(row:Fields)=>row.task==='leader' ? !!leaderBlockReason(row) :
+  const readOnly=(row:Fields)=>row.interactive || (row.task==='leader' ? !!leaderBlockReason(row) :
     row.task==='review' || row.state==='stale' ||
     ['done','passed','superseded','host_change_required','checking','verification_failed',
-      'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state)
+      'inspection_required','modified','mismatch','rejected'].includes(row.phase??row.state))
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', patch=false, notice='', confirm='', top=0, shown=1, resume:number|undefined
@@ -94,6 +125,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
     '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
+    'Ctrl+X J    Claude worker terminal / chat · Ctrl+X F Fleet',
     '@agent      Open a conversation or send a message','←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
@@ -152,8 +184,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
-    if (chord) return [paint('A focus Command Center · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['@agent message · @agent open chat','Ctrl+X A focus Command Center · /sidebar toggle','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+    if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
+    if (shortcutsOpen) return ['@agent message · @agent open chat','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -199,6 +231,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function mode() {
     const row=data.tasks[index]
     return !dir?'':changed()?'Target changed · Esc to reopen':
+      terminals.has(chat)?'Interactive · Ctrl+X J terminal':
+      row.interactive?'Interactive in another terminal':
+      row.type && row.state==='running'?'Observe':
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
       row.task!=='leader'?'':row.state==='stale'?'Interrupted · Enter message to continue':
       row.state==='blocked'?'Paused · Enter message to continue':''
@@ -442,16 +477,26 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     notice=row.task==='leader' && leaderBlockReason(row) || 'Read only · Esc back to the leader'
   })}
+  const terminalLayout=new HStack([
+    {component:parts.side,basis:sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
+    {component:panel(width=>{
+      const screen=pane()
+      if (!screen) return []
+      const keys=chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
+      return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+data.tasks[index].task,'muted')]
+    }),basis:0,grow:1}
+  ])
   let focused:Component|undefined
   function draw() {
     const narrow=side.focused && stdout.columns<sidebarMin
-    const talk=chat && !narrow?syncChat():undefined
+    const terminal=pane()
+    const talk=chat && !terminal && !narrow?syncChat():undefined
     if (activeChat!==talk) {
       activeChat?.setLive()
       activeChat=talk
     }
-    tui.setLayoutRoot(narrow?parts.side:talk?.root??board)
-    const target=side.focused || reading?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
+    tui.setLayoutRoot(narrow?parts.side:terminal?terminalLayout:talk?.root??board)
+    const target=terminal || side.focused || reading?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
   }
@@ -527,13 +572,22 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
-  function quit() { process.exit() }
+  function requireClosed() {
+    if (terminals.size) throw Error('Exit the native terminal in @'+terminals.values().next().value!.task+' first · Ctrl+X J')
+  }
+  function quit() {requireClosed();process.exit()}
+  function shutdown() {
+    if (!terminals.size) process.exit()
+    exiting=true
+    for (const screen of terminals.values()) screen.stop()
+  }
   process.once("exit",restore)
-  stdin.once('end',quit)
-  for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
+  stdin.once('end',shutdown)
+  for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,shutdown)
   let attaching=false
   async function attachSession(row:Fields) {
     if (attaching) return
+    if (terminals.size) {notice='Exit embedded terminals before a full-screen attach';draw();return}
     attaching=true
     clearTimeout(timer)
     if (row.task==='leader') await liveLeader?.release()
@@ -553,11 +607,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     tui.requestRender(true)
   }
   function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
+    requireClosed()
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
     return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent))
   }
   /** Put another Run on screen, on its leader's conversation. */
   function openRun(next:string) {
+    requireClosed()
     menu=undefined
     later.clear()
     conversations.clear()
@@ -597,11 +653,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         } else {
           const next=data.tasks.findIndex(t=>'chat:'+t.task===value)
           if (next<0) throw Error('Agent no longer available')
-          openChat(next)
+          selectAgent(next)
         }
       })}
   }
   function resetComposer(agent?:Route) {
+    requireClosed()
     liveLeader?.detach()
     liveLeader=undefined
     conversations.clear()
@@ -688,7 +745,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (address && (!dir || target<0)) throw Error('Unknown agent @'+address[1]+' · type @ to see this team')
     const row=data.tasks[target]
     const body=address?(address[2]??''):text
-    if (address && !body.trim()) return openChat(target)
+    if (address && !body.trim()) return selectAgent(target)
     if (!dir) return startNewRun(text,draftAgent,false)
     if (address && readOnly(row)) throw Error('@'+row.task+' is read only · ask the leader about this task')
     const worker=address && snapshot.tasks.find(t=>t.id===row.task)
@@ -707,6 +764,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     refresh()
   }
   function leaveChat() {
+    native=false
     if (!dir) throw Error('No team yet. Send a message to start.')
     chat=''
     refresh()
@@ -795,7 +853,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if ((k==='alt+left' || k==='alt+right') && !talk.asked && !talk.field.getText()) {
       if (data.tasks.length<2) return true
       folded=false
-      openChat((index+(k==='alt+right'?1:-1)+data.tasks.length)%data.tasks.length)
+      selectAgent((index+(k==='alt+right'?1:-1)+data.tasks.length)%data.tasks.length)
       return true
     }
     // Up and Down belong to the editor: they move through a draft and recall what was sent before.
@@ -825,24 +883,39 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leaving=false
     notice=''
     const key=parseKey(raw)
-    if (chat && !reading && (chord || key==='ctrl+x' || raw==='\x18a')) {
-      const focus=raw==='a' || raw==='A' || raw==='\x18a'
-      chord=!chord && !focus
-      if (focus) {
+    if (chat && !reading && (chord || key==='ctrl+x' || /^\x18[ajf]$/i.test(raw))) {
+      const next=raw.replace(/^\x18/,'').toLowerCase()
+      if (!chord && key==='ctrl+x') {chord=true;draw();return {consume:true}}
+      chord=false
+      if (next==='a') {
         if (side.focused) side.blur()
         else {shortcutsOpen=false;menu=undefined;side.focus(data.tasks[index])}
+      } else if (next==='f') {
+        side.blur()
+        menu=undefined
+        if (data.tasks[0].task==='leader') openChat(0)
+        else leaveChat()
+      } else if (next==='j' && !side.focused && !menu) {
+        if (native) native=false
+        else guard(enterTerminal)()
+      } else if (key!=='escape') {
+        const active=pane()
+        if (active) active.input('\x18'+raw)
+        else {draw();return}
       }
       draw()
-      if (chord || focus || key==='escape') return {consume:true}
+      return {consume:true}
     }
     if (chat && side.focused) {
       guard(()=>{
         if (key==='t') {side.blur();leaveChat()}
         else if (key==='ctrl+c') side.blur()
-        else side.key(raw==='?'?'?':key??'',data.tasks,openChat)
+        else side.key(raw==='?'?'?':key??'',data.tasks,selectAgent)
       })()
       return {consume:true}
     }
+    const screen=pane()
+    if (screen) {screen.input(raw);return {consume:true}}
     if (!reading && key==='ctrl+c') {
       if (chat && menu) {menu=undefined;draw();return {consume:true}}
       guard(()=>cancel(again))()

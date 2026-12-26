@@ -199,6 +199,7 @@ export function send(dir:string,to:string,body:string,{asking,expected,transferI
     }
     else if (to!=='user') {
       const t=task(s,to)
+      need(!attached(t),'Session already attached')
       need(!t.checking && ['running','native','claimed','pending','failed','timed_out','interrupted','no_output','dispatch_failed','dispatching'].includes(t.state),
         'Task has no active inbox')
       attempt=['claimed','dispatching','dispatch_failed'].includes(t.state)?undefined:t.runs.at(-1)?.id

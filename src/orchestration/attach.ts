@@ -1,3 +1,5 @@
+import {createRequire} from 'node:module'
+import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
 import {existsSync} from 'node:fs'
@@ -27,22 +29,22 @@ export function attachTarget(s:Fleet,target:string,expected?:string|null) {
 }
 
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
-export function attach(dir:string,name:string,expected?:string|null) {
+function reserve(dir:string,name:string,expected?:string|null,embedded=false) {
+  const id=randomUUID()
   const target=edit(dir,s=>{
     const spec=attachTarget(s,name,expected)
     const owner=name==='leader'?s.leader:task(s,name)
-    owner.attachment={pid:process.pid,startedAt:new Date().toISOString()}
+    if (embedded) {
+      need(spec.tool==='claude','Embedded terminals currently support Claude workers')
+      need(!owner.gate && owner.state!=='done','Select a confirmed, unfinished worker session')
+    }
+    owner.attachment={id,pid:process.pid,startedAt:new Date().toISOString()}
     return spec
   })
-  try {
-    const result=spawnSync(target.argv[0],target.argv.slice(1),{cwd:target.cwd,stdio:'inherit'})
-    if (result.error) throw result.error
-    need(result.status===0,target.tool+' exited with '+(result.signal??result.status))
-    return target.tool
-  } finally {
+  return {target,release() {
     const wake=edit(dir,s=>{
       const owner=name==='leader'?s.leader:task(s,name)
-      if (owner.attachment?.pid!==process.pid) return
+      if (owner.attachment?.id!==id) return
       delete owner.attachment
       if (name==='leader') return owner.state==='idle' && waiting(s).length>0
       // Interactive edits are not evidence from a managed turn.
@@ -56,5 +58,40 @@ export function attach(dir:string,name:string,expected?:string|null) {
       run.error='Checkout changed during attach. Inspect the diff before handoff.'
     })
     if (wake) background(dir,'wake')
+  }}
+}
+
+export function attach(dir:string,name:string,expected?:string|null) {
+  const {target,release}=reserve(dir,name,expected)
+  try {
+    const result=spawnSync(target.argv[0],target.argv.slice(1),{cwd:target.cwd,stdio:'inherit'})
+    if (result.error) throw result.error
+    need(result.status===0,target.tool+' exited with '+(result.signal??result.status))
+    return target.tool
+  } finally {
+    release()
+  }
+}
+
+/** A pane holds exactly the same exclusive reservation as a foreground attach.
+ * Only the native process exiting releases it. Hiding the pane does nothing. */
+export function workerTerminal(dir:string,name:string,attempt:string,cols:number,rows:number,closed:(message:string)=>void) {
+  let pty:typeof import('@lydell/node-pty')
+  try {pty=createRequire(import.meta.url)('@lydell/node-pty')}
+  catch {throw Error('Embedded terminal unavailable on this platform · use fleet attach '+name)}
+  need(name!=='leader' && attempt,'Select a worker with a confirmed session')
+  const {target,release}=reserve(dir,name,attempt,true)
+  try {
+    const child=pty.spawn(target.argv[0],target.argv.slice(1),{
+      cols,rows,cwd:target.cwd,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'}
+    })
+    child.onExit(({exitCode,signal})=>{
+      try {release()} catch(e) {closed('Unable to release @'+name+': '+String(e));return}
+      closed('@'+name+' · native terminal closed'+(signal?' · signal '+signal:exitCode?' · exit '+exitCode:''))
+    })
+    return child
+  } catch(e) {
+    release()
+    throw e
   }
 }

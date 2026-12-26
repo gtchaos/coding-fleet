@@ -1096,3 +1096,105 @@ test('leading @ routes only to the chosen task and dispatches an eligible assign
   assert.match(fs.readFileSync(path.join(state.tasks[1].worktree,'api'),'utf8'),/检查连接池/)
   assert.equal(state.tasks[2].runs.length,0)
 })
+
+test('a Claude pane keeps its PTY and draft across chat, focus and worker switches',
+  {skip:!typesKeys,timeout:35000},async t=>{
+  const r=repo(t)
+  r.stub('claude',String.raw`
+    const fs=require('fs')
+    const sid=process.argv[process.argv.indexOf('--session-id')+1]
+    if (process.argv[2]!=='--resume') {
+      fs.writeFileSync('api','managed')
+      console.log(JSON.stringify({type:'result',subtype:'success',session_id:sid,result:'finished'}))
+      return
+    }
+    process.stdin.setRawMode(true)
+    const out=s=>process.stdout.write(s)
+    out('\x1b[2J\x1b[H\x1b[?2004h\x1b[32mClaude 中文\x1b[0m '+process.pid+' '+process.argv[3]+'\r\n')
+    out('\x1b]52;c;Zm9yYmlkZGVu\x07')
+    process.stdin.on('data',b=>{
+      const data=b.toString()
+      if(data==='\x04'){fs.writeFileSync('api','edited interactively');process.exit(0)}
+      if(data==='\x03')return out('native interrupt')
+      out(data.replace('\x1b[200~','<paste>').replace('\x1b[201~','</paste>'))
+    })
+  `)
+  const host={tool:'native',provider:'anthropic'}
+  r.init({tasks:[task('web',host),task('api',{tool:'claude'})],reviewer:host})
+  r.call('dispatch','api','--wait')
+  const attempt=r.call('history').tasks[1].runs[0]
+  const s=openScreen('node "'+cli+'" tui',132,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m主场草稿\x18a\x1b[B\r')
+  const active=await s.see('Claude 中文')
+  const pid=active.match(/Claude 中文 (\d+)/)?.[1]
+  assert.ok(pid)
+  assert.match(active,/Command Center/)
+  assert.ok(active.includes(attempt.session))
+  assert.doesNotMatch(s.raw(),/Zm9yYmlkZGVu/)
+  assert.match(r.fail('attach','api').message,/already attached/)
+  assert.match(r.fail('finish','api').message,/already attached/)
+  assert.match(r.fail('send','api','--message','another instruction').message,/already attached/)
+  s.type('你好\x1b[200~粘贴中文\x1b[201~')
+  await s.see('你好<paste>粘贴中文</paste>')
+  s.type('\x18j')
+  await s.see('Ctrl+X J terminal')
+  s.type('\x18j')
+  await s.see('Claude 中文 '+pid)
+  s.type('\x18a\x1b[A\r')
+  await s.see('❯ 主场草稿')
+  s.type('\x15@api\r')
+  assert.match(await s.see('Claude 中文 '+pid),/你好<paste>/)
+  s.type('\x03')
+  await s.see('native interrupt')
+  s.type('\x18f')
+  await s.see('q quit')
+  s.type('q')
+  await s.see('Exit the native terminal in @api first')
+  s.type('m\x18j')
+  await s.see('Claude 中文 '+pid)
+  s.type('\x04')
+  await s.see('native terminal closed')
+  const worker=r.call('history').tasks[1]
+  assert.equal(worker.attachment,undefined)
+  assert.equal(worker.state,'inspection_required')
+  assert.equal(worker.runs.length,1)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+})
+
+test('the worker viewport scrolls, clips colors and wide text, and resizes the native PTY',
+  {skip:!hasTerminal,timeout:10000},async t=>{
+  const {terminalScreen}=await import('../src/tui/terminal.ts')
+  const {CURSOR_MARKER,visibleWidth}=await import('@earendil-works/pi-tui')
+  const pty=(await import('@lydell/node-pty')).default
+  const child=pty.spawn(process.execPath,['-e',String.raw`
+    process.stdin.setRawMode(true)
+    process.stdin.resume()
+    process.stdout.on('resize',()=>process.stdout.write('\r\nresized '+process.stdout.columns+'x'+process.stdout.rows))
+    for(let i=1;i<=16;i++) process.stdout.write('row '+i+'\r\n')
+    process.stdout.write('\x1b[38;2;50;128;255m中文\x1b[0m')
+  `],{cols:60,rows:8})
+  let ready:()=>void
+  const screen=terminalScreen(child,()=>ready?.())
+  t.after(()=>screen.stop())
+  async function frame(cols:number,rows:number,match:string) {
+    for (;;) {
+      const lines=screen.render(cols,rows,true)
+      if (lines.some(line=>line.includes(match))) return lines
+      await new Promise<void>(resolve=>{ready=resolve})
+    }
+  }
+  const lines=await frame(60,8,'中文')
+  assert.match(lines.at(-1)!,/\x1b\[38;2;50;128;255m中文/)
+  assert.ok(lines.at(-1)!.includes(CURSOR_MARKER))
+  assert.ok(!screen.render(60,8,false).join('').includes(CURSOR_MARKER))
+  screen.input('\x1b[5~')
+  assert.ok(!screen.render(60,8,true).join('').includes('中文'))
+  screen.input('\x1b[6~')
+  assert.ok(screen.render(60,8,true).join('').includes('中文'))
+  const resized=await frame(42,10,'resized 42x10')
+  assert.equal(resized.length,10)
+  assert.ok(resized.every(line=>visibleWidth(line)<=42))
+})

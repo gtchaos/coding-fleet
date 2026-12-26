@@ -1,8 +1,8 @@
 # Coding Fleet
 
-**Parallelize work. Minimize complexity. Verify delivery.**
+**Your agents. One terminal.**
 
-Coding Fleet is a terminal workspace for your native coding agents. [Install Fleet](#install), open a trusted Git repository with a commit and run one command.
+Coding Fleet is a terminal-native workspace for orchestrating coding agents. [Install Fleet](#install), open a trusted Git repository with a commit and run one command.
 
 ```sh
 fleet
@@ -394,11 +394,34 @@ Chat starts at the top of the conversation pane. The footer shows the model or C
 
 Your messages start with **❯** and agent replies with **●**. Chat hides routine receipts after a successful turn. Waiting messages, uncertain delivery and outstanding confirmation requests stay visible. Use `fleet history` for the full record.
 
-During a turn, watch the phase, elapsed time when known and latest activity. The leader’s status line also counts user messages waiting for a later turn. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. The line that shows a turn is alive names what is happening now first, then the time so far and, in the leader's thread, how many workers are active. A finished turn leaves what it did in the thread, between the message it read and its reply: a line such as `▸ 3 tool calls · 12s`, with the tool calls hung below it as branches. One call is shown at once, more stay folded. At the bottom, **Ctrl+O** toggles the active turn or the latest visible expandable turn. Scroll back with **PgUp** and **PgDn** to toggle the first visible expandable turn. Each turn keeps its own state. A worker's thread keeps the steps of each attempt the same way. When a result can be matched by call ID, the step shows its status, exit code or a recognized failure reason. The spinner shows the latest reported model request token count when available. Raw tool output stays in the log, which **l** opens in the team view. Press **Ctrl+T** to read the transcript and **Esc** to return to the draft. **F3** searches the transcript. Use **Enter** or **Shift+Enter** to move between matches and **Esc** to close search. **F4** also toggles activity details. Use `/team` for logs and diffs. Chat opens full width. At 111 columns or more, an optional left pane lists participants in the current Run, their states and, when space permits, their task goals. The conversation, editor and footer stay on the right.
+During a turn, watch the phase, elapsed time when known and latest activity. The leader’s status line also counts user messages waiting for a later turn. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. The line that shows a turn is alive names what is happening now first, then the time so far and, in the leader's thread, how many workers are active. A finished turn leaves what it did in the thread, between the message it read and its reply: a line such as `▸ 3 tool calls · 12s`, with the tool calls hung below it as branches. One call is shown at once, more stay folded. At the bottom, **Ctrl+O** toggles the active turn or the latest visible expandable turn. Scroll back with **PgUp** and **PgDn** to toggle the first visible expandable turn. Each turn keeps its own state. A worker's thread keeps the steps of each attempt the same way. When a result can be matched by call ID, the step shows its status, exit code or a recognized failure reason. The spinner shows the latest reported model request token count when available. Raw tool output stays in the log, which **l** opens in the team view. Press **Ctrl+T** to read the transcript and **Esc** to return to the draft. **F3** searches the transcript. Use **Enter** or **Shift+Enter** to move between matches and **Esc** to close search. **F4** also toggles activity details. Use `/team` for logs and diffs. Solo chat opens full width. With multiple participants excluding review, Command Center stays visible at 111 columns or more. On narrower screens it opens on demand.
+
+### Address a teammate
+
+In an editable Fleet prompt, type `@` to list participants in this Run. Use **↑↓** to select, **Tab** to complete or **Enter** to open a conversation. For example, if the team includes a worker named `backend`, use `@backend check the connection pool` to send an instruction from the current thread. Use `@leader` to return to a managed leader.
+
+**An addressed instruction can start a ready external worker and consume paid quota.** Fleet checks dependencies and dispatch limits first. Running workers read queued messages at checkpoints. Host-managed workers receive mail through the existing inbox. An instruction never creates a missing task, retries a stopped turn or starts an independent review. Check the target thread for delivery status.
+
+### Switch between chat and a native terminal
+
+Selecting a Claude worker with a confirmed session after its managed turn can open Claude Code in the right pane. Fleet starts the native CLI in the worker checkout with its recorded session ID. A running managed turn stays in Fleet's activity view. Other supported CLIs can still use full-screen `/attach`.
+
+| Shortcut | Action |
+| --- | --- |
+| **Ctrl+X** then **A** | Focus Command Center, select another agent with **↑↓** and **Enter** |
+| **Ctrl+X** then **J** | Toggle the Claude terminal and the Fleet thread for this worker |
+| **Ctrl+X** then **F** | Return to the leader or the team overview |
+| **PgUp** / **PgDn** | Scroll normal terminal history when available |
+
+This experimental pane uses node-pty and xterm/headless. No tmux or daemon is required. The Fleet thread shows managed messages and activity. Private terminal keystrokes and output stay in the native pane. Use your terminal's text selection and paste controls. Image paste and terminal-specific key protocols may vary.
+
+Switching views keeps the process alive and the worker exclusively attached. Exit Claude Code inside its pane before leaving Fleet or changing Runs. Fleet checks the checkout on return and flags changes for inspection before handoff. Embedded processes live only for this dashboard session. SSH reconnect recovery for these panes is not supported.
+
+### Command Center
 
 Press **Ctrl+X** then **A** to focus Command Center. **↑↓** browse without opening a thread. **Enter** opens the selection and **Esc** returns to your draft. **←→** switch between All and Needs you. **Ctrl+G** switches between participant names and project goals. **?** shows sidebar shortcuts.
 
-Run `/sidebar` to pin or unpin the left pane for this dashboard session. Without pinning, the pane closes when focus returns to chat. With a draft, **←** and **Ctrl+B** move the cursor left. In Command Center press **t** for the team view. **Needs You** flags decisions. A pending decision appears where you type: choose with **↑↓** and **Enter** or press its number, or type the answer when no options are listed. **Esc** sets it aside and `/decide` brings it back, with a half-written answer as you left it. A message and an answer are typed in separate fields, and what you are typing keeps its destination: a decision that arrives while you write a message waits until the message is sent or cleared, and an answer whose decision was settled elsewhere is sent nowhere. The leader’s conversation shows every pending decision, a worker’s its own.
+Run `/sidebar` to pin or unpin the left pane for this dashboard session. When hidden, the pane closes when focus returns to chat. With a draft, **←** and **Ctrl+B** move the cursor left. In Command Center press **t** for the team view. **Needs You** flags decisions. A pending decision appears where you type: choose with **↑↓** and **Enter** or press its number, or type the answer when no options are listed. **Esc** sets it aside and `/decide` brings it back, with a half-written answer as you left it. A message and an answer are typed in separate fields, and what you are typing keeps its destination: a decision that arrives while you write a message waits until the message is sent or cleared, and an answer whose decision was settled elsewhere is sent nowhere. The leader’s conversation shows every pending decision, a worker’s its own.
 
 The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Status labels and the expanded footer use semantic colors. In a conversation your own messages and the editor stand on a shade of the terminal's background, a step toward its text color, so it suits a light theme and a dark one and follows a theme change. A terminal that does not report its colors shows them unshaded. The welcome and the summary of your time away stand in a frame. Nothing else in a thread does. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
 

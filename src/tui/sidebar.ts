@@ -71,7 +71,7 @@ export class Sidebar {
       const name=clip(this.goals && t.goal?t.goal:t.task,width-4)
       const prefix=(selected?'› ':'  ')+dot+' '
       const busy=t.state==='running' && t!==rows[current]?activity(t.task):undefined
-      const state=nextLabel(t.state) || 'unknown'
+      const state=t.interactive?'interactive':t.state==='running'?'working':nextLabel(t.state) || 'unknown'
       const model=t.model!=='?'?t.model:''
       const role=t.task==='leader'?'Leader':t.task==='review'?'Review':t.type==='verify'?'Verify':'Worker'
       const detail=busy || [state[0].toUpperCase()+state.slice(1),this.goals?t.task:t.tool,model||role].filter(Boolean).join(' · ')

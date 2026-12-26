@@ -324,7 +324,7 @@ test('a cold start keeps the first message above progress on the same row throug
   assert.equal(row(done),row(queued))
   assert.equal(row(done,'Ask Fleet anything'),row(done,'● finished turn-1')+3,done)
   fs.rmSync(go)
-  screen.type('second question\r')
+  screen.type('@leader second question\r')
   const warmRow=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ second question'))
   const sent=await screen.see('❯ second question')
   assert.ok(warmRow(sent)>row(sent))
