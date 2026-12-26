@@ -129,6 +129,15 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
 }
 
 export const claude:Adapter={
+  auth:{
+    check:()=>['auth','status','--json'],
+    parse(code,out) {
+      const status=JSON.parse(out)
+      return code===0 && status.loggedIn===true?'Signed in':status.loggedIn===false?'Signed out':'Unknown'
+    },
+    args:action=>['auth',action]
+  },
+  modelHints:()=>['sonnet','opus','haiku'].map(model=>({provider:'anthropic',model})),
   openLive,
   session:{attach:'--resume',autoOpen:true,aliases:['-r','--session-id'],active:claudeActive,
     storage:home=>process.env.CLAUDE_CONFIG_DIR || path.join(home,'.claude'),

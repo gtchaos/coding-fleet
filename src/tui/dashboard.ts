@@ -1,10 +1,12 @@
 import type {DraftImage} from '../store/images.ts'
-import type {Fields,Fleet,Route} from '../types.ts'
+import type {Fields,Fleet,Route,Tool} from '../types.ts'
 import {HStack,getKeybindings,wrapTextWithAnsi,visibleWidth,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary,tokenCount,tokenLabel} from './format.ts'
-import {capabilities,nativeSession,vendorList} from '../agents/agents.ts'
+import {alive,capabilities,nativeSession,vendorList} from '../agents/agents.ts'
+import {authStatus,authenticate} from '../agents/auth.ts'
+import {authPicker,diagnostics,modelPicker,statuses} from './agent-controls.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {connectTerminal,existingTerminal,forkNames} from '../orchestration/terminal-host.ts'
 import {attach,attachMode,newFork} from '../orchestration/attach.ts'
@@ -39,13 +41,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let chord=false
   let refreshing=false
   let liveLeader:LeaderConnection|undefined
-  let draftAgent:Route|undefined=dir?undefined:choose(repo,options)
-  const emptyView=(agent:Route):View=>({fleet:'new',head:'        ',pr:undefined,slots:0,audit:'reserved',
+  let draftAgent=dir?undefined:choose(repo,options,true)
+  const emptyView=(agent?:Route):View=>({fleet:'new',head:'        ',pr:undefined,slots:0,audit:'reserved',
     progress:{nextAction:'ready',running:[],stopped:[],exhausted:[],login:[],ready:[],blocked:[],input:[],inspect:[],integrate:[],unacked:0},
-    tasks:[{task:'leader',vendor:'• '+agent.vendor,tool:agent.tool,model:agent.model?'~'+agent.model:'?',effort:agent.effort?'~'+agent.effort:'?',state:'ready',tokens:'?',goal:'Enter a message to start a new Run'}]})
-  const emptyRun=(agent:Route)=>({name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent,runs:[],state:'ready'}}) as unknown as Fleet
-  let snapshot:Fleet=dir?read(dir):emptyRun(draftAgent!),
-    data:View=dir?view(dir,undefined,snapshot):emptyView(draftAgent!), input:Prompt|undefined
+    tasks:[{task:'leader',vendor:'• '+(agent?.vendor??'—'),tool:agent?.tool??'/model',model:agent?.model?'~'+agent.model:'?',effort:agent?.effort?'~'+agent.effort:'?',state:'ready',tokens:'?',goal:'Enter a message to start a new Run'}]})
+  const emptyRun=(agent?:Route)=>({name:'new',mail:[],tasks:[],audits:[],leader:{id:'leader',agent,runs:[],state:'ready'}}) as unknown as Fleet
+  let snapshot:Fleet=dir?read(dir):emptyRun(draftAgent),
+    data:View=dir?view(dir,undefined,snapshot):emptyView(draftAgent), input:Prompt|undefined
   const conversations=new Map<string,Conversation>()
   const positions=new Map<string,number>()
   let chat=startInChat && data.tasks[0]?channel(data.tasks[0]):'', detailKey='', folded=false
@@ -116,7 +118,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[next]
     // A running protocol turn is observable but has no interactive PTY to join.
     if (terminals.has(chat) || row.attempt && (row.interactive && workerSession(row) ||
-        workerSession(row)?.autoOpen && !row.gate && ['passed','failed','interrupted','timed_out','no_output'].includes(row.state))) {
+        workerSession(row)?.autoOpen && row.failure!=='login_required' && !row.gate && ['passed','failed','interrupted','timed_out','no_output'].includes(row.state))) {
       try {enterTerminal()} catch(e) {notice=clean(e)}
     }
   }
@@ -315,13 +317,15 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
-  const locked=()=>changed() || (!!dir && readOnly(data.tasks[index]))
+  const needsLogin=()=>!!dir && data.tasks[index].failure==='login_required'
+  const locked=()=>changed() || (!!dir && readOnly(data.tasks[index]) && !needsLogin())
   function mode() {
     const row=data.tasks[index]
     return !dir?'':changed()?'Target changed · Esc to reopen':
       terminals.has(chat)?'Interactive · Ctrl+X J terminal':
       workerPane(row)?'Interactive · Ctrl+X J reconnect':
       row.interactive?'Interactive in another terminal':
+      needsLogin()?'/login '+row.tool+' to sign in':
       row.type && row.state==='running'?'Observe':
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
       row.task!=='leader'?'':row.state==='stale'?'Interrupted · Enter message to continue':
@@ -413,6 +417,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return found
   }
   function blocks(row:Fields):Block[] {
+    if (!dir && !draftAgent) return [{id:'setup',frame:true,head:'Coding Fleet',body:
+      'Check installed agents with /doctor. Use /login to sign in and /model to choose a leader.'}]
     if (!dir) return [{id:'welcome',frame:true,head:'Coding Fleet v'+version(),body:'Ask a question or describe a task.\n'+
       'The leader answers directly, or brings in a team when the work needs one.'+
       (options.publish?'\nPR publication enabled · '+options.publish:'')}]
@@ -657,6 +663,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     else background(dir,'wake')
   }
   let reported=''
+  let resuming:{dir:string,task:string,attempt:string,session:string,pid:number}|undefined
   function refresh() {
     if (page || confirm || input) return
     if (!dir) {draw();return}
@@ -667,6 +674,20 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       index = Math.max(0,next.tasks.findIndex(r=>r.task===data.tasks[index]?.task))
       data = next
       if (notice.startsWith('Stale:')) notice = ''
+      if (resuming && resuming.dir!==dir) resuming=undefined
+      if (resuming) {
+        const {task,attempt,session,pid}=resuming
+        const target=next.tasks.find(t=>t.task===task)
+        if (target?.attempt!==attempt || !alive(pid)) {
+          resuming=undefined
+          if (notice==='Resume requested · '+task) notice=target?.attempt===attempt?
+            'Still paused · inspect fleet status '+task:''
+          // Follow only the confirmed continuation, never a replacement assignment.
+          const run=state.tasks.find(t=>t.id===task)?.runs.at(-1)
+          if (chat && !native && target===next.tasks[index] && run?.resuming && run.requested===session &&
+              run.id!==attempt && !thisChat().editor.getText()) openChat(index)
+        }
+      }
       // Something that died without reporting is news for the leader. It hears of it when it next wakes.
       const dead=next.tasks.filter(t=>t.stale && t.task!=='leader').map(t=>t.task+':'+t.attempt).join()
       if (!deferLeader && dead && dead!==reported && state.leader && cmd==='tui') nudge()
@@ -832,22 +853,75 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         if (value!=='cancel') targets[Number(value)].select()
       })}
   }
+  function show(choice:Choice) {
+    menu={...choice,pick:guard((value:string)=>{menu=undefined;choice.pick(value)})}
+  }
+  function participant(task:string):Route|undefined {
+    return task==='leader'?snapshot.leader?.agent:task==='review'?snapshot.reviewer:snapshot.tasks.find(t=>t.id===task)?.agent
+  }
+  function signIn(action:'login'|'logout',tool:Tool,provider:string) {
+    const pending=data.tasks.filter(t=>t.failure==='login_required' && t.tool===tool &&
+      (!provider || participant(t.task)?.provider===provider) && t.task!=='review' && !t.budgetExhausted &&
+      t.attempt && t.session && t.resumable && !t.stale && !t.interactive)
+    const original=dir, conversation=chat
+    attaching=true
+    clearTimeout(timer)
+    tui.stop({preserveScreen:true})
+    let ok=false
+    try {ok=authenticate(repo,tool,action,provider)}
+    finally {
+      attaching=false
+      tui.start()
+      tui.requestRender(true)
+      scheduleRefresh()
+    }
+    if (!ok) {notice=tool+' · '+action+' cancelled or failed';return}
+    notice=tool+' · checking credentials…'
+    void authStatus(repo,tool,provider).then(guard(state=>{
+      if (dir!==original || menu || chat!==conversation || !chat || native || thisChat().editor.getText()) return
+      notice=tool+' · '+state
+      if (action!=='login' || !pending.length || !['Signed in','Ready'].includes(state)) return
+      show({id:'signed-in',title:'Confirm the same account before resuming',hint:'Enter select · Esc leave paused',
+        detail:'Fleet cannot verify account identity. Only continue if the original account is active.',
+        items:[{label:'Leave paused',value:''},...pending.map(t=>({label:'Resume '+t.task,value:t.task,description:tool+' · '+t.session}))],
+        pick:name=>{
+          const target=pending.find(t=>t.task===name)
+          if (!target) return
+          const pid=background(original,'resume',name,'--attempt',target.attempt,'--session',target.session)
+          if (!pid) throw Error('Cannot start resume')
+          resuming={dir:original,task:name,attempt:target.attempt,session:target.session,pid}
+          notice='Resume requested · '+name
+        }})
+    }))
+  }
+  function pickModel(tool?:string) {
+    modelPicker(repo,options,participant('leader'),!!dir,show,agent=>{
+      checkDrafts()
+      resetComposer(agent)
+    },draw,tool)
+  }
   function switchAgent() {
+    const status=statuses(repo,draw)
     const items=data.tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
-      description:i===index?'Current chat':nextLabel(t.state)}))
+      get description(){return (i===index?'Current chat':nextLabel(t.state))+' · '+status(t.tool,participant(t.task)?.provider)}}))
     // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
     const routes=new Map<string,Route>()
     for (const c of localTools()) {
-      if (c.tool===data.tasks[0]?.tool || c.requiresModel || options.model || options.provider ||
+      if (c.tool===data.tasks[0]?.tool) continue
+      if (c.requiresModel || options.model || options.provider ||
         options.transport && !c.transports.includes(options.transport) ||
-        options.effort && !c.effort) continue
+        options.effort && !c.effort) {
+        items.push({value:'model:'+c.tool,label:c.tool,get description(){return '/model · '+status(c.tool)}})
+        continue
+      }
       const key='new:'+c.tool
       routes.set(key,choose(repo,{...options,agent:c.tool}))
-      items.push({value:key,label:c.tool,description:'New chat · '+c.vendor})
+      items.push({value:key,label:c.tool,get description(){return 'New chat · '+c.vendor+' · '+status(c.tool)}})
     }
     menu={id:'agents',title:'Switch agent',items,current:items[index]?.value,search:'Search agents',hint:'↑↓ select · Enter open · Esc cancel',
       pick:guard((value:string)=>{
         menu=undefined
+        if (value.startsWith('model:')) return pickModel(value.slice(6))
         const agent=routes.get(value)
         if (agent) {
           checkDrafts()
@@ -874,7 +948,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     dir=''
     present()
     options={...options,publish:undefined,key:undefined}
-    draftAgent=agent??choose(repo,options)
+    draftAgent=agent??choose(repo,options,true)
     snapshot=emptyRun(draftAgent)
     data=emptyView(draftAgent)
     index=0
@@ -898,7 +972,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         renderedRow=undefined
         talk.scroll.scrollToEnd()
       } else if (text) sendChat(text,images)
-      if (text && chat && !recipient.test(text) && !/^\/rename(?:\s|$)/i.test(text)) thisChat().editor.addToHistory(text)
+      if (text && chat && !recipient.test(text) && !/^\/(?:rename|login|logout)(?:\s|$)/i.test(text)) thisChat().editor.addToHistory(text)
     } catch(e) {
       if (!(e instanceof Error)) throw e
       thisChat().editor.setText(text)
@@ -911,6 +985,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const slash=text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
     const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
+    if (name==='login' || name==='logout') {
+      const routes=data.tasks.flatMap(t=>participant(t.task)??[])
+      authPicker(repo,name,arg,routes,show,draw,(tool,provider)=>signIn(name,tool,provider))
+      return true
+    }
+    if (name==='usage' || name==='doctor' || name==='model') {
+      if (arg) throw Error('Use /'+name+' without arguments')
+      if (name==='model') pickModel()
+      else diagnostics(repo,data.tasks,name==='usage',show,draw)
+      return true
+    }
     if (name==='ps' || name==='stop') {
       if (arg) throw Error('Use /'+name+' without arguments to select a terminal')
       terminalMenu(name==='stop')
@@ -984,6 +1069,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const recipient=/^@([a-z0-9-]+)(?:\s+([\s\S]*))?$/i
   function sendChat(text:string,images:DraftImage[]) {
     if (command(text)) return
+    if (needsLogin() && !recipient.test(text)) throw Error('Sign in locally · /login '+data.tasks[index].tool)
     if (text.trim()==='@') throw Error('Type @ followed by an agent name')
     const address=recipient.exec(text)
     const name=address?.[1].toLowerCase(), body=address?(address[2]??''):text
@@ -996,7 +1082,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         throw Error('Unknown agent @'+name+' · type @ for available agents')
       }
       if (!body.trim()) return enterTerminal(name)
-      if (snapshot.leader?.agent.tool===name) target=0
+      if (snapshot.leader?.agent?.tool===name) target=0
       else {
         checkDrafts()
         if (options.model || options.provider) throw Error('Start fleet --agent '+name+' with compatible model settings')
@@ -1006,6 +1092,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     const row=data.tasks[target]
     if (address && !body.trim()) return selectAgent(target)
+    if (!dir && !draftAgent) throw Error('Choose a leader with /model · /doctor checks installed agents')
     if (!dir) return startNewRun(body,draftAgent,false,images)
     if (address && readOnly(row)) throw Error('@'+row.task+' is read only · ask the leader about this task')
     const worker=address && snapshot.tasks.find(t=>t.id===row.task)

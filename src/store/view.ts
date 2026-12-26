@@ -93,7 +93,7 @@ export function publicationHint(s:Fleet,head:string) {
 function attention(s:Fleet,summary:ReturnType<typeof progress>,head:string,t:Fields):string|undefined {
   if (t.gate) return t.question
   if (t.stale) return 'Process exited · fleet recover '+t.task
-  if (summary.login.includes(t.task)) return 'Sign in locally · login required'
+  if (summary.login.includes(t.task)) return 'Sign in locally · /login '+t.tool
   if (t.originalHost) return 'Confirm native host change'
   if (t.task==='leader' && t.state==='blocked' && t.budgetExhausted)
     return 'Paused after '+t.limit+' turns without progress · send a message to continue'

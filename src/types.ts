@@ -22,7 +22,15 @@ export interface AgentEvent {
   delta?:string
   error?:unknown
 }
+export type AuthState='Signed in'|'Signed out'|'Ready'|'Not ready'|'Unknown'
 export interface Adapter {
+  auth?:{
+    provider?:boolean
+    supported?:(binary:string,cwd:string)=>boolean
+    check:(provider:string)=>string[]
+    parse:(code:number,output:string)=>AuthState
+    args:(action:'login'|'logout',provider:string)=>string[]
+  }
   openLive?:import('./agents/stream.ts').OpenLive
   vendor?:string
   resume:string
@@ -42,6 +50,7 @@ export interface Adapter {
   modelHint?:RegExp
   modelPattern?:RegExp
   catalog?:string[]
+  modelHints?:(binary:string,cwd:string)=>{provider:string,model:string,efforts?:string[]}[]
   terminal?:boolean
   acp?:string[]
   // Use ACP unless a route asks for the CLI.

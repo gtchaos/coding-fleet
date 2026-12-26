@@ -4,7 +4,7 @@
 
 ## Start a conversation
 
-[Install Fleet](../README.md#install) and sign in to a coding agent. Open a trusted Git repository with at least one commit.
+[Install Fleet](../README.md#install) and a native coding agent. Open a trusted Git repository with at least one commit.
 
 ```sh
 fleet doctor
@@ -12,6 +12,19 @@ fleet --permissions ask
 ```
 
 `fleet doctor` checks local tools and repository access. Use `fleet discover` to list agents and `fleet --agent claude --permissions ask` to choose Claude. Update a release installation with `fleet update`.
+
+### Set up an agent
+
+| At the Fleet prompt | Action |
+| --- | --- |
+| `/agents` | Switch chats or pick an installed agent. |
+| `/login`, `/logout` | Choose Codex, Claude or Pi. You can also type `/login claude`. For Pi, choose the provider too. |
+| `/model` | Choose Auto or select the leader, model and supported reasoning effort for a new chat. Existing runs keep their settings. |
+| `/usage`, `/doctor` | See reported tokens for this run or check local tools, credentials and workspace access. |
+
+Enter credentials only in the native CLI. Fleet never asks for a key. Other agents and older Pi versions use their own login screens. Model suggestions do not guarantee access. An unknown status means Fleet could not verify it.
+
+If a task needs sign-in, use `/login` and check the account in the native CLI. Resume only the matching task. Fleet checks the saved attempt and session. If no safe match is available, leave it paused and [inspect recovery options](../skills/fleet/references/fleet.md#recover-and-resume).
 
 ### Permissions
 

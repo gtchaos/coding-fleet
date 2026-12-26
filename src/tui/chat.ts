@@ -63,6 +63,11 @@ export const slashCommands=[
   {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
   {name:'help',description:'Show commands'},
   {name:'rename',description:'Rename this thread',argumentHint:'[name]'},
+  {name:'login',description:'Sign in using the native CLI',argumentHint:'[agent]'},
+  {name:'logout',description:'Sign out using the native CLI',argumentHint:'[agent]'},
+  {name:'model',description:'Choose a leader, model and reasoning effort for a new chat'},
+  {name:'usage',description:'Reported tokens by participant in this run'},
+  {name:'doctor',description:'Check local tools, sign-in and workspace access'},
   {name:'ps',description:'View a background terminal or local command'},
   {name:'stop',description:'Choose a terminal or local command to stop'},
   {name:'quit',description:'Leave the dashboard'},
@@ -83,7 +88,7 @@ function highlightImages(text:string,indices?:number[]) {
 }
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
-export interface Choice {id:string,title:string,detail?:string,initial?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
+export interface Choice {id:string,title:string,detail?:string,initial?:string,placeholder?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {side:Component,sideWidth:number,splitAt:number,hint:Component,
   terminalHint?:(room:number)=>string,
   canInterrupt?:()=>boolean,
@@ -102,7 +107,7 @@ class SearchPicker extends Input {
   private matches(query:string) {
     const {items,current,pick}=this.choice
     const filtered=query?fuzzyFilter(items,query,item=>item.label+' '+(item.description??'')):items
-    const rows=filtered.map((item,i)=>({...item,label:(query || this.choice.id==='history'?'':(i+1)+'. ')+prose(item.label)}))
+    const rows=filtered.map((item,i)=>({value:item.value,get description(){return item.description},label:(query || this.choice.id==='history'?'':(i+1)+'. ')+prose(item.label)}))
     const visible=Math.max(1,Math.min(7,(process.stdout.rows??24)-11))
     const list=new SelectList(rows,visible,{...listTheme,noMatch:()=>muted('  No matches')})
     if (!query && current) list.setSelectedIndex(Math.max(0,items.findIndex(item=>item.value===current)))
@@ -405,7 +410,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       } else {
         asking.addChild(hint)
         answer=composer(undefined,choice.initial!==undefined)
-        answer.placeholder=choice.initial!==undefined?'Thread name':'Type your answer'
+        answer.placeholder=choice.placeholder??(choice.initial!==undefined?'Thread name':'Type your answer')
         answer.setText(choice.initial??drafts.get(choice.id)??'')
         drafts.delete(choice.id)
         answer.onSubmit=text=>{if (text.trim()) choice.pick(text)}
