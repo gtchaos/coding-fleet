@@ -1,3 +1,4 @@
+import {attachImages,type DraftImage} from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
 import type {Run,Fields,Message,Fleet,Tool} from '../types.ts'
 import {instructions,cliPrefix} from '../governance/brief.ts'
@@ -91,7 +92,7 @@ export function start(repo:string,a:Fields,goal:string) {
   return locked(home,()=>lookup()??{dir:bootstrap(repo,a,goal,agent,{key:a.key,request}),duplicate:false},'.starting')
 }
 
-export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),startRequest?:{key:string,request:string}) {
+export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),startRequest?:{key:string,request:string},images?:DraftImage[]) {
   need(!process.env.FLEET_ROLE,'Agents cannot recursively start leaders')
   const name=id(a.fleet??'run-'+randomUUID().slice(0,8))
   const {root,dir,home}=location(repo,name)
@@ -102,10 +103,11 @@ export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),
   const leader={id:'leader',agent,goal,runs:[],state:'queued',timeout:a.timeout}
   const state:Fields={name,root,startRequest,vendors,base:commit(root,'HEAD'),tasks:[],limit:0,audits:[],leader,
     permissions:a.permissions??'auto',autoPublish:a.publish}
-  post(state as Fleet,'user','leader',goal,undefined,'objective',{},!!a.multiline)
+  const first=post(state as Fleet,'user','leader',goal,undefined,'objective',{},!!a.multiline)
   fs.mkdirSync(home,{recursive:true,mode:0o700})
   if (!startRequest && !location(repo).list.length) requestIndex(home)
   fs.mkdirSync(dir,{mode:0o700})
+  attachImages(dir,first,images)
   if (startRequest) fs.writeFileSync(receipt(requestIndex(home),startRequest.key),name,{flag:'wx',mode:0o600,flush:true})
   save(dir,state)
   return dir
@@ -140,7 +142,7 @@ export function leaderBlockReason(row:Fields):string|undefined {
 }
 
 /** Human-only TUI Chat send: settles a stale attempt or unblocks a paused leader unless hard-blocked. */
-export function chatSendLeader(dir:string,body:string,{transferId}:Fields={}) {
+export function chatSendLeader(dir:string,body:string,{transferId,images}:Fields={}) {
   return edit(dir,s=>{
     need(!process.env.FLEET_ROLE,'Only a user can continue a paused leader')
     const c=s.leader
@@ -165,11 +167,11 @@ export function chatSendLeader(dir:string,body:string,{transferId}:Fields={}) {
       delete c.preflight
       c.state='idle'
     }
-    return post(s,'user','leader',body,undefined,'message',{},true)
+    return attachImages(dir,post(s,'user','leader',body,undefined,'message',{},true),images)
   })
 }
 
-export function send(dir:string,to:string,body:string,{asking,expected,transferId,replyId,key,required=false,multiline=false}:Fields={}) {
+export function send(dir:string,to:string,body:string,{asking,expected,transferId,replyId,key,required=false,multiline=false,images}:Fields={}) {
   return edit(dir,s=>{
     const from=actor(s)
     const kind=asking?'question':replyId?'reply':'message'
@@ -206,7 +208,7 @@ export function send(dir:string,to:string,body:string,{asking,expected,transferI
       need(expected===undefined || expected===(attempt??null),'Task attempt changed')
     }
     if (asking) need(!['user','leader'].includes(from),'Only workers can ask')
-    return post(s,from,to,body,attempt,kind,{key,reply:replyId,required},multiline)
+    return attachImages(dir,post(s,from,to,body,attempt,kind,{key,reply:replyId,required},multiline),images)
   })
 }
 

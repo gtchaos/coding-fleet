@@ -41,6 +41,7 @@ export function transcript(mail:Message[],name:string,runs:Run[]=[],work:(run:Ru
   })
   if (name==='leader') list.sort((a,b)=>Number(a.late)-Number(b.late) || (a.at<b.at?-1:a.at>b.at?1:0) || a.moved-b.moved || a.i-b.i)
   const blocks:{at:string,block:Block}[]=list.map(({m,at,late})=>({at,block:{id:m.id,body:m.body,markdown:m.from!=='user',mine:m.from==='user',late,
+    ...(m.images?.length?{images:m.images.map(i=>i.index)}:{}),
     head:m.from==='user' && (m.status==='processed' || m.status==='unconfirmed' && !m.required)?'':heading(m,name)}}))
   // What a turn did stands where the turn began: after the messages it read, before whatever came later.
   for (const run of runs) {

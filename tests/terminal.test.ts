@@ -1054,7 +1054,8 @@ test('local shell streams into chat, recalls commands and never sends them to th
   await s.see('$ !cat local.txt')
   assert.equal(s.text().match(/LOCAL_OUTPUT_只在本地/g)?.length,1)
   s.type('\x03normal request\r')
-  const done=await s.see('ordinary reply')
+  // The live activity preview can contain the same words before the reply is committed.
+  const done=await s.see(/^\s*ordinary reply\s*$/m)
   assert.match(done,/LOCAL_OUTPUT_只在本地[\s\S]*❯ normal request/)
   assert.doesNotMatch(fs.readFileSync(path.join(r.cwd,'received'),'utf8'),/local\.txt|LOCAL_OUTPUT/)
   s.type('!printf failure >&2; exit 7\r')

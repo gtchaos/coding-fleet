@@ -12,6 +12,8 @@ import {control} from '../src/orchestration/workers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {view} from '../src/store/view.ts'
 
+const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
 test('codex app-server live session stays warm across two turns and streams token deltas',async t=>{
   const r=repo(t)
   const starts=path.join(r.tmp,'starts')
@@ -82,7 +84,10 @@ test('claude stream-json live session stays warm across two turns and streams pa
     if(!process.argv.includes('--include-partial-messages')||!process.argv.includes('stream-json')) process.exit(9)
     const id=process.argv[process.argv.indexOf('--session-id')+1]
     rl.createInterface({input:process.stdin}).on('line',line=>{
-      const msg=JSON.parse(line), text=msg.message.content
+      const msg=JSON.parse(line), content=msg.message.content
+      const text=Array.isArray(content)?content[0].text:content
+      if (Array.isArray(content)) fs.writeFileSync(${JSON.stringify(starts)}+'.image',JSON.stringify(content[1]))
+      if (Array.isArray(content)) console.log(JSON.stringify(msg))
       console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}))
       const ev=event=>console.log(JSON.stringify({type:'stream_event',event}))
       ev({type:'content_block_start',index:1,content_block:{type:'tool_use',id:'read',name:'Read',input:{}}})
@@ -106,12 +111,46 @@ test('claude stream-json live session stays warm across two turns and streams pa
   // A tool call shows what it works on, and a shell call shows the command.
   assert.deepEqual(ids,['read','bash'])
   assert.deepEqual(tools,['$ Read src/add.js','$ npm test'])
-  const r2=await session.turn('two',{onDelta:d=>deltas.push(d)},5000)
+  const image=path.join(r.tmp,'shot.png')
+  fs.writeFileSync(image,Buffer.from(png,'base64'))
+  const log:string[]=[]
+  const r2=await session.turn('two',{onDelta:d=>deltas.push(d),onLog:m=>log.push(JSON.stringify(m))},5000,[{index:1,path:image,mimeType:'image/png'}])
+  assert.ok(!log.join('').includes(png))
+  assert.deepEqual(JSON.parse(fs.readFileSync(starts+'.image','utf8')),{type:'image',source:{type:'base64',media_type:'image/png',data:png}})
   assert.equal(r1.ok,true)
   assert.equal(r2.ok,true)
   assert.deepEqual(deltas,['Hi ','one','Hi ','two'])
   assert.equal(r1.tokens,15)
   assert.equal(fs.readFileSync(starts,'utf8').trim().split('\n').length,1)
+})
+
+test('live ACP sends image blocks only when the agent advertises image prompts',async t=>{
+  const r=repo(t), image=path.join(r.tmp,'image.png')
+  fs.writeFileSync(image,Buffer.from(png,'base64'))
+  r.stub('agy',`
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,params}=JSON.parse(line)
+      const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+      if(method==='initialize') return reply({protocolVersion:1,agentCapabilities:{promptCapabilities:{image:process.env.IMAGES==='true'}}})
+      if(method==='session/new') return reply({sessionId:'demo',configOptions:[{id:'model',currentValue:'high',options:[{name:'Gemini High',value:'high'}]}]})
+      if(method==='session/prompt') {
+        require('fs').writeFileSync(process.env.TRACE,JSON.stringify(params.prompt))
+        reply({stopReason:'end_turn'})
+      }
+    })`)
+  const prev=process.env.PATH
+  process.env.PATH=r.env.PATH
+  t.after(()=>{process.env.PATH=prev})
+  for (const supports of [false,true]) {
+    const trace=path.join(r.tmp,'trace-'+supports)
+    const session=await openLiveSession(route({tool:'agy',model:'Gemini High'}),r.cwd,{...r.env,IMAGES:String(supports),TRACE:trace},{auto:true,token:'test'})
+    try {
+      const result=await session.turn('look',{},5000,[{index:1,path:image,mimeType:'image/png'}])
+      assert.ok(result.ok,result.error)
+      assert.deepEqual(JSON.parse(fs.readFileSync(trace,'utf8')),[{type:'text',text:'look'},
+        ...(supports?[{type:'image',mimeType:'image/png',data:png}]:[])])
+    } finally {session.close()}
+  }
 })
 
 test('observe keeps live session evidence confirmed and human chat seamlessly unblocks stopped or stale leaders',async t=>{
@@ -274,6 +313,7 @@ const slowCodex=(starts:string,go:string,ready='',answer='')=>String.raw`
     if(msg.method==='thread/start'||msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
+    fs.appendFileSync(${JSON.stringify(starts)}+'.inputs',JSON.stringify(msg.params.input)+'\n')
     fs.appendFileSync(${JSON.stringify(starts)}+'.prompts',JSON.stringify(msg.params.input[0].text)+'\n')
     const id='turn-'+(++n)
     fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
@@ -297,6 +337,62 @@ async function until(check:()=>unknown,ms=15000) {
   }
 }
 const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
+
+test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace removes a marker',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go'), starts=path.join(r.tmp,'starts')
+  r.stub('codex',slowCodex(starts,go))
+  const mock=path.join(r.tmp,'mock.mjs')
+  // Replace only Pi's native clipboard in the TUI process. Never touch the developer's clipboard.
+  fs.writeFileSync(mock,`
+    import {registerHooks} from 'node:module'
+    const source="let reads=0; export const getNativeClipboard=()=>({getImage:async()=>++reads<=4?Buffer.from('${png}','base64'):null,getText:async()=>'literal [Image #1]'})"
+    registerHooks({resolve(name,ctx,next){
+      if(name==='@earendil-works/pi-tui' && ctx.parentURL?.endsWith('/tui/clipboard.ts'))
+        return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(source)}
+      return next(name,ctx)
+    }})`)
+  const s=openScreen('node --import "'+mock+'" "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask a question')
+  s.type('\x16\x16')
+  await s.see('[Image #2]')
+  s.type('\x7f')
+  await s.see(/^(?![\s\S]*Image #2)[\s\S]*\[Image #1\]/)
+  assert.deepEqual(r.call('list'),[])
+  s.type(' 对比\x16')
+  await s.see('对比[Image #2]')
+  s.type('\r')
+  await s.see('working on it')
+  const turns=()=>fs.readFileSync(starts+'.inputs','utf8').trim().split('\n').map(line=>JSON.parse(line))
+  const [prompt,...images]=turns()[0]
+  assert.match(prompt.text,/\[Image #1\] 对比\[Image #2\]/)
+  assert.equal(images.length,2)
+  for (const image of images) {
+    assert.equal(image.type,'localImage')
+    assert.equal(fs.readFileSync(image.path,'base64'),png)
+    assert.equal(fs.statSync(image.path).mode & 0o077,0)
+  }
+  assert.notEqual(images[0].path,images[1].path)
+  s.type('@leader\x16')
+  await s.see('@leader [Image #1]')
+  s.type('\t')
+  await s.see('You · waiting')
+  fs.writeFileSync(go,'')
+  await s.see('finished turn-2')
+  assert.equal(turns()[1].length,2)
+  assert.notEqual(turns()[1][1].path,images[0].path)
+  s.type('\x16')
+  await s.see('literal [Image #1]')
+  s.type('\r')
+  await s.see('finished turn-3')
+  assert.equal(turns()[2].length,1)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const state=r.call('history')
+  assert.doesNotMatch(JSON.stringify(state),new RegExp(png.slice(0,15)))
+  assert.equal(state.mail[0].body,'[Image #1] 对比[Image #2]')
+})
 
 test('a cold start keeps the first message above progress on the same row through completion',
   {skip:!typesKeys,timeout:25000},async t=>{

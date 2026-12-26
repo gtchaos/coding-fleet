@@ -1,4 +1,5 @@
-import type {Fields,Route,Tool} from '../types.ts'
+import {readFileSync} from 'node:fs'
+import type {Fields,Route,Tool,ImageFile} from '../types.ts'
 import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
@@ -31,7 +32,7 @@ export interface LiveSession {
   readonly sessionId?:string
   readonly pid?:number
   readonly closed:boolean
-  turn(prompt:string,hooks:LiveHooks,timeoutMs:number):Promise<LiveTurnResult>
+  turn(prompt:string,hooks:LiveHooks,timeoutMs:number,images?:ImageFile[]):Promise<LiveTurnResult>
   interrupt():void
   close():void
 }
@@ -203,7 +204,7 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
   }
   return {
     tool:'codex',token:opts.token,get sessionId(){return threadId},get pid(){return child.pid},get closed(){return closed},
-    async turn(prompt,hooks,timeoutMs) {
+    async turn(prompt,hooks,timeoutMs,images=[]) {
       need(!closed,'Codex live session closed')
       hooks.onSession?.(threadId!)
       return await new Promise<LiveTurnResult>((resolve)=>{
@@ -215,7 +216,7 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
           done.resolve({ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:'Leader turn timed out'})
         },timeoutMs)
         activeTurn={hooks,streamed:'',resolve,timer}
-        request('turn/start',{threadId,input:[{type:'text',text:prompt}]},15000).then(res=>{
+        request('turn/start',{threadId,input:[{type:'text',text:prompt},...images.map(({path})=>({type:'localImage',path}))]},15000).then(res=>{
           if (typeof res?.turn?.id==='string') activeTurnId=res.turn.id
         }).catch(e=>{
           if (!activeTurn) return
@@ -268,6 +269,10 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
     let msg:Fields
     try {msg=JSON.parse(line)} catch {return}
     if (!msg || typeof msg!=='object' || !activeTurn) return
+    // A CLI can echo user input. Keep image data out of the persisted event log.
+    if (msg.type==='user' && Array.isArray(msg.message?.content)) {
+      msg.message.content=msg.message.content.filter((part:Fields)=>part?.type!=='image')
+    }
     activeTurn.hooks.onLog?.(msg)
     if (typeof msg.session_id==='string') {
       sessionId=msg.session_id
@@ -306,8 +311,11 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
   })
   return {
     tool:'claude',token:opts.token,get sessionId(){return sessionId},get pid(){return child.pid},get closed(){return closed},
-    async turn(prompt,hooks,timeoutMs) {
+    async turn(prompt,hooks,timeoutMs,images=[]) {
       need(!closed,'Claude live session closed')
+      const content=images.length?[{type:'text',text:prompt},...images.map(image=>({
+        type:'image',source:{type:'base64',media_type:image.mimeType,data:readFileSync(image.path,'base64')}
+      }))]:prompt
       return await new Promise<LiveTurnResult>((resolve)=>{
         const timer=setTimeout(()=>{
           if (!activeTurn) return
@@ -317,7 +325,7 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
           done.resolve({ok:false,session:sessionId,answer:done.streamed,tokens:done.tokens,error:'Leader turn timed out'})
         },timeoutMs)
         activeTurn={hooks,streamed:'',resolve,timer}
-        child.stdin.write(JSON.stringify({type:'user',message:{role:'user',content:prompt}})+'\n')
+        child.stdin.write(JSON.stringify({type:'user',message:{role:'user',content}})+'\n')
       })
     },
     interrupt() {killGroup(child.pid)},
@@ -331,7 +339,7 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{ol
   const child=spawn(binary,adapter.acp,{cwd,env:adapter.env?{...env,...adapter.env}:env,detached:true,stdio:['pipe','pipe','pipe']})
   const onAbort=()=>killGroup(child.pid)
   opts.signal?.addEventListener('abort',onAbort,{once:true})
-  let closed=false, seq=0, sessionId:string|undefined
+  let closed=false, seq=0, sessionId:string|undefined, acceptsImages=false
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeHooks:LiveHooks|undefined, streamed='', noticeErr:unknown
   const send=(body:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify({jsonrpc:'2.0',...body})+'\n')}
@@ -387,6 +395,7 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{ol
     const init=await request('initialize',{protocolVersion:1,clientCapabilities:{}},8000)
     need(init.protocolVersion===1,'Unsupported ACP version')
     const caps=init.agentCapabilities
+    acceptsImages=caps?.promptCapabilities?.image===true
     const resume=caps?.sessionCapabilities?.resume?'session/resume':caps?.loadSession?'session/load':null
     need(!opts.old || resume,'ACP resume unavailable')
     const session=await request(opts.old?resume!:'session/new',{cwd,mcpServers:[],sessionId:opts.old},10000)
@@ -416,12 +425,13 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{ol
   }
   return {
     tool:agent.tool,token:opts.token,get sessionId(){return sessionId},get pid(){return child.pid},get closed(){return closed},
-    async turn(prompt,hooks,timeoutMs) {
+    async turn(prompt,hooks,timeoutMs,images=[]) {
       need(!closed,'ACP live session closed')
       hooks.onSession?.(sessionId!)
       activeHooks=hooks; streamed=''; noticeErr=undefined
       try {
-        const res=await request('session/prompt',{sessionId,prompt:[{type:'text',text:prompt}]},timeoutMs)
+        const parts=acceptsImages?images.map(image=>({type:'image',mimeType:image.mimeType,data:readFileSync(image.path,'base64')})):[]
+        const res=await request('session/prompt',{sessionId,prompt:[{type:'text',text:prompt},...parts]},timeoutMs)
         if (noticeErr) {
           const msg=String((noticeErr as Fields).message??noticeErr)
           return {ok:false,session:sessionId,answer:streamed,error:msg,failure:classifyFailure(msg)}
