@@ -1,4 +1,4 @@
-import type {Run,Fields,Task,Fleet} from '../types.ts'
+import type {Run,Fields,Task,Fleet,Message} from '../types.ts'
 import {commit,need,pollCommit} from '../governance/git.ts'
 import {attached,observe,originalHost,recovery,stalled} from '../agents/agents.ts'
 import {read,optionalRun,type location} from './store.ts'
@@ -88,6 +88,9 @@ export function publicationHint(s:Fleet,head:string) {
   return 'PR ready · fleet pr allow if publishing'
 }
 
+/** A pending decision as one line: what was asked and what can be answered. */
+const asked=(q:Message)=>q.body+(q.options?.length?' ['+q.options.join(' / ')+']':'')
+
 /** Why a row needs a person, if it does. Status, the dashboard and scripts all read this one answer. */
 function attention(s:Fleet,summary:ReturnType<typeof progress>,head:string,t:Fields):string|undefined {
   if (t.gate) return t.question
@@ -136,10 +139,9 @@ function project(s:Fleet,head:string,selected?:string) {
     if (item.originalHost) item.state='host_change_required'
     if (t.rejected) Object.assign(item,{state:'rejected',resumable:false})
     if (t.gate) {
-      const q=s.mail.find(m=>m.id===t.gate)
-      const question=q!.body+(q!.options.length?' ['+q!.options.join(' / ')+']':'')
+      const q=s.mail.find(m=>m.id===t.gate)!
       // Nobody is left to receive a permission answer once the process has exited.
-      if (!(item.stale && q!.permission)) Object.assign(item,{gate:t.gate,question,phase:t.state,state:'input_required'})
+      if (!(item.stale && q.permission)) Object.assign(item,{gate:t.gate,question:asked(q),phase:t.state,state:'input_required'})
     }
     return item
   })
@@ -148,7 +150,7 @@ function project(s:Fleet,head:string,selected?:string) {
   if (s.leader) {
     const item:Fields={...row(s.leader),transferId:s.leader.runs.findLast((r:Run)=>r.handoff)?.id,error:s.leader.error}
     const q=s.leader.gate && s.mail.find(m=>m.id===s.leader.gate)
-    if (q && !(item.stale && q.permission)) Object.assign(item,{gate:q.id,question:q.body+(q.options.length?' ['+q.options.join(' / ')+']':''),phase:item.state,state:'input_required'})
+    if (q && !(item.stale && q.permission)) Object.assign(item,{gate:q.id,question:asked(q),phase:item.state,state:'input_required'})
     rows.unshift(item)
   }
   if (s.reviewer) rows.push(row({id:'review',goal:'Independent review',state:status,agent:s.reviewer,

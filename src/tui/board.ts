@@ -2,7 +2,9 @@ import {getKeybindings,getSelectPageIndex,ScrollView,VStack,wrapTextWithAnsi,typ
 import type {Fields,Fleet} from '../types.ts'
 import {liveActivity,recent} from '../orchestration/logs.ts'
 import {diff} from '../orchestration/workers.ts'
-import {panel,slashCommands,tint} from './chat.ts'
+import {panel,tint} from './chat.ts'
+import {commandHelp} from './commands.ts'
+import {teamHelp as teamKeys} from './keyboard.ts'
 import {clean,fit,format,prLink,prSummary,roster} from './format.ts'
 import {paint,type Role} from './theme.ts'
 import {channel,outcome,thread} from './thread.ts'
@@ -39,12 +41,7 @@ export function teamBoard(cmd:string,state:()=>BoardState,handleInput:(raw:strin
     'F2          View Needs You or active agents when shown','/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
     'Ctrl+X J    Worker terminal / chat · Ctrl+X F Fleet',
     '@agent      Open a teammate or installed CLI · add a message to assign work','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
-  const teamHelp=[
-    'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
-    'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
-    ...(cmd==='tui'?['g           Decide · type the option or its number','a           Reconnect, observe or resume','r / s       Resume / stop with confirmation',
-      'p / u       Open / refresh PR','m           Chat with the selected participant']:[])
-  ]
+  const teamHelp=['Team',...teamKeys(cmd==='tui')]
   function titleLines(data:View,w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet
     const lines=[paint(fit(title+'   '+nextLabel(data.progress.nextAction),w),'strong')]
@@ -177,7 +174,7 @@ export function teamBoard(cmd:string,state:()=>BoardState,handleInput:(raw:strin
     },
     commands(index:number) {
       resume=index
-      show(['Commands',...slashCommands.map(c=>('/'+c.name).padEnd(12)+c.description+(c.argumentHint?' · '+c.argumentHint:'')),'',...chatHelp,'',...teamHelp].join('\n'))
+      show(['Commands',...commandHelp(),'',...chatHelp,'',...teamHelp].join('\n'))
     },
     help() {show([...teamHelp,'',...chatHelp].join('\n'))},
     inbox() {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Say so when a chat command that takes no argument is given one, such as `/team now`. Some of these lines used to reach the agent as a message.
+- List `?` in the team view's key help.
 - Ask before acting under `--permissions ask` in live sessions. A request from live Codex, Claude Code or an ACP agent becomes a pending decision with **Allow once** and **Reject**, answered in chat or with `fleet gates resolve`. Live Codex used to decline every request and live ACP to cancel it. The turn's time limit stops while you decide.
 - End a live turn that runs out of time before the session takes another. Fleet asks the agent to stop and ends its process if it does not confirm within two seconds. A timed-out ACP turn used to keep running beside the next one.
 - Answer at once when a session cannot be handed over. Attaching to the leader while a turn starts keeps observing it. It used to wait for that turn and every queued message with the keyboard locked.

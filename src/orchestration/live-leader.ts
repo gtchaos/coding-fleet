@@ -1,4 +1,4 @@
-import type {Fields,Run} from '../types.ts'
+import type {Fields,Run,Launched} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -163,7 +163,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           const old=latestSession(leader)
           if (leader.runs.at(-1)?.id!==lastRun) return
           const sid=live.sessionId??old??null
-          const run:Run={
+          const run:Launched={
             id:randomUUID(),live:live.token,owner:process.pid,pid:live.pid,
             agent:leader.agent,argv:[leader.agent.binary??leader.agent.tool,'live'],
             transport:leader.agent.transport,session:sid,requested:sid,resuming:!!old,

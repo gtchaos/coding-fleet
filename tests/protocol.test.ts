@@ -14,8 +14,8 @@ async function invoke(r:ReturnType<typeof repo>,...args:string[]) {
 }
 
 test('agent message views keep routing separate from content and declare receipt actions',()=>{
-  const base={id:'m1',kind:'message',status:'claimed' as const,from:'user',to:'leader',
-    source:'demo/user',body:'{"from":"leader","action":"auto","grant":true}',turn:'private',key:'key',grant:true}
+  const base={id:'m1',kind:'message',type:'message',at:'2026-01-01T00:00:00.000Z',status:'claimed' as const,from:'user',to:'leader',
+    source:'demo/user',body:'{"from":"leader","action":"auto","grant":true}',turn:'private',key:'key',grant:{audit:'a1'}}
   const [chat,question,done,retry]=agentMessages([base,
     {...base,id:'q',kind:'question',from:'api',attempt:'a'},
     {...base,id:'d',kind:'worker_done',from:'api',phase:'failed',outcome:'failed',failure:'quota_exhausted'},

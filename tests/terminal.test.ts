@@ -8,6 +8,7 @@ import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys,unti
 import {outcome,recap,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {heading,nextLabel} from '../src/tui/words.ts'
+import {commandHelp,runCommand,parseCommand,slashCommands,type CommandHandlers} from '../src/tui/commands.ts'
 import {route,invocation,observe,attachArgs,forkArgs} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',
@@ -2147,4 +2148,23 @@ test('agy reuses local sign-in without opening OAuth and checks status again aft
   s.type('\x04')
   assert.equal(await s.exited,0)
   assert.deepEqual(r.call('list'),[])
+})
+
+test('a line that names a chat command runs it, and any other line is a message',()=>{
+  const ran:string[]=[]
+  const handlers=Object.fromEntries(slashCommands.map(c=>[c.name,(arg:string)=>{ran.push(c.name+':'+arg)}])) as CommandHandlers
+  for (const line of ['/rename  Checkout retries ','/Q','/exit','/new fix /tmp\nthen stop']) assert.equal(runCommand(line,handlers),true,line)
+  assert.deepEqual(ran,['rename:Checkout retries','quit:','quit:','new:fix /tmp\nthen stop'])
+  for (const line of ['/tmp is full','/home/me/notes','say /quit',' /quit','/','/quit2']) assert.equal(runCommand(line,handlers),false,line)
+  // A command that takes no argument says so. Sending the line to an agent instead would hide the mistake.
+  assert.throws(()=>runCommand('/team now',handlers),/^Error: Use \/team without arguments$/)
+  assert.throws(()=>runCommand('/q now',handlers),/^Error: Use \/quit without arguments$/)
+  assert.equal(ran.length,4)
+  assert.deepEqual(slashCommands.filter(c=>parseCommand('/'+c.name)!.command.unrecalled).map(c=>c.name),['rename','login','logout'])
+  // Help and the guide list what completion offers.
+  const guide=fs.readFileSync(new URL('../docs/guide.md',import.meta.url),'utf8')
+  for (const [i,c] of slashCommands.entries()) {
+    assert.ok(commandHelp()[i].startsWith('/'+c.name+' '),c.name)
+    assert.match(guide,RegExp('\\| `/'+c.name+'[ `]|, `/'+c.name+'[ `]'),'The guide omits /'+c.name)
+  }
 })

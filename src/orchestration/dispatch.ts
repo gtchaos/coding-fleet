@@ -58,7 +58,7 @@ export async function dispatchedRun(dir:string,name:string,a:Fields) {
   catch(error) {if (!(error instanceof Error)) throw error;
     return edit(dir,s=>{
       const t=task(s,name)
-      if (t.dispatch?.id!==a.dispatch || t.dispatch.pid!==process.pid) throw error
+      if (!t.dispatch || t.dispatch.id!==a.dispatch || t.dispatch.pid!==process.pid) throw error
       const result=failedDispatch(t,error.message)
       post(s,t.id,s.leader?'leader':'user',result.error,a.dispatch,'dispatch_failed',
         {outcome:'failed',phase:t.state})

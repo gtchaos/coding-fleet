@@ -32,6 +32,8 @@ import {location,read,renameRun} from '../store/store.ts'
 import {summaries,view} from '../store/view.ts'
 import {footerLines,jobLabel} from './footer.ts'
 import {teamBoard,type View} from './board.ts'
+import {parseCommand,runCommand,type CommandHandlers} from './commands.ts'
+import {teamAction,type TeamActions} from './keyboard.ts'
 
 interface DashboardOptions {
   dir:string
@@ -633,7 +635,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
         renderedRow=undefined
         talk.scroll.scrollToEnd()
       } else if (text) sendChat(text,images)
-      if (text && chat && !recipient.test(text) && !/^\/(?:rename|login|logout)(?:\s|$)/i.test(text)) thisChat().editor.addToHistory(text)
+      if (text && chat && !recipient.test(text) && !parseCommand(text)?.command.unrecalled) thisChat().editor.addToHistory(text)
     } catch(e) {
       if (!(e instanceof Error)) throw e
       thisChat().editor.setText(text)
@@ -641,38 +643,26 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     }
     draw()
   }
-  /** Run a line that is a command, wherever it was typed. Anything else is for whoever the line was typed to. */
-  function command(text:string):boolean {
-    const row=data.tasks[index]
-    const slash=text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
-    const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
-    if (name==='login' || name==='logout') {
-      const routes=data.tasks.flatMap(t=>participant(t.task)??[])
-      authPicker(repo,name,arg,routes,show,draw,(tool,provider)=>signIn(name,tool,provider))
-      return true
-    }
-    if (name==='usage' || name==='doctor' || name==='model') {
-      if (arg) throw Error('Use /'+name+' without arguments')
-      if (name==='model') pickModel()
-      else if (name==='usage') show(usageView(data.tasks))
-      else {
-        const request=inputSequence
-        notice='Checking local environment…'
-        void diagnostics(repo).then(result=>{
-          if (request!==inputSequence) return
-          notice=''
-          show(result)
-          draw()
-        },error=>{if (request===inputSequence) {notice=clean(error);draw()}})
-      }
-      return true
-    }
-    if (name==='ps' || name==='stop') {
-      if (arg) throw Error('Use /'+name+' without arguments to select a terminal')
-      terminalMenu(name==='stop')
-      return true
-    }
-    if (name==='rename') {
+  const auth=(action:'login'|'logout')=>(arg:string)=>
+    authPicker(repo,action,arg,data.tasks.flatMap(t=>participant(t.task)??[]),show,draw,(tool,provider)=>signIn(action,tool,provider))
+  /** What each chat command does here. The registry requires an entry for every command it declares. */
+  const handlers:CommandHandlers={
+    login:auth('login'),logout:auth('logout'),
+    model:()=>pickModel(),
+    usage:()=>show(usageView(data.tasks)),
+    doctor() {
+      const request=inputSequence
+      notice='Checking local environment…'
+      void diagnostics(repo).then(result=>{
+        if (request!==inputSequence) return
+        notice=''
+        show(result)
+        draw()
+      },error=>{if (request===inputSequence) {notice=clean(error);draw()}})
+    },
+    ps:()=>terminalMenu(false),
+    stop:()=>terminalMenu(true),
+    rename(arg) {
       if (!dir) throw Error('Start or resume a thread before renaming it')
       const save=(value:string)=>{
         snapshot.title=renameRun(dir,value)
@@ -682,57 +672,53 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       else show({id:'rename',title:'Rename thread',items:[],hint:'Enter save · Esc cancel',
         initial:clean(snapshot.title??snapshot.leader?.goal??snapshot.tasks[0]?.goal??data.fleet).trim(),
         pick:save})
-      return true
-    }
-    if (name==='fork') {
+    },
+    fork(arg) {
       if (!dir) throw Error('Open a saved conversation before forking')
-      const target=arg?arg.replace(/^@/,''):row.task
+      const row=data.tasks[index], target=arg?arg.replace(/^@/,''):row.task
       if (target===row.task && changed()) throw Error('Worker changed. Reopen the conversation.')
       const fork=newFork(read(dir),target,data.tasks.find(t=>t.task===target)?.attempt)
       enterTerminal(fork.name,undefined,fork.attempt)
-      return true
-    }
-    if (name==='new') {
+    },
+    new(arg) {
       if (arg) startNewRun(arg,choose(repo,options),true)
       else resetComposer()
-      return true
-    }
-    if (name==='notify') {
+    },
+    notify(arg) {
       // Saving a channel sends a test, which can take a few seconds. The result replaces this line.
       notice='Notifications: working…'
       void configure(arg?arg.split(/\s+/):[]).then(text=>{notice=text},e=>{notice=clean(e)}).finally(()=>draw())
-      return true
+    },
+    quit:()=>quit(),
+    team:()=>leaveChat(),
+    agents:()=>switchAgent(),
+    sidebar:()=>toggleSidebar(),
+    decide() {
+      if (!decisions().length) throw Error('No pending decisions')
+      later.clear()
+      refresh()
+    },
+    resume() {
+      const runs=summaries(location(repo)).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
+      if (!runs.length) throw Error('No other runs in this repository')
+      show({id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
+        items:runs.map(r=>({value:r.fleet,label:clean(r.title??r.objective??r.fleet),
+          description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet,r.title && r.objective?clean(r.objective):''].filter(Boolean).join(' · ')})),
+        pick:name=>openRun(location(repo,name).dir!)})
+      draw()
+    },
+    help() {
+      board.commands(index)
+      chat=''
+      refresh()
+    },
+    attach() {
+      if (!dir) throw Error('No active session to attach yet')
+      attachSession(data.tasks[index])
     }
-    if (arg) return false
-    const run:Record<string,()=>void>={
-      quit,exit:quit,q:quit,team:leaveChat,agents:switchAgent,sidebar:toggleSidebar,
-      decide() {
-        if (!decisions().length) throw Error('No pending decisions')
-        later.clear()
-        refresh()
-      },
-      resume() {
-        const runs=summaries(location(repo)).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
-        if (!runs.length) throw Error('No other runs in this repository')
-        show({id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
-          items:runs.map(r=>({value:r.fleet,label:clean(r.title??r.objective??r.fleet),
-            description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet,r.title && r.objective?clean(r.objective):''].filter(Boolean).join(' · ')})),
-          pick:name=>openRun(location(repo,name).dir!)})
-        draw()
-      },
-      help() {
-        board.commands(index)
-        chat=''
-        refresh()
-      },
-      attach() {
-        if (!dir) throw Error('No active session to attach yet')
-        attachSession(row)
-      }}
-    if (!Object.hasOwn(run,name)) return false
-    run[name]()
-    return true
   }
+  /** Run a line that is a command, wherever it was typed. Anything else is for whoever the line was typed to. */
+  const command=(text:string)=>runCommand(text,handlers)
   const recipient=/^@([a-z0-9-]+)(?:\s+([\s\S]*))?$/i
   function sendChat(text:string,images:DraftImage[]) {
     if (command(text)) return
@@ -983,9 +969,66 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     guard(()=>{taken=chatKey(raw)})()
     return taken?{consume:true}:undefined
   })
-  function boardKey(k:string,ch:string,raw:string) {
+  /** What each team view key does here. The table requires an entry for every key it declares. */
+  const teamActions:TeamActions={
+    quit:()=>quit(),
+    fold() {
+      if (data.tasks[0].task!=='leader') return
+      board.toggle()
+      index=0
+    },
+    next() {
+      const next=data.tasks.findIndex((t,i)=>i>index && attention(t))
+      const target=next<0?data.tasks.findIndex(attention):next
+      if (target>=0) {board.expand(); index=target}
+      else notice='No pending decisions'
+    },
+    help:()=>board.help(),
+    inbox:()=>board.inbox(),
+    details:()=>board.details(),
+    logs:()=>board.output(false),
+    diff:()=>board.output(true),
+    refreshPr() {
+      if (refreshing) return
+      refreshing=true
+      notice='Refreshing PR'
+      const child=spawn(process.execPath,[cli,
+        'pr','--repo',repo,'-f',data.fleet],{stdio:'ignore'})
+      child.on('error',()=>{notice='Cannot start PR refresh'})
+      child.on('close',code=>{
+        refreshing=false
+        notice=code===0?'PR refreshed':'Refresh failed. Run fleet pr for details.'
+        refresh()
+      })
+    },
+    openPr() {
+      if (!data.pr) return
+      background(dir,'pr','open')
+      notice='Opening '+data.pr.url
+    },
+    decide() {
+      const row=data.tasks[index]
+      if (!row.gate) throw Error('No decision pending')
+      const choices:string[]=(snapshot.mail??[]).find(m=>m.id===row.gate)?.options??[]
+      ask('Decide '+row.task+(choices.length?' ['+choices.slice(0,9).map((o,i)=>(i+1)+' '+o).join(' / ')+']':''),
+        {to:row.task,gate:row.gate,options:choices})
+    },
+    chat:()=>openChat(index),
+    attach:()=>attachSession(data.tasks[index]),
+    resume:()=>confirmAttempt('resume'),
+    stop:()=>confirmAttempt('stop')
+  }
+  function confirmAttempt(action:'resume'|'stop') {
     const row=data.tasks[index]
-    if (k==='q' || k==='ctrl+d') return quit()
+    if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
+    else if (action==='stop' && (row.phase??row.state)!=='running' && !row.stale) notice='No running attempt'
+    else if (action==='resume' && (!row.resumable || row.gate)) notice='No stopped session to resume'
+    else confirm=action
+  }
+  function boardKey(k:string,ch:string,raw:string) {
+    const row=data.tasks[index], action=teamAction(k,ch,cmd==='tui')
+    // Leaving works from every page and prompt of the view.
+    if (action==='quit') return teamActions.quit()
     if (confirm) {
       const action=confirm
       confirm=''
@@ -1008,49 +1051,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       return from===undefined?refresh():openChat(from)
     }
     if (cmd==='tui' && k==='escape') return openChat(index)
-    if (cmd==='tui' && k==='u' && !refreshing) {
-      refreshing=true
-      notice='Refreshing PR'
-      const child=spawn(process.execPath,[cli,
-        'pr','--repo',repo,'-f',data.fleet],{stdio:'ignore'})
-      child.on('error',()=>{notice='Cannot start PR refresh'})
-      child.on('close',code=>{
-        refreshing=false
-        notice=code===0?'PR refreshed':'Refresh failed. Run fleet pr for details.'
-        refresh()
-      })
-    } else if (cmd==='tui' && k==='p' && data.pr) {
-      background(dir,'pr','open')
-      notice='Opening '+data.pr.url
-    } else if (cmd==='tui' && k==='g') {
-      if (!row.gate) throw Error('No decision pending')
-      const choices:string[]=(snapshot.mail??[]).find(m=>m.id===row.gate)?.options??[]
-      ask('Decide '+row.task+(choices.length?' ['+choices.slice(0,9).map((o,i)=>(i+1)+' '+o).join(' / ')+']':''),
-        {to:row.task,gate:row.gate,options:choices})
-    } else if (cmd==='tui' && k==='m') {
-      openChat(index)
-    } else if (cmd==='tui' && k==='a') {
-      return attachSession(row)
-    } else if (k==='space' && data.tasks[0].task==='leader') {
-      board.toggle()
-      index=0
-    } else if (ch==='!') {
-      const next=data.tasks.findIndex((t,i)=>i>index && attention(t))
-      const target=next<0?data.tasks.findIndex(attention):next
-      if (target>=0) {board.expand(); index=target}
-      else notice='No pending decisions'
-    } else if (ch==='?') {
-      board.help()
-    } else if (k==='i') {
-      board.inbox()
-    } else if (k==='enter') board.details()
-    else if ((k==='l'||k==='d')) board.output(k==='d')
-    else if (cmd==='tui' && (k==='r'||k==='s')) {
-      if (!row.attempt || row.tool==='native' || row.task==='review') notice = 'No managed CLI attempt. Use the native host for native tasks.'
-      else if (k==='s' && (row.phase??row.state)!=='running' && !row.stale) notice='No running attempt'
-      else if (k==='r' && (!row.resumable || row.gate)) notice='No stopped session to resume'
-      else confirm = k==='r'?'resume':'stop'
-    }
+    if (action) return teamActions[action]()
   }
   // The terminal says what its colours are after the first frame, and again when its theme changes. What was drawn
   // without them is drawn again.

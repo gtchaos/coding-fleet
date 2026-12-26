@@ -17,7 +17,7 @@ function reachable(root:string,base:string,head:string) {
   return reach.commits
 }
 export function integrated(state:Fleet,t:Task,head:string) {
-  if (t.state!=='done') return false
+  if (t.state!=='done' || !t.commit) return false
   // Everything a Run accepts descends from its pinned base, so the listing is exact. A name instead of a SHA is asked directly.
   return /^[0-9a-f]{40,64}$/.test(head)?reachable(state.root,state.base,head).has(t.commit):ancestor(state.root,t.commit,head)
 }

@@ -1,6 +1,6 @@
 import {attachImages,type DraftImage} from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
-import type {Run,Fields,Message,Fleet,Tool,Route} from '../types.ts'
+import type {Run,Launched,Fields,Message,Fleet,Tool,Route} from '../types.ts'
 import {instructions,cliPrefix} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -438,7 +438,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       try {
         const prior=replacement||retryStart||retryHandoff?undefined:
           resume || !last || resumable(last) || last.evidence==='mismatch' || last.unexpectedModel ? last : latestIdentifiedRun(c)
-        const run:Run={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask',s.base===''),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
+        const run:Launched={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask',s.base===''),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
         if (s.base && (!last || replacement)) run.startDigest=cleanStart(s.root)
         const writer=claimSession(dir,'leader',run.agent!,run.session,{fresh:!run.resuming})

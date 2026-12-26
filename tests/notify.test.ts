@@ -93,7 +93,7 @@ test('checks under way are work in progress, and ones that died are reported to 
   const {dir}=run(t), now=Date.now()
   edit(dir,s=>{
     s.tasks[0].state='passed'
-    s.tasks[0].checking={id:'checks-1',owner:process.pid,startedAt:new Date().toISOString(),checks:[]}
+    s.tasks[0].checking={id:'checks-1',commit:s.base,owner:process.pid,startedAt:new Date().toISOString(),checks:[]}
     post(s,'leader','user','checks are running')
   })
   const block=away(now-2*3600000,read(dir),now+1000)!
@@ -102,7 +102,7 @@ test('checks under way are work in progress, and ones that died are reported to 
   edit(dir,s=>{
     noteStalled(s)
     assert.equal(s.mail!.some(m=>m.kind==='stalled'),false)
-    s.tasks[0].checking.owner=99999999
+    s.tasks[0].checking!.owner=99999999
     noteStalled(s)
     noteStalled(s)
   })

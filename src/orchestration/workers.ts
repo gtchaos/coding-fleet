@@ -1,5 +1,5 @@
 import {requirePlan} from '../store/workspace.ts'
-import type {Fields,Route,Phase,Run,Task,Fleet} from '../types.ts'
+import type {Fields,Route,Phase,Run,Launched,Task,Fleet} from '../types.ts'
 import {claimSession} from './session.ts'
 import {instructions,nativeBrief,cliPrefix} from '../governance/brief.ts'
 import fs from 'node:fs'
@@ -7,7 +7,7 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {runChecks} from '../governance/audit.ts'
-import {git,gitResult,commit,ancestor,need,text,snapshot,safeWorkspace,historyProtected,integrate} from '../governance/git.ts'
+import {git,gitResult,commit,ancestor,need,text,snapshot,claimed,safeWorkspace,historyProtected,integrate} from '../governance/git.ts'
 import {needsDesign,independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
 import {task,edit,read} from '../store/store.ts'
 import {agentMessages,report as tidy,post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
@@ -29,7 +29,7 @@ function checkout(s:Fleet,t:Task,base:string,suffix='') {
   const branch='fleet/'+s.name+'/'+name, worktree=path.join(s.workspace,name)
   need(!fs.lstatSync(worktree,{throwIfNoEntry:false}),'Worktree collision')
   git(s.root,'worktree','add','-b',branch,worktree,base)
-  Object.assign(t,{base,branch,worktree})
+  return Object.assign(t,{base,branch,worktree})
 }
 export function available(s:Fleet) {
   requirePlan(s)
@@ -60,7 +60,7 @@ function nativeSettings(run:Run,a:Fields) {
     need(/^\d+$/.test(a.tokens) && Number.isSafeInteger(n),'Invalid token count')
     run.tokens=n
   }
-  for (const [k,v] of [['actual',a.model],['actualEffort',a.effort]]) {
+  for (const [k,v] of [['actual',a.model],['actualEffort',a.effort]] as const) {
     if (v!==undefined) {need(text(v),'Invalid host settings');run[k]=v}
   }
 }
@@ -172,8 +172,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     if (name==='review' && command==='recover') {
       const audit=s.audits.at(-1)
       need(!a.attempt || a.attempt===(audit?.run?.id??audit?.id),'Attempt changed. Refresh first')
-      need(audit?.state==='running' && !alive(audit.owner,audit.startedAt) && (!audit.pid || !alive(-audit.pid,audit.startedAt)),
-        'Review still active or already finished')
+      need(audit?.state==='running' && exited(audit),'Review still active or already finished')
       audit.state='fail'
       audit.error='Audit interrupted. Inspect retained worktrees before retrying.'
       return {state:audit.state,error:audit.error,next:'Inspect fleet history and retained worktrees before fleet audit.'}
@@ -181,7 +180,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     const t=task(s,name)
     if (command==='recover' && t.checking) {
       if (a.attempt) selected(t,a)
-      need(!alive(t.checking.owner,t.checking.startedAt) && (!t.checking.pid || !alive(-t.checking.pid,t.checking.startedAt)),'Checks still active')
+      need(exited(t.checking),'Checks still active')
       delete t.checking
       return {state:t.state,next:(t.checkCount??0)>=4?'Check budget exhausted. Inspect fleet history.':
         'Inspect fleet status '+name+' and the evidence before retrying fleet finish '+name+'.'}
@@ -220,7 +219,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
   const {run,t,prompt,fleet,writer}=edit(dir,s=>{
     available(s)
     const t=ready(s,name)
-    if (a.dispatch) need(t.dispatch?.id===a.dispatch && t.dispatch.pid===process.pid,'Stale dispatcher')
+    if (a.dispatch) need(t.dispatch && t.dispatch.id===a.dispatch && t.dispatch.pid===process.pid,'Stale dispatcher')
     need(t.agent.tool!=='native','Use the original native host')
     authorizeAttempt(t,a)
     const resume=command==='resume'
@@ -247,7 +246,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     else need(!dirty && head===t.base,'Unexpected changes before launch')
     const verifyOnly=!!(t.type==='verify' || a['verify-only'] || last?.verifyOnly)
     need(t.type==='verify' || !verifyOnly || resume || (t.transfer && tree!==git(s.root,'rev-parse',t.base+'^{tree}').trim()),'Verification requires a recorded attempt')
-    const run:Run={...invocation(t.agent,retryStart?undefined:last,false,s.permissions!=='ask'),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
+    const run:Launched={...invocation(t.agent,retryStart?undefined:last,false,s.permissions!=='ask'),agent:t.agent,id:a.dispatch??randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
       log:path.join(dir,randomUUID()+'.log'),state:'running',before:tree,verifyOnly}
     if (resume) transferMail(s,t)
     const messages=(s.mail??[]).filter(m=>m.to===t.id && (!m.attempt || m.attempt===last?.id) && !m.turn && !m.ack)
@@ -265,7 +264,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     t.runs.push(run)
     t.state='running'
     const writer=claimSession(dir,name,t.agent,run.session,{fresh:!run.resuming})
-    return {run,t,prompt,fleet:s.name,writer}
+    return {run,t:claimed(t),prompt,fleet:s.name,writer}
   })
   let result
   try {
@@ -340,6 +339,7 @@ export function handoff(dir:string,name:string,a:Fields) {
     if (stopped && last && identified(last) && !last.resuming && !unavailable)
       need(!process.env.FLEET_ROLE && text(a.reason),'Try fleet resume first or record a human override with --reason')
     const tree=t.state==='modified'?last!.before:snapshot(t).tree
+    need(tree,'Missing checkout snapshot. Inspect before handoff')
     if (unavailable) need(tree===(t.state==='modified'?last.before:last.tree) && (agent.vendor!==t.agent.vendor ||
       (last.failure==='quota_exhausted' && agent.model!==t.agent.model) || agent.tool!==t.agent.tool),
       'Access handoff requires unchanged progress and a different route')
@@ -357,19 +357,19 @@ export function handoff(dir:string,name:string,a:Fields) {
     delete t.dispatchError
     const rules=agent.tool==='native' && instructions('Worker')
     transferMail(s,t)
-    const previous=t.worktree
-    checkout(s,t,t.base,'-'+randomUUID().slice(0,8))
-    git(t.worktree,'read-tree','-m','-u',t.base,tree)
+    const {worktree:previous,base}=claimed(t)
+    const moved=checkout(s,t,base,'-'+randomUUID().slice(0,8))
+    git(moved.worktree,'read-tree','-m','-u',base,tree)
     ;(t.retained??=[]).push(previous)
     Object.assign(t,{state:'claimed',agent,transfer:{tree,summary:a.summary,reason:unavailable?last.failure:a.reason,from:last?.id}})
-    return {previous,worktree:t.worktree,brief:rules?nativeBrief(s,t,rules):undefined}
+    return {previous,worktree:moved.worktree,brief:rules?nativeBrief(s,t,rules):undefined}
   })
 }
 
 export async function finish(dir:string,name:string,a:Fields) {
   const result=edit(dir,s=>{
     available(s)
-    const t=ready(s,name), run=selected(t,a)
+    const t=claimed(ready(s,name)), run=selected(t,a)
     const retry=t.state==='verification_failed' && t.type==='verify'
     if (t.agent.tool==='native') {
       need((retry || t.state==='native') && a.session===run.session,'Require the bound host reference')
@@ -410,7 +410,11 @@ export async function finish(dir:string,name:string,a:Fields) {
   const {s,record}=result
   try {
     await runChecks(dir,s,record,(argv,cwd,log)=>execute(argv,cwd,log,a.timeout,(pid,guard)=>{
-      edit(dir,current=>{Object.assign(task(current,name).checking,{pid,guard})})
+      edit(dir,current=>{
+        const checking=task(current,name).checking
+        need(checking?.id===record.id,'Verification changed')
+        Object.assign(checking,{pid,guard})
+      })
     },{...process.env,FLEET_ROLE:'review',FLEET_NAME:s.name,FLEET_TURN:record.id}))
     record.state='pass'
   } catch(e) {if (!(e instanceof Error)) throw e;record.state='fail';record.error=e.message}
@@ -429,7 +433,7 @@ export async function finish(dir:string,name:string,a:Fields) {
     else t.state='verification_failed'
     return record
   })
-  need(receipt.state==='pass',receipt.error)
+  need(receipt.state==='pass',receipt.error??'Verification failed')
   return receipt
 }
 /** Remove an integrated task's worktree, and the worktrees its earlier handoffs and repairs left behind.
@@ -438,15 +442,16 @@ export function cleanup(dir:string,name:string,a:Fields={}) {
   need(!a.retained || !process.env.FLEET_ROLE,'Only a user can discard retained worktrees')
   return edit(dir,s=>{
     const t=task(s,name)
-    need(t.state==='done' && ancestor(s.root,t.commit,commit(s.root,s.ref)),'Integrate first')
+    need(t.state==='done' && !!t.commit && ancestor(s.root,t.commit,commit(s.root,s.ref)),'Integrate first')
     need(!attached(t),'Session already attached')
     need(!t.cleaned || t.retained?.length,'Already cleaned')
     const removed:string[]=[], kept:string[]=[]
     if (!t.cleaned) {
-      need(snapshot(t).head===t.commit && !git(t.worktree,'status','--porcelain','--ignored','-z'),'Preserve dirty or ignored files')
-      git(s.root,'worktree','remove',t.worktree)
+      const {worktree}=claimed(t)
+      need(snapshot(t).head===t.commit && !git(worktree,'status','--porcelain','--ignored','-z'),'Preserve dirty or ignored files')
+      git(s.root,'worktree','remove',worktree)
       t.cleaned=true
-      removed.push(t.worktree)
+      removed.push(worktree)
     }
     for (const old of t.retained??[]) {
       if (!fs.existsSync(old)) continue
@@ -464,7 +469,7 @@ export function cleanup(dir:string,name:string,a:Fields={}) {
 export function diff(dir:string,name:string) {
   const s=read(dir)
   const t=task(s,name)
-  need(t.worktree && !t.cleaned,'No active worktree')
+  need(t.worktree && t.base && !t.cleaned,'No active worktree')
   const other=git(t.worktree,'ls-files','--others','--exclude-standard')
   return git(t.worktree,'diff','--no-color','--no-ext-diff','--no-textconv',t.base,'--')+
     (other?'\nUntracked files:\n'+other:'')

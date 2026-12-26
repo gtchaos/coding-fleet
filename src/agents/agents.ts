@@ -1,4 +1,4 @@
-import type {Fleet,Phase,Fields,Route,Tool,AcpOptions,Run} from '../types.ts'
+import type {Fleet,Phase,Fields,Route,Tool,AcpOptions,Run,Supervision} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -65,19 +65,21 @@ export function originalHost(s:Fleet,agent:Route) {
 
 // A PID recorded before this boot names no current process, whoever holds the number now.
 const rebooted=(at?:string)=>!!at && Date.parse(at)<Date.now()-os.uptime()*1000-5000
-export function alive(pid:number,at?:string) {
+export function alive(pid:number|undefined,at?:string) {
   if (rebooted(at)) return false
+  // A record without a PID proves nothing about its process. Only a reboot settles it.
+  if (pid===undefined) return true
   try {process.kill(pid,0);return true} catch(e) {if (!(e instanceof Error)) throw e;return (e as NodeJS.ErrnoException).code!=='ESRCH'}
 }
 // A controller that died before it recorded the child's PID leaves nothing to wait for.
 // Requiring that PID would keep the attempt running until the next reboot.
-export function exited(run:Partial<Run>) {
+export function exited(run:Supervision) {
   return rebooted(run.startedAt) || !alive(run.owner,run.startedAt) && (!run.pid || !alive(-run.pid,run.startedAt))
 }
 
 /** Whether some process still keeps an attempt's time limit and reads its stop marker:
  *  its controller, or the guard once the controller is gone. */
-export function supervised(run:Partial<Run>) {
+export function supervised(run:Supervision) {
   return alive(run.owner,run.startedAt) || !!run.guard && !!run.pid && alive(run.guard,run.startedAt) && alive(-run.pid,run.startedAt)
 }
 
