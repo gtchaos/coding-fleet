@@ -28,7 +28,7 @@ test('own commands from the closed list are allowed once',()=>{
 
 test('authority, publication, other targets and unclear requests go to a human',()=>{
   for (const tail of ['-f demo approve --commit abc --reason ok','-f demo gates resolve id --message approve','-f demo pr create',
-    '-f demo pr allow','-f demo pr open','-f demo pr fix','-f demo resume api --once','-f demo dispatch api --once','-f demo stop api',
+    '-f demo pr allow','-f demo pr follow','-f demo pr pause','-f demo pr open','-f demo pr fix','-f demo resume api --once','-f demo dispatch api --once','-f demo stop api',
     '-f demo recover api','-f demo wake','run "another goal"','update','-f other status','--repo /elsewhere -f demo status',
     '--message send gates resolve id','--key status approve --commit abc --reason ok','--message=send gates resolve id',
     '-f demo send api --message','-f demo status -- approve','-f demo status --json --json','-f demo status --help',

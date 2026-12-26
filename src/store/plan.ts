@@ -10,16 +10,18 @@ import {independent} from './rules.ts'
 // What a plan may contain, and how a trusted plan becomes a Run.
 const strings = (a:unknown)=>Array.isArray(a) && a.every(text) && unique(a).length===a.length
 const conflicts = (a:string,b:string)=>inside(a,b)||inside(b,a)
-type PlannedTask = Pick<Task,'id'|'goal'> & Partial<Pick<Task,'type'|'paths'|'after'|'contracts'>> & {agent:Fields}
+type PlannedTask = Pick<Task,'id'|'goal'> & Partial<Pick<Task,'type'|'paths'|'after'|'contracts'|'skills'>> & {agent:Fields}
 export function planTasks(list:PlannedTask[]) {
   need(Array.isArray(list) && list.length && list.length<=100,'Expected 1–100 tasks')
   const tasks:Task[]=[], prior=new Map<string,Set<string>>()
-  for (const {id:name,goal,type='implement',paths=[],after=[],contracts=[],agent} of list) {
+  for (const {id:name,goal,type='implement',paths=[],after=[],contracts=[],skills,agent} of list) {
     need(!['review','leader','user'].includes(id(name)) && !prior.has(name) && text(goal),'Duplicate, reserved or invalid task')
     need(['implement','verify'].includes(type),'Invalid task type')
     need(strings(paths) && (type==='verify' || paths.length) && paths.every(p=>!/[\\:*?[\]]/.test(p) &&
       p.split('/').every(x=>x && !['.','..','.git'].includes(x.toLowerCase()))),'Use literal repository paths')
     need(strings(contracts)&&strings(after)&&after.every(k=>prior.has(k)),'Dependencies must precede their tasks')
+    need(skills===undefined || strings(skills) && skills.every(name=>/^[a-z0-9][a-z0-9._:-]*$/i.test(name)),
+      'Use unique skill names, not paths or prompts')
     const deps=new Set<string>(after.flatMap(k=>[k,...prior.get(k)!]))
     for (const t of tasks) {
       if (deps.has(t.id)) continue
@@ -27,7 +29,7 @@ export function planTasks(list:PlannedTask[]) {
         !contracts.some(c=>t.contracts.includes(c)),'Unordered scope conflict: '+t.id+' / '+name)
     }
     prior.set(name,deps)
-    tasks.push({id:name,type,goal,paths,after,contracts,agent:route(agent),state:'pending',runs:[]})
+    tasks.push({id:name,type,goal,paths,after,contracts,skills,agent:route(agent),state:'pending',runs:[]})
   }
   return tasks
 }

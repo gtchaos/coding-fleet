@@ -98,11 +98,16 @@ test('base policy, staging reversals, hidden index and whitespace',t=>{
 })
 test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate',async t=>{
   const r=repo(t)
+  const skill=path.join(r.tmp,'.codex/skills/competency-check')
+  fs.mkdirSync(skill,{recursive:true})
+  fs.writeFileSync(path.join(skill,'SKILL.md'),'private local guidance')
   r.stub('codex',[
     "const fs=require('fs')",
     "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
     "console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:11,output_tokens:4,cached_input_tokens:8}}))",
     "if(!process.argv.at(-1).startsWith('Fleet role: Worker')||!process.argv.at(-1).includes('Justify new dependencies'))process.exit(7)",
+    "const prompt=process.argv.at(-1), local=fs.readFileSync(process.env.HOME+'/.codex/skills/competency-check/SKILL.md','utf8')",
+    "if(!prompt.includes('competency-check')||prompt.includes(local)||prompt.includes('Messages: []'))process.exit(7)",
     // A worker is told how to reach this CLI. A bare fleet may not be on its PATH.
     "if(!/Use this CLI argv prefix[^\\n]*bin\\/fleet\\.ts/.test(process.argv.at(-1)))process.exit(6)",
     "if(!process.argv.includes('resume')){fs.writeFileSync('api','draft');setTimeout(()=>{},20000)}",
@@ -114,7 +119,7 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
     "const response=JSON.stringify({commit,verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},findings:[],coverage:'checked'})",
     "console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response,conversation_id:'22345678-1234-1234-1234-123456789abc',usage:{total_tokens:90}}}))"
   ].join('\n'))
-  r.init({tasks:[task('api',{tool:'codex',effort:'high'})],reviewer:{tool:'agy',model:'Gemini Neon High',transport:'cli'}})
+  r.init({tasks:[{...task('api',{tool:'codex',effort:'high'}),skills:['competency-check']}],reviewer:{tool:'agy',model:'Gemini Neon High',transport:'cli'}})
   const {worktree}=r.call('claim','api')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait'],{cwd:r.cwd,env:r.env})
   const done=once(proc,'exit')
@@ -145,6 +150,19 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   r.call('audit')
   assert.equal(r.call('gate').commit,head)
   assert.equal(r.call('status','review').tasks[0].reportedTokens,90)
+})
+test('a later cleanup cannot conceal a modified checkout from the next check',t=>{
+  const r=repo(t)
+  r.init({checks:{
+    prepare:[process.execPath,'-e',"require('fs').writeFileSync('api','temporary')"],
+    unit:[process.execPath,'-e',"if(require('fs').readFileSync('api','utf8')!=='temporary') process.exit(1)"],
+    cleanup:['git','restore','--','api']
+  }})
+  const head=r.develop('api','committed')
+  const audit=r.fail('audit','--review',r.review(head))
+  assert.match(audit.error,/checkout changed after prepare/)
+  assert.equal(audit.checks.length,1)
+  r.fail('gate')
 })
 test('failed checks and modified audit checkout cannot pass',t=>{
   const r=repo(t)
@@ -230,10 +248,12 @@ test('repair keeps scope, audit history and original trust root',t=>{
   const r=repo(t)
   r.init()
   const head=r.develop()
-  r.fail('audit','--review',r.review(head,{verdict:'fail'}))
+  r.fail('audit','--review',r.review(head,{verdict:'fail',findings:['missing upper bound']}))
   const file=r.file({tasks:[{...task('fix'),paths:['api']}]})
   r.call('repair','--plan',file,'--reason','boundary','--commit',head)
-  const {worktree}=r.call('claim','fix')
+  const {worktree,brief}=r.call('claim','fix')
+  assert.match(brief.prompt,/missing upper bound/)
+  assert.match(r.call('brief','review').prompt,/missing upper bound/)
   r.call('bind','fix','--brief',r.call('brief','fix').id,'--session','fix-session')
   fs.writeFileSync(path.join(worktree,'api'),'fixed\n')
   r.commit(worktree)

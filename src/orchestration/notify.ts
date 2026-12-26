@@ -33,7 +33,12 @@ export const events:Record<string,Event>={
   waiting(before,after) {
     const last=toUser(before,after).at(-1)
     return last && quiet(after)?{title:after.name+' is waiting for you',body:last.from+': '+last.body}:undefined
-  }
+  },
+  delivery(before,after) {
+    const f=after.follow
+    if (!f || f.phase===before.follow?.phase || !['failed','exhausted','closed','merged'].includes(f.phase)) return
+    return {title:after.name+' · PR '+f.phase,body:f.url+' · '+f.rounds.length+' repair rounds. See fleet status.'}
+  },
 }
 export function news(before:Fleet,after:Fleet,chosen=Object.keys(events)) {
   for (const [name,event] of Object.entries(events)) {

@@ -93,4 +93,8 @@ Ask the leader to integrate the changes, run the required checks and request ind
 
 With an authenticated GitHub CLI and a dedicated branch on the target repository's `origin`, run `fleet pr create --draft` to push the verified commit and open a draft PR. Use `fleet pr checks` to follow CI. You decide when to merge.
 
+For unattended follow-up, start a managed Run with `fleet run "Fix login" --publish merge`. Fleet checks its ready PR every minute for up to 24 hours. Failed CI or new findings trigger up to three repairs. Each fix needs fresh checks and independent approval on the latest commit. Open discussions block squash merge. Fleet mentions the assignees (or author) on merge or exhaustion.
+
+Use `fleet pr pause` to stop follow-up, `fleet pr follow --retry` to resume after a pause or error, and `fleet status` to see progress.
+
 For automation, start with `fleet --help` or the [host workflow](../skills/fleet/references/fleet.md).

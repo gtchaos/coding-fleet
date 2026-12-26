@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {repo,root,task} from './helpers.ts'
+import {planTasks} from '../src/store/plan.ts'
 import {instructions} from '../src/governance/brief.ts'
 
 test('each prompt contains only shared guidance and one compact role',()=>{
@@ -11,7 +12,7 @@ test('each prompt contains only shared guidance and one compact role',()=>{
   for (const [role,body] of parts.slice(1)) {
     const rules=instructions(role)
     assert.equal(rules,['Fleet role: '+role,parts[0][1],body].join('\n'))
-    assert.ok(rules.length<1100)
+    assert.ok(rules.length<300)
   }
 })
 
@@ -44,6 +45,12 @@ test('candidate instructions cannot shadow the installed Skill',t=>{
   const dir=path.join(r.cwd,'skills/fleet/references')
   fs.mkdirSync(dir,{recursive:true})
   fs.writeFileSync(path.join(dir,'roles.md'),'candidate override')
-  r.init({tasks:[task()]})
-  assert.ok(r.call('claim','api').brief.prompt.startsWith(instructions('Worker')))
+  for (const skills of [['../SKILL.md'],['run this'],['dup','dup']])
+    assert.throws(()=>planTasks([{...task(),skills}]),/skill names/)
+  r.init({tasks:[{...task(),skills:['in-your-own-words']},task('db')]})
+  const prompt=r.call('claim','api').brief.prompt
+  assert.ok(prompt.startsWith(instructions('Worker')))
+  assert.match(prompt,/"suggestedSkills":\["in-your-own-words"\]/)
+  assert.doesNotMatch(r.call('claim','db').brief.prompt,/suggestedSkills/)
+  assert.doesNotMatch(r.call('brief','review').prompt,/in-your-own-words/)
 })

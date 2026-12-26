@@ -2,6 +2,18 @@
 import {spawnSync} from 'node:child_process'
 import {git,need} from '../governance/git.ts'
 
+// Only metadata enters Fleet. Review text and log output are untrusted.
+const reviewQuery=`query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){pullRequest(number:$number){
+    number url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeStateStatus reviewDecision
+    author{login} assignees(first:100){nodes{login} pageInfo{hasNextPage}}
+    reviewRequests(first:1){totalCount}
+    latestOpinionatedReviews(first:100){nodes{author{login} state commit{oid}} pageInfo{hasNextPage}}
+    reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{originalCommit{oid}}}} pageInfo{hasNextPage}}
+    commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}
+  }}
+}`
+
 const fields='number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,reviewDecision,statusCheckRollup'
 const slug=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
 
@@ -62,6 +74,20 @@ export function github(root:string,ref:string) {
   }
   return {
     repo,branch,lookup,checkBase,
+    inspect(number:number) {
+      const [owner,name]=repo.split('/')
+      const result=JSON.parse(gh('api','graphql','-f','query='+reviewQuery,'-f','owner='+owner,'-f','name='+name,'-F','number='+number))
+      need(!result.errors && result.data?.repository?.pullRequest,'Incomplete PR response')
+      return result.data.repository.pullRequest
+    },
+    merge(number:number,head:string) {
+      const result=JSON.parse(gh('api','--method','PUT','repos/'+repo+'/pulls/'+number+'/merge',
+        '-f','sha='+head,'-f','merge_method=squash'))
+      need(result.merged===true,'GitHub did not confirm the merge')
+    },
+    comment(number:number,body:string) {
+      gh('api','--method','POST','repos/'+repo+'/issues/'+number+'/comments','-f','body='+body)
+    },
     defaultBranch:()=>JSON.parse(gh('repo','view','github.com/'+repo,'--json','defaultBranchRef')).defaultBranchRef?.name,
     remote:()=>run(root,'git',['ls-remote','--refs','origin',ref]).split('\t')[0],
     push:(head:string)=>run(root,'git',['push','--no-follow-tags','--recurse-submodules=no','origin',head+':'+ref]),

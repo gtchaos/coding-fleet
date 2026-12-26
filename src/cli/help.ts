@@ -32,7 +32,9 @@ export const commands:Record<string,CommandSpec>={
     create:spec('Publish the audited commit','','base draft title body'),
     open:spec('Open the PR in a browser'),
     checks:spec('Show GitHub checks'),
-    fix:spec('Request local PR repair','','retry')
+    fix:spec('Request local PR repair','','retry'),
+    follow:spec('Resume monitoring a --publish merge PR. Use --retry after a pause.','','retry'),
+    pause:spec('Pause automatic PR repair and merge')
   }),
   gates:spec('List human decisions','','',{
     create:spec('Request a decision','TASK','approval message option key'),
@@ -43,7 +45,7 @@ export const commands:Record<string,CommandSpec>={
   // One action per channel, straight from the table that delivers them.
   notify:spec('Show or choose how Fleet notifies you. A new channel is tested at once.','','',{
     ...Object.fromEntries(Object.entries(channels).map(([name,channel])=>[name,spec(channel.summary,channel.needs)])),
-    events:spec('Choose what is announced: decision, blocked, done, waiting','LIST'),
+    events:spec('Choose what is announced: decision, blocked, done, waiting, delivery','LIST'),
     test:spec('Send a test notification')}),
   update:spec('Install the latest stable GitHub Release'),
   history:spec('Private evidence and audit history'),
@@ -67,6 +69,7 @@ export const commands:Record<string,CommandSpec>={
 }
 const examples:Record<string,string[]>={
   run:['fleet run "Fix login" --key login-1 --vendors openai,google',
+    'fleet run "Fix login" --publish merge   Follow reviews, repair up to three rounds, squash merge and notify PR owners',
     'fleet run "Fix login" --publish draft   Let the leader open a draft PR once the gate passes',
     '--permissions auto (default) answers agent permission prompts once each. ask sends them to you.'],
   dispatch:['fleet dispatch api --wait'],
@@ -89,7 +92,7 @@ const examples:Record<string,string[]>={
 export const bool=new Set('design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',resume:'ID',session:'ID',attempt:'ID',tail:'LINES',limit:'COUNT',
-  transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+  transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready|merge',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
 // Like Orca's --body-file: text comes from a file, so no shell quoting can change it.
 export const fileText=new Set(['message','note','summary','reason','body'])
 const base=(k:string)=>k.endsWith('-file') && fileText.has(k.slice(0,-5))?k.slice(0,-5):k

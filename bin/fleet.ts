@@ -18,6 +18,7 @@ import {attach,attachMode,attachTarget,newFork} from '../src/orchestration/attac
 import {discover,vendorList} from '../src/agents/agents.ts'
 import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
+import {followPR,pausePR} from '../src/orchestration/follow-pr.ts'
 import {delivery} from '../src/orchestration/delivery.ts'
 import {prLink,prSummary,clean,fit} from '../src/tui/format.ts'
 import {audit,gate,amend} from '../src/governance/audit.ts'
@@ -96,7 +97,8 @@ async function main() {
   if (a.vendors!==undefined) need(!process.env.FLEET_ROLE && ['run','init','tui'].includes(cmd),'Set --vendors at user startup')
   if (a.permissions!==undefined || a.publish!==undefined) need(!process.env.FLEET_ROLE,'Only a user can set permissions or publication at startup')
   need(a.permissions===undefined || ['auto','ask'].includes(a.permissions),'Use --permissions auto or ask')
-  need(a.publish===undefined || ['draft','ready'].includes(a.publish),'Use --publish draft or ready')
+  need(a.publish===undefined || ['draft','ready','merge'].includes(a.publish),'Use --publish draft, ready or merge')
+  need(a.publish!=='merge' || cmd!=='init','Use --publish merge when starting a managed Run')
   if (process.env.FLEET_ROLE) {
     need(!a.fleet || a.fleet===process.env.FLEET_NAME,'Wrong fleet')
     a.fleet=process.env.FLEET_NAME
@@ -251,6 +253,8 @@ async function main() {
   acted={dir,cmd,sub,name}
   if (!panel) {
     if (cmd==='pr') {
+      if (sub==='follow') return output(await followPR(dir,a.retry))
+      if (sub==='pause') return output(pausePR(dir))
       const pr:Fields=delivery(dir,sub??'view',a)
       if (sub==='allow') return output(pr)
       if (sub==='checks') process.exitCode=pr.stale?2:({none:0,passed:0,failed:1,pending:8}[pr.ci as "none"|"passed"|"failed"|"pending"]??2)
