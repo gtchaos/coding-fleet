@@ -64,7 +64,7 @@ export class Sidebar {
     if (this.first>0 && !this.help) lines[lines.length-1]=muted('↑ '+this.first+' above')
     if (!list.length && !this.help) lines.push(muted('  Nothing needs you'))
     if (this.help) {
-      lines.push(...['↑↓ move · Enter open','← All · → Needs you','^G names / goals','Home / End jump','Esc back · F2 hide'].map(muted))
+      lines.push(...['↑↓ move · Enter open','← All · → Needs you','^G names / goals','Home / End jump','t team · Esc back'].map(muted))
     } else for (const t of list.slice(this.first,this.first+count)) {
       const selected=t.task===active
       const dot=statusMark(mark(t.state,!!t.attention,unread.has(t.task)),selected && focused)

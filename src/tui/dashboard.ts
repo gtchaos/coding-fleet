@@ -88,8 +88,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
-    'F2          Toggle sidebar · Ctrl+B when the prompt is empty','Ctrl+X A    Focus Command Center · Esc returns to chat',
-    '←           Switch agents with an empty prompt','Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
+    '←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+T      Transcript · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -143,18 +143,18 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return fit(line,width)
   }
   // The line under the prompt starts where the prompt's text does.
-  let shortcutsOpen=false, sidebarHidden=false
+  let shortcutsOpen=false, sidebarPinned=false, reading=false
   const sidebarMin=111
   function toggleSidebar() {
     if (stdout.columns<sidebarMin) {notice='Sidebar needs '+sidebarMin+' columns · ← agents';return}
     side.blur()
-    sidebarHidden=!sidebarHidden
+    sidebarPinned=!sidebarPinned
   }
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
-    const sidebar=stdout.columns>=sidebarMin?'F2 '+(sidebarHidden?'show':'hide')+' sidebar':''
+    if (reading) return ['Transcript · PgUp/PgDn scroll · Esc back']
     if (chord) return [paint('A focus Command Center · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['Ctrl+X A focus Command Center','F2 sidebar · Ctrl+B with empty prompt','← agents · Tab next · Shift+Tab previous','/ commands · Ctrl+T team · Ctrl+O activity',
+    if (shortcutsOpen) return ['Ctrl+X A focus Command Center','/sidebar toggle Command Center','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F4 activity',
       '↑↓ history · PgUp/PgDn scroll · Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -172,8 +172,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const participant=row.task!=='leader'?row.task+'  '+row.vendor:''
     const pending=data.tasks.filter(attention).length
     const alert=pending?'! Needs You '+pending:''
-    const shortcuts=['← for agents · ? for shortcuts',data.tasks.length>1?'Tab switch · Ctrl+T team':'',sidebar]
-    if (rowCount()<18) return [paint(compact(w,[state,participant,model,alert,'← agents','? shortcuts',usage,ref,'/help',sidebar]),'muted')]
+    if (rowCount()<18) return [paint(compact(w,[state,participant,model,alert,'← agents','? shortcuts',usage,ref,'/help']),'muted')]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
     const subject=participant || (dir && row.goal?clean(row.goal).trim():'')
     const fields:[string,Role][]=[[model,'warn'],[path,'ok'],[ref,'accent'],[usage,'muted']]
@@ -190,9 +189,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (chat && thisChat().field.isShowingAutocomplete()) return [line,'']
     const right=alert || (data.pr?truncateToWidth(clean(prSummary(data.pr)),Math.max(0,w-37),'…'):'')
     const room=right && measure(right)+35<w?w-measure(right)-2:w
-    const hints=compact(room,[state,room===w?alert:'',...shortcuts])
+    const hints=compact(room,[state,room===w?alert:'','← for agents · ? for shortcuts'])
     const tail=room<w?'  '+(alert?paint(alert,'warn'):prLink(data.pr,right)):''
-    const keys=hints.split(/(←|\?|Ctrl\+T|Tab|F2)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
+    const keys=hints.split(/(←|\?|Ctrl\+T|Tab)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
     return [line,keys+tail]
   }
   // Chat
@@ -241,9 +240,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
-  const parts={sideWidth,get splitAt(){return sidebarHidden?Infinity:sidebarMin},
+  const parts={sideWidth,get splitAt(){return sidebarPinned || side.focused?sidebarMin:Infinity},
     side:panel(sideLines),hint:panel(footer),
-    editable:()=>!locked(),submit}
+    editable:()=>!reading && !locked(),submit}
   function thisChat() {
     let found=conversations.get(chat)
     if (!found) {
@@ -415,7 +414,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (stdout.columns<sidebarMin) side.blur()
     const talk=chat?syncChat():undefined
     tui.setLayoutRoot(talk?.root??board)
-    const target=side.focused?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
+    const target=side.focused || reading?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
   }
@@ -686,21 +685,25 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
     const talk=thisChat(), {scroll}=talk, k=parseKey(raw)
+    if (reading) {
+      if (k==='escape' || k==='ctrl+t' || k==='ctrl+c') reading=false
+      else if (k==='ctrl+home') scroll.scrollToStart()
+      else if (k==='ctrl+end') scroll.scrollToEnd()
+      else if (k==='up' || k==='down') scroll.scrollBy(k==='up'?-1:1)
+      else if (k==='pageUp' || k==='pageDown') scroll.scrollBy((k==='pageUp'?-1:1)*Math.max(1,scroll.viewportHeight-1))
+      return true
+    }
     if (shortcutsOpen) {
       shortcutsOpen=false
       if (raw==='?' || k==='escape') return true
     } else if (raw==='?' && !talk.asked && !talk.field.getText()) {shortcutsOpen=true;return true}
-    if (k==='f2' || (k==='ctrl+b' && !talk.asked && !talk.field.getText())) {
-      toggleSidebar()
-      return true
-    }
-    if (k==='ctrl+o') {
+    if (k==='ctrl+o' || k==='f4') {
       const row=data.tasks[index]
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
       talk.toggleSteps(chatWidth(),working(row)?owner?.runs.at(-1)?.id:undefined)
       return true
     }
-    if (k==='ctrl+t') {leaveChat();return true}
+    if (k==='ctrl+t' && !talk.asked) {reading=true;return true}
     if (!talk.choices && talk.field.isShowingAutocomplete()) return false
     if (k==='left' && !talk.asked && !talk.field.getText()) {switchAgent();return true}
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
@@ -715,10 +718,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return true
     }
     if (open && thisChat().choices) {
-      if (menu && (k==='tab' || k==='shift+tab')) return true
+      if (k==='tab' || k==='shift+tab') return true
       const picked=!talk.filtering && /^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
       if (picked) {open.pick(picked.value);return true}
-      if (k!=='tab' && k!=='shift+tab' && k!=='escape') return false
+      if (k!=='escape') return false
     }
     // Escape stops or steps back, and never opens another screen: it interrupts the leader's turn, reopens a thread
     // whose participant changed, and returns from a worker to the leader.
@@ -731,9 +734,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return true
     }
     if (k==='ctrl+d' && !talk.field.getText()) {quit();return true}
-    if (k==='tab' || k==='shift+tab') {
+    if (k==='tab' && !talk.asked && !locked() && leaderBusy() && data.tasks[index].task==='leader' && talk.editor.getText().trim()) {
+      talk.editor.handleInput('\r')
+      return true
+    }
+    if ((k==='alt+left' || k==='alt+right') && !talk.asked && !talk.field.getText()) {
+      if (data.tasks.length<2) return true
       folded=false
-      openChat((index+(k==='tab'?1:-1)+data.tasks.length)%data.tasks.length)
+      openChat((index+(k==='alt+right'?1:-1)+data.tasks.length)%data.tasks.length)
       return true
     }
     // Up and Down belong to the editor: they move through a draft and recall what was sent before.
@@ -763,26 +771,26 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leaving=false
     notice=''
     const key=parseKey(raw)
-    if (chat && (chord || key==='ctrl+x' || raw==='\x18a')) {
+    if (chat && !reading && (chord || key==='ctrl+x' || raw==='\x18a')) {
       const focus=raw==='a' || raw==='A' || raw==='\x18a'
       chord=!chord && !focus
       if (focus) {
         if (stdout.columns<sidebarMin) notice='Sidebar needs '+sidebarMin+' columns · ← agents'
         else if (side.focused) side.blur()
-        else {sidebarHidden=false;shortcutsOpen=false;side.focus(data.tasks[index])}
+        else {shortcutsOpen=false;side.focus(data.tasks[index])}
       }
       draw()
       if (chord || focus || key==='escape') return {consume:true}
     }
     if (chat && side.focused) {
       guard(()=>{
-        if (key==='f2') toggleSidebar()
+        if (key==='t') {side.blur();leaveChat()}
         else if (key==='ctrl+c') side.blur()
         else side.key(raw==='?'?'?':key??'',data.tasks,openChat)
       })()
       return {consume:true}
     }
-    if (key==='ctrl+c') {
+    if (!reading && key==='ctrl+c') {
       if (chat && menu) {menu=undefined;draw();return {consume:true}}
       guard(()=>cancel(again))()
       return {consume:true}
@@ -795,7 +803,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function boardKey(k:string,ch:string) {
     const row=data.tasks[index]
     if (k==='q' || k==='ctrl+d') return quit()
-    if (!confirm && !page && cmd==='tui' && (k==='escape' || k==='ctrl+t')) return openChat(index)
+    if (!confirm && !page && cmd==='tui' && k==='escape') return openChat(index)
     if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
       refreshing=true
       notice='Refreshing PR'

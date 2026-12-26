@@ -22,6 +22,10 @@ For a new action, find the existing runtime operation first. Put any missing bus
 
 For example, `resolveGate` decides whether a committed decision needs a wake-up. The caller supplies how to reach the leader. Likewise, live and background execution share `beginLeaderTurn` and `finishLeaderTurn`. Keep transport-specific session startup and streaming outside those functions. Test the rule once and check each entry point's wiring.
 
+## Chat shortcuts
+
+Start in full-width chat. Match Codex CLI's keyboard help for shared actions and keep Fleet-specific operations discoverable through slash commands. At an empty prompt, ← opens the agent picker and Alt+←/→ switches participants. Preserve cursor movement when editing. Keep Tab completion ahead of queueing a follow-up. Test the bindings in a terminal with a draft and with an empty prompt.
+
 ## Command Center colors
 
 Keep three independent visual cues, following the [Codex CLI thread colors](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/thread_color.rs) and [row rendering](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/app/agent_center/rows.rs#L470-L529).

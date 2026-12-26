@@ -256,7 +256,7 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
 })
 
 // Holds each turn open until the test creates a file, like a leader that is still thinking.
-const slowCodex=(starts:string,go:string,ready='')=>String.raw`
+const slowCodex=(starts:string,go:string,ready='',answer='')=>String.raw`
   const fs=require('fs'), rl=require('readline')
   if(process.argv[2]!=='app-server') process.exit(9)
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
@@ -278,14 +278,15 @@ const slowCodex=(starts:string,go:string,ready='')=>String.raw`
     const id='turn-'+(++n)
     fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
-    const item={type:'agentMessage',phase:'commentary',id:'progress'}
+    const answer=${JSON.stringify(answer)}
+    const item={type:'agentMessage',phase:answer?'final_answer':'commentary',id:'progress'}
     send({method:'item/started',params:{turnId:id,item}})
-    send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:'working on it'}})
-    send({method:'item/completed',params:{turnId:id,item:{...item,text:'working on it'}}})
+    send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:answer||'working on it'}})
+    if(!answer) send({method:'item/completed',params:{turnId:id,item:{...item,text:'working on it'}}})
     const timer=setInterval(()=>{
       if(!fs.existsSync(${JSON.stringify(go)})) return
       clearInterval(timer)
-      send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'finished '+id}}})
+      send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:answer||'finished '+id}}})
       send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
     },50)
   })`
@@ -328,6 +329,61 @@ test('a cold start keeps the first message above progress on the same row throug
   assert.equal(await screen.exited,0)
 })
 
+test('short replies stay anchored when a small terminal fills and history stays put during completion',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  for (let i=1;i<=5;i++) {
+    const message='hello'+i
+    const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ '+message))
+    screen.type(message+'\r')
+    const sent=row(await screen.see('❯ '+message))
+    assert.ok(sent>=0)
+    assert.equal(row(await screen.see('working on it')),sent)
+    if (i===5) {
+      screen.type('\x1b[5~')
+      const history=await screen.see('❯ hello3')
+      fs.writeFileSync(go,'')
+      const settled=await screen.see('● finished turn-4')
+      assert.deepEqual(settled.split('\n').slice(0,10),history.split('\n').slice(0,10))
+      screen.type('\x1b[6~')
+    } else fs.writeFileSync(go,'')
+    assert.equal(row(await screen.see('● finished turn-'+i)),sent)
+    fs.rmSync(go)
+  }
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
+test('a long streamed answer settles on the same row and transcript navigation preserves the draft',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  const answer=Array.from({length:32},(_,i)=>'段落 '+(i+1)).join('\n\n')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go,'',answer))
+  const screen=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:undefined}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('long\r')
+  const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('段落 32'))
+  const streaming=await screen.see('段落 32▍')
+  fs.writeFileSync(go,'')
+  const done=await screen.see(/段落 32 *$/m)
+  assert.equal(row(done),row(streaming))
+  screen.type('草稿\x14')
+  await screen.see('Transcript · PgUp')
+  screen.type('\x1b[1;5H')
+  await screen.see('❯ long')
+  screen.type('\x1b[1;5F')
+  await screen.see('段落 32')
+  screen.type('\x1b')
+  await screen.see('❯ 草稿')
+  screen.type('\x15\x04')
+  assert.equal(await screen.exited,0)
+})
+
 test('a busy follow-up stays separate from the reply and preserves the next draft',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t), go=path.join(r.tmp,'go')
@@ -339,7 +395,7 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ hello'))
   const first=await screen.see('working on it')
   assert.ok(row(first)>=0)
-  screen.type('follow up\r')
+  screen.type('follow up\t')
   const queued=await screen.see('You · waiting')
   assert.equal(row(queued),row(first))
   assert.match(queued,/working on it[\s\S]*You · waiting · follow up/)

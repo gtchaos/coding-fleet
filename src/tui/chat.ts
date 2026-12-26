@@ -57,7 +57,7 @@ export const slashCommands=[
   {name:'agents',description:'Switch agent or open a new chat'},
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
   {name:'attach',description:'Open the native CLI session'},
-  {name:'sidebar',description:'Show or hide the team sidebar · F2'},
+  {name:'sidebar',description:'Pin or unpin the team sidebar'},
   {name:'team',description:'Tasks, logs, diffs and decisions'},
   {name:'decide',description:'Answer a decision you set aside'},
   {name:'resume',description:'Open another run in this repository'},
@@ -194,9 +194,17 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // As in Pi's interactive mode, queue previews and status have their own
   // space above the editor. Only conversation content belongs to ScrollView.
   const log=new Container(), live=new Container(), stream=new Container()
-  const waiting=new Container(), status=new Container()
+  const waiting=new Container()
+  // A completed reply ends in a spacer. Use that row for the spinner while
+  // streaming, and reserve the first reply line before the host connects.
+  let working=false, awaitingReply=false
+  const status=panel(width=>working?loader.render(width).slice(1,2):[])
   stream.addChild(log)
-  stream.addChild(live)
+  stream.addChild({invalidate:()=>live.invalidate(),render(width) {
+    const lines=live.render(width)
+    if (awaitingReply && !lines.length) return working?['']:['','']
+    return lines
+  }})
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const composer=()=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
@@ -227,7 +235,6 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
   const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,plain,'')
   loader.stop()
-  let working=false
   const expanded=new Set<string>()
   return {root,editor,scroll,expanded,
     toggleSteps(width:number,active?:string) {
@@ -331,6 +338,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       }
       shown=next
       if (!changed) return
+      awaitingReply=!!blocks.findLast(block=>!block.late)?.mine
       log.clear()
       waiting.clear()
       const pending=[]
@@ -347,18 +355,16 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
      *  with whatever else is worth knowing after it. Nothing happening ends it. */
     setLive(now='',notes:string[]=[],steps:string[]=[],text='') {
       liveText.body.setText(prose(text))
-      liveSteps.setText(faint(steps.join('\n')))
+      liveSteps.setText(steps.length?faint(steps.join('\n')):'')
       if (now) loader.setMessage(strong(prose(now))+muted(notes.length?' ('+notes.map(prose).join(' · ')+')':''))
       if (!!now===working) return
       working=!!now
       if (working) {
         live.addChild(liveText.component)
         live.addChild(liveSteps)
-        status.addChild(loader)
         loader.start()
       } else {
         loader.stop()
-        status.clear()
         live.clear()
       }
     }}
