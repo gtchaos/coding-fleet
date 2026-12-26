@@ -54,4 +54,23 @@ Prefer deleting duplicate logic and reusing existing modules before adding abstr
 
 ## Verification
 
-Run `npm run typecheck` and relevant `node --test tests/<name>.test.ts` tests for code changes. For lifecycle changes, cover live and background turns, dashboard disconnect, interruption and recovery. For TUI changes, check keyboard behavior in a pseudo-terminal and report skipped tests. For chat changes, reuse Pi TUI components and check intermediate frames during startup, streaming, queued follow-ups and completion. Verify message order, stable positions when content fits, and draft retention. On macOS, run the keyboard tests with Python 3.9+ via `FLEET_TEST_PTY_PYTHON="$(command -v python3)" node --test tests/live.test.ts tests/terminal.test.ts`. Use the offline fixtures by default. See [Development](README.md#development) for the full suite and optional paid smoke tests.
+### Choose tests by impact
+
+- Start with the diff, affected callers and user-visible risks. For code changes run `npm run typecheck` and the smallest set of offline tests covering those risks. Aim for 5–15 seconds for a small local edit. Expand coverage when needed, even if it takes longer. For prose-only edits check the diff, links and any changed instructions.
+- Skip unrelated, unchanged modules locally. Use `node --test --test-name-pattern='…' tests/<name>.test.ts` for a narrow change. Check that the intended tests actually ran. Report skipped or unverified behavior.
+- For presentation-only changes, a focused terminal check can suffice. Check affected frames during startup, streaming, queueing and completion. Verify spacing, message order, scroll position and drafts where relevant. For keyboard changes exercise the affected shortcuts in a pseudo-terminal.
+- For messaging or lifecycle changes test affected senders, recipients and recovery paths. Cover both live and background execution when shared turn handling changes, including disconnects and interruption. Broaden testing for shared dependencies or unclear impact. Run the full offline suite before releases and after major cross-module refactors.
+- Keep regression coverage for data integrity, permissions, audit evidence and delivery gates. Always run the relevant checks when a change can affect these boundaries. Local test selection never overrides required CI, audit or publication checks.
+
+### Maintain the suite
+
+Prefer assertions on observable behavior. Extend an existing test when it covers the same risk. During maintenance, consolidate duplicates and retire obsolete or low-value checks, including tests of stable, isolated helpers whose behavior is already covered through callers. State what coverage remains or why the behavior no longer applies. Age and a long passing streak alone do not justify deletion.
+
+For a chat spacing change, check short and long replies locally. On macOS use Python 3.9+ to enable keyboard input in the pseudo-terminal. On Linux omit the environment variable.
+
+```sh
+npm run typecheck
+FLEET_TEST_PTY_PYTHON="$(command -v python3)" node --test --test-name-pattern='short replies stay anchored|a long streamed answer' tests/live.test.ts
+```
+
+See [Development](README.md#development) for the full suite and optional paid smoke tests.
