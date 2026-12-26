@@ -112,7 +112,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   const screen=openScreen('node "'+cli+'" tui',120,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>screen.child.kill())
   const steps:[string|RegExp,string][]=[
-    ['running','mfirst\x18a\x1b[B\r'],['manager  🟢','unused\x18a\x1b[B\r'],['Read only','\x1b[1;3C'],
+    ['running','m/sidebar\rfirst\x18a\x1b[B\r'],['manager  🟢','unused\x18a\x1b[B\r'],['Read only','\x1b[1;3C'],
     [/^❯ first\s*$/m,'\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
     ['answer second','\x1b'],['m chat','q']
   ]
@@ -581,7 +581,7 @@ test('the side column shows what a worker is doing while another chat is open',
   t.after(()=>s.child.kill())
   await s.see('running')
   // Open the other participant's chat. The worker's step appears under its name on the left.
-  s.type('jm/sidebar\r')
+  s.type('jm')
   const shown=await s.see(/^.{0,26}\$ npm test/m)
   assert.match(shown,/api\s+│/)
   assert.match(shown,/Command Center[\s\S]*Implement api/)
@@ -605,7 +605,7 @@ test('split chat keeps the selected participant visible across both ends of a lo
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='',i=0
   const expected=[/q quit/,/›[^\r\n│]*review\s+│/,/›[^\r\n│]*t1\s+│/,/›[^\r\n│]*review\s+│/]
-  const keys=['m/sidebar\r\x1b[1;3D','\x1b[1;3C','\x1b[1;3D','\x04']
+  const keys=['m\x1b[1;3D','\x1b[1;3C','\x1b[1;3D','\x04']
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',c=>{
       out+=c
@@ -970,7 +970,9 @@ test('Command Center owns navigation until Enter or Esc and preserves the chat d
   const s=openScreen('node "'+cli+'" tui',130,21,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
   t.after(()=>s.child.kill())
   await s.see('q quit')
-  s.type('m草稿')
+  s.type('m')
+  await s.see('Command Center')
+  s.type('/sidebar\r草稿')
   const start=await s.see('❯ 草稿')
   assert.doesNotMatch(start,/Command Center|F2/)
   const lines=start.split('\n')
@@ -1046,4 +1048,51 @@ test('sidebar separates stable identity, unread state and keyboard focus across 
   assert.doesNotMatch(draw().join(''),/\x1b/)
   assert.deepEqual([statusMark('unread',true),statusMark('attention',false),statusMark('error',false),
     statusMark('working',false),statusMark('idle',false)],['•','◆','!','●','○'])
+})
+
+test('leading @ routes only to the chosen task and dispatches an eligible assignment once',
+  {skip:!typesKeys,timeout:45000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    const fs=require('fs')
+    fs.writeFileSync('api',process.argv.at(-1))
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  r.init({tasks:[task('web'),task('api',{tool:'codex'}),{...task('blocked',{tool:'codex'}),after:['web']}]})
+  const s=openScreen('node "'+cli+'" tui',85,22,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m')
+  await s.see('Ask Fleet anything')
+  s.type('@')
+  await s.see('› @web')
+  s.type('ap\t')
+  await s.see('❯ @api')
+  s.type('检查连接池\r')
+  await s.see('@api · dispatching')
+  s.type('@missing secret\r')
+  assert.match(await s.see('Unknown agent @missing'),/❯ @missing secret/)
+  s.type('\x15@blocked wait\r')
+  assert.match(await s.see('Dependencies not integrated'),/❯ @blocked wait/)
+  s.type('\x15@review approve\r')
+  assert.match(await s.see('read only'),/❯ @review approve/)
+  s.type('\x15@web email a@b.com\r')
+  await s.see('@web · queued')
+  s.type('draft\x18a')
+  await s.see('Command Center')
+  s.type('\x1b')
+  await s.see('❯ draft')
+  s.type('\x15@api\r')
+  await s.see('Implement api')
+  await s.see('检查连接池')
+  await s.see('Read only')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const state=r.call('history')
+  assert.deepEqual(state.mail.filter((m:any)=>m.from==='user').map((m:any)=>[m.to,m.body]),
+    [['api','检查连接池'],['web','email a@b.com']])
+  assert.equal(state.tasks[1].runs.length,1)
+  assert.match(fs.readFileSync(path.join(state.tasks[1].worktree,'api'),'utf8'),/检查连接池/)
+  assert.equal(state.tasks[2].runs.length,0)
 })

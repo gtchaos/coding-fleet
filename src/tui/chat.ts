@@ -80,7 +80,7 @@ export interface Block {id:string,head:string,body:string,markdown?:boolean,mine
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {side:Component,sideWidth:number,splitAt:number,hint:Component,
-  editable:()=>boolean,submit:(text:string)=>void}
+  agents?:()=>SelectItem[],editable:()=>boolean,submit:(text:string)=>void}
 
 // Like Pi's model selector, keep the search field focused while arrows move through matches.
 class SearchPicker extends Input {
@@ -117,17 +117,24 @@ class SearchPicker extends Input {
 class Composer extends Editor {
   placeholder='Ask Fleet anything'
   fitsBelow?:(width:number,rows:number)=>boolean
+  agents?:()=>SelectItem[]
   private commands?:SelectList
   private confirmQuit=false
   override onChange=(text:string)=>{
     this.commands=undefined
-    if (!/^\/[a-z]*$/i.test(text)) return
     const token=text.slice(1).toLowerCase()
-    let matches=slashCommands.filter(c=>c.name.startsWith(token))
-    if (!matches.length) matches=fuzzyFilter(slashCommands,token,c=>c.name)
-    if (!matches.length) return
-    this.confirmQuit=matches[0].name==='quit' && token!=='quit'
-    const items=matches.map(c=>({value:c.name,label:'/'+c.name,description:c.description}))
+    this.confirmQuit=false
+    let items:SelectItem[]
+    if (this.agents && /^@[a-z0-9-]*$/i.test(text)) {
+      items=this.agents().filter(item=>item.value.startsWith('@'+token))
+      items.sort((a,b)=>Number(b.value==='@'+token)-Number(a.value==='@'+token))
+    } else if (/^\/[a-z]*$/i.test(text)) {
+      let matches=slashCommands.filter(c=>c.name.startsWith(token))
+      if (!matches.length) matches=fuzzyFilter(slashCommands,token,c=>c.name)
+      this.confirmQuit=matches[0]?.name==='quit' && token!=='quit'
+      items=matches.map(c=>({value:'/'+c.name,label:'/'+c.name,description:c.description}))
+    } else return
+    if (!items.length) return
     const rows=Math.max(1,Math.min(8,(process.stdout.rows??24)-9))
     this.commands=new SelectList(items,rows,{...listTheme,
       selectedText:line=>(this.confirmQuit?'  ':'› ')+line.slice(2)
@@ -147,7 +154,7 @@ class Composer extends Editor {
       }
       if (k==='enter' || k==='tab') {
         if (this.confirmQuit && k==='enter') return
-        this.setText('/'+menu.getSelectedItem()!.value+' ')
+        this.setText(menu.getSelectedItem()!.value+' ')
         if (k==='tab') return
       }
     }
@@ -207,13 +214,21 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   stream.addChild(log)
   stream.addChild(live)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
-  const composer=()=>{
+  const composer=(agents?:Parts['agents'])=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
     field.setAutocompleteMaxVisible(5)
-    field.setAutocompleteProvider(new CombinedAutocompleteProvider([],cwd))
+    field.agents=agents
+    const files=new CombinedAutocompleteProvider([],cwd)
+    // Only a leading recipient is Fleet syntax. Leave inline @files and paths to Pi.
+    field.setAutocompleteProvider(agents?{
+      getSuggestions:(lines,line,col,options)=>line===0 && /^@[a-z0-9-]*$/i.test(lines[0].slice(0,col))?
+        Promise.resolve(null):files.getSuggestions(lines,line,col,options),
+      applyCompletion:files.applyCompletion.bind(files),
+      shouldTriggerFileCompletion:files.shouldTriggerFileCompletion.bind(files)
+    }:files)
     return field
   }
-  const editor=composer()
+  const editor=composer(parts.agents)
   // A choice waits where the person types: it takes the editor's place until it is settled or set aside.
   const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0), edge=panel(w=>[warn(rule(w))])
   let asked:Choice|undefined, choices:SelectList|SearchPicker|undefined, answer:Composer|undefined, withdrawn=false

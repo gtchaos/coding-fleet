@@ -4,6 +4,7 @@ import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conver
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary} from './format.ts'
 import {capabilities,vendorList} from '../agents/agents.ts'
+import {directWorker} from '../orchestration/dispatch.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
@@ -93,7 +94,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
     '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
-    '←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '@agent      Open a conversation or send a message','←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -140,18 +141,19 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return fit(line,width)
   }
   // The line under the prompt starts where the prompt's text does.
-  let shortcutsOpen=false, sidebarPinned=false, reading=false
+  let shortcutsOpen=false, sidebarPinned:boolean|undefined, reading=false
   const sidebarMin=111
+  const showSidebar=()=>sidebarPinned??(data.tasks.filter(t=>t.task!=='review').length>1)
   function toggleSidebar() {
-    if (stdout.columns<sidebarMin) {notice='Sidebar needs '+sidebarMin+' columns · ← agents';return}
+    if (stdout.columns<sidebarMin) {side.focus(data.tasks[index]);return}
     side.blur()
-    sidebarPinned=!sidebarPinned
+    sidebarPinned=!showSidebar()
   }
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['Ctrl+X A focus Command Center','/sidebar toggle Command Center','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+    if (shortcutsOpen) return ['@agent message · @agent open chat','Ctrl+X A focus Command Center · /sidebar toggle','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -237,8 +239,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
-  const parts={sideWidth,get splitAt(){return sidebarPinned || side.focused?sidebarMin:Infinity},
+  const parts={sideWidth,get splitAt(){return showSidebar() || side.focused?sidebarMin:Infinity},
     side:panel(sideLines),hint:panel(footer),
+    agents:()=>dir?data.tasks.map(t=>({value:'@'+t.task,label:'@'+t.task,
+      description:clean([t.tool,nextLabel(t.state),t.goal].filter(Boolean).join(' · '))})):[],
     editable:()=>!reading && !locked(),submit}
   // Search and arrow recall draw from the same participant's saved user messages.
   function prompts() {
@@ -440,13 +444,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   })}
   let focused:Component|undefined
   function draw() {
-    if (stdout.columns<sidebarMin) side.blur()
-    const talk=chat?syncChat():undefined
+    const narrow=side.focused && stdout.columns<sidebarMin
+    const talk=chat && !narrow?syncChat():undefined
     if (activeChat!==talk) {
       activeChat?.setLive()
       activeChat=talk
     }
-    tui.setLayoutRoot(talk?.root??board)
+    tui.setLayoutRoot(narrow?parts.side:talk?.root??board)
     const target=side.focused || reading?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
@@ -618,7 +622,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     // The editor clears itself first. Put the text back when it could not be sent.
     try {
       if (text) sendChat(text)
-      if (text && chat) thisChat().editor.addToHistory(text)
+      if (text && chat && !recipient.test(text)) thisChat().editor.addToHistory(text)
     } catch(e) {
       if (!(e instanceof Error)) throw e
       thisChat().editor.setText(text)
@@ -675,14 +679,29 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     run[name]()
     return true
   }
+  const recipient=/^@([a-z0-9-]+)(?:\s+([\s\S]*))?$/i
   function sendChat(text:string) {
     if (command(text)) return
-    absent=undefined
+    if (text.trim()==='@') throw Error('Type @ followed by an agent name')
+    const address=recipient.exec(text)
+    const target=address?data.tasks.findIndex(t=>t.task===address[1].toLowerCase()):index
+    if (address && (!dir || target<0)) throw Error('Unknown agent @'+address[1]+' · type @ to see this team')
+    const row=data.tasks[target]
+    const body=address?(address[2]??''):text
+    if (address && !body.trim()) return openChat(target)
     if (!dir) return startNewRun(text,draftAgent,false)
-    const row=data.tasks[index]
-    if (row.task==='leader') chatSendLeader(dir,text,{transferId:row.transferId??null})
-    else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
-    thisChat().scroll.scrollToEnd()
+    if (address && readOnly(row)) throw Error('@'+row.task+' is read only · ask the leader about this task')
+    const worker=address && snapshot.tasks.find(t=>t.id===row.task)
+    let delivery='queued'
+    if (row.task==='leader') chatSendLeader(dir,body,{transferId:row.transferId??null})
+    else if (worker) delivery=directWorker(dir,worker,body,options.timeout??900)
+    else send(dir,row.task,body,{expected:row.attempt??null,multiline:true})
+    absent=undefined
+    if (address) {
+      conversations.get(channel(row))?.editor.addToHistory(body)
+      notice='@'+row.task+' · '+delivery
+    }
+    if (target===index) thisChat().scroll.scrollToEnd()
     if (row.task==='leader') nudge()
     scheduleRefresh()
     refresh()
@@ -810,8 +829,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const focus=raw==='a' || raw==='A' || raw==='\x18a'
       chord=!chord && !focus
       if (focus) {
-        if (stdout.columns<sidebarMin) notice='Sidebar needs '+sidebarMin+' columns · ← agents'
-        else if (side.focused) side.blur()
+        if (side.focused) side.blur()
         else {shortcutsOpen=false;menu=undefined;side.focus(data.tasks[index])}
       }
       draw()
