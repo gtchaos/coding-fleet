@@ -417,6 +417,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   assert.doesNotMatch(await s.see('answer recorded'),/original message/)
   s.type('\x04')
   assert.equal(await s.exited,0)
+  assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● run-|answer recorded/)
   const runs=r.call('list')
   assert.equal(runs.length,2)
   const name=runs.find((run:{fleet:string})=>run.fleet!=='saved').fleet
@@ -460,7 +461,7 @@ test('--resume prefers an exact custom name over a generated short ID',
   }
 })
 
-test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new replies',
+test('/resume scopes Up and Ctrl+R to the open run and quitting never reprints replies',
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
   r.stub('codex',[
@@ -494,7 +495,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   while (leader().runs.length<2 || leader().state!=='idle') await new Promise(resolve=>setTimeout(resolve,50))
   s.type('\x04')
   assert.equal(await s.exited,0)
-  assert.match(s.raw().split('\x1b[?1049l').at(-1)!,/● one\r?\nreport for this run/)
+  assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run|The leader keeps working/)
   const reopened=openScreen('node "'+cli+'" --resume one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>reopened.child.kill())
   await reopened.see('report for this run')
@@ -514,7 +515,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   await reopened.see(/❯ tidy the parser *\n *\n +codex/)
   reopened.type('\x15\x04')
   assert.equal(await reopened.exited,0)
-  assert.doesNotMatch(reopened.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run/)
+  assert.doesNotMatch(reopened.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run|The leader keeps working/)
   const sent=r.call('history','-f','one').mail.filter((m:{from:string})=>m.from==='user').map((m:{body:string})=>m.body)
   assert.deepEqual(sent,['tidy the parser','tidy the parser again'])
 })
@@ -815,6 +816,7 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet/)
   s.type('/quit\r')
   assert.equal(await s.exited,0)
+  assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● run-|检查完成/)
 })
 
 for (const width of [60,120]) test('active tools toggle with the draft intact at '+width+' columns', {skip:!typesKeys,timeout:30000},async t=>{

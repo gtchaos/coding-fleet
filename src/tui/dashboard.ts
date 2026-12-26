@@ -52,10 +52,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const attention=(t:Fields):string|undefined=>t.attention
   // While a dashboard has the run open, nobody needs a notification about it.
   let leave=()=>{}, absent:Block|undefined
-  const lastReply=(state:Fleet)=>state.mail?.findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')
-  let initialReply:string|undefined
   function present(returning=false) {
-    initialReply=dir?lastReply(snapshot)?.id:undefined
     leave()
     leave=()=>{}
     absent=undefined
@@ -612,18 +609,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function restore() {
     for (const talk of conversations.values()) talk.shell.stop(true)
     clearTimeout(timer)
-    const working=!!dir && (liveLeader?.stream.streaming || data.tasks[0]?.task==='leader' && data.tasks[0].state==='running')
+    // A completed turn may already be on disk while its last stream frame is still visible.
+    let working=leaderBusy()
+    if (working) try {working=read(dir).leader?.state==='running'} catch { /* keep the last known state */ }
     liveLeader?.detach()
     leave()
     tui.stop({preserveScreen:true})
-    // Reopening a thread should not copy the same reply into the terminal on every exit.
-    // A reply can reach disk between the last redraw and Ctrl+D.
-    let reply=dir?lastReply(snapshot):undefined
-    if (dir) try {reply=lastReply(read(dir))} catch { /* keep the last visible reply */ }
-    if (reply?.body && reply.id!==initialReply) {
-      const lines=reply.body.split('\n').map(clean)
-      stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --resume '+data.fleet+' shows the rest':'')+'\n\n')
-    }
     if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
