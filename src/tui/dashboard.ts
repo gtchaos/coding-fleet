@@ -6,7 +6,7 @@ import {clean,hung,measure,prLink,prSummary} from './format.ts'
 import {capabilities,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {terminalScreen} from './terminal.ts'
-import {attach,workerTerminal} from '../orchestration/attach.ts'
+import {attach,localTerminal,workerTerminal} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
@@ -65,28 +65,38 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   present(true)
   const terminals=new Map<string,ReturnType<typeof terminalScreen>&{task:string}>()
-  let native=false, exiting=false
-  const pane=()=>native?terminals.get(chat):undefined
+  // Worker panes use the managed channel key. Independent CLIs are keyed by @tool.
+  let native='', exiting=false
+  const pane=()=>terminals.get(native)
+  const installed=capabilities().filter(c=>c.installed)
+  const allowed=vendorList(options.vendors)
+  const localTools=()=>installed.filter(c=>[allowed,snapshot.vendors].every(
+    vendors=>!vendors?.length || vendors.includes(c.vendor)))
   function openChat(next:number) {
-    native=false
+    native=''
     index=next
     chat=channel(data.tasks[index])
   }
-  function enterTerminal() {
-    const row=data.tasks[index], key=chat
+  function enterTerminal(tool?:string) {
+    const row=data.tasks[index], key=tool?'@'+tool:chat
     if (!terminals.has(key)) {
-      if (!row.type || row.tool!=='claude') throw Error('Embedded terminals currently support Claude workers')
-      if (changed() || !row.attempt || row.gate || row.state==='done') throw Error('Select a confirmed, unfinished worker session')
-      const child=workerTerminal(dir,row.task,row.attempt,chatWidth(),Math.max(1,rowCount()-1),message=>{
+      if (!tool) {
+        if (!row.type || row.tool!=='claude') throw Error('Use @tool for a new CLI or /attach for a saved session')
+        if (changed() || !row.attempt || row.gate || row.state==='done') throw Error('Select a confirmed, unfinished worker session')
+      }
+      const closed=(message:string)=>{
         terminals.delete(key)
-        if (chat===key) native=false
+        if (native===key) {native='';side.blur()}
         if (exiting) {if (!terminals.size) process.exit();return}
         notice=clean(message)
         refresh()
-      })
-      terminals.set(key,{task:row.task,...terminalScreen(child,()=>{if (native && chat===key) tui.requestRender()})})
+      }
+      const cols=chatWidth(), rows=Math.max(1,rowCount()-1)
+      const child=tool?localTerminal(root,tool,cols,rows,closed):
+        workerTerminal(dir,row.task,row.attempt,cols,rows,closed)
+      terminals.set(key,{task:tool??row.task,...terminalScreen(child,()=>{if (native===key) tui.requestRender()})})
     }
-    native=true
+    native=key
     refresh()
   }
   function selectAgent(next:number) {
@@ -126,7 +136,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
     '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
     'Ctrl+X J    Claude worker terminal / chat · Ctrl+X F Fleet',
-    '@agent      Open a conversation or send a message','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '@agent      Open a teammate or installed CLI · add a message to assign work','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -175,7 +185,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // The line under the prompt starts where the prompt's text does.
   let shortcutsOpen=false, sidebarPinned:boolean|undefined, reading=false
   const sidebarMin=111
-  const showSidebar=()=>sidebarPinned??(data.tasks.filter(t=>t.task!=='review').length>1)
+  const localPanes=()=>[...terminals.keys()].filter(key=>key.startsWith('@'))
+  const showSidebar=()=>sidebarPinned??(localPanes().length>0 || data.tasks.filter(t=>t.task!=='review').length>1)
   function toggleSidebar() {
     if (stdout.columns<sidebarMin) {side.focus(data.tasks[index]);return}
     side.blur()
@@ -185,7 +196,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['@agent message · @agent open chat','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+    if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -238,8 +249,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       row.task!=='leader'?'':row.state==='stale'?'Interrupted · Enter message to continue':
       row.state==='blocked'?'Paused · Enter message to continue':''
   }
+  function sidebarRows():Fields[] {
+    return [...data.tasks,...localPanes().map(task=>({task,tool:task.slice(1),model:'Native CLI',interactive:true,state:'ready'}))]
+  }
+  const sidebarIndex=(rows:Fields[])=>native.startsWith('@')?rows.findIndex(t=>t.task===native):index
   function sideLines() {
-    return side.render(data.tasks,index,rowCount(),data.fleet,directory,branch,unread,
+    const rows=sidebarRows()
+    return side.render(rows,sidebarIndex(rows),rowCount(),data.fleet,directory,branch,unread,
       task=>dir?liveActivity(snapshot,task,1)[0]:undefined)
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
@@ -276,8 +292,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   const parts={sideWidth,get splitAt(){return showSidebar() || side.focused?sidebarMin:Infinity},
     side:panel(sideLines),hint:panel(footer),
-    agents:()=>dir?data.tasks.map(t=>({value:'@'+t.task,label:'@'+t.task,
-      description:clean([t.tool,nextLabel(t.state),t.goal].filter(Boolean).join(' · '))})):[],
+    agents:()=>{
+      const team=dir?data.tasks.map(t=>({value:'@'+t.task,label:'@'+t.task,
+        description:clean([t.tool,nextLabel(t.state),t.goal].filter(Boolean).join(' · '))})):[]
+      return team.concat(localTools().filter(c=>!team.some(t=>t.value==='@'+c.tool)).map(({tool})=>({
+        value:'@'+tool,label:'@'+tool,description:terminals.has('@'+tool)?'Return to native terminal':'Open native terminal'
+      })))
+    },
     editable:()=>!reading && !locked(),submit}
   // Search and arrow recall draw from the same participant's saved user messages.
   function prompts() {
@@ -305,7 +326,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function blocks(row:Fields):Block[] {
     if (!dir) return [{id:'welcome',frame:true,head:'Coding Fleet v'+version(),body:'Ask a question or describe a task.\n'+
       'The leader answers directly, or brings in a team when the work needs one.'+
-      (options.publish?'\nPR publication enabled · '+options.publish:'')+'\n\n/help for commands · /resume for earlier runs'}]
+      (options.publish?'\nPR publication enabled · '+options.publish:'')+'\n\n@ for agents · /help for commands · /resume for earlier runs'}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     // A finished turn leaves what it did in the thread. The turn under way shows its steps as they happen.
     const runs=(row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task))?.runs??[]
@@ -482,8 +503,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     {component:panel(width=>{
       const screen=pane()
       if (!screen) return []
-      const keys=chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
-      return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+data.tasks[index].task,'muted')]
+      const keys=native.startsWith('@')?(chord?'A agents · F Fleet':'^X F Fleet · ^X A agents'):
+        chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
+      return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+screen.task,'muted')]
     }),basis:0,grow:1}
   ])
   let focused:Component|undefined
@@ -572,10 +594,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
-  function requireClosed() {
-    if (terminals.size) throw Error('Exit the native terminal in @'+terminals.values().next().value!.task+' first · Ctrl+X J')
+  function requireClosed(quitting=false) {
+    for (const [key,screen] of terminals) {
+      if (quitting || !key.startsWith('@')) throw Error('Exit the native terminal in @'+screen.task+' first · Ctrl+X A')
+    }
   }
-  function quit() {requireClosed();process.exit()}
+  function quit() {requireClosed(true);process.exit()}
   function shutdown() {
     if (!terminals.size) process.exit()
     exiting=true
@@ -633,11 +657,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const items=data.tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
       description:i===index?'Current chat':nextLabel(t.state)}))
     // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
-    const allowed=vendorList(options.vendors)
     const routes=new Map<string,Route>()
-    for (const c of capabilities()) {
-      if (!c.installed || c.tool===data.tasks[0]?.tool || c.requiresModel || options.model || options.provider ||
-        allowed.length && !allowed.includes(c.vendor) || options.transport && !c.transports.includes(options.transport) ||
+    for (const c of localTools()) {
+      if (c.tool===data.tasks[0]?.tool || c.requiresModel || options.model || options.provider ||
+        options.transport && !c.transports.includes(options.transport) ||
         options.effort && !c.effort) continue
       const key='new:'+c.tool
       routes.set(key,choose(repo,{...options,agent:c.tool}))
@@ -648,7 +671,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         menu=undefined
         const agent=routes.get(value)
         if (agent) {
-          if ([...conversations.values()].some(c=>c.editor.getText())) throw Error('Send or clear drafts before starting a new chat')
+          checkDrafts()
           resetComposer(agent)
         } else {
           const next=data.tasks.findIndex(t=>'chat:'+t.task===value)
@@ -656,6 +679,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           selectAgent(next)
         }
       })}
+  }
+  function checkDrafts() {
+    if ([...conversations.values()].some(c=>c.editor.getText())) throw Error('Send or clear drafts before starting a new chat')
   }
   function resetComposer(agent?:Route) {
     requireClosed()
@@ -741,12 +767,27 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (command(text)) return
     if (text.trim()==='@') throw Error('Type @ followed by an agent name')
     const address=recipient.exec(text)
-    const target=address?data.tasks.findIndex(t=>t.task===address[1].toLowerCase()):index
-    if (address && (!dir || target<0)) throw Error('Unknown agent @'+address[1]+' · type @ to see this team')
+    const name=address?.[1].toLowerCase(), body=address?(address[2]??''):text
+    let target=name?data.tasks.findIndex(t=>t.task===name):index
+    // Explicit team IDs always win. Never deliver a task by typing into a PTY.
+    if (name && target<0) {
+      const cli=localTools().find(c=>c.tool===name)
+      if (!cli) {
+        if (installed.some(c=>c.tool===name)) throw Error('@'+name+' is outside the allowed vendors')
+        throw Error('Unknown agent @'+name+' · type @ for available agents')
+      }
+      if (!body.trim()) return enterTerminal(name)
+      if (snapshot.leader?.agent.tool===name) target=0
+      else {
+        checkDrafts()
+        if (options.model || options.provider) throw Error('Start fleet --agent '+name+' with compatible model settings')
+        if (cli.requiresModel) throw Error('Start fleet --agent '+name+' with explicit model settings')
+        return startNewRun(body,choose(repo,{...options,agent:name}),!!dir)
+      }
+    }
     const row=data.tasks[target]
-    const body=address?(address[2]??''):text
     if (address && !body.trim()) return selectAgent(target)
-    if (!dir) return startNewRun(text,draftAgent,false)
+    if (!dir) return startNewRun(body,draftAgent,false)
     if (address && readOnly(row)) throw Error('@'+row.task+' is read only · ask the leader about this task')
     const worker=address && snapshot.tasks.find(t=>t.id===row.task)
     let delivery='queued'
@@ -764,7 +805,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     refresh()
   }
   function leaveChat() {
-    native=false
+    native=''
     if (!dir) throw Error('No team yet. Send a message to start.')
     chat=''
     refresh()
@@ -892,14 +933,20 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       chord=false
       if (next==='a') {
         if (side.focused) side.blur()
-        else {shortcutsOpen=false;menu=undefined;side.focus(data.tasks[index])}
+        else {
+          shortcutsOpen=false
+          menu=undefined
+          const rows=sidebarRows()
+          side.focus(rows[sidebarIndex(rows)])
+        }
       } else if (next==='f') {
         side.blur()
         menu=undefined
         if (data.tasks[0].task==='leader') openChat(0)
+        else if (native.startsWith('@')) native=''
         else leaveChat()
       } else if (next==='j' && !side.focused && !menu) {
-        if (native) native=false
+        if (native) native=''
         else guard(enterTerminal)()
       } else if (key!=='escape') {
         const active=pane()
@@ -913,7 +960,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       guard(()=>{
         if (key==='t') {side.blur();leaveChat()}
         else if (key==='ctrl+c') side.blur()
-        else side.key(raw==='?'?'?':key??'',data.tasks,selectAgent)
+        else {
+          const rows=sidebarRows()
+          side.key(raw==='?'?'?':key??'',rows,next=>{
+            if (next<data.tasks.length) selectAgent(next)
+            else native=rows[next].task
+          })
+        }
       })()
       return {consume:true}
     }

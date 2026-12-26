@@ -406,11 +406,21 @@ Your messages start with **❯** and agent replies with **●**. Chat hides rout
 
 During a turn, watch the phase, elapsed time when known and latest activity. The leader’s status line also counts user messages waiting for a later turn. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. The line that shows a turn is alive names what is happening now first, then the time so far and, in the leader's thread, how many workers are active. A finished turn leaves what it did in the thread, between the message it read and its reply: a line such as `▸ 3 tool calls · 12s`, with the tool calls hung below it as branches. One call is shown at once, more stay folded. At the bottom, **Ctrl+O** toggles the active turn or the latest visible expandable turn. Scroll back with **PgUp** and **PgDn** to toggle the first visible expandable turn. Each turn keeps its own state. A worker's thread keeps the steps of each attempt the same way. When a result can be matched by call ID, the step shows its status, exit code or a recognized failure reason. The spinner shows the latest reported model request token count when available. Raw tool output stays in the log, which **l** opens in the team view. Press **Ctrl+T** to read the transcript and **Esc** to return to the draft. **F3** searches the transcript. Use **Enter** or **Shift+Enter** to move between matches and **Esc** to close search. **F4** also toggles activity details. Use `/team` for logs and diffs. Solo chat opens full width. With multiple participants excluding review, Command Center stays visible at 111 columns or more. On narrower screens it opens on demand.
 
-### Address a teammate
+### Address a teammate or launch a local CLI
 
-In an editable Fleet prompt, type `@` to list participants in this Run. Use **↑↓** to select, **Tab** to complete or **Enter** to open a conversation. For example, if the team includes a worker named `backend`, use `@backend check the connection pool` to send an instruction from the current thread. Use `@leader` to return to a managed leader.
+At an editable Fleet prompt, type @ to list team members and installed CLIs allowed for this Run. Use **↑↓** to select, **Tab** to complete or **Enter** to open. An exact team member name takes priority over an installed CLI.
 
-**An addressed instruction can start a ready external worker and consume paid quota.** Fleet checks dependencies and dispatch limits first. Running workers read queued messages at checkpoints. Host-managed workers receive mail through the existing inbox. An instruction never creates a missing task, retries a stopped turn or starts an independent review. Check the target thread for delivery status.
+| Input | Result |
+| --- | --- |
+| `@codex`, `@claude` or `@pi` | Open the native CLI in the current project or return to its running pane |
+| `@codex check the connection pool` | Send a managed task to the current Codex leader or start a new Run with Codex as leader |
+| `@backend` | Open the existing backend worker |
+| `@backend check the connection pool` | Dispatch a ready external worker or queue the message in its inbox |
+| `@leader` | Return to the Fleet leader |
+
+A standalone native pane uses the CLI's normal configuration and permissions. It creates no Fleet Run. Type directly inside the pane to continue that native session. Press **Ctrl+X** then **F** to return to Fleet. Use **Ctrl+X** then **A** to switch panes without losing a draft.
+
+**Adding a message at the Fleet prompt can start paid work.** Fleet delivers it through the managed protocol, independently of any standalone terminal. A managed CLI may require explicit model or provider settings. Existing workers keep their dependency and dispatch limits. Running workers read messages at checkpoints. Host-managed workers use the existing inbox. A worker instruction never creates a missing task, retries a stopped worker or starts an independent review.
 
 ### Switch between chat and a native terminal
 
@@ -425,7 +435,7 @@ Selecting a Claude worker with a confirmed session after its managed turn can op
 
 This experimental pane uses node-pty and xterm/headless. No tmux or daemon is required. The Fleet thread shows managed messages and activity. Private terminal keystrokes and output stay in the native pane. Use your terminal's text selection and paste controls. Image paste and terminal-specific key protocols may vary.
 
-Switching views keeps the process alive and the worker exclusively attached. Exit Claude Code inside its pane before leaving Fleet or changing Runs. Fleet checks the checkout on return and flags changes for inspection before handoff. Embedded processes live only for this dashboard session. SSH reconnect recovery for these panes is not supported.
+Switching views keeps native processes alive. Exit standalone CLIs before quitting Fleet. An attached worker stays exclusively reserved until you exit its CLI, which you must do before changing Runs. Fleet checks the checkout on return and flags changes for inspection before handoff. Embedded processes live only for this dashboard session. SSH reconnect recovery for these panes is not supported.
 
 ### Command Center
 

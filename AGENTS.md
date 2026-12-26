@@ -34,7 +34,7 @@ Open a blank, full-width chat on bare interactive `fleet` startup. Create a Run 
 
 Keep Fleet terminal-first. Use Pi for layout and focus, the existing runtime for dispatch and exclusive session ownership, and the native CLI for interactive work. Keep tmux optional and external. Reuse a PTY binding and a terminal parser for embedded panes. Never replay raw child control sequences into the outer terminal.
 
-- Route leading `@agent` instructions through the existing mailbox and dispatch checks. Never simulate keystrokes to deliver agent messages. Keep review and publication gates independent.
+- Resolve exact team names before local tools. A bare `@tool` opens or reuses a standalone native pane without creating a Run. Route addressed instructions through the managed leader or the existing worker mailbox and dispatch checks. Never simulate keystrokes to deliver agent messages. Keep review and publication gates independent.
 - Observe managed turns through their protocol events. Only resume a confirmed, idle session under an exclusive attachment. Hiding a pane preserves its process and reservation. Release on exit, check the worktree and require inspection when it changed.
 - Keep **Ctrl+X A** for navigation, **Ctrl+X J** for the native pane and Fleet thread, and **Ctrl+X F** for returning to Fleet. Test draft isolation, input forwarding, resizing, process identity and release with real pseudo-terminals.
 

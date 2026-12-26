@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
 import {existsSync} from 'node:fs'
 import type {Fleet} from '../types.ts'
-import {attachArgs,attached,identified} from '../agents/agents.ts'
+import {attachArgs,attached,discover,identified} from '../agents/agents.ts'
 import {need,snapshot} from '../governance/git.ts'
 import {edit,task} from '../store/store.ts'
 import {background} from './leader.ts'
@@ -73,23 +73,36 @@ export function attach(dir:string,name:string,expected?:string|null) {
   }
 }
 
-/** A pane holds exactly the same exclusive reservation as a foreground attach.
- * Only the native process exiting releases it. Hiding the pane does nothing. */
-export function workerTerminal(dir:string,name:string,attempt:string,cols:number,rows:number,closed:(message:string)=>void) {
+type Closed=(message:string)=>void
+
+function spawnTerminal(name:string,cwd:string,argv:string[],cols:number,rows:number,closed:Closed,release?:()=>void) {
   let pty:typeof import('@lydell/node-pty')
   try {pty=createRequire(import.meta.url)('@lydell/node-pty')}
-  catch {throw Error('Embedded terminal unavailable on this platform · use fleet attach '+name)}
+  catch {throw Error('Embedded terminal unavailable on this platform')}
+  const child=pty.spawn(argv[0],argv.slice(1),{
+    cols,rows,cwd,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'}
+  })
+  child.onExit(({exitCode,signal})=>{
+    try {release?.()} catch(e) {closed('Unable to release @'+name+': '+String(e));return}
+    closed('@'+name+' · native terminal closed'+(signal?' · signal '+signal:exitCode?' · exit '+exitCode:''))
+  })
+  return child
+}
+
+// Start an independent CLI with its normal permissions. No prompt, shell or managed session ID.
+export function localTerminal(repo:string,tool:string,cols:number,rows:number,closed:Closed) {
+  need(!process.env.FLEET_ROLE,'Only a user can open a native terminal')
+  const found=discover()
+  need(Object.hasOwn(found,tool),'CLI unavailable: '+tool)
+  return spawnTerminal(tool,repo,[found[tool]],cols,rows,closed)
+}
+
+/** Hiding a worker pane keeps its session reserved until the child exits. */
+export function workerTerminal(dir:string,name:string,attempt:string,cols:number,rows:number,closed:Closed) {
   need(name!=='leader' && attempt,'Select a worker with a confirmed session')
   const {target,release}=reserve(dir,name,attempt,true)
   try {
-    const child=pty.spawn(target.argv[0],target.argv.slice(1),{
-      cols,rows,cwd:target.cwd,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'}
-    })
-    child.onExit(({exitCode,signal})=>{
-      try {release()} catch(e) {closed('Unable to release @'+name+': '+String(e));return}
-      closed('@'+name+' · native terminal closed'+(signal?' · signal '+signal:exitCode?' · exit '+exitCode:''))
-    })
-    return child
+    return spawnTerminal(name,target.cwd,target.argv,cols,rows,closed,release)
   } catch(e) {
     release()
     throw e
