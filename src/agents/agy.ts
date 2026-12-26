@@ -1,3 +1,4 @@
+import {spawnSync} from 'node:child_process'
 import type {Adapter} from '../types.ts'
 
 // agy reports quota and provider failures as a one-line reply chunk, then ends the turn normally.
@@ -14,6 +15,17 @@ function agyNotice(text:string) {
 }
 
 export const agy:Adapter={
+  auth:{
+    // Older agy builds have no login subcommand. Never send "login" as a prompt.
+    supported(binary,cwd) {
+      const help=spawnSync(binary,['help','login'],{cwd,encoding:'utf8',timeout:2500,killSignal:'SIGKILL',maxBuffer:32768})
+      return help.status===0 && /^\s*--status\s/m.test(help.stdout+help.stderr)
+    },
+    check:()=>['login','--status'],
+    // agy documents the exit code. The output may identify the account.
+    parse:code=>code===0?'Signed in':code===1?'Signed out':'Unknown',
+    args:action=>[action]
+  },
   session:{attach:'--conversation',aliases:['--resume','-r']},
   catalog:['models'],
   vendor:'google',modelHint:/^gemini[ -]/i,modelPattern:/^gemini/i,resume:'--conversation',effort:true,terminal:true,

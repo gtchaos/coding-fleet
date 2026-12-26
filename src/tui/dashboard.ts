@@ -1,5 +1,5 @@
 import type {DraftImage} from '../store/images.ts'
-import type {Fields,Fleet,Route,Tool} from '../types.ts'
+import type {AuthState,Fields,Fleet,Route,Tool} from '../types.ts'
 import {HStack,getKeybindings,wrapTextWithAnsi,visibleWidth,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
@@ -859,26 +859,15 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function participant(task:string):Route|undefined {
     return task==='leader'?snapshot.leader?.agent:task==='review'?snapshot.reviewer:snapshot.tasks.find(t=>t.id===task)?.agent
   }
+  let inputSequence=0
   function signIn(action:'login'|'logout',tool:Tool,provider:string) {
     const pending=data.tasks.filter(t=>t.failure==='login_required' && t.tool===tool &&
       (!provider || participant(t.task)?.provider===provider) && t.task!=='review' && !t.budgetExhausted &&
       t.attempt && t.session && t.resumable && !t.stale && !t.interactive)
-    const original=dir, conversation=chat
-    attaching=true
-    clearTimeout(timer)
-    tui.stop({preserveScreen:true})
-    let ok=false
-    try {ok=authenticate(repo,tool,action,provider)}
-    finally {
-      attaching=false
-      tui.start()
-      tui.requestRender(true)
-      scheduleRefresh()
-    }
-    if (!ok) {notice=tool+' · '+action+' cancelled or failed';return}
-    notice=tool+' · checking credentials…'
-    void authStatus(repo,tool,provider).then(guard(state=>{
-      if (dir!==original || menu || chat!==conversation || !chat || native || thisChat().editor.getText()) return
+    const original=dir, conversation=chat, request=inputSequence
+    const current=()=>request===inputSequence && dir===original && !menu && chat===conversation && chat && !native
+    const complete=guard((state:AuthState)=>{
+      if (!current()) return
       notice=tool+' · '+state
       if (action!=='login' || !pending.length || !['Signed in','Ready'].includes(state)) return
       show({id:'signed-in',title:'Confirm the same account before resuming',hint:'Enter select · Esc leave paused',
@@ -892,6 +881,30 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           resuming={dir:original,task:name,attempt:target.attempt,session:target.session,pid}
           notice='Resume requested · '+name
         }})
+    })
+    function handOff() {
+      attaching=true
+      clearTimeout(timer)
+      tui.stop({preserveScreen:true})
+      let ok=false
+      try {ok=authenticate(repo,tool,action,provider)}
+      finally {
+        attaching=false
+        tui.start()
+        tui.requestRender(true)
+        scheduleRefresh()
+      }
+      if (!ok) {notice=tool+' · '+action+' cancelled or failed';return}
+      notice=tool+' · checking credentials…'
+      void authStatus(repo,tool,provider).then(complete)
+    }
+    if (action==='logout') return handOff()
+    // Reuse an existing login, including one completed outside Fleet. Any input cancels the pending handoff.
+    notice=tool+' · checking credentials…'
+    void authStatus(repo,tool,provider).then(guard(state=>{
+      if (!current()) return
+      if (state==='Signed in') complete(state)
+      else handOff()
     }))
   }
   function pickModel(tool?:string) {
@@ -1249,6 +1262,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   tui.addInputListener(raw=>{
     if (isKeyRelease(raw) || tui.hasOverlay()) return
     if (attaching) return {consume:true}
+    inputSequence++
     const again=leaving
     leaving=false
     notice=''

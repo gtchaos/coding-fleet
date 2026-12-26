@@ -1992,8 +1992,10 @@ for (const owner of ['leader','api']) test('expired login offers only an explici
   r.stub('codex',`
     const fs=require('fs'), marker=process.env.HOME+'/signed-in'
     if (process.argv[2]==='login') {
-      if (process.argv[3]==='status') console.error('Logged in using ChatGPT')
-      else fs.writeFileSync(marker,'yes')
+      if (process.argv[3]==='status') {
+        if (!fs.existsSync(marker)) {console.error('Not logged in');process.exit(1)}
+        console.error('Logged in using ChatGPT')
+      } else fs.writeFileSync(marker,'yes')
     } else if (process.argv[2]!=='app-server') {
       const emit=data=>console.log(JSON.stringify(data))
       emit({type:'thread.started',thread_id:'${sid}'})
@@ -2054,5 +2056,47 @@ test('a Pi-only installation can configure a model without sending auth commands
   s.type('\x04')
   assert.equal(await s.exited,0)
   assert.ok(!fs.existsSync(r.env.HOME+'/unexpected'))
+  assert.deepEqual(r.call('list'),[])
+})
+
+test('agy reuses local sign-in without opening OAuth and checks status again after native login and logout',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.stub('agy',`
+    const fs=require('fs'), args=process.argv.slice(2).join(' '), home=process.env.HOME
+    fs.appendFileSync(home+'/calls',args+'\\n')
+    if (args==='help login') console.error('  --status  Check current authentication status')
+    else if (args==='login --status') {
+      console.log('private-account-probe')
+      if (fs.existsSync(home+'/logged-out')) process.exit(1)
+    } else if (!process.stdin.isTTY) process.exit(2)
+    else if (args==='logout') fs.writeFileSync(home+'/logged-out','')
+    else if (args==='login') fs.unlinkSync(home+'/logged-out')
+    else process.exit(2)
+  `)
+  const s=openScreen('node "'+cli+'" --agent agy --model "Gemini High"',110,24,
+    {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  const actions=()=>fs.readFileSync(r.env.HOME+'/calls','utf8').split('\n').filter(line=>!['help login','login --status',''].includes(line))
+  await s.see('Ask Fleet anything')
+  s.type('/agents\r')
+  await s.see('Current chat · Signed in')
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  s.type('/login agy\r')
+  await s.see('agy · Signed in')
+  assert.deepEqual(actions(),[])
+  s.type('/logout agy\r')
+  await s.see('Sign out of agy?')
+  s.type('2')
+  await s.see('agy · Signed out')
+  s.type('/login\r')
+  await s.see('Signed out')
+  s.type('\r')
+  await s.see('agy · Signed in')
+  assert.deepEqual(actions(),['logout','login'])
+  assert.doesNotMatch(s.raw(),/private-account-probe/)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
   assert.deepEqual(r.call('list'),[])
 })
