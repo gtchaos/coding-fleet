@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,task,cli,sid} from './helpers.ts'
+import {repo,task,cli,sid,until} from './helpers.ts'
 
 // Mirrors Claude Code stream-json: an init event at startup, one result at the end.
 const claude=(hang:string,init=true)=>[
@@ -79,7 +79,7 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   const {worktree}=r.call('claim','api')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
   t.after(()=>proc.kill('SIGKILL'))
-  for(let i=0;i<120 && !fs.existsSync(path.join(worktree,'api'));i++) await wait(50)
+  await until(()=>fs.existsSync(path.join(worktree,'api')),'the worker to write its file')
   assert.match(r.fail('recover','api').message,/Confirm the controller/)
   assert.equal(r.call('status','api').tasks[0].state,'running')
   const file=path.join(r.cwd,'.git','fleet-node','demo','state.json')
@@ -94,6 +94,39 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   assert.match(stopped.next,/fleet resume api/)
   assert.equal(r.call('history').tasks[0].userStopped,true)
   assert.match(r.fail('recover','api').message,/No running CLI/)
+})
+
+test('an agent whose controller was killed keeps its time limit and can still be stopped',async t=>{
+  const r=repo(t)
+  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));require('fs').writeFileSync(process.env.FLEET_ROLE,'draft');setTimeout(()=>{},120000)")
+  r.init({tasks:[task('api',{tool:'codex'}),task('web',{tool:'codex'})]})
+  const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
+  // Start an attempt, then kill its controller the way an out-of-memory kill would. Nothing gets to clean up.
+  async function orphan(name:string,timeout:string) {
+    const {worktree}=r.call('claim',name)
+    const proc=spawn(process.execPath,[cli,'dispatch',name,'--wait','--timeout',timeout],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+    t.after(()=>proc.kill('SIGKILL'))
+    await until(()=>fs.existsSync(path.join(worktree,name)),'the worker to start')
+    const run=await until(()=>r.call('history').tasks.find((x:{id:string})=>x.id===name).runs[0],'the worker PID',x=>x.pid && x.guard)
+    t.after(()=>{try {process.kill(-run.pid,'SIGKILL')} catch { /* The guard ended it. */ }})
+    proc.kill('SIGKILL')
+    await until(()=>!running(proc.pid!),'the controller to die')
+    assert.ok(running(run.pid),'the agent outlives its controller')
+    assert.equal(r.call('status',name).tasks[0].state,'running')
+    return run
+  }
+  // The time limit still holds, and what is left is the ordinary recovery of an attempt that ended unreported.
+  const limited=await orphan('api','4')
+  await until(()=>!running(limited.pid),'the time limit to end the agent')
+  assert.equal(r.call('status','api').tasks[0].state,'stale')
+  assert.equal(r.call('recover','api').state,'interrupted')
+  // A stop reaches the agent, and a second one settles the attempt as stopped by the user.
+  const stopped=await orphan('web','900')
+  assert.equal(r.call('stop','web'),'Stop requested for web')
+  await until(()=>!running(stopped.pid),'the stop to end the agent')
+  assert.equal(r.call('stop','web').state,'interrupted')
+  assert.equal(r.call('history').tasks[1].userStopped,true)
+  await until(()=>!running(limited.guard) && !running(stopped.guard),'the guards to exit')
 })
 
 test('concurrent writers reclaim a dead lock without overlapping',async t=>{

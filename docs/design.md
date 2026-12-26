@@ -33,6 +33,8 @@ Repositories share Run records across worktrees under `fleet-node/` in Git’s c
 
 A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 
+The process that starts an agent keeps its time limit and reads its stop request. If that process is killed, a small [guard](../src/agents/guard.ts) takes over both, so `fleet stop` still ends the agent and the limit still applies. The attempt then waits for `fleet recover` like any other that ended without reporting.
+
 A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
 
 To continue a stopped task, Fleet checks the native session ID. If it cannot confirm the session, it pauses for inspection. A handoff copies the changes allowed for that task to a new worktree and keeps the original checkout intact.

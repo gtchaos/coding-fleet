@@ -2,13 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawnSync} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
+import {once} from 'node:events'
+import {fileURLToPath} from 'node:url'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,sid,cli,typesKeys,openTerminal,openScreen} from './helpers.ts'
+import {repo,sid,cli,typesKeys,openTerminal,openScreen,until} from './helpers.ts'
 import {version} from '../src/paths.ts'
 import {openLiveSession} from '../src/agents/live.ts'
 import {observe,route} from '../src/agents/agents.ts'
 import {leaderPrompt,chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
+import {connectLeader} from '../src/orchestration/leader-host.ts'
 import {control} from '../src/orchestration/workers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {view} from '../src/store/view.ts'
@@ -337,12 +340,6 @@ const slowCodex=(starts:string,go:string,ready='',answer='')=>String.raw`
       send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
     },50)
   })`
-async function until(check:()=>unknown,ms=15000) {
-  for (const end=Date.now()+ms; !check();) {
-    assert.ok(Date.now()<end,'Timed out: '+check)
-    await new Promise(resolve=>setTimeout(resolve,50))
-  }
-}
 const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
 
 test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace removes a marker',
@@ -846,4 +843,229 @@ test('attach observes the current turn and leaves its only writer running',
   s.type('\x04')
   assert.equal(await s.exited,0)
   await until(()=>!running(owner) && !running(pid))
+})
+
+// One request, then the answer the agent received goes into the reply. `withdraw` takes the request back first.
+const askingAcp=String.raw`
+  const rl=require('readline').createInterface({input:process.stdin})
+  const say=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
+  let prompt
+  rl.on('line',line=>{
+    const {id,method,params,result,error}=JSON.parse(line)
+    if(method==='initialize') return say({id,result:{protocolVersion:1,agentCapabilities:{}}})
+    if(method==='session/new') return say({id,result:{sessionId:'demo',configOptions:[{id:'model',currentValue:'high',options:[{name:'Gemini High',value:'high'}]}]}})
+    const done=text=>{
+      say({method:'session/update',params:{sessionId:'demo',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}})
+      say({id:prompt,result:{stopReason:'end_turn'}})
+    }
+    if(method==='session/prompt') {
+      prompt=id
+      const mode=params.prompt[0].text
+      if(mode==='hang') return
+      say({id:'p1',method:'session/request_permission',params:{sessionId:'demo',toolCall:{title:'Shell',rawInput:{command:'rm -rf build'}},
+        options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
+      if(mode==='withdraw') say({method:'$/cancel_request',params:{requestId:'p1'}})
+    }
+    if(id==='p1') done(error?'withdrawn':result.outcome.optionId??result.outcome.outcome)
+    if(method==='session/cancel' && process.env.CONFIRM) say({id:prompt,result:{stopReason:'cancelled'}})
+  })`
+
+test('a live turn asks before it acts, on a clock that stops while a person decides',async t=>{
+  const r=repo(t)
+  r.stub('agy',askingAcp)
+  r.stub('codex',String.raw`
+    const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
+    const done=text=>{
+      send({method:'item/agentMessage/delta',params:{delta:text}})
+      send({method:'turn/completed',params:{turn:{id:'t1',status:'completed'}}})
+    }
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.method==='initialize') return send({id:msg.id,result:{}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='turn/start') {
+        send({id:msg.id,result:{turn:{id:'t1'}}})
+        send({method:'turn/started',params:{turn:{id:'t1'}}})
+        const mode=msg.input=msg.params.input[0].text
+        if(mode==='grant') return send({id:'a0',method:'item/permissions/requestApproval',params:{}})
+        send({id:'a1',method:mode==='patch'?'applyPatchApproval':'item/commandExecution/requestApproval',params:{command:'rm -rf build',reason:'outside the sandbox'}})
+        if(mode==='withdraw') {
+          send({method:'serverRequest/resolved',params:{threadId:${JSON.stringify(sid)},requestId:'a1'}})
+          done('withdrawn')
+        }
+      }
+      if(msg.id==='a0') done(msg.error.message)
+      if(msg.id==='a1') done(msg.result.decision)
+    })`)
+  r.stub('claude',String.raw`
+    const say=m=>console.log(JSON.stringify(m))
+    if(process.argv.includes('--permission-prompt-tool')!==!process.argv.includes('bypassPermissions')) process.exit(9)
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.type==='control_request') return say({type:'control_response',response:{subtype:'success',request_id:msg.request_id,response:{}}})
+      if(msg.type==='user') {
+        say({type:'control_request',request_id:'c1',request:{subtype:'can_use_tool',tool_name:'Bash',input:{command:'rm -rf build'},tool_use_id:'u1'}})
+        if(msg.message.content==='withdraw') {
+          say({type:'control_cancel_request',request_id:'c1'})
+          say({type:'result',result:'withdrawn',session_id:${JSON.stringify(sid)}})
+        }
+      }
+      if(msg.type==='control_response') {
+        const {behavior,updatedInput}=msg.response.response
+        say({type:'result',result:behavior+(updatedInput?' '+updatedInput.command:''),session_id:${JSON.stringify(sid)}})
+      }
+    })`)
+  const prev=process.env.PATH
+  process.env.PATH=r.env.PATH
+  t.after(()=>{process.env.PATH=prev})
+  const cases:[agent:Parameters<typeof route>[0],command:string,title:string,allow:string,allowed:string,refused:string][]=[
+    [{tool:'agy',model:'Gemini High'},'rm -rf build','Shell','yes','yes','cancelled'],
+    [{tool:'codex'},'rm -rf build','Run command (outside the sandbox)','accept','accept','decline'],
+    [{tool:'claude'},'rm -rf build','Bash','allow','allow rm -rf build','deny']]
+  for (const [agent,command,title,allow,allowed,refused] of cases) {
+    const session=await openLiveSession(route(agent),r.cwd,r.env,{auto:false,token:'test'})
+    try {
+      const seen:unknown[]=[]
+      // The decision takes longer than the whole turn may. Only the agent's own work is on the clock.
+      const yes=await session.turn('ask',{permit:async request=>{
+        seen.push([request.toolCall.title,request.toolCall.rawInput.command,request.options.map((o:{kind:string})=>o.kind)])
+        await wait(700)
+        return allow
+      }},400)
+      assert.deepEqual([yes.ok,yes.answer,seen],[true,allowed,[[title,command,['allow_once','reject_once']]]],agent.tool)
+      assert.equal((await session.turn('ask',{permit:async()=>undefined},5000)).answer,refused,agent.tool)
+      // A turn nobody answers for refuses, and so does one whose policy fails.
+      assert.equal((await session.turn('ask',{},5000)).answer,refused,agent.tool)
+      assert.equal((await session.turn('ask',{permit:async()=>{throw Error('store unavailable')}},5000)).answer,refused,agent.tool)
+      // A withdrawn request is dropped whether or not a person was already looking at it. No answer reaches the agent.
+      let waiting=0
+      const withdrawn=await session.turn('withdraw',{permit:(_,signal)=>new Promise(resolve=>{
+        waiting++
+        signal.addEventListener('abort',()=>{waiting--;resolve(allow)},{once:true})
+      })},5000)
+      assert.deepEqual([withdrawn.answer,waiting],['withdrawn',0],agent.tool)
+    } finally {session.close()}
+  }
+  const codex=await openLiveSession(route({tool:'codex'}),r.cwd,r.env,{auto:false,token:'test'})
+  try {
+    // The older protocol generation takes its own words. A request with no yes-or-no answer is never guessed.
+    assert.equal((await codex.turn('patch',{permit:async request=>request.options[0].optionId},5000)).answer,'approved')
+    assert.equal((await codex.turn('patch',{},5000)).answer,'denied')
+    assert.equal((await codex.turn('grant',{permit:async()=>'accept'},5000)).answer,'Unsupported client method')
+  } finally {codex.close()}
+})
+
+test('a live turn that runs out of time is over before the session takes another',async t=>{
+  const r=repo(t)
+  r.stub('agy',askingAcp)
+  r.stub('codex',String.raw`
+    const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
+    let turn=0
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.method==='initialize') return send({id:msg.id,result:{}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='turn/start') {
+        send({id:msg.id,result:{turn:{id:'t'+(++turn)}}})
+        send({method:'turn/started',params:{turn:{id:'t'+turn}}})
+        if(msg.params.input[0].text!=='hang') send({method:'turn/completed',params:{turn:{id:'t'+turn,status:'completed'}}})
+      }
+      if(msg.method==='turn/interrupt' && process.env.CONFIRM) send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
+    })`)
+  const prev=process.env.PATH
+  process.env.PATH=r.env.PATH
+  t.after(()=>{process.env.PATH=prev})
+  for (const agent of [{tool:'agy',model:'Gemini High'},{tool:'codex'}]) {
+    // An agent that confirms the stop keeps its session for the next turn.
+    const polite=await openLiveSession(route(agent),r.cwd,{...r.env,CONFIRM:'1'},{auto:true,token:'test'})
+    try {
+      const late=await polite.turn('hang',{},300)
+      assert.deepEqual([late.ok,late.error,polite.closed],[false,'Leader turn timed out',false],agent.tool)
+      if (agent.tool==='codex') assert.ok((await polite.turn('go',{},5000)).ok)
+    } finally {polite.close()}
+    // One that does not is ended, so its work cannot run on beside the next turn.
+    const deaf=await openLiveSession(route(agent),r.cwd,r.env,{auto:true,token:'test'})
+    try {
+      const started=Date.now(), late=await deaf.turn('hang',{},300)
+      assert.deepEqual([late.ok,late.error,deaf.closed],[false,'Leader turn timed out',true],agent.tool)
+      assert.ok(Date.now()-started<10000)
+      await until(()=>!running(deaf.pid!),'the agent process to end')
+    } finally {deaf.close()}
+  }
+})
+
+test('under --permissions ask a live leader waits for the decision a person records',{timeout:60000},async t=>{
+  const r=repo(t)
+  r.stub('codex',String.raw`
+    const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
+    if(process.argv[2]!=='app-server') {
+      send({type:'thread.started',thread_id:${JSON.stringify(sid)}})
+      send({type:'item.completed',item:{type:'agent_message',text:'started'}})
+      send({type:'turn.completed'})
+      return
+    }
+    let turn=0
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.method==='initialize') return send({id:msg.id,result:{}})
+      if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='turn/start') {
+        send({id:msg.id,result:{turn:{id:'t'+(++turn)}}})
+        send({method:'turn/started',params:{turn:{id:'t'+turn}}})
+        send({id:'a'+turn,method:'item/commandExecution/requestApproval',params:{command:'rm -rf build'}})
+      }
+      if(msg.id==='a'+turn) {
+        send({method:'item/agentMessage/delta',params:{delta:'the person said '+msg.result.decision}})
+        send({method:'turn/completed',params:{turn:{id:'t'+turn,status:'completed'}}})
+      }
+    })`)
+  r.call('run','start goal','--agent','codex','-f','demo','--permissions','ask')
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  const host=fileURLToPath(new URL('../src/orchestration/leader-host.ts',import.meta.url))
+  // With no dashboard attached the host finishes what is waiting and exits.
+  for (const [choice,decision] of [['Allow once','accept'],['Reject','decline']]) {
+    chatSendLeader(dir,'clean the build')
+    const child=spawn(process.execPath,[host,dir],{env:r.env,stdio:'ignore'})
+    t.after(()=>child.kill('SIGKILL'))
+    const exited=once(child,'exit')
+    const [gate]=await until(()=>r.call('gates'),'the permission request',rows=>rows.length)
+    assert.deepEqual([gate.body,gate.options,gate.task],['Permission requested: Run command: rm -rf build',['Allow once','Reject'],'leader'])
+    assert.equal(r.call('status','leader').tasks[0].state,'input_required')
+    // The limit covers the agent's work. A person may take longer than the whole turn.
+    assert.equal(read(dir).leader.runs.at(-1).state,'running')
+    r.call('gates','resolve',gate.id,'--message',choice)
+    await exited
+    const {leader,mail}=read(dir), run=leader.runs.at(-1)
+    assert.deepEqual([leader.state,leader.gate,run.state,run.answer],['idle',undefined,'passed','the person said '+decision])
+    assert.equal(mail.findLast((m:{kind:string,permission?:boolean})=>m.kind==='decision_resolved' && m.permission)!.body,choice)
+    assert.deepEqual(r.call('gates'),[])
+  }
+})
+
+test('a session is handed over only while its leader is idle, and the answer never waits for a turn',{timeout:60000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',String.raw`
+    for (const event of [{type:'thread.started',thread_id:${JSON.stringify(sid)}},
+      {type:'item.completed',item:{type:'agent_message',text:'started'}},{type:'turn.completed'}]) console.log(JSON.stringify(event))`)
+  r.call('run','start goal','--agent','codex','-f','demo')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const dir=path.join(r.cwd,'.git/fleet-node/demo'), {PATH,HOME}=process.env
+  Object.assign(process.env,{PATH:r.env.PATH,HOME:r.env.HOME})
+  t.after(()=>Object.assign(process.env,{PATH,HOME}))
+  chatSendLeader(dir,'build it')
+  const leader=connectLeader(dir,()=>{},()=>{})
+  t.after(()=>leader.detach())
+  await until(()=>read(dir).leader.state==='running' && leader.stream.progress,'the turn to start')
+  const {owner,pid}=read(dir).leader.runs.at(-1)
+  // The turn keeps its only writer. The caller hears so at once and goes on watching.
+  const asked=Date.now()
+  assert.equal(await leader.release(),false)
+  assert.ok(Date.now()-asked<3000)
+  assert.ok(leader.connected && running(owner) && running(pid))
+  fs.writeFileSync(go,'')
+  await until(()=>read(dir).leader.state==='idle','the turn to finish')
+  assert.equal(read(dir).leader.runs.at(-1).answer,'finished turn-1')
+  assert.equal(await leader.release(),true)
+  assert.equal(leader.connected,false)
+  await until(()=>!running(owner) && !running(pid),'the host and its agent to exit')
 })

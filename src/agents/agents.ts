@@ -9,6 +9,7 @@ import {need,text} from '../governance/git.ts'
 import {adapters} from './adapters.ts'
 import {converse} from './acp.ts'
 import {turnEnv} from './stream.ts'
+import {guard} from './guard.ts'
 export {turnEnv}
 export {piArgs} from './pi.ts'
 
@@ -72,6 +73,12 @@ export function alive(pid:number,at?:string) {
 // Requiring that PID would keep the attempt running until the next reboot.
 export function exited(run:Partial<Run>) {
   return rebooted(run.startedAt) || !alive(run.owner,run.startedAt) && (!run.pid || !alive(-run.pid,run.startedAt))
+}
+
+/** Whether some process still keeps an attempt's time limit and reads its stop marker:
+ *  its controller, or the guard once the controller is gone. */
+export function supervised(run:Partial<Run>) {
+  return alive(run.owner,run.startedAt) || !!run.guard && !!run.pid && alive(run.guard,run.startedAt) && alive(-run.pid,run.startedAt)
 }
 
 /** The process that answers for what a task is doing now: its checks while they run, otherwise its attempt in progress. */
@@ -234,11 +241,11 @@ function parse(tool:string,run:Partial<Run>) {
   return answer
 }
 
-// Only the process that spawned a group can stop it. Never kill a PID read from disk.
-export async function execute(argv:string[],cwd:string,log:string,seconds:number,onStart:(pid:number)=>void=()=>{},env:NodeJS.ProcessEnv=process.env,acp?:AcpOptions,
+// Only the process that spawned a group can stop it, or the guard it left for when it is gone. Never kill a PID read from disk.
+export async function execute(argv:string[],cwd:string,log:string,seconds:number,onStart:(pid:number,guard?:number)=>void=()=>{},env:NodeJS.ProcessEnv=process.env,acp?:AcpOptions,
   permit?:(request:Fields,signal:AbortSignal,pause:()=>void)=>Promise<string|undefined>) {
   const out=fs.openSync(log,'wx',0o600)
-  let err,child:ReturnType<typeof spawn>,timer:NodeJS.Timeout|undefined,watch,reason:Phase|undefined,shutdown
+  let err,child:ReturnType<typeof spawn>,timer:NodeJS.Timeout|undefined,watch,reason:Phase|undefined,shutdown,keeper:ReturnType<typeof guard>|undefined
   function stop(why:Phase) {
     if (reason || !child?.pid) return
     reason=why
@@ -270,7 +277,10 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
       child.once('error',reject)
       child.once('exit',code=>resolve({code,state:reason??(code===0?'passed':'failed')}))
     })
-    if (child.pid) onStart(child.pid)
+    if (child.pid) {
+      keeper=guard(child.pid,log,seconds)
+      onStart(child.pid,keeper.pid)
+    }
     for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,interrupt)
     arm()
     watch=setInterval(()=>{ if(fs.existsSync(log+'.stop')) interrupt() },300)
@@ -298,6 +308,7 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
     throw e
   } finally {
     waiting.abort()
+    keeper?.dismiss()
     clearTimeout(shutdown)
     clearTimeout(timer)
     clearInterval(watch)

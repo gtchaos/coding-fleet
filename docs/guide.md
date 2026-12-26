@@ -25,7 +25,7 @@ A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. T
 
 ### Permissions
 
-**Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` to limit automatic approval. Live Codex declines approval requests and live ACP cancels them. Other transports may prompt or stop. See [trust boundaries](design.md#what-does-fleet-trust).
+**Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` to decide yourself. A request from the leader then appears in Fleet as a pending decision with **Allow once** and **Reject**, in chat and in `fleet gates`. The leader's turn waits for your answer and its time limit stops meanwhile. This works for live Codex, Claude Code and ACP sessions. Fleet answers the leader's own plain Fleet commands itself. Codex wraps its commands in a shell, so it asks about each one. A background turn that cannot ask refuses instead. See [trust boundaries](design.md#what-does-fleet-trust).
 
 The offline suite exercises adapters with stand-in CLIs. Treat Kimi, Qwen and Cursor support via ACP as experimental. Check a new CLI version with a small task before unattended use.
 

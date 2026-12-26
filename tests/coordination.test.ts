@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,task,native,sid,waitForMail} from './helpers.ts'
+import {repo,cli,task,native,sid,waitForMail,until} from './helpers.ts'
 
 const emit="process.on('beforeExit',()=>console.log(JSON.stringify({type:'turn.completed'})));console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
 const codex={tool:'codex'}
@@ -127,7 +127,7 @@ test('resume drains new messages once without replaying an uncertain objective',
   r.fail('run','original','-f','demo')
   const proc=spawn(process.execPath,[cli,'resume','leader'],{cwd:r.cwd,env:r.env})
   const done=new Promise(resolve=>proc.once('exit',resolve))
-  for(let i=0;i<100&&!fs.existsSync(path.join(r.cwd,'signal'));i++) await wait(50)
+  await until(()=>fs.existsSync(path.join(r.cwd,'signal')),'the leader turn to start')
   r.call('send','leader','--message','follow up')
   fs.writeFileSync(path.join(r.cwd,'sent'),'1')
   assert.equal(await done,0)

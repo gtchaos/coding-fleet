@@ -142,9 +142,10 @@ export async function audit(dir:string,options:Fields) {
     if (a.plan && a.state==='pass') state.designApproval=a.id
   })
   const launch=async (argv:string[],cwd:string,log:string,acp?:AcpOptions)=>{
-    const result=await execute(argv,cwd,log,options.timeout,pid=>{a.pid=pid;publish()},
+    const result=await execute(argv,cwd,log,options.timeout,(pid,guard)=>{Object.assign(a,{pid,guard});publish()},
       {...process.env,FLEET_ROLE:'review',FLEET_NAME:s.name,FLEET_TURN:a.id},acp)
     delete a.pid
+    delete a.guard
     return result
   }
   try {

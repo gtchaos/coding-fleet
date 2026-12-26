@@ -53,6 +53,16 @@ export function openScreen(command:string,cols:number,rows:number,options:SpawnO
       }
     }}
 }
+/** Wait for a condition, never for a guess at how long something takes. A busy machine is slower, not wrong,
+ *  so every wait shares one generous limit and a failure names what never happened. */
+export async function until<T>(read:()=>T,what?:string,ok:(value:T)=>unknown=Boolean,ms=45000):Promise<T> {
+  for (const end=Date.now()+ms;;) {
+    const value=read()
+    if (ok(value)) return value
+    if (Date.now()>end) throw Error('Never saw '+(what??read))
+    await new Promise(resolve=>setTimeout(resolve,25))
+  }
+}
 export const native={tool:'native',provider:'openai'}
 export const sid='12345678-1234-1234-1234-123456789abc'
 export const task=(id='api',agent:Record<string,string>=native)=>({id,agent,goal:'Implement '+id,paths:[id]})

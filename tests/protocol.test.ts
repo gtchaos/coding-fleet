@@ -6,7 +6,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import path from 'node:path'
 import {edit} from '../src/store/store.ts'
 import {agentMessages,post} from '../src/orchestration/protocol.ts'
-import {repo,task,cli,sid} from './helpers.ts'
+import {repo,task,cli,sid,until} from './helpers.ts'
 
 async function invoke(r:ReturnType<typeof repo>,...args:string[]) {
   const {stdout}=await promisify(execFile)(process.execPath,[cli,...args,'--json'],{cwd:r.cwd,env:r.env,timeout:15000})
@@ -167,11 +167,10 @@ test('a negative approval stops the waiting worker and blocks resume',async t=>{
   r.init({tasks:[task('api',{tool:'codex'})]})
   r.call('claim','api')
   r.call('dispatch','api')
-  let q
-  for(let i=0;i<40 && !q;i++) {await wait(80);q=r.call('gates')[0]}
+  const q=await until(()=>r.call('gates')[0],'the approval request')
   assert.deepEqual(q.options,['approve','reject'])
   r.call('gates','resolve',q.id,'--message','reject')
-  for(let i=0;i<40 && r.call('history').tasks[0].state==='running';i++) await wait(80)
+  await until(()=>r.call('history').tasks[0].state,'the rejected attempt to settle',state=>state!=='running')
   assert.equal(r.call('history').tasks[0].state,'failed')
   assert.match(r.fail('resume','api').message,/rejected/)
   assert.equal(r.call('diff','api'),'')

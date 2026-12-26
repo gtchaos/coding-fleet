@@ -11,7 +11,7 @@ import {git,gitResult,commit,ancestor,need,text,snapshot,safeWorkspace,historyPr
 import {needsDesign,independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
 import {task,edit,read} from '../store/store.ts'
 import {agentMessages,report as tidy,post,reserve,settle,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
-import {attached,alive,exited,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
+import {attached,alive,exited,supervised,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
   need(!needsDesign(s),'Design review required. Run fleet audit --design')
@@ -152,7 +152,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       const c=s.leader
       need(c?.state==='running','No active leader. Inspect fleet status leader before fleet resume leader.')
       const run=selected(c,a)
-      if (command==='stop' && alive(run.owner,run.startedAt)) {
+      if (command==='stop' && supervised(run)) {
         fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
         c.userStopped=true
         return 'Leader stop requested. Workers are independent.'
@@ -195,7 +195,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     }
     const run=selected(t,a)
     need(t.state==='running' && run.log,'No running CLI. Inspect fleet status '+name+' or use the original native host.')
-    if (command==='stop' && alive(run.owner,run.startedAt)) {
+    if (command==='stop' && supervised(run)) {
       fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
       t.userStopped=true
       return 'Stop requested for '+name
@@ -269,9 +269,9 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
   })
   let result
   try {
-    result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
+    result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,(pid,guard)=>{
       writer?.track(pid)
-      edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
+      edit(dir,s=>{Object.assign(selected(task(s,name),{attempt:run.id}),{pid,guard})})
     },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet},run.acp,
       (request,signal,pause)=>permission(dir,name,run.id,request,signal,pause))
   } catch(e) {if (!(e instanceof Error)) throw e; result={state:'failed' as const,error:e.message} }
@@ -409,8 +409,8 @@ export async function finish(dir:string,name:string,a:Fields) {
   if (!result.s) return result
   const {s,record}=result
   try {
-    await runChecks(dir,s,record,(argv,cwd,log)=>execute(argv,cwd,log,a.timeout,pid=>{
-      edit(dir,current=>{task(current,name).checking.pid=pid})
+    await runChecks(dir,s,record,(argv,cwd,log)=>execute(argv,cwd,log,a.timeout,(pid,guard)=>{
+      edit(dir,current=>{Object.assign(task(current,name).checking,{pid,guard})})
     },{...process.env,FLEET_ROLE:'review',FLEET_NAME:s.name,FLEET_TURN:record.id}))
     record.state='pass'
   } catch(e) {if (!(e instanceof Error)) throw e;record.state='fail';record.error=e.message}

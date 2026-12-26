@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
-import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys} from './helpers.ts'
+import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys,until} from './helpers.ts'
 import {outcome,recap,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {heading,nextLabel} from '../src/tui/words.ts'
@@ -49,8 +49,7 @@ test('the board stays interactive during Git polling and remembers detail scroll
     'exec /usr/bin/git "$@"'
   ].join('\n'),{mode:0o755})
   try {
-    for (let i=0;i<300 && !fs.existsSync(pending);i++) await new Promise(resolve=>setTimeout(resolve,25))
-    assert.ok(fs.existsSync(pending),'expected a background revision lookup')
+    await until(()=>fs.existsSync(pending),'a background revision lookup')
     s.type('\r')
     await s.see('Esc back',3000)
   } finally {
@@ -1664,9 +1663,7 @@ test('standalone panes survive quit and terminal loss with one writer, the origi
   first.type('/quit\r')
   assert.equal(await first.exited,0)
   fs.writeFileSync(path.join(r.cwd,'go'),'')
-  for (let i=0;i<100 && !fs.existsSync(path.join(r.cwd,'done'));i++)
-    await new Promise(resolve=>setTimeout(resolve,20))
-  assert.ok(fs.existsSync(path.join(r.cwd,'done')))
+  await until(()=>fs.existsSync(path.join(r.cwd,'done')),'the local command to finish')
   second.type('/ps\r')
   await second.see('Native CLI · reconnect')
   second.type('\r')
