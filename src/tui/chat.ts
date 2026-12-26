@@ -43,6 +43,8 @@ function framed(title:string,inner:Component):Component {
       muted('╰'+rule(w+2)+'╯')]
   }}
 }
+// Each line is styled by itself, so wrapping one cannot carry its style into the next.
+const faint=(text:string)=>prose(text).split('\n').map(muted).join('\n')
 // Shell variables such as $HOME are not math.
 const markdown=(text:string)=>new Markdown(text,2,0,theme,undefined,{renderLatex:false})
 /** An agent's words: Markdown behind a bullet. */
@@ -68,8 +70,9 @@ export function panel(lines:(width:number)=>string[]):Component {
 }
 
 /** A late block is a message nobody has read yet. It is shown below the live reply.
- *  A framed block is Fleet's own notice, with its head as the title. */
-export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean}
+ *  A framed block is Fleet's own notice, with its head as the title. A quiet block records work done, and stays
+ *  in the background. */
+export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
@@ -116,7 +119,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
   let shown=new Map<string,{block:Block,box:Container}>()
   // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
-  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,muted,'')
+  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,plain,'')
   loader.stop()
   let working=false
   live.addChild(liveText.component)
@@ -182,7 +185,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         changed=true
         const box=new Container()
         const said=block.markdown?reply(prose(block.body)).component:
-          block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):new Text(prose(block.body),0,0)
+          block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
+          block.quiet?marked(muted('●'),new Text(faint(block.body),2,0)):new Text(prose(block.body),0,0)
         if (block.frame) box.addChild(framed(prose(block.head),said))
         else {
           if (block.head) box.addChild(new Text(muted(prose(block.head)),0,0))
@@ -199,13 +203,14 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     },
     /** Draw everything again after the theme changed: a finished message keeps the colours it was drawn in. */
     restyle() {stream.invalidate()},
-    /** Show a turn in progress: its status line, the steps under way and the reply so far. No status ends it. */
-    setLive([status,...steps]:string[],text='') {
+    /** Show a turn in progress: the reply so far, the steps under way, and one line that says what is happening now
+     *  with whatever else is worth knowing after it. Nothing happening ends it. */
+    setLive(now='',notes:string[]=[],steps:string[]=[],text='') {
       liveText.body.setText(prose(text))
-      liveSteps.setText(steps.map(line=>muted(prose(line))).join('\n'))
-      if (status) loader.setMessage(prose(status))
-      if (!!status===working) return
-      working=!!status
+      liveSteps.setText(faint(steps.join('\n')))
+      if (now) loader.setMessage(prose(now)+muted(notes.map(note=>' · '+prose(note)).join('')))
+      if (!!now===working) return
+      working=!!now
       if (working) {
         live.addChild(liveSteps)
         live.addChild(loader)

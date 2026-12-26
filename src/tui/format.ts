@@ -32,6 +32,8 @@ export function fit(value:unknown, width:number) {
   }
   return text + ' '.repeat(width - n)
 }
+/** Lines hung under the line they belong to, as the branches of a tree. */
+export const hung=(lines:string[])=>lines.map((line,i)=>(i<lines.length-1?'├ ':'└ ')+line)
 export function prSummary(pr:Fields) {
   return 'PR #'+pr.number+' '+pr.state+(pr.draft?' DRAFT':'')+(pr.stale?' STALE':'')+' · Review '+pr.review+' · CI '+pr.ci+' · '+pr.updated
 }

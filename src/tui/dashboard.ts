@@ -2,20 +2,20 @@ import type {Fields,Fleet,Route} from '../types.ts'
 import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
-import {clean,measure,prLink,prSummary} from './format.ts'
+import {clean,hung,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {basename,resolve} from 'node:path'
 import {git} from '../governance/git.ts'
 import {cli,version} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
-import {recent,liveActivity} from '../orchestration/logs.ts'
+import {recent,liveActivity,record} from '../orchestration/logs.ts'
 import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.ts'
 import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
 import {configure} from '../orchestration/notify.ts'
-import {away,channel,outcome,thread,transcript,unreadMail,markRead} from './thread.ts'
+import {away,channel,outcome,recap,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {lastSeen,watch} from '../store/presence.ts'
 import {mark,nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
@@ -57,7 +57,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   present(true)
   function openChat(next:number) {
     // A thread left behind stops animating.
-    conversations.get(chat)?.setLive([])
+    conversations.get(chat)?.setLive()
     expanded=false
     index=next
     chat=channel(data.tasks[index])
@@ -241,22 +241,26 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       'The leader answers directly, or brings in a team when the work needs one.'+
       (options.publish?'\nPR publication enabled · '+options.publish:'')+'\n\n/help for commands · /resume for earlier runs'}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
-    const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
+    // A finished turn leaves what it did in the thread. The turn under way shows its steps as they happen.
+    const runs=(row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task))?.runs??[]
+    const mail=transcript(snapshot.mail??[],row.task,runs,run=>working(row) && run===runs.at(-1)?'':recap(record(run),expanded))
     // A worker's thread opens with what it was asked to do, so it is never an empty screen.
     if (row.task!=='leader' && row.goal)
-      mail.unshift({id:'goal',frame:true,head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
+      mail.unshift({id:'goal',head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
     if (row.task!=='leader' && ['passed','done','failed','verification_failed'].includes(row.state)) {
       // The worker's completion message already contains its report.
       const result=outcome(snapshot,row.task,data.head,true).filter(line=>!line.startsWith('Agent report · ')).slice(0,3)
       if (!result.length && row.error) result.push(clean(row.error))
-      if (result.length) mail.push({id:'result',frame:true,head:'Result · '+row.state,body:result.join('\n')})
+      if (result.length) mail.push({id:'result',head:'Result · '+row.state,body:result.join('\n')})
     }
     // The thread itself says why the leader stopped, unless the person stopped it.
     if (row.task==='leader' && (row.phase??row.state)==='blocked' && row.error && !row.userStopped)
-      mail.push({id:'stopped',frame:true,head:'Leader stopped',body:clean(row.error)})
+      mail.push({id:'stopped',head:'Leader stopped',body:clean(row.error)})
     if (absent && row.task==='leader') mail.push(absent)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
+  /** Whether a participant's latest run is still taking steps. */
+  const working=(row:Fields)=>!!dir && (row.state==='running' || row.task==='leader' && !!liveLeader?.stream.streaming)
   function syncChat() {
     const row=data.tasks[index], talk=thisChat()
     if (!changed()) talk.sync(blocks(row))
@@ -268,12 +272,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
       const tools=live?.streaming?live.tools:row.state==='running'?liveActivity(snapshot,row.task,6):[]
       const phase=live?.streaming?live.phase||'Thinking':row.state
-      const more=tools.length>1?' · Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''
-      const status=phase+(start?' · '+seconds+'s':'')+(row.task==='leader' && leaderBusy()?' · Esc to interrupt':'')+more
-      const width=stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)
+      // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
+      const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
+      const notes=[start?seconds+'s':'',others?others+(others>1?' workers':' worker')+' active':'',
+        row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
+        tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
+      // A step folded to one line leaves room for the margin and for the branch it hangs on.
+      const width=Math.max(1,stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0)-6)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
-      talk.setLive([status,...steps],live?.text?live.text+'▍':'')
-    } else talk.setLive([])
+      talk.setLive(phase,notes,hung(steps),live?.text?live.text+'▍':'')
+    } else talk.setLive()
     const marker=unread.get(row.task)
     if (!changed() && talk.scroll.isFollowingEnd && marker) {
       try {
@@ -571,7 +579,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function leaveChat() {
     if (!dir) throw Error('No team yet. Send a message to start.')
-    conversations.get(chat)?.setLive([])
+    conversations.get(chat)?.setLive()
     chat=''
     refresh()
   }
