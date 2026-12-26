@@ -4,7 +4,7 @@ import {backgroundAnsi,foregroundAnsi,getTerminalColorMode,mixColors,rgbColor,ty
 // decides how they look. Each style closes only what it opened, so one can sit inside another.
 const sgr=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env?text:'\x1b['+on+'m'+text+'\x1b['+off+'m'
 export const roles={
-  strong:sgr(1,22),muted:sgr(2,22),accent:sgr(36,39),ok:sgr(32,39),bad:sgr(31,39),warn:sgr(33,39),
+  strong:sgr(1,22),muted:sgr(2,22),accent:sgr(36,39),ok:sgr(32,39),bad:sgr(31,39),warn:sgr(33,39),tip:sgr(95,39),
   selected:sgr(7,27),italic:sgr(3,23),underline:sgr(4,24),struck:sgr(9,29)}
 export type Role=keyof typeof roles
 export const paint=(text:string,role:Role)=>roles[role](text)
