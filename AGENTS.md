@@ -28,7 +28,7 @@ Reuse pi-tui for editing, selection, layout, cell widths, scrolling and search. 
 
 ## Chat shortcuts
 
-Start solo chat at full width. Show Command Center for teams on wide terminals and open it on demand on narrow terminals. Match Codex CLI's keyboard help for shared actions and keep Fleet-specific operations discoverable through slash commands. At an empty prompt, ← opens the agent picker and Alt+←/→ switches participants. Preserve cursor movement when editing. Keep Tab completion ahead of queueing a follow-up. Test the bindings in a terminal with a draft and with an empty prompt.
+Start solo chat at full width. Show Command Center for teams on wide terminals and open it on demand on narrow terminals. Match Codex CLI's keyboard help for shared actions and keep Fleet-specific operations discoverable through slash commands. At an empty Fleet prompt, ← directly opens and focuses Command Center on the current participant. Keep /agents for the searchable picker and Alt+←/→ for switching participants. Preserve cursor movement when editing. Keep Tab completion ahead of queueing a follow-up. Test the bindings in a terminal with a draft and with an empty prompt.
 
 ## Native agent workspace
 

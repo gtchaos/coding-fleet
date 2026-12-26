@@ -126,7 +126,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
     '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
     'Ctrl+X J    Claude worker terminal / chat · Ctrl+X F Fleet',
-    '@agent      Open a conversation or send a message','←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '@agent      Open a conversation or send a message','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -185,7 +185,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['@agent message · @agent open chat','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+    if (shortcutsOpen) return ['@agent message · @agent open chat','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -817,7 +817,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (k==='ctrl+t' && !talk.asked) {reading=true;return true}
     if (!talk.choices && talk.field.isShowingAutocomplete()) return false
-    if (k==='left' && !talk.asked && !talk.field.getText()) {switchAgent();return true}
+    if (k==='left' && !talk.input && !talk.asked && !talk.field.getText()) {
+      side.focus(data.tasks[index])
+      return true
+    }
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
     // A choice on screen takes Escape to close it or set aside what is pending, and a digit to pick. Its list takes the rest.
     const open=choice()
