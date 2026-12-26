@@ -198,6 +198,20 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let shortcutsOpen=false, sidebarPinned:boolean|undefined, reading=false
   const sidebarMin=111
   const localPanes=()=>[...terminals.keys()].filter(key=>key.startsWith('@'))
+  function runningShells() {
+    return data.tasks.flatMap(row=>{
+      const key=channel(row), talk=conversations.get(key)
+      return talk?.shell.running?[{key,talk,task:row.task}]:[]
+    })
+  }
+  function terminalHint(room:number) {
+    if (locked() || reading || quietFooter(thisChat())) return ''
+    const count=terminals.size+runningShells().length
+    if (!count) return ''
+    const label=count+' terminal'+(count===1?'':'s')
+    return [count+' background terminal'+(count===1?'':'s')+' running · /ps to view · /stop to close',
+      label+' · /ps · /stop','/ps · /stop','/ps'].find(text=>text.length<=room)??''
+  }
   const showSidebar=()=>sidebarPinned??(localPanes().length>0 || data.tasks.filter(t=>t.task!=='review').length>1)
   function toggleSidebar() {
     if (stdout.columns<sidebarMin) {side.focus(data.tasks[index]);return}
@@ -240,8 +254,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const state=mode() || (quiet?'':talk.inlineStatus)
     const local=quiet?'':talk.shell.running?'Local shell · Ctrl+C interrupt':
       talk.editor.shellMode?(room<42?'Shell · Enter run locally':'Shell · Enter run locally · Ctrl+R history'):''
+    const jobs=talk.showingLoader?'':terminalHint(room-[local,state].reduce((n,s)=>n+(s?measure(s)+3:0),0))
     const hint=quiet || !dir || local?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
-    if (small) return [withTail(paint(compact(room,[local,state,participant,model,hint,usage,ref]),'muted'))]
+    if (small) return [withTail(paint(compact(room,[local,state,jobs,participant,model,hint,usage,ref]),'muted'))]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
     const subject=participant || (dir && row.goal?clean(row.goal).trim():'')
     const fields:[string,Role][]=[[model,'warn'],[path,'ok'],[ref,'accent'],[usage,'muted']]
@@ -256,7 +271,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (subject && used+7<=w) line+=paint(' · ','muted')+paint(truncateToWidth(subject,w-used-3,'…'),'accent')
     if (side.focused) return [paint(fit([model,path,ref,subject].filter(Boolean).join(' · '),w),'muted'),'']
     if (quiet) return [line,'']
-    const keys=compact(room,[local,state,hint]).split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
+    const keys=compact(room,[local,state,jobs,hint]).split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
     return [line,withTail(keys)]
   }
   // Chat
@@ -319,7 +334,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
   const parts={sideWidth,get splitAt(){return showSidebar() || side.focused?sidebarMin:Infinity},
-    side:panel(sideLines),hint:panel(footer),
+    side:panel(sideLines),hint:panel(footer),terminalHint,
     agents:()=>{
       const team=dir?data.tasks.map(t=>({value:'@'+t.task,label:'@'+t.task,
         description:clean([t.tool,nextLabel(t.state),t.goal].filter(Boolean).join(' · '))})):[]
@@ -689,6 +704,40 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     scheduleRefresh()
     return refresh()
   }
+  function terminalMenu(stop:boolean) {
+    // Bind each choice to the original process. A terminal can exit while the picker is open.
+    const targets=[...terminals].map(([key,screen])=>({
+      label:'@'+screen.task,description:key.startsWith('@')?'Native CLI':'Worker terminal',
+      select() {
+        if (terminals.get(key)!==screen) throw Error('Terminal already closed')
+        if (stop) return screen.stop()
+        if (!key.startsWith('@')) {
+          const next=data.tasks.findIndex(row=>channel(row)===key)
+          if (next>=0) openChat(next)
+        }
+        native=key
+      }
+    }))
+    for (const {key,talk,task} of runningShells()) {
+      const entry=talk.shell.history.at(-1)!
+      targets.push({label:'! @'+task,description:clean(entry.body.slice(1).trim()),select() {
+        const next=data.tasks.findIndex(row=>channel(row)===key)
+        if (next<0 || !talk.shell.running || talk.shell.history.at(-1)!==entry) throw Error('Command already finished')
+        if (stop) return talk.shell.stop()
+        openChat(next)
+        talk.scroll.scrollToEnd()
+      }})
+    }
+    if (!targets.length) {notice='No background terminals';return}
+    const items=targets.map(({label,description},i)=>({value:String(i),label,description}))
+    if (stop) items.unshift({value:'cancel',label:'Cancel',description:'Keep all terminals running'})
+    menu={id:stop?'stop':'ps',title:stop?'Close a background terminal':'Background terminals',items,
+      hint:stop?'↑↓ select · Enter close selected · Esc cancel':'↑↓ select · Enter view · Esc cancel',
+      pick:guard((value:string)=>{
+        menu=undefined
+        if (value!=='cancel') targets[Number(value)].select()
+      })}
+  }
   function switchAgent() {
     const items=data.tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
       description:i===index?'Current chat':nextLabel(t.state)}))
@@ -745,7 +794,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (text.startsWith('!')) {
         const talk=thisChat()
         talk.shell.run(text,repo,()=>{
-          if (conversations.get(chat)!==talk || attaching) return
+          if (attaching) return
+          if (conversations.get(chat)!==talk) {if (!talk.shell.running) draw();return}
           renderedRow=undefined
           draw()
         })
@@ -765,6 +815,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const slash=text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
     const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
+    if (name==='ps' || name==='stop') {
+      if (arg) throw Error('Use /'+name+' without arguments to select a terminal')
+      terminalMenu(name==='stop')
+      return true
+    }
     if (name==='new') {
       if (arg) startNewRun(arg,choose(repo,options),true)
       else resetComposer()
