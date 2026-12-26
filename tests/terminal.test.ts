@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys} from './helpers.ts'
-import {outcome,transcript,unreadMail} from '../src/tui/thread.ts'
+import {outcome,recap,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {heading,nextLabel} from '../src/tui/words.ts'
 import {route,invocation,observe} from '../src/agents/agents.ts'
@@ -463,6 +463,73 @@ test('the leader thread puts each reply after the message it answers',()=>{
   assert.deepEqual(blocks.filter(b=>b.late).map(b=>b.id),['q3'])
   // A worker thread keeps the order of its mail.
   assert.deepEqual(transcript([mail('m2','api','2026-01-01T00:00:05.000Z',{to:'leader'}),mail('m1','leader','2026-01-01T00:00:01.000Z',{to:'api'})],'api').map(b=>b.id),['m2','m1'])
+})
+
+test('a finished turn leaves what it did where it began, folded until asked for',async t=>{
+  const mail=(id:string,from:string,at:string,more:object={})=>
+    ({id,from,to:from==='user'?'leader':'user',kind:'message',body:id,at,status:'processed',...more}) as any
+  const runs=[{id:'r1',startedAt:'2026-01-01T00:00:01.000Z'},{id:'r2',startedAt:'2026-01-01T00:00:09.000Z'},
+    {id:'r3',startedAt:'2026-01-01T00:00:20.000Z'},{id:'r4',startedAt:'2026-01-01T00:00:30.000Z'}] as any
+  const all=[mail('q1','user','2026-01-01T00:00:00.000Z',{turn:'r1'}),mail('q2','user','2026-01-01T00:00:02.000Z',{turn:'r2'}),
+    mail('q3','user','2026-01-01T00:00:03.000Z',{status:'queued'}),
+    mail('a1','leader','2026-01-01T00:00:09.000Z'),mail('a2','leader','2026-01-01T00:00:12.000Z')]
+  // Each record follows the messages its turn read and precedes the reply. A turn nobody wrote to still shows its
+  // work, one that did nothing shows nothing, and a message still waiting stays last.
+  const blocks=transcript(all,'leader',runs,run=>run.id==='r3'?'':'did '+run.id)
+  assert.deepEqual(blocks.map(b=>b.id),['q1','work:r1','a1','q2','work:r2','a2','work:r4','q3'])
+  assert.deepEqual(blocks.filter(b=>b.quiet).map(b=>b.body),['did r1','did r2','did r4'])
+  // A worker thread keeps the order of its mail, with the record before whatever came after the run began.
+  const worker=[mail('m2','api','2026-01-01T00:00:05.000Z',{to:'leader'}),mail('m1','leader','2026-01-01T00:00:01.000Z',{to:'api'})]
+  assert.deepEqual(transcript(worker,'api',[{id:'w1',startedAt:'2026-01-01T00:00:03.000Z'}] as any,()=>'did').map(b=>b.id),['work:w1','m2','m1'])
+  // A turn that only talked leaves nothing. One step needs no folding. More are counted until they are asked for,
+  // and a turn that is over says how long it took.
+  const calls=['$ git status','$ npm test']
+  assert.equal(recap({calls:[],ms:4000},false),'')
+  assert.equal(recap({calls:['$ npm test']},false),'1 step\n└ $ npm test')
+  assert.equal(recap({calls,ms:12400},false),'2 steps · 12s · Ctrl+O to expand')
+  assert.equal(recap({calls,ms:75000},true),'2 steps · 1m 15s · Ctrl+O to collapse\n├ $ git status\n└ $ npm test')
+
+  // A turn's log is read whole, however long, and what is added to it later is read without starting over.
+  const {record,liveActivity}=await import('../src/orchestration/logs.ts')
+  const r=repo(t), log=path.join(r.tmp,'turn.log'), run={id:'r1',log,agent:{tool:'codex'},startedAt:new Date(Date.now()-90000).toISOString()} as any
+  const started=(command:string)=>JSON.stringify({type:'item.started',item:{type:'command_execution',command}})+'\n'
+  const said=JSON.stringify({type:'item.completed',item:{type:'agent_message',phase:'commentary',text:'x'.repeat(2000)}})+'\n'
+  fs.writeFileSync(log,started('git status')+said.repeat(100)+started('npm test'))
+  assert.deepEqual(record(run),{calls:['$ git status','$ npm test'],ms:undefined})
+  fs.appendFileSync(log,started('git diff').slice(0,30))
+  assert.deepEqual(record(run).calls,['$ git status','$ npm test'])
+  fs.appendFileSync(log,started('git diff').slice(30))
+  assert.deepEqual(record(run).calls,['$ git status','$ npm test','$ git diff'])
+  assert.deepEqual(liveActivity({leader:{runs:[run]},tasks:[],audits:[]} as any,'leader',2),['$ npm test','$ git diff'])
+  // Once the run is over, its log's last write is when its work ended, and the log is not opened again.
+  const over={...run,state:'passed'}, {ms}=record(over)
+  assert.ok(ms!>=89000 && ms!<120000,String(ms))
+  fs.rmSync(log)
+  assert.deepEqual(record(over),{calls:['$ git status','$ npm test','$ git diff'],ms})
+})
+
+test('what the leader did stays in the conversation after its turn, and Ctrl+O unfolds it',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "for(const command of ['git status','npm test']) console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command}}))",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'all green'}}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  r.call('run','check it','--agent','codex','-f','demo')
+  const s=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  const folded=await s.see('● all green')
+  assert.match(folded,/❯ check it\s*\n\s*\n● 2 steps · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
+  assert.doesNotMatch(folded,/\$ npm test/)
+  s.type('\x0f')
+  assert.match(await s.see('$ npm test'),/● 2 steps · \d+s · Ctrl\+O to collapse\s*\n  ├ \$ git status\s*\n  └ \$ npm test\s*\n\s*\n● all green/)
+  s.type('\x0f')
+  assert.doesNotMatch(await s.see('Ctrl+O to expand'),/\$ npm test/)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
 })
 
 test('the dashboard names senders and states in plain words',()=>{

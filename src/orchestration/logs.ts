@@ -32,52 +32,81 @@ function unwrapShell(cmd:string) {
   return m?m[2]:cmd.trim()
 }
 
-export function progressLine(line:string,run:Run):{icon:string,tone:number,text:string}|undefined {
+// What a log shows an agent doing: a tool it called, or what it said on the way.
+const called=(text:string)=>({icon:'$',tone:36,text,tool:true}), said=(text:string)=>({icon:'·',tone:2,text,tool:false})
+export function progressLine(line:string,run:Run):ReturnType<typeof called>|undefined {
   try {
     const e=JSON.parse(line)
     if (e.type==='item.started' && e.item?.type==='command_execution' && typeof e.item.command==='string')
-      return {icon:'$',tone:36,text:unwrapShell(e.item.command)}
+      return called(unwrapShell(e.item.command))
     if (e.type==='item.completed' && e.item?.type==='agent_message' && typeof e.item.text==='string' && e.item.phase!=='final_answer')
-      return {icon:'·',tone:2,text:e.item.text}
+      return said(e.item.text)
     if (e.type==='assistant' && Array.isArray(e.message?.content)) {
       const tool=e.message.content.find((b:Fields)=>b?.type==='tool_use')
-      if (tool?.name) return {icon:'$',tone:36,text:toolLabel(tool.name,tool.input)}
+      if (tool?.name) return called(toolLabel(tool.name,tool.input))
       const text=e.message.content.find((b:Fields)=>b?.type==='text' && typeof b.text==='string')
-      if (text) return {icon:'·',tone:2,text:text.text}
+      if (text) return said(text.text)
     }
-    if (run.acp && typeof e.sid==='string') return {icon:'·',tone:2,text:'session '+e.sid}
+    if (run.acp && typeof e.sid==='string') return said('session '+e.sid)
   } catch {}
 }
 
-const activityCache=new Map<string,{size:number,mtimeMs:number,lines:string[]}>()
-export function liveActivity(s:Fleet,name:string,limit=8):string[] {
-  const owner=name==='review'?s.audits.at(-1):name==='leader'?s.leader:s.tasks.find(t=>t.id===name)
-  const run:Run|undefined=name==='review'?owner?.run:owner?.runs?.at(-1)
-  if (!run?.log || !fs.existsSync(run.log)) return []
+interface Step {tool:boolean,line:string}
+// What each log has shown so far. Reading goes on from where it stopped, so a log is read once however long it is
+// and however often it is asked about, and a finished turn keeps every step it took. A log read after its run
+// ended has nothing more coming: it is not opened again, and its last write is when the run's work ended.
+interface Trail {steps:Step[],ended?:number}
+const followed=new Map<string,Trail & {offset:number,rest:Buffer}>()
+const none:Trail={steps:[]}
+function trail(run:Run|undefined):Trail {
+  if (!run?.log) return none
+  const known=followed.get(run.log)
+  if (known?.ended!==undefined) return known
   try {
-    const {size,mtimeMs}=fs.statSync(run.log)
-    const hit=activityCache.get(run.log)
-    if (hit && hit.size===size && hit.mtimeMs===mtimeMs) return hit.lines.slice(-limit)
     const fd=fs.openSync(run.log,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW)
     try {
-      const start=Math.max(0,size-65536)
-      const buf=Buffer.alloc(size-start)
-      fs.readSync(fd,buf,0,buf.length,start)
-      const text=buf.toString('utf8')
-      const raw=(start?text.slice(text.indexOf('\n')+1):text).split('\n')
-      const lines:string[]=[]
-      for (const line of raw) {
-        const step=progressLine(line,run)
-        // A live turn logs a tool call twice: as it starts and in the finished message.
-        const text=step && step.icon+' '+clean(step.text)
-        if (text && text!==lines.at(-1)) lines.push(text)
+      const {size,mtimeMs}=fs.fstatSync(fd)
+      let seen=followed.get(run.log)
+      // A log that shrank is another log under the same name.
+      if (!seen || size<seen.offset) {
+        followed.delete(run.log)
+        followed.set(run.log,seen={offset:0,rest:Buffer.alloc(0),steps:[]})
+        if (followed.size>256) followed.delete(followed.keys().next().value!)
       }
-      activityCache.delete(run.log)
-      activityCache.set(run.log,{size,mtimeMs,lines:lines.slice(-40)})
-      if (activityCache.size>32) activityCache.delete(activityCache.keys().next().value!)
-      return lines.slice(-limit)
+      const add=(list:Step[],line:string)=>{
+        const step=progressLine(line,run)
+        if (!step) return
+        const text=step.icon+' '+clean(step.text)
+        // A live turn logs a tool call twice: as it starts and in the finished message.
+        if (text!==list.at(-1)?.line) list.push({tool:step.tool,line:text})
+      }
+      const chunk=Buffer.alloc(Math.min(size-seen.offset,1<<20))
+      while (seen.offset<size) {
+        const n=fs.readSync(fd,chunk,0,chunk.length,seen.offset)
+        if (!n) break
+        seen.offset+=n
+        const bytes=Buffer.concat([seen.rest,chunk.subarray(0,n)]), end=bytes.lastIndexOf(10)+1
+        for (const line of bytes.subarray(0,end).toString('utf8').split('\n')) add(seen.steps,line)
+        seen.rest=bytes.subarray(end)
+      }
+      // The last line may still be being written. It counts once it reads as a whole event, and is read again
+      // next time unless the run is over.
+      if (run.state && run.state!=='running') seen.ended=mtimeMs
+      if (!seen.rest.length) return seen
+      const steps=seen.ended===undefined?[...seen.steps]:seen.steps
+      add(steps,seen.rest.toString('utf8'))
+      return {steps,ended:seen.ended}
     } finally {fs.closeSync(fd)}
-  } catch { return [] }
+  } catch { return none }
+}
+const latest=(s:Fleet,name:string):Run|undefined=>
+  name==='review'?s.audits.at(-1)?.run:(name==='leader'?s.leader:s.tasks.find(t=>t.id===name))?.runs?.at(-1)
+/** The latest steps of whatever a participant ran last. */
+export const liveActivity=(s:Fleet,name:string,limit=8)=>trail(latest(s,name)).steps.slice(-limit).map(step=>step.line)
+/** What a run did: every tool it called, oldest first, and how long that took once the run is over. */
+export function record(run:Run):{calls:string[],ms?:number} {
+  const {steps,ended}=trail(run), began=Date.parse(run.startedAt)
+  return {calls:steps.filter(step=>step.tool).map(step=>step.line),ms:ended!==undefined && began?Math.max(0,ended-began):undefined}
 }
 
 // A background reservation precedes both the worker record and its output files.

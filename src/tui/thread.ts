@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {verification} from '../store/view.ts'
 import {busy,quiet} from '../store/rules.ts'
-import {clean} from './format.ts'
+import {clean,hung} from './format.ts'
 import type {Block} from './chat.ts'
 import {heading} from './words.ts'
 
@@ -15,8 +15,22 @@ export function thread(mail:Message[],name:string) {
     : m.from===name || m.to===name)
 }
 
-/** Messages as chat blocks. What a person typed is shown verbatim; agents write Markdown. */
-export function transcript(mail:Message[],name:string,runs:Run[]=[]):Block[] {
+const lasted=(ms:number)=>{
+  const s=Math.round(ms/1000)
+  return s<60?s+'s':Math.floor(s/60)+'m '+s%60+'s'
+}
+/** What a finished turn did, as it stands in the thread: how many steps it took and how long, with the steps hung
+ *  below. Several steps stay folded away until they are asked for. A turn that only talked leaves nothing. */
+export function recap({calls,ms}:{calls:string[],ms?:number},unfolded:boolean) {
+  if (!calls.length) return ''
+  const many=calls.length>1
+  return [[many?calls.length+' steps':'1 step',ms===undefined?'':lasted(ms),many?'Ctrl+O to '+(unfolded?'collapse':'expand'):'']
+    .filter(Boolean).join(' · '),...(many && !unfolded?[]:hung(calls))].join('\n')
+}
+
+/** A thread as chat blocks: its messages, and what `work` has to say about each of the participant's runs.
+ *  What a person typed is shown verbatim; agents write Markdown. */
+export function transcript(mail:Message[],name:string,runs:Run[]=[],work:(run:Run)=>string=()=>''):Block[] {
   const started=new Map(runs.map(r=>[r.id,r.startedAt]))
   // A message sent while the leader was busy is read in a later turn. It sorts by the start of that turn,
   // so each reply follows what it answers. One still waiting goes below the reply being written.
@@ -25,8 +39,16 @@ export function transcript(mail:Message[],name:string,runs:Run[]=[]):Block[] {
     return {m,i,at:String(turn??m.at??''),moved:turn?1:0,late:mine && !m.turn && m.status==='queued'}
   })
   if (name==='leader') list.sort((a,b)=>Number(a.late)-Number(b.late) || (a.at<b.at?-1:a.at>b.at?1:0) || a.moved-b.moved || a.i-b.i)
-  return list.map(({m,late})=>({id:m.id,body:m.body,markdown:m.from!=='user',mine:m.from==='user',late,
-    head:m.from==='user' && (m.status==='processed' || m.status==='unconfirmed' && !m.required)?'':heading(m,name)}))
+  const blocks:{at:string,block:Block}[]=list.map(({m,at,late})=>({at,block:{id:m.id,body:m.body,markdown:m.from!=='user',mine:m.from==='user',late,
+    head:m.from==='user' && (m.status==='processed' || m.status==='unconfirmed' && !m.required)?'':heading(m,name)}}))
+  // What a turn did stands where the turn began: after the messages it read, before whatever came later.
+  for (const run of runs) {
+    const body=work(run), at=String(run.startedAt??'')
+    if (!body) continue
+    const next=blocks.findIndex(b=>b.block.late || b.at>at)
+    blocks.splice(next<0?blocks.length:next,0,{at,block:{id:'work:'+run.id,head:'',body,quiet:true}})
+  }
+  return blocks.map(b=>b.block)
 }
 
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.
