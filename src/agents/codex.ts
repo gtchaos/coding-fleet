@@ -1,5 +1,5 @@
 import {createInterface} from 'node:readline'
-import {spawn} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
 import {turnEnv,killGroup,classifyFailure,extractTokens,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
 import path from 'node:path'
 import {need} from '../governance/git.ts'
@@ -165,6 +165,23 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
 }
 
 export const codex:Adapter={
+  auth:{
+    check:()=>['login','status'],
+    parse:(code,out)=>code===0 && /^Logged in\b/im.test(out)?'Signed in':
+      code===1 && /^Not logged in\b/im.test(out)?'Signed out':'Unknown',
+    args:action=>[action]
+  },
+  // Bundled suggestions only. No server refresh or claim about account entitlement.
+  modelHints(binary,cwd) {
+    const r=spawnSync(binary,['debug','models','--bundled'],{cwd,encoding:'utf8',timeout:3000,
+      stdio:['ignore','pipe','ignore'],killSignal:'SIGKILL',maxBuffer:4*1024*1024})
+    if (r.status!==0) return []
+    try {
+      return JSON.parse(r.stdout).models.flatMap((m:Fields)=>m.visibility==='list' &&
+        typeof m.slug==='string' && /^[\w][\w.:/@+-]{0,127}$/.test(m.slug)
+        ? [{provider:'openai',model:m.slug,efforts:m.supported_reasoning_levels?.map((l:Fields)=>l.effort)}]:[])
+    } catch {return []}
+  },
   openLive,
   session:{attach:'resume',storage:home=>process.env.CODEX_HOME || path.join(home,'.codex'),
     fork:id=>['fork',id,'--worktree'],nativeWorktree:true},

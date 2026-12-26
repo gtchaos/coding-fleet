@@ -1,6 +1,6 @@
 import {attachImages,type DraftImage} from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
-import type {Run,Fields,Message,Fleet,Tool} from '../types.ts'
+import type {Run,Fields,Message,Fleet,Tool,Route} from '../types.ts'
 import {instructions,cliPrefix} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,7 +22,9 @@ const workflow=fileURLToPath(new URL('fleet.md',references))
 /** The environment for a background process: everything except what identifies an agent's turn. */
 export const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!(turnEnv as readonly string[]).includes(k)))
 
-export function choose(repo:string,a:Fields) {
+export function choose(repo:string,a:Fields):Route
+export function choose(repo:string,a:Fields,draft:true):Route|undefined
+export function choose(repo:string,a:Fields,draft=false) {
   const {home,list}=location(repo)
   const found=discover()
   const tool=a.agent
@@ -60,6 +62,8 @@ export function choose(repo:string,a:Fields) {
       const models=nativeModels(repo,only,found[only])
       if (models.length===1) return route({...a,tool:only,model:models[0].model})
     }
+    // A blank dashboard can offer /login and /model before a provider is configured.
+    if (!best && draft && !a.provider && !a.model && !a.effort && !a.transport) return
     need(capabilities(found).some(c=>c.installed),
       'No coding agent found. Install Claude Code, Codex or another supported CLI and sign in. fleet doctor shows what Fleet can see.')
     need(best,'No eligible leader. Use fleet discover --models and specify --agent, --model or --provider as required.')
