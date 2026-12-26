@@ -7,7 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {repo,sid,cli,typesKeys,openTerminal,openScreen} from './helpers.ts'
 import {openLiveSession} from '../src/agents/live.ts'
 import {observe,route} from '../src/agents/agents.ts'
-import {chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
+import {leaderPrompt,chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
 import {control} from '../src/orchestration/workers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {view} from '../src/store/view.ts'
@@ -116,6 +116,9 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   `)
   r.call('run','start goal','--agent','codex','-f','demo')
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
+
+  const initial=read(dir)
+  assert.match(leaderPrompt(initial,[],''),/After processing each event use fleet ack ID/)
 
   // 1. Live log `{type:'session', sid}` preserves confirmed evidence during observe()/stop().
   const liveLog=path.join(dir,'live-stale.log')
@@ -257,6 +260,7 @@ const slowCodex=(starts:string,go:string)=>String.raw`
     if(msg.method==='thread/start'||msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
+    fs.appendFileSync(${JSON.stringify(starts)}+'.prompts',JSON.stringify(msg.params.input[0].text)+'\n')
     const id='turn-'+(++n)
     fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -313,6 +317,15 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.equal(s.leader.runs[0].id,id)
   assert.deepEqual(s.leader.runs.map((run:{state:string})=>run.state),['passed','passed'])
   assert.deepEqual(s.mail!.filter(m=>m.from==='leader').map(m=>m.body),['finished turn-1','finished turn-2'])
+  const prompts=fs.readFileSync(starts+'.prompts','utf8').trim().split('\n')
+  assert.equal(prompts.length,2)
+  for (const line of prompts) {
+    const prompt=JSON.parse(line)
+    assert.match(prompt,/Fleet automatically confirms user events without required=true/)
+    assert.match(prompt,/one direct answer without a preamble/)
+    assert.doesNotMatch(prompt,/After processing each event use fleet ack ID/)
+  }
+  assert.deepEqual(s.mail.filter(m=>m.from==='user').map(m=>m.ack?.by),['leader','leader'])
   // One process ran both turns, and nothing stays behind.
   assert.equal(new Set(fs.readFileSync(starts,'utf8').trim().split('\n')).size,1)
   await until(()=>!running(owner) && !running(pid))
