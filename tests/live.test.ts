@@ -201,7 +201,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   }
 })
 
-test('fleet --run opens a user-stopped leader directly in editable chat and continues on Enter',
+test('fleet --resume opens a user-stopped leader directly in editable chat and continues on Enter',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t)
   r.stub('codex',String.raw`
@@ -229,7 +229,7 @@ test('fleet --run opens a user-stopped leader directly in editable chat and cont
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
   edit(dir,s=>{s.leader.state='blocked';s.leader.userStopped=true;s.leader.error='user_stopped'})
 
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --run demo',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --resume demo',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0
@@ -484,7 +484,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.equal(read(dir).leader.state,'running')
 
   // A new dashboard must not claim the running turn until the user resumes it.
-  assert.ok(first.raw().includes('fleet --run '+name+' to return'))
+  assert.ok(first.raw().includes('fleet --resume '+name+' to return'))
   const second=open()
   t.after(()=>second.child.kill())
   const blank=await second.see('Ask a question')
@@ -526,7 +526,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
 
   // The second message was sent before the first reply. Each reply still follows what it answers.
   fs.writeFileSync(path.join(dir,'seen'),new Date(Date.now()-2*3600000-5000).toISOString())
-  const third=open(' --run '+name)
+  const third=open(' --resume '+name.slice(4))
   t.after(()=>third.child.kill())
   const done=await third.see('finished turn-2')
   const order=['build it','finished turn-1','then this','finished turn-2'].map(text=>done.indexOf(text))
@@ -538,6 +538,8 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.match(done,/Nothing is running\. Your move\./)
   third.type('\x04')
   assert.equal(await third.exited,0)
+  assert.equal(read(dir).leader.runs.length,2)
+  assert.equal(fs.readFileSync(starts+'.prompts','utf8').trim().split('\n').length,2)
 })
 
 test('fleet stop leader ends a turn with no dashboard open and the leader stays stopped',

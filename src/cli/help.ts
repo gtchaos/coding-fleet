@@ -17,7 +17,7 @@ export const commands:Record<string,CommandSpec>={
   run:spec('Start a team','GOAL',launch+' key'),
   list:spec('List local runs'),
   status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
-  tui:spec('Open the roster (bare fleet starts a fresh chat)','',launch),
+  tui:spec('Open the roster (bare fleet starts a fresh chat)','',launch+' resume'),
   attach:spec('Open a confirmed session in its native interactive CLI','[TASK]'),
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),
@@ -87,7 +87,7 @@ const examples:Record<string,string[]>={
 }
 export const bool=new Set('design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
-const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',limit:'COUNT',
+const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',resume:'ID',session:'ID',attempt:'ID',tail:'LINES',limit:'COUNT',
   transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
 // Like Orca's --body-file: text comes from a file, so no shell quoting can change it.
 export const fileText=new Set(['message','note','summary','reason','body'])
@@ -100,12 +100,12 @@ const groups:[string,string[]][]=[
   ['Review and delivery',['verify','audit','gate','approve','pr']],
   ['Setup',['init','discover','doctor','notify']]
 ]
-const unscoped=new Set(['list','doctor','discover','update','verify','notify'])
+const unscoped=new Set(['list','doctor','discover','update','verify','notify','tui'])
 const globals=['repo','run','json','help','version']
 function supported(name:string,key:string) {
   if (key==='help'||key==='version') return true
   if (name==='update') return false
-  if (key==='run') return !unscoped.has(name)
+  if (key==='run') return !!name && !unscoped.has(name)
   return key!=='json'||name!=='tui'
 }
 const flags=Object.values(commands).flatMap(c=>[c,...Object.values(c.children??{})].flatMap(x=>x.flags))
@@ -124,7 +124,9 @@ function lookup(name:string,sub?:string) {
 export function help(name?:string,sub?:string) {
   const common='Options  '+Object.entries({repo:'--repo PATH',run:'--run NAME (-f)',json:'--json',help:'--help (-h)'})
     .filter(([k])=>supported(name??'',k)).map(([,label])=>label).join('  ')
-  if (!name) return ['Coding Fleet','fleet COMMAND [options]   ·   fleet --version (-V)',common,
+  if (!name) return ['Coding Fleet','fleet                     Start a fresh chat',
+    'fleet --resume ID         Open a saved chat by name, full Run ID or 8-digit hex ID',
+    'fleet COMMAND [options]   ·   fleet --version (-V)',common,
     ...groups.flatMap(([title,keys])=>['',title,...keys.map(key=>'  '+(key+' '+commands[key].arg).padEnd(28)+commands[key].summary)]),
     '','Use fleet COMMAND --help for options and examples.'].join('\n')
   const c=lookup(name,sub)
@@ -144,7 +146,8 @@ export function parseCommand(tty:boolean) {
     need(t.value!=='' || t.name==='body','Empty --'+t.name)
   }
   if (a.version) need(!positionals.length && seen.size===1,'Use fleet --version alone')
-  const [cmd=tty&&!a.json?'tui':'status',second,third]=positionals
+  const [cmd=(a.resume || tty && !a.json)?'tui':'status',second,third]=positionals
+  need(!a.run || (positionals.length && cmd!=='tui'),'Use fleet --resume ID to open a saved Run')
   need(positionals.every(x=>x.trim()),'Empty argument')
   const sub=Object.hasOwn(commands,cmd) && commands[cmd].children?second:undefined
   const c=lookup(cmd,sub)

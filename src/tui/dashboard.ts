@@ -567,9 +567,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (dir) try {reply=lastReply(read(dir))} catch { /* keep the last visible reply */ }
     if (reply?.body && reply.id!==initialReply) {
       const lines=reply.body.split('\n').map(clean)
-      stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
+      stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --resume '+data.fleet+' shows the rest':'')+'\n\n')
     }
-    if (working) stdout.write('The leader keeps working. Run fleet --run '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
+    if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
   function requireClosed() {

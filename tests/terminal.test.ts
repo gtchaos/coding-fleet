@@ -15,7 +15,7 @@ test('real terminal renders, navigates and restores cursor without launching wor
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
   r.call('gates','create','manager','--message','Select shape','--option','array','--option','object')
-  const s=openScreen('node "'+cli+'" --run demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const s=openScreen('node "'+cli+'" --resume demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
   await s.see('Needs You 1')
   s.type('!')
@@ -68,7 +68,13 @@ test('read-only CLI lists fleets, requires explicit selection and escapes termin
   assert.equal(r.call('status','-f','demo').fleet,'demo')
   assert.equal(r.invoke('status','--watch').status,2)
   assert.equal(r.invoke('status','-f','demo').status,0)
-  assert.match(r.invoke('--help').stdout,/resume/)
+  const usage=r.invoke('--help').stdout
+  assert.match(usage,/fleet --resume ID/)
+  assert.doesNotMatch(usage,/--run NAME/)
+  assert.match(r.invoke('--run','demo').stderr,/Use fleet --resume ID/)
+  assert.match(r.invoke('-f','demo').stderr,/Use fleet --resume ID/)
+  assert.match(r.fail('status','--resume','demo').message,/Unsupported --resume/)
+  assert.match(r.invoke('--resume','demo','--resume','second').stderr,/Duplicate --resume/)
 })
 
 test('status fits the terminal and keeps tokens visible at 80 columns',
@@ -240,7 +246,7 @@ test('a blocked leader is flagged under Needs You',{skip:!hasTerminal,timeout:15
   r.stub('claude','process.exit(1)')
   r.fail('run','do work','--agent','claude','-f','demo')
   assert.equal(r.call('history').leader.state,'blocked')
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --run demo',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --resume demo',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out=''
@@ -291,7 +297,7 @@ test('a decision takes the number of an option and a long roster pages without l
   const names=Array.from({length:30},(_,i)=>'t'+String(i+1).padStart(2,'0'))
   r.init({tasks:names.map(name=>task(name))})
   r.call('gates','create','t01','--message','Select shape','--option','array','--option','object')
-  const s=openScreen('node "'+cli+'" --run demo',120,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',120,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const steps:[string|RegExp,string][]=[
     [/\b1\/31.*q quit/,'\x1b[F'],[/› .*review[\s\S]*31\/31/,'\x1b[5~'],[/\b2\d\/31\b/,'\x1b[H'],
@@ -321,7 +327,7 @@ test('a pending decision is answered in the conversation, by choice or in words'
   const state=JSON.parse(fs.readFileSync(file,'utf8'))
   state.leader={id:'leader',agent:{tool:'codex',vendor:'openai'},state:'idle',goal:'Coordinate',runs:[]}
   fs.writeFileSync(file,JSON.stringify(state))
-  const s=openScreen('node "'+cli+'" --run demo',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   // The choices stand where the editor was. Nothing sends the person to another screen.
   const asked=await s.see('api needs your decision')
@@ -350,7 +356,7 @@ test('what is being typed keeps its destination when a decision arrives or is se
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
   r.init({tasks:[task('api'),task('web')]})
-  const s=openScreen('node "'+cli+'" --run demo',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const sent=()=>r.call('history').mail.filter((m:{from:string,kind:string})=>m.from==='user' && m.kind!=='decision_gate')
     .map((m:{kind:string,to:string,body:string})=>[m.kind,m.to,m.body])
@@ -409,12 +415,45 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   assert.equal(await s.exited,0)
   const runs=r.call('list')
   assert.equal(runs.length,2)
-  const next=r.call('history','-f',runs.find((run:{fleet:string})=>run.fleet!=='saved').fleet)
+  const name=runs.find((run:{fleet:string})=>run.fleet!=='saved').fleet
+  assert.match(name,/^run-[a-f0-9]{8}$/)
+  const next=r.call('history','-f',name)
   assert.equal(next.leader.runs.length,1)
   assert.notEqual(next.leader.runs[0].session,prior.leader.runs[0].session)
   assert.ok(!next.autoPublish)
   assert.deepEqual(next.mail.filter((m:any)=>m.from==='user').map((m:any)=>m.body),['new question'])
+  const restored=openScreen('node "'+cli+'" --resume '+name,100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>restored.child.kill())
+  assert.match(await restored.see('answer recorded'),/new question/)
+  restored.type('\x04')
+  assert.equal(await restored.exited,0)
+  assert.deepEqual(r.call('history','-f',name),next)
   assert.deepEqual(r.call('history','-f','saved'),prior)
+})
+
+test('--resume rejects an unknown ID instead of opening the only run or starting a new one',
+  {skip:!typesKeys,timeout:15000},async t=>{
+  const r=repo(t)
+  r.init({name:'run-233d95c3'})
+  const s=openScreen('node "'+cli+'" --resume 233d95c4',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  t.after(()=>s.child.kill())
+  await s.see('Unknown Run')
+  assert.equal(await s.exited,2)
+  assert.deepEqual(r.call('list').map((row:{fleet:string})=>row.fleet),['run-233d95c3'])
+})
+
+test('--resume prefers an exact custom name over a generated short ID',
+  {skip:!typesKeys,timeout:15000},async t=>{
+  const r=repo(t)
+  r.init({name:'run-233d95c3',tasks:[task('generated')]})
+  r.init({name:'233d95c3',tasks:[task('custom')]})
+  for (const [name,worker] of [['233d95c3','custom'],['run-233d95c3','generated']]) {
+    const s=openScreen('node "'+cli+'" --resume '+name,120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+    t.after(()=>s.child.kill())
+    assert.ok((await s.see('q quit')).includes(worker))
+    s.type('q')
+    assert.equal(await s.exited,0)
+  }
 })
 
 test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new replies',
@@ -452,7 +491,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   s.type('\x04')
   assert.equal(await s.exited,0)
   assert.match(s.raw().split('\x1b[?1049l').at(-1)!,/● one\r?\nreport for this run/)
-  const reopened=openScreen('node "'+cli+'" --run one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const reopened=openScreen('node "'+cli+'" --resume one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>reopened.child.kill())
   await reopened.see('report for this run')
   reopened.type('草稿\x12')
@@ -577,7 +616,7 @@ test('what the leader did stays in the conversation after its turn, and Ctrl+O u
     "console.log(JSON.stringify({type:'turn.completed'}))"
   ].join('\n'))
   r.call('run','check it','--agent','codex','-f','demo')
-  const s=openScreen('node "'+cli+'" --run demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const folded=await s.see('● all green')
   assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
@@ -704,7 +743,7 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
     console.log(JSON.stringify({type:'turn.completed'}))
   `)
   r.call('run','start','--agent','codex','-f','demo')
-  const s=openScreen('node "'+cli+'" --run demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const s=openScreen('node "'+cli+'" --resume demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
   await s.see('❯ start')
   s.type('unsent')
@@ -817,7 +856,7 @@ test('your own message stands on a shade of the terminal background, once the te
     "console.log(JSON.stringify({type:'turn.completed'}))"
   ].join('\n'))
   r.call('run','start','--agent','codex','-f','demo')
-  const s=openScreen('node "'+cli+'" --run demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
+  const s=openScreen('node "'+cli+'" --resume demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
   t.after(()=>s.child.kill())
   // A terminal answers every request for its attributes, and that answer ends its report of colours.
   let answered=0

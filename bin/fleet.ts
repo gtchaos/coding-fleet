@@ -183,7 +183,7 @@ async function main() {
     let timer:NodeJS.Timeout|undefined, seenLog='', offset=0
     if (live) {
       const s=read(dir), tool=resume?.agent && resume.agent!=='auto'?resume.agent:s.leader?.agent?.tool
-      process.stderr.write(paint('▸ ',36)+paint(s.name,1)+paint(' · '+(tool??'leader')+' · running (open `fleet --run '+s.name+'` in another pane for dashboard)\n',2))
+      process.stderr.write(paint('▸ ',36)+paint(s.name,1)+paint(' · '+(tool??'leader')+' · running (open `fleet --resume '+s.name+'` in another pane for dashboard)\n',2))
       const poll=()=>{
         try {
           const run=read(dir).leader?.runs.at(-1)
@@ -226,6 +226,12 @@ async function main() {
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
   }
   const {home,list}=location(repo)
+  if (a.resume) {
+    // A custom Run name can itself look like a short ID. Exact names win.
+    const key=a.resume
+    a.fleet=!list.includes(key) && /^[0-9a-f]{8}$/i.test(key)?'run-'+key.toLowerCase():key
+    need(list.includes(a.fleet),'Unknown Run. Use fleet list to find a saved Run in this repository.')
+  }
   // Bare interactive startup is a blank composer. Only the explicit roster infers a Run.
   if (cmd==='tui' && !a.fleet && (chatFirst || !list.length)) {
     const {dashboard}=await import('../src/tui/dashboard.ts')
@@ -239,7 +245,7 @@ async function main() {
     const rows=summaries(home,list)
     return output(a.json?rows:overview(rows))
   }
-  need(a.fleet || list.length===1,list.length?'Select --run NAME from '+list.join(', '):'No runs here. Use fleet run GOAL.')
+  need(a.fleet || list.length===1,list.length?'Select '+(cmd==='tui'?'--resume ID':'--run NAME')+' from '+list.join(', '):'No runs here. Use fleet run GOAL.')
   const {dir}=location(repo,a.fleet??list[0])
   need(dir && list.includes(a.fleet??list[0]),'Unknown fleet')
   acted={dir,cmd,sub,name}
