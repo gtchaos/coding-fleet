@@ -1,6 +1,7 @@
 import {requirePlan} from '../store/workspace.ts'
 import type {Fields} from '../types.ts'
 import {isDeepStrictEqual} from 'node:util'
+import {notifyFeishu} from '../integrations/feishu.ts'
 import {github,checks} from '../integrations/github.ts'
 import {commit,git,need,text} from '../governance/git.ts'
 import {gate} from '../governance/audit.ts'
@@ -54,6 +55,7 @@ export function delivery(dir:string,action:string,a:Fields) {
   need(!s.pr || repo===s.pr.repo,'Fleet origin changed')
   const lookup=()=>client.lookup(s.pr?.number)
   let row=lookup()
+  let created:{title:string,url:string}|undefined
   const primary=create?client.defaultBranch():undefined
   const base=a.base??s.pr?.base??(create?primary:row?.baseRefName)
   function validate(p:Fields) {
@@ -91,7 +93,8 @@ export function delivery(dir:string,action:string,a:Fields) {
     verify()
     if (!row) {
       try {
-        client.create(base,title,a.body??'Local checks and independent review passed before publication.',a.draft)
+        const url=client.create(base,title,a.body??'Local checks and independent review passed before publication.',a.draft)
+        created={title,url}
       } catch(error) {if (!(error instanceof Error)) throw error;
         // An interrupted gh request may already have committed on GitHub.
         row=lookup()
@@ -136,5 +139,8 @@ export function delivery(dir:string,action:string,a:Fields) {
       result.action=m.duplicate?'already requested':'queued'
     } else result.action='Give this to the original host: '+body
   }
-  return automatic?{...result,follow:read(dir).follow}:result
+  const published=automatic?{...result,follow:read(dir).follow}:result
+  if (action!=='create' || !a['notify-feishu']) return published
+  if (!created || created.url!==row.url) return {...published,feishu:'skipped: no confirmed new PR'}
+  return notifyFeishu(a['notify-feishu'],created.title,row.url).then(feishu=>({...published,feishu}))
 }

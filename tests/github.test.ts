@@ -48,7 +48,7 @@ function fixture(t:Pick<import('node:test').TestContext,'after'>) {
     "else if(a[1]==='create'){",
     "const sha=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+get('--head')],{encoding:'utf8'}).split('\\t')[0]",
     "fs.writeFileSync(file,JSON.stringify({number:42,url:'"+url+"',headRefName:get('--head'),baseRefName:get('--base'),isCrossRepository:false,state:'OPEN',headRefOid:sha,isDraft:a.includes('--draft'),statusCheckRollup:[]}))",
-    "if(process.env.LOST)process.exit(1)",
+    "if(process.env.LOST)process.exit(1);console.log('"+url+"')",
     "}else process.exit(7)"
   ].join('\n'))
   r.init()
@@ -59,13 +59,58 @@ function fixture(t:Pick<import('node:test').TestContext,'after'>) {
   return {...r,bare,head,audit,patch,calls}
 }
 
+function mockFeishu(r:ReturnType<typeof fixture>) {
+  const mock=path.join(r.bin,'fetch.cjs'), log=path.join(r.tmp,'messages')
+  fs.writeFileSync(mock,`
+    global.fetch=async (hook,options)=>{
+      require('fs').appendFileSync(process.env.MESSAGES,options.body+'\\n')
+      if (process.env.LOST_REPLY) throw Error(hook)
+      return Response.json({code:0})
+    }
+  `)
+  Object.assign(r.env,{NODE_OPTIONS:'--require "'+mock+'"',MESSAGES:log,
+    FLEET_FEISHU_WEBHOOK:'https://open.feishu.cn/open-apis/bot/v2/hook/private-token'})
+  return ()=>fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)):[]
+}
+
+test('Feishu review requires a gate and confirmed creation, then sends the submitted title and verified URL once',t=>{
+  const r=fixture(t), messages=mockFeishu(r)
+  const args=['pr','create','--notify-feishu','all','--title','Requested title']
+  r.fail(...args)
+  r.fail('pr','checks','--notify-feishu','all')
+  assert.deepEqual(messages(),[])
+  r.audit()
+  const pr=r.call(...args)
+  assert.equal(pr.url,url)
+  assert.equal(pr.feishu,'sent')
+  assert.match(r.call(...args).feishu,/skipped/)
+  assert.equal(r.call('pr').feishu,undefined)
+  assert.deepEqual(messages(),[{msg_type:'text',content:{text:'<at user_id="all">All</at>\nPR review requested: Requested title\n'+url}}])
+})
+
+test('uncertain Feishu delivery preserves successful publication and never retries',t=>{
+  const r=fixture(t), messages=mockFeishu(r)
+  r.audit()
+  r.env.LOST_REPLY='1'
+  const result=r.invoke('pr','create','--notify-feishu','none')
+  assert.equal(result.status,0)
+  assert.match(result.stdout,/Feishu review notification: unconfirmed/)
+  assert.equal(result.stdout.trim().split('\n').at(-1),url)
+  assert.doesNotMatch(result.stdout+result.stderr,/private-token/)
+  assert.equal(r.call('pr','create','--notify-feishu','all').url,url)
+  assert.equal(messages().length,1)
+})
+
 test('gate → exact Git push → draft PR → reuse → clickable URL → checks and repair',t=>{
   const r=fixture(t)
   r.fail('pr','create')
   assert.ok(!fs.existsSync(r.env.CALLS!))
   r.audit()
+  const messages=mockFeishu(r)
   r.env.LOST='1'
-  const p=r.call('pr','create','--draft','--title','My change')
+  const p=r.call('pr','create','--draft','--title','My change','--notify-feishu','all')
+  assert.match(p.feishu,/skipped/)
+  assert.deepEqual(messages(),[])
   assert.equal(p.url,url)
   assert.equal(p.draft,true)
   assert.equal(p.ci,'none')
@@ -224,7 +269,9 @@ test('leader needs a human one-shot grant bound to audit, head and draft',t=>{
   s.leader={state:'running',id:'leader',agent:{tool:'codex',vendor:'openai'},runs:[{id:'turn'}]}
   fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
   Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_TURN:'turn',FLEET_NAME:'demo'})
-  r.fail('pr','create')
+  const messages=mockFeishu(r)
+  r.env.FLEET_FEISHU_DEFAULT_MENTION='all'
+  r.fail('pr','create','--notify-feishu','all')
   r.fail('pr','allow')
   delete r.env.FLEET_ROLE
   r.call('pr','allow','--draft')
@@ -237,6 +284,7 @@ test('leader needs a human one-shot grant bound to audit, head and draft',t=>{
   r.fail('pr','create')
   assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
   assert.equal(r.call('pr','create','--draft').url,url)
+  assert.deepEqual(messages(),[])
   r.fail('pr','create','--draft')
 })
 
