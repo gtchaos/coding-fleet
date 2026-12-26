@@ -190,7 +190,7 @@ for (const width of [50,80,110,120,160,200]) test('terminal theme and roster at 
   assert.match(first,/\? help/)
   // Only a plain reset may appear without color.
   if(width===50) assert.doesNotMatch(raw,/\x1b\[(?!0m)[0-9;]+m/)
-  else assert.ok(raw.includes('\x1b[7mapi\x1b[0m'))
+  else assert.ok(raw.includes('\x1b[7mapi\x1b[27m'))
   assert.doesNotMatch(raw,/\x1b\[(?:38|48);/)
 })
 
@@ -609,6 +609,8 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   t.after(()=>s.child.kill())
   const start=await s.see('Ask a question')
   assert.match(start,/codex · integration · \/help/)
+  // What Fleet itself says stands in a frame, apart from the conversation.
+  assert.match(start,/╭─ Coding Fleet v[\d.]+ ─+╮\n│ Ask a question/)
   assert.doesNotMatch(start,/TEAM|Ctrl\+O|no plan yet/)
   s.type('你好')
   await s.see('❯ 你好')
@@ -648,5 +650,47 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   s.type('\x04')
   await s.see('❯ 草稿')
   s.type('\x15\x04')
+  assert.equal(await s.exited,0)
+})
+
+test('your own message stands on a shade of the terminal background, once the terminal says what that is',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  r.call('run','start','--agent','codex','-f','demo')
+  const s=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
+  t.after(()=>s.child.kill())
+  // A terminal answers every request for its attributes, and that answer ends its report of colours.
+  let answered=0
+  const report=(foreground:string,background:string)=>{
+    s.type('\x1b]10;rgb:'+foreground+'\x1b\\\x1b]11;rgb:'+background+'\x1b\\')
+    for (const asked=s.raw().split('\x1b[c').length-1;answered<asked;answered++) s.type('\x1b[?62;c')
+  }
+  const shaded=async(shade:string)=>{
+    for (const end=Date.now()+10000;!s.raw().includes('\x1b[48;2;'+shade+'m\x1b[1m❯\x1b[22m start');) {
+      assert.ok(Date.now()<end,'No shade '+shade)
+      await new Promise(resolve=>setTimeout(resolve,20))
+    }
+  }
+  await s.see('❯ start')
+  await s.see('● done')
+  // Until the terminal has said, nothing is drawn in a colour of Fleet's own choosing.
+  assert.doesNotMatch(s.raw(),/\x1b\[(?:38|48);/)
+  // The shade is a step from the background toward the text, on a dark theme and on a light one.
+  report('d4d4/d4d4/d4d4','1e1e/1e1e/1e1e')
+  await shaded('52;52;52')
+  // The terminal says when its theme changes, and is asked again.
+  s.type('\x1b[?997;2n')
+  while (s.raw().split('\x1b]11;?').length<3) await new Promise(resolve=>setTimeout(resolve,20))
+  report('0000/0000/0000','ffff/ffff/ffff')
+  await shaded('224;224;224')
+  // Only the message is shaded. The reply and the prompt keep the terminal's background.
+  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m(?!\x1b\[1m❯)/)
+  s.type('\x04')
   assert.equal(await s.exited,0)
 })

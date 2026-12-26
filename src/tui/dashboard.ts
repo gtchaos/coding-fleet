@@ -1,12 +1,13 @@
 import type {Fields,Fleet,Route} from '../types.ts'
-import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component} from '@earendil-works/pi-tui'
-import {conversation,paint,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
+import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
+import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
+import {adopt,paint,type Role} from './theme.ts'
 import {clean,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {basename,resolve} from 'node:path'
 import {git} from '../governance/git.ts'
-import {cli} from '../paths.ts'
+import {cli,version} from '../paths.ts'
 import {stdin,stdout} from 'node:process'
 import {recent,liveActivity} from '../orchestration/logs.ts'
 import {connectLeader,type LeaderConnection} from '../orchestration/leader-host.ts'
@@ -76,8 +77,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const describe=(m:Fields)=>m.body+(m.options?.length?' ['+m.options.join(' / ')+']':'')
   const messages=()=>(snapshot.mail??[]).map(m=>m.from+' → '+m.to+'  '+describe(m)+'  ['+m.type+' · '+m.status+']')
   let index=0, offset=0, page='', patch=false, notice='', confirm='', top=0, shown=1, resume:number|undefined
-  const colors:Record<string,number>={running:36,native:36,done:32,passed:32,pass:32,failed:31,fail:31,
-    verification_failed:31,interrupted:33,stale:33,blocked:33,input_required:33,timed_out:33}
+  const colors:Record<string,Role>={running:'accent',native:'accent',done:'ok',passed:'ok',pass:'ok',failed:'bad',fail:'bad',
+    verification_failed:'bad',interrupted:'warn',stale:'warn',blocked:'warn',input_required:'warn',timed_out:'warn'}
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
@@ -101,7 +102,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet
-    const lines=[paint(fit(title+'   '+nextLabel(data.progress.nextAction),w),1)]
+    const lines=[paint(fit(title+'   '+nextLabel(data.progress.nextAction),w),'strong')]
     if (spacious) {
       const pending=data.tasks.filter(attention)
       const tasks=data.tasks.filter(t=>t.type)
@@ -138,24 +139,26 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const action=pending.length?'! Needs You '+pending.length:''
     const label=w>=88 && dir?'CODING FLEET  /  '+data.fleet:'Fleet'
     const participant=data.tasks.length>1?row.task+'  '+row.vendor:row.vendor
-    const lines=[paint(compact(w,[label,participant,action,mode(),project]),pending.length?33:1)]
+    const lines=[paint(compact(w,[label,participant,action,mode(),project]),pending.length?'warn':'strong')]
     if (data.pr && rowCount()>=9) lines.push(prLink(data.pr,fit(prSummary(data.pr),w).trimEnd()))
     return lines
   }
-  function footer(w:number) {
-    if (notice) return [paint(fit(notice,w),33)]
+  // The line under the prompt starts where the prompt's text does.
+  const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
+  function status(w:number) {
+    if (notice) return [paint(fit(notice,w),'warn')]
     const row=data.tasks[index]
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
     const waiting=decisions()
     if (waiting.length && !deciding()) {
       const next=waiting.find(d=>!later.has(d.id))
-      return [paint(fit(next?'◆ '+next.from+' needs your decision · send or clear your message to answer':'◆ Decision pending · /decide',w),33)]
+      return [paint(fit(next?'◆ '+next.from+' needs your decision · send or clear your message to answer':'◆ Decision pending · /decide',w),'warn')]
     }
-    if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),33)]
+    if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),'warn')]
     return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
       usage,ref,data.tasks.length>1?'Tab switch':'/help',
-      !dir?'Enter send':data.tasks.length>1?'Ctrl+T team':'']),2)]
+      !dir?'Enter send':data.tasks.length>1?'Ctrl+T team':'']),'muted')]
   }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
@@ -175,17 +178,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     // With room to spare, each participant at work elsewhere shows its latest step. The open chat shows its own.
     const busy=data.tasks.filter((t,i)=>i!==index && t.state==='running')
     const steps=dir && data.tasks.length+busy.length<rows?new Map(busy.map(t=>[t.task,liveActivity(snapshot,t.task,1)[0]])):new Map<string,string>()
-    const lines=[paint(fit('TEAM (Tab switch)',w),1),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
+    const lines=[paint(fit('TEAM (Tab switch)',w),'strong'),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
       const i=chatTop+n, step=steps.get(t.task)
       const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
       const dot=paint(...mark(t.state,!!attention(t)))
       const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
       const name=fit(t.task,Math.max(4,w-(tree?6:5)))
-      const label=i===index?paint(name.trimEnd(),7)+name.slice(name.trimEnd().length):name
+      const label=i===index?paint(name.trimEnd(),'selected')+name.slice(name.trimEnd().length):name
       const row=(i===index?'›':' ')+badge+branch+dot+' '+label
-      return step?[row,paint(fit('     '+step,w),2)]:[row]
+      return step?[row,paint(fit('     '+step,w),'muted')]:[row]
     })]
-    return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ',2))
+    return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ','muted'))
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
   // Without an editor there is nothing else to do in the thread, so a decision cannot be set aside there.
@@ -234,23 +237,23 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return found
   }
   function blocks(row:Fields):Block[] {
-    if (!dir) return [{id:'welcome',head:'',body:'Ask a question or describe a task.\n'+
+    if (!dir) return [{id:'welcome',frame:true,head:'Coding Fleet v'+version(),body:'Ask a question or describe a task.\n'+
       'The leader answers directly, or brings in a team when the work needs one.'+
-      (options.publish?'\nPR publication enabled · '+options.publish:'')}]
+      (options.publish?'\nPR publication enabled · '+options.publish:'')+'\n\n/help for commands · /resume for earlier runs'}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     const mail=transcript(snapshot.mail??[],row.task,snapshot.leader?.runs)
     // A worker's thread opens with what it was asked to do, so it is never an empty screen.
     if (row.task!=='leader' && row.goal)
-      mail.unshift({id:'goal',head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
+      mail.unshift({id:'goal',frame:true,head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
     if (row.task!=='leader' && ['passed','done','failed','verification_failed'].includes(row.state)) {
       // The worker's completion message already contains its report.
       const result=outcome(snapshot,row.task,data.head,true).filter(line=>!line.startsWith('Agent report · ')).slice(0,3)
       if (!result.length && row.error) result.push(clean(row.error))
-      if (result.length) mail.push({id:'result',head:'Result · '+row.state,body:result.join('\n')})
+      if (result.length) mail.push({id:'result',frame:true,head:'Result · '+row.state,body:result.join('\n')})
     }
     // The thread itself says why the leader stopped, unless the person stopped it.
     if (row.task==='leader' && (row.phase??row.state)==='blocked' && row.error && !row.userStopped)
-      mail.push({id:'stopped',head:'Leader stopped',body:clean(row.error)})
+      mail.push({id:'stopped',frame:true,head:'Leader stopped',body:clean(row.error)})
     if (absent && row.task==='leader') mail.push(absent)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
@@ -287,7 +290,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const spacious=rows>=12 && !page
     const screen=titleLines(w,rows,spacious)
-    const rule=()=>paint('─'.repeat(w),2)
+    const rule=()=>paint('─'.repeat(w),'muted')
     const h=Math.max(1,rows-screen.length-(page?1:spacious?6:4))
     if (page) {
       const content=page.split('\n').flatMap(line=>wrap(line,w))
@@ -301,9 +304,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const left=split?Math.max(47,Math.floor(w*0.42)):w
       const list=folded?{...data,tasks:data.tasks.slice(0,1)}:data
       const [,header,...lines]=roster(list,Math.max(0,left-prefix),(key,cell,t)=>{
-        const code=key==='task' && t===row?7:key==='state'?colors[t.state]:undefined
+        const role=key==='task' && t===row?'selected':key==='state'?colors[t.state]:undefined
         const value=cell.trimEnd()
-        return code?paint(value,code)+cell.slice(value.length):cell
+        return role?paint(value,role)+cell.slice(value.length):cell
       })
       // Move the window only when the selection leaves it, so one step up does not shift every row.
       shown=h
@@ -319,8 +322,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal,...activity]
       if (row.commit) detail.push('Commit · '+row.commit)
       const preview=split?detail.flatMap(line=>wrap(clean(line),w-left-3)):[]
-      const side=(i:number)=>split?paint(' │ ',2)+fit(preview[i]??'',w-left-3):''
-      screen.push(paint(' '.repeat(prefix)+header,1)+side(0))
+      const side=(i:number)=>split?paint(' │ ','muted')+fit(preview[i]??'',w-left-3):''
+      screen.push(paint(' '.repeat(prefix)+header,'strong')+side(0))
       for(let i=0;i<h;i++) {
         const n=start+i,t=list.tasks[n]
         const marker=(t && attention(t)?'!':' ')+(t && unread.has(t.task)?'•':' ')
@@ -340,7 +343,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     while (screen.length<rows-1) screen.push('')
     screen.length=Math.max(0,rows-1)
     screen.push(input?input.field.render(w)[0]:
-      paint(fit(confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys,w),notice||confirm?33:1))
+      paint(fit(confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys,w),notice||confirm?'warn':'strong'))
     return screen
   }
   const board:Component={...panel(boardLines),capturesViewportInput:true,handleInput:onKey(boardKey)}
@@ -423,7 +426,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const said=dir?(snapshot.mail??[]).findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')?.body:undefined
     if (said) {
       const lines=said.split('\n').map(clean)
-      stdout.write(paint('● '+data.fleet,1)+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
+      stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
     }
     if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
@@ -753,6 +756,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       else confirm = k==='r'?'resume':'stop'
     }
   }
+  // The terminal says what its colours are after the first frame, and again when its theme changes. What was drawn
+  // without them is drawn again.
+  function retheme(colors:TerminalColors) {
+    adopt(colors)
+    for (const talk of conversations.values()) talk.restyle()
+    draw()
+  }
+  const askColors=()=>void tui.queryTerminalColors({timeoutMs:1000,onLateReply:retheme}).then(retheme)
+  tui.onTerminalColorSchemeChange(askColors)
+  tui.setTerminalColorSchemeNotifications(true)
   tui.start()
+  askColors()
   draw()
 }

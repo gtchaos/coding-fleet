@@ -2,7 +2,7 @@
 /** Terminal client. Host commands and human-readable inspection share the same local state. */
 import type {Fields} from '../src/types.ts'
 import {execFileSync} from 'node:child_process'
-import {closeSync,existsSync,openSync,readFileSync,readSync,statSync} from 'node:fs'
+import {closeSync,existsSync,openSync,readSync,statSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.ts'
@@ -25,6 +25,7 @@ import {audit,gate,amend} from '../src/governance/audit.ts'
 
 import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/cli/help.ts'
+import {version} from '../src/paths.ts'
 import {recent,follow,progressLine} from '../src/orchestration/logs.ts'
 import {configure,listen} from '../src/orchestration/notify.ts'
 
@@ -104,8 +105,7 @@ async function main() {
     need(!['run','tui','wake','approve'].includes(cmd) && sub!=='resolve' && !a.watch,'Recursive leader disabled')
   }
   if (a.version) {
-    const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
-    return console.log('v'+version)
+    return console.log('v'+version())
   }
   if (cmd==='update') {
     need(!process.env.FLEET_ROLE,'Updates must be initiated by the user')
