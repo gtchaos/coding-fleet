@@ -22,6 +22,10 @@ For a new action, find the existing runtime operation first. Put any missing bus
 
 For example, `resolveGate` decides whether a committed decision needs a wake-up. The caller supplies how to reach the leader. Likewise, live and background execution share `beginLeaderTurn` and `finishLeaderTurn`. Keep transport-specific session startup and streaming outside those functions. Test the rule once and check each entry point's wiring.
 
+## Chat implementation
+
+Reuse pi-tui for editing, selection, layout, cell widths, scrolling and search. Check the matching version of Pi's interactive mode before introducing a new chat control. Update the active reply in place on streaming events. Reconcile saved messages and tool history on state changes and explicit detail toggles. Keep the native session as the sole owner of each agent turn. Fleet owns participant routing, draft isolation, queued delivery and approvals.
+
 ## Chat shortcuts
 
 Start in full-width chat. Match Codex CLI's keyboard help for shared actions and keep Fleet-specific operations discoverable through slash commands. At an empty prompt, ← opens the agent picker and Alt+←/→ switches participants. Preserve cursor movement when editing. Keep Tab completion ahead of queueing a follow-up. Test the bindings in a terminal with a draft and with an empty prompt.

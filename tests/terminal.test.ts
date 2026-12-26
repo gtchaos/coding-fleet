@@ -281,6 +281,8 @@ test('fit and measure count terminal columns, not code points',async()=>{
   assert.equal(fit('ab',4),'ab  ')
   assert.equal(measure('> 你好a'),7)
   assert.equal(measure(family+thumb+'e\u0301'),5)
+  assert.equal(fit('a\x1b[31mb',3),'a [')
+  assert.equal(fit('a漢b',2),'a ')
 })
 
 test('a decision takes the number of an option and a long roster pages without losing its place',
@@ -618,13 +620,13 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
   s.type('你')
   // The input method follows the real cursor: the prompt occupies two columns, followed by "/quit你".
   await s.see('/quit你')
-  assert.equal(s.cursor().col,34+9)
+  assert.equal(s.cursor().col,9)
   s.type('\x7f\r')
   // The live activity shows the raw report on one line first. Wait for the rendered reply.
   const shown=await s.see('Use one parser.',25000)
   assert.match(shown,/- keep tests/)
   // A message of several lines stays clear of its mark.
-  assert.match(shown,/│ ❯ 第一行 *\n[^\n]+│   second line *$/m)
+  assert.match(shown,/^❯ 第一行 *\n  second line *$/m)
   assert.match(shown,/- 中文/)
   assert.match(shown,/echo \$HOME/)
   s.type('/qu')
@@ -850,6 +852,24 @@ test('live token snapshots include Claude cache reads and replace cumulative del
   assert.equal(activity(run).tokens,33)
 })
 
+test('typing and status updates leave unchanged streaming Markdown cached',async t=>{
+  const {Markdown}=await import('@earendil-works/pi-tui')
+  const {conversation,panel}=await import('../src/tui/chat.ts')
+  const empty=panel(()=>[])
+  const talk=conversation({requestRender(){}} as any,'.',{side:empty,hint:empty,sideWidth:0,splitAt:111,editable:()=>true,submit(){}})
+  t.after(()=>talk.setLive())
+  const update=t.mock.method(Markdown.prototype,'setText')
+  talk.setLive('Streaming',[],[],'first')
+  for (const char of 'next message') {
+    talk.editor.handleInput(char)
+    talk.setLive('Streaming',['1s'],[],'first')
+  }
+  assert.equal(update.mock.callCount(),1)
+  talk.setLive('Streaming',['2s'],[],'first and second')
+  assert.equal(update.mock.callCount(),2)
+  assert.equal(talk.editor.getText(),'next message')
+})
+
 test('Ctrl+O targets the newest turn, a scrolled recap or live work independently',async ()=>{
   const {conversation,panel}=await import('../src/tui/chat.ts')
   const empty=panel(()=>[])
@@ -890,6 +910,11 @@ test('slash preselects a command and Left opens agents only at an empty prompt',
   assert.equal(s.cursor().row,before.row)
   assert.equal(s.cursor().col,before.col+1)
   assert.doesNotMatch(popup,/Enter run|for shortcuts/)
+  s.type('\x1b[6~')
+  await s.see('› /help')
+  s.type('\x1b[5~')
+  await s.see('› /agents')
+  assert.equal(s.cursor().row,before.row)
   s.type('\x1b[B')
   await s.see('› /new')
   assert.equal(s.cursor().row,before.row)

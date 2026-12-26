@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util'
 import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,TruncatedText,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {clean,prose} from './format.ts'
@@ -110,63 +111,45 @@ class SearchPicker extends Input {
   override render(width:number) {return [...super.render(width),...this.list.render(width)]}
 }
 
-// Port the selection rules of openai/codex codex-rs/tui/src/bottom_pane/command_popup.rs
-// (f8cc658d). A redraw never changes the highlighted command. Only editing the token does.
-class CommandPopup {
-  token=''
-  items:typeof slashCommands=[]
-  index=0
-  update(text:string) {
-    if (text===this.token) return
-    this.token=text
-    const filter=text.slice(1).toLowerCase()
-    this.items=/^\/[a-z]*$/i.test(text)?slashCommands.filter(c=>c.name.startsWith(filter)):[]
-    if (!this.items.length && /^\/[a-z]+$/i.test(text))
-      this.items=fuzzyFilter(slashCommands,filter,c=>c.name)
-    const exact=this.items.findIndex(c=>c.name===filter)
-    this.index=exact>=0?exact:this.items[0]?.name==='quit'?-1:0
-  }
-  move(delta:number) {
-    const n=this.items.length
-    this.index=this.index<0?(delta>0?0:n-1):(this.index+n+delta)%n
-  }
-  render(width:number,limit:number) {
-    const start=Math.max(0,Math.min(this.index-Math.floor(limit/2),this.items.length-limit))
-    const column=width>=64?17:13
-    return this.items.slice(start,start+limit).map((item,i)=>{
-      const selected=i+start===this.index
-      const label=truncateToWidth(((selected?'› ':'  ')+'/'+item.name).padEnd(column),width,'…')
-      const remaining=Math.max(0,width-visibleWidth(label))
-      const description=remaining?truncateToWidth(item.description,remaining,'…'):''
-      return selected?selectedCommand(label,description,' '.repeat(remaining-visibleWidth(description))):label+muted(description)
-    })
-  }
-}
-
-// Draw inside pi-tui's padding so its IME cursor, wrapping and completion menu stay aligned.
+// Pi handles selection, paging and truncation. Keep command completion synchronous
+// so a fast Enter cannot submit a partial command before suggestions arrive.
 class Composer extends Editor {
   placeholder='Ask Fleet anything'
-  private commands=new CommandPopup()
-  private commandOpen() {
-    const text=this.getText()
-    this.commands.update(text)
-    return this.commands.items.length>0 && this.getCursor().col===text.length
+  private commands?:SelectList
+  private confirmQuit=false
+  override onChange=(text:string)=>{
+    this.commands=undefined
+    if (!/^\/[a-z]*$/i.test(text)) return
+    const token=text.slice(1).toLowerCase()
+    let matches=slashCommands.filter(c=>c.name.startsWith(token))
+    if (!matches.length) matches=fuzzyFilter(slashCommands,token,c=>c.name)
+    if (!matches.length) return
+    this.confirmQuit=matches[0].name==='quit' && token!=='quit'
+    const items=matches.map(c=>({value:c.name,label:'/'+c.name,description:c.description}))
+    const rows=Math.max(1,Math.min(8,(process.stdout.rows??24)-9))
+    this.commands=new SelectList(items,rows,{...listTheme,
+      selectedText:line=>(this.confirmQuit?'  ':'› ')+line.slice(2)
+    },{maxPrimaryColumnWidth:15})
   }
-  override isShowingAutocomplete() {return this.commandOpen() || super.isShowingAutocomplete()}
+  private menu() {return this.commands && this.getCursor().col===this.getText().length?this.commands:undefined}
+  override get capturesViewportInput() {return !!this.menu() || super.capturesViewportInput}
+  override isShowingAutocomplete() {return !!this.menu() || super.isShowingAutocomplete()}
   override handleInput(raw:string) {
-    if (this.commandOpen()) {
-      const k=parseKey(raw), menu=this.commands
-      if (k==='escape') {menu.items=[];return}
-      if (k==='up' || k==='down') {menu.move(k==='up'?-1:1);return}
+    const menu=this.menu()
+    if (menu) {
+      const k=parseKey(raw)
+      if (k==='escape') {this.commands=undefined;return}
+      if (k==='up' || k==='down' || k==='pageUp' || k==='pageDown') {
+        this.confirmQuit=false
+        return menu.handleInput(raw)
+      }
       if (k==='enter' || k==='tab') {
-        if (menu.index<0 && k==='enter') return
-        this.setText('/'+menu.items[Math.max(0,menu.index)].name+' ')
-        menu.update('')
+        if (this.confirmQuit && k==='enter') return
+        this.setText('/'+menu.getSelectedItem()!.value+' ')
         if (k==='tab') return
       }
     }
     super.handleInput(raw)
-    this.commands.update(this.getText())
   }
   protected override renderTopBorder(width:number,hidden:number) {
     return hidden?super.renderTopBorder(width,hidden):' '.repeat(width)
@@ -184,7 +167,9 @@ class Composer extends Editor {
     }
     const shaded=lines.map(this.focused?surface:subdued)
     // Grow upward into the scroll area. Keep the input and IME cursor on the same row.
-    if (this.commandOpen()) shaded.unshift(...this.commands.render(width,Math.min(8,Math.max(1,(process.stdout.rows??24)-8))))
+    const menu=this.menu()
+    if (menu) shaded.unshift(...menu.render(width).map(line=>line.startsWith('› ')?
+      selectedCommand(line,'',' '.repeat(Math.max(0,width-visibleWidth(line)))):line))
     return shaded
   }
 }
@@ -195,6 +180,12 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // space above the editor. Only conversation content belongs to ScrollView.
   const log=new Container(), live=new Container(), stream=new Container()
   const waiting=new Container()
+  // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
+  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,plain,'')
+  loader.stop()
+  let lastText='', queued=0
+  live.addChild(liveText.component)
+  live.addChild(liveSteps)
   // A completed reply ends in a spacer. Use that row for the spinner while
   // streaming, and reserve the first reply line before the host connects.
   let working=false, awaitingReply=false
@@ -232,18 +223,15 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   ])
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
   let shown=new Map<string,{block:Block,box:Container}>()
-  // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
-  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,plain,'')
-  loader.stop()
   const expanded=new Set<string>()
   return {root,editor,scroll,expanded,
+    get queued() {return queued},
     toggleSteps(width:number,active?:string) {
       // At the prompt target the newest turn. When reading back, target the first visible recap.
       let target=scroll.isFollowingEnd?active:undefined
       if (!target) {
         let y=0
         for (const {block,box} of shown.values()) {
-          if (block.late) continue
           if (y>=scroll.scrollTop+scroll.viewportHeight) break
           y+=box.render(width).length
           if (y<=scroll.scrollTop || !block.foldableRun) continue
@@ -311,19 +299,17 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     },
     sync(blocks:Block[]) {
       const next=new Map<string,{block:Block,box:Container}>()
-      const before=[...shown.keys()]
-      let changed=blocks.length!==shown.size
-      for (const [i,block] of blocks.entries()) {
-        if (before[i]!==block.id) changed=true
+      const pending:Block[]=[]
+      log.clear()
+      for (const block of blocks) {
+        if (block.late) {pending.push(block);continue}
         const old=shown.get(block.id)
-        if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late && old.block.error===block.error && old.block.foldableRun===block.foldableRun) {next.set(block.id,old);continue}
-        changed=true
-        const box=new Container()
-        if (block.late) {
-          box.addChild(new TruncatedText(muted(block.head+' · ')+clean(block.body),2))
-          next.set(block.id,{block,box})
+        if (old && isDeepStrictEqual(old.block,block)) {
+          next.set(block.id,old)
+          log.addChild(old.box)
           continue
         }
+        const box=new Container()
         const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
           block.markdown?reply(prose(block.body)).component:
           block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
@@ -335,38 +321,32 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         }
         box.addChild(new Spacer(1))
         next.set(block.id,{block,box})
+        log.addChild(box)
       }
       shown=next
-      if (!changed) return
       awaitingReply=!!blocks.findLast(block=>!block.late)?.mine
-      log.clear()
-      waiting.clear()
-      const pending=[]
-      for (const {block,box} of next.values()) {
-        if (block.late) pending.push(box)
-        else log.addChild(box)
-      }
       // Bound the preview even when a long paste or several follow-ups arrive.
-      for (const box of pending.slice(-2)) waiting.addChild(box)
+      queued=pending.length
+      waiting.clear()
+      for (const block of pending.slice(-2))
+        waiting.addChild(new TruncatedText(muted(block.head+' · ')+clean(block.body),2))
     },
     /** Draw everything again after the theme changed: a finished message keeps the colours it was drawn in. */
     restyle() {stream.invalidate()},
     /** Show a turn in progress: the reply so far, the steps under way, and one line that says what is happening now
      *  with whatever else is worth knowing after it. Nothing happening ends it. */
     setLive(now='',notes:string[]=[],steps:string[]=[],text='') {
-      liveText.body.setText(prose(text))
+      // Markdown.setText invalidates Pi's render cache even for identical text.
+      if (lastText!==text) {
+        lastText=text
+        liveText.body.setText(prose(text))
+      }
       liveSteps.setText(steps.length?faint(steps.join('\n')):'')
       if (now) loader.setMessage(strong(prose(now))+muted(notes.length?' ('+notes.map(prose).join(' · ')+')':''))
       if (!!now===working) return
       working=!!now
-      if (working) {
-        live.addChild(liveText.component)
-        live.addChild(liveSteps)
-        loader.start()
-      } else {
-        loader.stop()
-        live.clear()
-      }
+      if (working) loader.start()
+      else loader.stop()
     }}
 }
 export type Conversation=ReturnType<typeof conversation>
