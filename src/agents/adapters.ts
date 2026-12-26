@@ -12,7 +12,8 @@ function printArgs({binary,tool,model,effort}:Installed,old:string|undefined,ses
   if (model) args.push('--model',model)
   if (effort) args.push('--effort',effort)
   if (tool==='claude') {
-    if (review) args.push('--tools','Read,Grep,Glob')
+    // A review reads the checkout and nothing else. The person's MCP servers stay out of it, as with Pi's --no-mcp.
+    if (review) args.push('--tools','Read,Grep,Glob','--strict-mcp-config')
     else args.push(old?'--resume':'--session-id',session!)
     // Headless Claude has nobody to ask, so a prompt is a refusal. Under the automatic policy it does not prompt.
     if (auto && !review) args.push('--permission-mode','bypassPermissions')
@@ -61,8 +62,10 @@ export const adapters:Record<Tool,Adapter>={
   claude:{
     vendor:'anthropic',modelHint:/^(claude|opus|sonnet|haiku)/i,resume:'--resume',effort:true,assign:true,terminal:true,launch:printArgs,
     event(e) {
-      if (e.type==='system' && e.subtype==='init') return {sid:e.session_id}
-      if (e.type==='result') return {sid:e.session_id,usage:e.usage,answer:e.result,
+      if (e.type==='system' && e.subtype==='init') return {sid:e.session_id,actual:e.model}
+      // Claude counts cached input apart from input_tokens. The other CLIs count it as input, so it is added here.
+      const u=e.usage, usage=u && {...u,input_tokens:(u.input_tokens??0)+(u.cache_creation_input_tokens??0)+(u.cache_read_input_tokens??0)}
+      if (e.type==='result') return {sid:e.session_id,usage,answer:e.result,
         ok:e.is_error===false || (!e.is_error && e.subtype==='success'),error:e.is_error?e.error:undefined}
     }
   },

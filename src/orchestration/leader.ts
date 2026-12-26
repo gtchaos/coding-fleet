@@ -1,6 +1,6 @@
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
 import type {Run,Fields,Message,Fleet,Tool} from '../types.ts'
-import {instructions} from '../governance/brief.ts'
+import {instructions,cliPrefix} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
@@ -246,7 +246,7 @@ export function reply(dir:string,question:string,body:string) {
 
 // Like Orca's short guide: a session that already holds the full brief gets only what changed.
 export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false) {
-  const prefix='Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name])
+  const prefix=cliPrefix(s)
   const failure='If a fleet command fails, do only what its message or next field says. Never retry it unchanged, with another ID or key, or by another route. If it names no step, report it and stop.'
   const conversation='Decide from context whether to assemble a team. For ordinary chat, simple questions or discussion only, reply directly without init, branches or workers. Honor explicit user requests to delegate within authorization. Keep local reads in this session unless asked for a separate agent. Delegate independent reviews and parallel changes to separate sessions. Explain roles briefly. Report workers as started only after checking fleet status. If blocked, say why.'
   const planning='For a managed change set complexity in fleet init. Choose small for focused fixes (developer and independent review), standard for features (Fleet adds verification after implementation), or complex for risky changes. As planner include a one-line design for complex work covering approach, risks and tests. Only for complex work, run fleet audit --design before dispatch (native reviewers require fleet brief review then --review FILE). On findings revise with fleet init FILE and review once more. Stop on repeated failure. Finish ready tasks and verification, then run a separate fleet audit and fleet gate.'

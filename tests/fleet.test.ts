@@ -103,6 +103,8 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
     "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
     "console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:11,output_tokens:4,cached_input_tokens:8}}))",
     "if(!process.argv.at(-1).startsWith('Fleet role: Worker')||!process.argv.at(-1).includes('Justify new dependencies'))process.exit(7)",
+    // A worker is told how to reach this CLI. A bare fleet may not be on its PATH.
+    "if(!/Use this CLI argv prefix[^\\n]*bin\\/fleet\\.ts/.test(process.argv.at(-1)))process.exit(6)",
     "if(!process.argv.includes('resume')){fs.writeFileSync('api','draft');setTimeout(()=>{},20000)}",
     "else {if(!process.argv.includes('"+sid+"')||fs.readFileSync('api','utf8')!=='draft')process.exit(8);fs.writeFileSync('api','done')}"
   ].join('\n'))

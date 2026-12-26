@@ -33,6 +33,25 @@ test('missing reviewer identity blocks both live audit and delivery',t=>{
   r.fail('gate')
 })
 
+test('a Claude review as the real CLI sends it: fenced JSON, the model from init and cached input counted',t=>{
+  const r=repo(t)
+  const reply=(text:string)=>r.stub('claude',[review,
+    "if(!process.argv.includes('--strict-mcp-config')) process.exit(9)",
+    "console.log(JSON.stringify({type:'system',subtype:'init',session_id:'"+sid+"',model:'claude-test-1'}))",
+    "console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'"+sid+"',result:"+text+",",
+    "  usage:{input_tokens:8,cache_creation_input_tokens:100,cache_read_input_tokens:1000,output_tokens:20}}))"].join('\n'))
+  reply("'Here is my review.\\n'+result")
+  r.init({reviewer:{tool:'claude'}})
+  r.develop()
+  assert.match(r.fail('audit').error,/did not reply with the JSON/)
+  reply("'```json\\n'+result+'\\n```'")
+  assert.equal(r.call('audit').state,'pass')
+  const row=r.call('status','review').tasks[0]
+  assert.equal(row.model,'claude-test-1')
+  assert.equal(row.reportedTokens,2*1128)
+  assert.match(r.fail('init',r.file({name:'other',base:r.base,branch:'fleet/other',tasks:[task()],reviewer:{tool:'claude'}})).message,/outside fleet\//)
+})
+
 test('Pi ephemeral review requires the pinned backend and restricted invocation',t=>{
   const r=repo(t)
   const stub=(model:string)=>r.stub('pi',review+";console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:'deepseek',model:'"+model+"',stopReason:'stop',content:[{type:'text',text:result}]}}))")

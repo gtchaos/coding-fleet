@@ -36,7 +36,8 @@ export function init(repo:string,plan:Fields,vendors:string[]=[],policy:{permiss
   const {name,base,branch,limit=3}=plan
   const {root,dir}=location(repo,id(name))
   need(dir,"Missing fleet directory")
-  need(text(branch) && !branch.startsWith('fleet/') && text(base),'Supply a trusted base and integration branch')
+  need(text(branch) && text(base),'Supply a trusted base and integration branch')
+  need(!branch.startsWith('fleet/'),'Name the integration branch outside fleet/, which holds task branches')
   git(root,'check-ref-format','--branch',branch)
   const ref='refs/heads/'+branch
   const sha=commit(root,base)
