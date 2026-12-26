@@ -424,6 +424,33 @@ test('a long streamed answer settles on the same row and transcript navigation p
   assert.equal(await screen.exited,0)
 })
 
+test('local shell Tab and Ctrl+C leave a live leader turn and its mailbox alone',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',120,25,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',SHELL:'/bin/sh'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('ordinary request\r')
+  await screen.see('working on it')
+  screen.type('!printf "private_%s\\n" output; sleep 15\t')
+  const draft=await screen.see('Shell · Enter run locally')
+  assert.doesNotMatch(draft,/Tab to queue|private_output|Local · Running/)
+  screen.type('\r')
+  assert.match(await screen.see('private_output'),/Local · Running[\s\S]*Working \(/)
+  screen.type('\x03')
+  assert.match(await screen.see('Local · Interrupted'),/working on it/)
+  fs.writeFileSync(go,'')
+  const done=await screen.see('finished turn-1')
+  assert.match(done,/ordinary request[\s\S]*private_output[\s\S]*finished turn-1/)
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+  const state=r.call('history')
+  assert.equal(state.leader.runs.length,1)
+  assert.deepEqual(state.mail.filter((m:any)=>m.from==='user').map((m:any)=>m.body),['ordinary request'])
+  assert.doesNotMatch(JSON.stringify(state),/private_|sleep 15/)
+})
+
 test('a busy follow-up stays separate from the reply and preserves the next draft',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t), go=path.join(r.tmp,'go')

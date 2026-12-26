@@ -994,6 +994,82 @@ test('Ctrl+O targets the newest turn, a scrolled recap or live work independentl
   assert.deepEqual([...talk.expanded],['c','live'])
 })
 
+test('local shell streams into chat, recalls commands and never sends them to the leader',
+  {skip:!typesKeys,timeout:35000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "require('fs').writeFileSync('received',process.argv.at(-1))",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ordinary reply'}}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  fs.writeFileSync(path.join(r.cwd,'local.txt'),'LOCAL_OUTPUT_只在本地\n')
+  const s=openScreen('node "'+cli+'" --agent codex',110,28,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',SHELL:'/bin/sh'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask Fleet anything')
+  s.type('!')
+  assert.match(await s.see('Shell · Enter run locally'),/\$ !/)
+  assert.match(s.raw(),/\x1b\[33m\x1b\[1m\$ /)
+  s.type('cat local.txt\r')
+  const result=await s.see('Local · exit 0')
+  assert.match(result,/!cat local.txt[\s\S]*LOCAL_OUTPUT_只在本地/)
+  assert.doesNotMatch(result,/Working \(|Shell · Enter/)
+  assert.deepEqual(r.call('list'),[])
+  s.type('\x1b[A')
+  await s.see('$ !cat local.txt')
+  s.type('\x03!\x12')
+  await s.see('Shell history')
+  s.type('catl')
+  await s.see('→ !cat local.txt')
+  s.type('\r')
+  await s.see('$ !cat local.txt')
+  assert.equal(s.text().match(/LOCAL_OUTPUT_只在本地/g)?.length,1)
+  s.type('\x03normal request\r')
+  const done=await s.see('ordinary reply')
+  assert.match(done,/LOCAL_OUTPUT_只在本地[\s\S]*❯ normal request/)
+  assert.doesNotMatch(fs.readFileSync(path.join(r.cwd,'received'),'utf8'),/local\.txt|LOCAL_OUTPUT/)
+  s.type('!printf failure >&2; exit 7\r')
+  assert.match(await s.see('Local · exit 7'),/ordinary reply[\s\S]*\n +failure/)
+  s.type('\x12')
+  assert.match(await s.see('Prompt history'),/→ !printf failure[\s\S]*normal request[\s\S]*!cat local.txt/)
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const state=r.call('history')
+  assert.equal(state.leader.runs.length,1)
+  assert.doesNotMatch(JSON.stringify(state),/local\.txt|LOCAL_OUTPUT|!printf failure/)
+})
+
+test('local shell interrupts a running pipeline and strips terminal controls without starting a Run',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.stub('codex','process.exit(1)')
+  const s=openScreen('node "'+cli+'" --agent codex',92,22,{cwd:r.cwd,env:{...r.env,TERM:'xterm',SHELL:'/bin/sh',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask Fleet anything')
+  s.type('!printf "\\033]52;c;YmFk\\007STREAM_%s\\n" OK; sleep 15 | cat\r')
+  assert.match(await s.see('STREAM_OK'),/Ctrl\+C interrupt/)
+  assert.doesNotMatch(s.raw(),/\x1b\]52;c;YmFk/)
+  s.type('草稿\x03')
+  assert.match(await s.see('Local · Interrupted',3000),/❯ 草稿/)
+  s.type('\x03!printf "%s\\n" @literal\r')
+  assert.match(await s.see('Local · exit 0'),/\n +@literal/)
+  // The first Enter reveals what Pi hid behind a multi-line paste marker.
+  s.type('\x1b[200~!touch pasted-file\n'+'echo line\n'.repeat(14)+'\x1b[201~\r')
+  await s.see('Shell · Enter run locally')
+  assert.equal(fs.existsSync(path.join(r.cwd,'pasted-file')),false)
+  s.type('\x03')
+  s.type('/new\r')
+  assert.doesNotMatch(await s.see('Ask a question'),/STREAM_OK|@literal/)
+  s.type('\x12')
+  await s.see('No prompts yet in this chat')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  assert.deepEqual(r.call('list'),[])
+})
+
 test('slash preselects a command and Left focuses Command Center only at an empty prompt',{skip:!typesKeys,timeout:35000},async t=>{
   const r=repo(t)
   for (const tool of ['codex','claude']) r.stub(tool,'process.exit(1)')
