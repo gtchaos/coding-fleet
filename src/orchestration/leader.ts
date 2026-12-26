@@ -298,6 +298,61 @@ export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false)
   ].join('\n')
 }
 
+// Apply the budget to the current queue while holding the state lock.
+export function checkTurnBudget(leader:Fields,pending:Message[]) {
+  if (mayTurn(leader,pending)) return true
+  leader.state='blocked'
+  leader.error='Turn budget exhausted'
+  return false
+}
+
+// Both transports enter and leave a turn under the store lock. Session startup,
+// handoff and process recovery stay with the transport that owns the process.
+export function beginLeaderTurn(s:Fleet,run:Run,batch:Message[],rules:string) {
+  const leader=s.leader, previous=leader.runs.at(-1)
+  reserve(batch,run.id)
+  run.asked=asked(batch) || undefined
+  leader.state='running'
+  delete leader.preflight
+  delete leader.error
+  delete leader.gate
+  // Refresh the full brief after ten turns or a break in session continuity.
+  const continued=run.live?previous?.state==='passed' && previous.session===run.session:run.resuming
+  const taken=leader.runs.findLastIndex((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
+  const briefed=!!continued && taken>=0 && leader.runs.length-taken<=10
+  run.briefed=!briefed || undefined
+  run.mark=leader.actions??0
+  leader.runs.push(run)
+  return leaderPrompt(s,batch,rules,briefed)
+}
+
+export function finishLeaderTurn(s:Fleet,run:Run) {
+  const leader=s.leader, stored=leader?.runs.at(-1)
+  if (stored?.id!==run.id) {
+    if (run.live) return
+    throw Error('Leader changed')
+  }
+  if (run.live && leader.userStopped) {
+    run.state='interrupted'
+    run.success=false
+    run.error='user_stopped'
+  }
+  if (run.live && run.state==='passed') {
+    for (const m of s.mail??[]) if (m.turn===run.id && !m.ack && m.from==='user' && !m.required) confirm(m,'leader')
+  }
+  // Successful work commands count even if the agent later fails in the same turn.
+  run.progressed=(leader.actions??0)>(run.mark??0)
+  Object.assign(stored,run)
+  delete stored.mark
+  delete stored.live
+  settle(s,stored)
+  leader.state=run.state==='passed' && !leader.userStopped?'idle':'blocked'
+  leader.error=run.error
+  if (run.state==='passed') checkTurnBudget(leader,waiting(s))
+  if (run.answer && run.evidence!=='mismatch')
+    post(s,'leader','user',report(run.answer).trim().slice(0,4000)||'(empty)',undefined,'message',{},true)
+}
+
 // No inferred replay after any observed work. Store a digest, never file contents.
 function cleanStart(root:string) {
   if (git(root,'status','--porcelain','--untracked-files=all')) return
@@ -369,7 +424,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       const pending=waiting(s)
       if (retryWake) need(pending.length,'No pending events to resume')
       if (!resume && !pending.length) return
-      if (!mayTurn(c,pending)) {c.state='blocked';c.error='Turn budget exhausted';return}
+      if (!checkTurnBudget(c,pending)) return
       try {
         const prior=replacement||retryStart||retryHandoff?undefined:
           resume || !last || resumable(last) || last.evidence==='mismatch' || last.unexpectedModel ? last : latestIdentifiedRun(c)
@@ -390,20 +445,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
           delete s.publication
         } else if (resume && !retryWake) batch.unshift(post(s,'user','leader',
           'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
-        reserve(batch,run.id)
-        run.asked=asked(batch) || undefined
-        c.state='running'
-        delete c.preflight
-        delete c.error
-        delete c.gate
-        // Only a turn that completed is known to have taken the full brief in. An agent compacts a long
-        // session and can lose the rules with it, so they go out again after ten turns without them.
-        const taken=c.runs.findLastIndex((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
-        const briefed=!!run.resuming && taken>=0 && c.runs.length-taken<=10
-        run.briefed=!briefed || undefined
-        run.mark=c.actions??0
-        c.runs.push(run)
-        return {run,c,s,input:leaderPrompt(s,batch,rules,briefed)}
+        return {run,c,s,input:beginLeaderTurn(s,run,batch,rules)}
       } catch(e) {
         if (resume || !(e instanceof Error)) throw e
         c.state='blocked'
@@ -431,23 +473,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       if (!['timed_out','interrupted'].includes(run.state??'')) run.state='failed'
       run.error=e.message
     }
-    edit(dir,state=>{
-      const current=state.leader
-      need(current.runs.at(-1).id===run.id,'Leader changed')
-      run.autoApproved=current.runs.at(-1).autoApproved
-      // Counted by the CLI each time the leader's own work command succeeds, so worker activity earns it nothing.
-      run.progressed=(current.actions??0)!==run.mark
-      delete run.mark
-      current.runs[current.runs.length-1]=run
-      settle(state,run)
-      current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
-      current.error=run.error
-      if (run.state==='passed' && !mayTurn(current,waiting(state))) {
-        current.state='blocked'
-        current.error='Turn budget exhausted'
-      }
-      if (run.answer && run.evidence!=='mismatch') post(state,'leader','user',report(run.answer).trim().slice(0,4000)||'(empty)',undefined,'message',{},true)
-    })
+    edit(dir,state=>finishLeaderTurn(state,run))
     replacement=undefined
     resume=undefined
   }

@@ -154,8 +154,9 @@ export function gates(dir:string) {
   return owners.map(t=>s.mail.find(m=>m.id===t.gate))
 }
 
-export function resolveGate(dir:string,id:string,body:string) {
-  return edit(dir,s=>{
+export function resolveGate(dir:string,id:string,body:string,wake:()=>void) {
+  let notify=false
+  const result=edit(dir,s=>{
     need(actor(s)==='user','Human decision required')
     const q=s.mail?.find(m=>m.id===id && m.kind==='decision_gate')
     need(q,'Unknown decision')
@@ -182,9 +183,15 @@ export function resolveGate(dir:string,id:string,body:string) {
     if (q.permission) {
       m.turn=q.attempt
       confirm(m,t.id)
-    } else if (s.leader) post(s,'user','leader',body,q.attempt,'decision_resolved',fields)
+    } else if (s.leader) {
+      post(s,'user','leader',body,q.attempt,'decision_resolved',fields)
+      notify=true
+    }
     return m
   })
+  // Wake only after the decision is durable and the lock has been released.
+  if (notify) wake()
+  return result
 }
 
 export function failedDispatch(t:Task,error:string) {

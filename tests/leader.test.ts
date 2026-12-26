@@ -7,8 +7,8 @@ import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys} from './helpers.ts'
 import {edit} from '../src/store/store.ts'
-import {post} from '../src/orchestration/protocol.ts'
-import {chatSendLeader} from '../src/orchestration/leader.ts'
+import {post,openGate,resolveGate} from '../src/orchestration/protocol.ts'
+import {chatSendLeader,beginLeaderTurn,finishLeaderTurn} from '../src/orchestration/leader.ts'
 
 function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
   r.stub(tool,[
@@ -36,6 +36,47 @@ async function until(fn:()=>unknown) {
   assert.fail('event not received')
 }
 const state=(r:ReturnType<typeof repo>,name='demo')=>JSON.parse(fs.readFileSync(path.join(r.cwd,'.git/fleet-node',name,'state.json'),'utf8'))
+
+test('live and background turns share progress accounting and preserve concurrent approvals',t=>{
+  const r=repo(t)
+  r.init()
+  for (const live of [undefined,'session-token']) {
+    const s=state(r)
+    s.leader={id:'leader',agent:{tool:'codex'},runs:[],actions:2}
+    const message=post(s,'user','leader','check this')
+    const run:Run={id:'turn',state:'running',live}
+    beginLeaderTurn(s,run,[message],'rules')
+    assert.equal(message.status,'claimed')
+    assert.equal(s.leader.state,'running')
+    const result={...run,state:'failed' as const,error:'agent exited'}
+    s.leader.actions++
+    s.leader.runs[0].autoApproved=1
+    finishLeaderTurn(s,result)
+    const saved=s.leader.runs[0]
+    assert.equal(saved.progressed,true)
+    assert.equal(saved.autoApproved,1)
+    assert.equal(saved.mark,undefined)
+    assert.equal(saved.live,undefined)
+    assert.equal(s.leader.state,'blocked')
+    assert.equal(message.status,'uncertain')
+  }
+})
+
+test('a human decision wakes the leader once after the store lock is released',t=>{
+  const r=repo(t)
+  r.init()
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  edit(dir,s=>{s.leader={id:'leader',runs:[],state:'idle'}})
+  const q=openGate(dir,'api','Choose')
+  let wakes=0
+  const wake=()=>edit(dir,s=>{
+    wakes++
+    assert.equal(s.mail.filter(m=>m.to==='leader' && m.gateId===q.id).length,1)
+  })
+  const first=resolveGate(dir,q.id,'yes',wake)
+  assert.equal(resolveGate(dir,q.id,'yes',wake).id,first.id)
+  assert.equal(wakes,1)
+})
 
 test('cold leader → init → dispatch → ask → exact reply → completion wake', async t=>{
   const r=repo(t)

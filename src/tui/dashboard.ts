@@ -256,8 +256,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return waiting.find(d=>d.id===talk?.asked?.id)??(!locked() && talk?.editor.getText()?undefined:waiting[0])
   }
   function decide({id,from}:Decision,chosen:string) {
-    const result=resolveGate(dir,id,chosen)
-    if (!result.duplicate && snapshot.leader) nudge()
+    resolveGate(dir,id,chosen,nudge)
     notice='Decision recorded for '+from
     refresh()
   }

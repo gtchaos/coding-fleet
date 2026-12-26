@@ -119,7 +119,7 @@ Noninteractive `fleet` prints status. Use `fleet --run NAME` to open a specific 
 
 A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single ready worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. Use an explicit `run` or enter the goal in the TUI. A bare sentence or misspelled command exits before a model can spend quota.
 
-`fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/tui/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
+`fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/cli/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
 
 | Intent | Command |
 | --- | --- |
@@ -486,6 +486,13 @@ Logs summarize provider events from the last 100 stdout lines within 64 KiB. Use
  Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. A login failure before a retry returns an ID preserves the previously confirmed target for a user retry only. No new completion evidence is inferred. Missing initial or mismatched IDs block resume. Matching IDs cannot prove memory recall. Requested IDs alone cannot start a retry. A successful worker process without the expected identity enters `inspection_required`. Inspect its diff before handing it off. Finish and delivery also recheck identity. External reviews require a distinct observed session. Pi may instead use a fresh, restricted `--no-session` review in a separate checkout with a matching reported backend. Native reviews still rely on host attestation. Native subagents remain under the original host, including messaging, stopping and recovery.
 
 ## How it works
+
+| Interface | Best for |
+| --- | --- |
+| `fleet` in an interactive terminal | Chat, task navigation, progress, interruptions and human decisions. |
+| CLI subcommands | Native agent calls, scripts, diagnostics and recovery with explicit arguments, exit codes and optional JSON. |
+
+Both interfaces call [shared orchestration code](src/orchestration). For example, choosing a decision in chat and running `fleet gates resolve` use the same validation, save the same answer and wake the leader only when needed. Live and background turns share message claiming, progress accounting and reply delivery. See the [contributor guide](AGENTS.md) for where to add new behavior.
 
 Engineering governance follows the work from the first task assignment to the PR. The native agent coordinates the team. Both the CLI and TUI use the same local task records, session receipts and audit results.
 
