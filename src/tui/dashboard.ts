@@ -6,9 +6,8 @@ import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary,tokenCount,tokenLabel} from './format.ts'
 import {capabilities,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
-import {terminalScreen} from './terminal.ts'
-import {standalonePane,existingTerminal} from '../orchestration/terminal-host.ts'
-import {attach,workerTerminal} from '../orchestration/attach.ts'
+import {connectTerminal,existingTerminal} from '../orchestration/terminal-host.ts'
+import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
@@ -63,9 +62,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leave=watch(dir)
   }
   present(true)
-  const terminals=new Map<string,ReturnType<typeof terminalScreen>&{task:string}>()
+  const terminals=new Map<string,ReturnType<typeof connectTerminal>&{task:string}>()
   // Worker panes use the managed channel key. Independent CLIs are keyed by @tool.
-  let native='', exiting=false
+  let native=''
   const pane=()=>terminals.get(native)
   const installed=capabilities().filter(c=>c.installed)
   const allowed=vendorList(options.vendors)
@@ -76,24 +75,35 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     index=next
     chat=channel(data.tasks[index])
   }
+  const workerTarget=(row:Fields)=>({cwd:dir,name:row.task,attempt:row.attempt})
+  function workerPane(row:Fields) {
+    if (!row.interactive || !row.type || row.tool!=='claude' || !row.attempt) return
+    const owner=snapshot.tasks.find(t=>t.id===row.task)?.attachment
+    if (!owner) return
+    try {return existingTerminal(workerTarget(row),owner.pid)}
+    catch(e) {notice=clean(e)}
+  }
   function enterTerminal(tool?:string,expected?:string) {
     const row=data.tasks[index], key=tool?'@'+tool:chat
     if (!terminals.has(key)) {
       if (!tool) {
         if (!row.type || row.tool!=='claude') throw Error('Use @tool for a new CLI or /attach for a saved session')
-        if (changed() || !row.attempt || row.gate || row.state==='done') throw Error('Select a confirmed, unfinished worker session')
+        if (row.interactive && !expected) {
+          expected=workerPane(row)
+          if (!expected) throw Error('Session already attached in another terminal')
+        }
+        if (changed() || !row.attempt || (!expected && row.gate) || row.state==='done') throw Error('Select a confirmed, unfinished worker session')
       }
       const closed=(message:string)=>{
         terminals.delete(key)
         if (native===key) {native='';side.blur()}
-        if (exiting) {if (!terminals.size) process.exit();return}
         notice=clean(message)
         refresh()
       }
       const cols=chatWidth(), rows=Math.max(1,rowCount()-1)
       const redraw=()=>{if (native===key) tui.requestRender()}
-      const screen=tool?standalonePane(root,tool,cols,rows,closed,redraw,expected):
-        terminalScreen(workerTerminal(dir,row.task,row.attempt,cols,rows,closed),redraw)
+      const target=tool?{cwd:root,name:tool}:workerTarget(row)
+      const screen=connectTerminal(target,cols,rows,closed,redraw,expected)
       terminals.set(key,{task:tool??row.task,...screen})
     }
     native=key
@@ -103,8 +113,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     openChat(next)
     const row=data.tasks[next]
     // A running protocol turn is observable but has no interactive PTY to join.
-    if (terminals.has(chat) || !row.interactive && row.type && row.tool==='claude' && row.attempt && !row.gate &&
-        ['passed','failed','interrupted','timed_out','no_output'].includes(row.state)) {
+    if (terminals.has(chat) || row.type && row.tool==='claude' && row.attempt &&
+        (row.interactive || !row.gate && ['passed','failed','interrupted','timed_out','no_output'].includes(row.state))) {
       try {enterTerminal()} catch(e) {notice=clean(e)}
     }
   }
@@ -206,7 +216,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (!process.env.FLEET_ROLE) for (const {tool} of localTools()) {
       if (terminals.has('@'+tool)) continue
       try {
-        const address=existingTerminal(root,tool)
+        const address=existingTerminal({cwd:root,name:tool})
         if (address) found.set('@'+tool,address)
       } catch(e) {notice=clean(e);break}
     }
@@ -304,6 +314,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     return !dir?'':changed()?'Target changed · Esc to reopen':
       terminals.has(chat)?'Interactive · Ctrl+X J terminal':
+      workerPane(row)?'Interactive · Ctrl+X J reconnect':
       row.interactive?'Interactive in another terminal':
       row.type && row.state==='running'?'Observe':
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
@@ -665,23 +676,20 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     tui.stop({preserveScreen:true})
     if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
     if (localPanes().length) stdout.write('Still running · '+localPanes().join(', ')+' · reopen Fleet here and use /ps to return or /stop to close.\n')
+    const workers=[...terminals].filter(([key])=>!key.startsWith('@')).map(([,screen])=>'@'+screen.task)
+    if (workers.length) stdout.write('Worker terminal · '+workers.join(', ')+' · fleet --resume '+data.fleet+' then /ps to return or /stop to close.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
-  function requireClosed() {
-    for (const [key,screen] of terminals) {
-      if (!key.startsWith('@')) throw Error('Exit the native terminal in @'+screen.task+' first · Ctrl+X A')
+  function detachWorkers() {
+    for (const [key,screen] of terminals) if (!key.startsWith('@')) {
+      screen.detach()
+      terminals.delete(key)
     }
   }
-  function quit() {requireClosed();process.exit()}
-  function shutdown() {
-    for (const key of localPanes()) terminals.delete(key)
-    if (!terminals.size) process.exit()
-    exiting=true
-    for (const screen of terminals.values()) screen.stop()
-  }
+  function quit() {process.exit()}
   process.once("exit",restore)
-  stdin.once('end',shutdown)
-  for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,shutdown)
+  stdin.once('end',quit)
+  for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
   let attaching=false
   async function attachSession(row:Fields) {
     if (attaching) return
@@ -705,14 +713,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     tui.requestRender(true)
   }
   function startNewRun(goal:string,agent:Route|undefined,fresh=false,images?:DraftImage[]) {
-    requireClosed()
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
     const draft=!dir && !fresh?conversations.get(chat):undefined
     return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent,undefined,images),draft)
   }
   /** Put another Run on screen, on its leader's conversation. */
   function openRun(next:string,draft?:Conversation) {
-    requireClosed()
+    detachWorkers()
     menu=undefined
     later.clear()
     side.reset()
@@ -745,6 +752,22 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         native=key
       }
     }))
+    for (const row of data.tasks) {
+      if (terminals.has(channel(row))) continue
+      const address=workerPane(row)
+      if (address) targets.push({label:'@'+row.task,description:'Worker terminal · reconnect',select() {
+        const next=data.tasks.findIndex(t=>channel(t)===channel(row))
+        if (next<0) throw Error('Worker changed. Reopen the conversation.')
+        if (stop) {
+          // Close the original terminal without leaving the current conversation.
+          const screen=connectTerminal(workerTarget(row),chatWidth(),Math.max(1,rowCount()-1),
+            message=>{notice=clean(message);refresh()},()=>{},address)
+          return screen.stop()
+        }
+        openChat(next)
+        enterTerminal(undefined,address)
+      }})
+    }
     for (const [key,address] of otherPanes()) {
       targets.push({label:key,description:'Native CLI · reconnect',select() {
         enterTerminal(key.slice(1),address)
@@ -802,7 +825,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if ([...conversations.values()].some(c=>c.editor.getText())) throw Error('Send or clear drafts before starting a new chat')
   }
   function resetComposer(agent?:Route) {
-    requireClosed()
+    detachWorkers()
     liveLeader?.detach()
     liveLeader=undefined
     side.reset()
@@ -1168,6 +1191,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } else if (!confirm && !page && cmd==='tui' && k==='m') {
       openChat(index)
     } else if (!confirm && !page && cmd==='tui' && k==='a') {
+      if (terminals.has(channel(row)) || workerPane(row)) return selectAgent(index)
       return attachSession(row)
     } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
       folded=!folded
