@@ -60,6 +60,8 @@ export const slashCommands=[
   {name:'resume',description:'Open another run in this repository'},
   {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
   {name:'help',description:'Show commands'},
+  {name:'ps',description:'View a background terminal or local command'},
+  {name:'stop',description:'Choose a terminal or local command to stop'},
   {name:'quit',description:'Leave the dashboard'}]
 
 /** A component whose lines are computed on every frame. */
@@ -76,6 +78,7 @@ export interface Block {id:string,head:string,body:string,shell?:string,markdown
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {side:Component,sideWidth:number,splitAt:number,hint:Component,
+  terminalHint?:(room:number)=>string,
   agents?:()=>SelectItem[],editable:()=>boolean,submit:(text:string)=>void}
 
 // Like Pi's model selector, keep the search field focused while arrows move through matches.
@@ -214,6 +217,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const status=panel(width=>{
     if (!working) return []
     const rows=loader.render(width).slice(hasProgress?0:1,2)
+    const line=rows.length-1
+    const hint=parts.terminalHint?.(width-visibleWidth(rows[line].trimEnd())-3)
+    if (hint) rows[line]=rows[line].trimEnd()+muted(' · '+hint)
     if (tip && visibleWidth(tip)<=width) rows.push(tip)
     return [...rows,'']
   })
@@ -271,6 +277,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const expanded=new Set<string>()
   return {root,editor,scroll,expanded,shell,
     get inlineStatus() {return inlineStatus},
+    get showingLoader() {return working},
     get queued() {return queued},
     toggleSteps(width:number,active?:string) {
       // At the prompt target the newest turn. When reading back, target the first visible recap.

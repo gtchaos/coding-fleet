@@ -420,6 +420,12 @@ Fleet streams stdout and stderr into the conversation and shows the exit status.
 
 Local commands do not create a Run or call an agent. Fleet keeps the last 100 commands and their displayed output in memory per chat. It never adds them to the agent's context or saved Run. Opening another Run, starting a new chat or exiting Fleet clears this local history and stops any remaining local commands. Native CLI panes and decision answers keep their own input behavior.
 
+### View or stop background terminals
+
+When a local `!` command or an embedded terminal is running, Fleet shows the count beside **Working** or in the footer when space permits. Use `/ps` to return to a command's chat or reopen a native pane. Use `/stop` to interrupt one command or close one pane. The picker defaults to **Cancel**. Closing a native pane ends its process and can discard unsent input.
+
+These commands only manage processes opened in this Fleet dashboard. Managed leader turns, automated workers and commands inside another agent's CLI stay under their own controls.
+
 ### Address a teammate or launch a local CLI
 
 At an editable Fleet prompt, type @ to list team members and installed CLIs allowed for this Run. Use **↑↓** to select, **Tab** to complete or **Enter** to open. An exact team member name takes priority over an installed CLI.

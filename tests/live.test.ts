@@ -474,7 +474,7 @@ test('a long streamed answer settles on the same row and transcript navigation p
   assert.ok(screen.raw().includes('\x1b[?1006l') && screen.raw().includes('\x1b[?1000l'))
 })
 
-test('local shell Tab and Ctrl+C leave a live leader turn and its mailbox alone',
+test('local shell Tab, /ps, /stop and Ctrl+C leave a live leader turn and its mailbox alone',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t), go=path.join(r.tmp,'go')
   r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
@@ -487,9 +487,21 @@ test('local shell Tab and Ctrl+C leave a live leader turn and its mailbox alone'
   const draft=await screen.see('Shell · Enter run locally')
   assert.doesNotMatch(draft,/Tab to queue|private_output|Local · Running/)
   screen.type('\r')
-  assert.match(await screen.see('private_output'),/Local · Running[\s\S]*Working \(/)
+  assert.match(await screen.see('private_output'),/Local · Running[\s\S]*Working \(.*1 background terminal running · \/ps to view · \/stop to close/)
+  screen.type('/ps\r')
+  assert.match(await screen.see('Background terminals'),/! @leader.*printf/)
+  screen.type('\r')
+  await screen.see('Ask Fleet anything')
+  screen.type('/stop\r')
+  await screen.see('Close a background terminal')
+  screen.type('\x1b[B\r')
+  const stopped=await screen.see('Local · Interrupted')
+  assert.match(stopped,/working on it/)
+  assert.doesNotMatch(stopped,/\/ps to view/)
+  screen.type('!sleep 15\r')
+  await screen.see('Local · Running')
   screen.type('\x03')
-  assert.match(await screen.see('Local · Interrupted'),/working on it/)
+  await screen.see(/^(?![\s\S]*Local · Running)[\s\S]*working on it/)
   fs.writeFileSync(go,'')
   const done=await screen.see('finished turn-1')
   assert.match(done,/ordinary request[\s\S]*private_output[\s\S]*finished turn-1/)
