@@ -1,4 +1,4 @@
-import {Box,CombinedAutocompleteProvider,Container,Editor,HStack,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
+import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
 import {roles,surface} from './theme.ts'
@@ -76,9 +76,38 @@ export function panel(lines:(width:number)=>string[]):Component {
 export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string,error?:boolean}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
-export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
+export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
   editable:()=>boolean,submit:(text:string)=>void}
+
+// Like Pi's model selector, keep the search field focused while arrows move through matches.
+class SearchPicker extends Input {
+  readonly capturesViewportInput=true
+  private choice:Choice
+  private list:SelectList
+  constructor(choice:Choice) {
+    super({prompt:'  / ',placeholder:choice.search,placeholderStyle:muted})
+    this.choice=choice
+    this.list=this.matches('')
+  }
+  private matches(query:string) {
+    const {items,current,pick}=this.choice
+    const filtered=query?fuzzyFilter(items,query,item=>item.label+' '+(item.description??'')):items
+    const rows=filtered.map((item,i)=>({...item,label:(query?'':(i+1)+'. ')+prose(item.label)}))
+    const list=new SelectList(rows,7,{...listTheme,noMatch:()=>muted('  No matches')})
+    if (!query && current) list.setSelectedIndex(Math.max(0,items.findIndex(item=>item.value===current)))
+    list.onSelect=item=>pick(item.value)
+    return list
+  }
+  override handleInput(raw:string) {
+    const key=parseKey(raw)
+    if (key && ['up','down','pageUp','pageDown','enter'].includes(key)) return this.list.handleInput(raw)
+    const previous=this.getValue()
+    super.handleInput(raw)
+    if (previous!==this.getValue()) this.list=this.matches(this.getValue().trim())
+  }
+  override render(width:number) {return [...super.render(width),...this.list.render(width)]}
+}
 
 // Port the selection rules of openai/codex codex-rs/tui/src/bottom_pane/command_popup.rs
 // (f8cc658d). A redraw never changes the highlighted command. Only editing the token does.
@@ -91,6 +120,8 @@ class CommandPopup {
     this.token=text
     const filter=text.slice(1).toLowerCase()
     this.items=/^\/[a-z]*$/i.test(text)?slashCommands.filter(c=>c.name.startsWith(filter)):[]
+    if (!this.items.length && /^\/[a-z]+$/i.test(text))
+      this.items=fuzzyFilter(slashCommands,filter,c=>c.name)
     const exact=this.items.findIndex(c=>c.name===filter)
     this.index=exact>=0?exact:this.items[0]?.name==='quit'?-1:0
   }
@@ -170,7 +201,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const editor=composer()
   // A choice waits where the person types: it takes the editor's place until it is settled or set aside.
   const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0), edge=panel(w=>[warn(rule(w))])
-  let asked:Choice|undefined, choices:SelectList|undefined, answer:Composer|undefined, withdrawn=false
+  let asked:Choice|undefined, choices:SelectList|SearchPicker|undefined, answer:Composer|undefined, withdrawn=false
   // An answer set aside half written is kept with its question.
   const drafts=new Map<string,string>()
   editor.onSubmit=parts.submit
@@ -215,6 +246,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     get asked() {return asked},
     /** The list of choices, while one is shown. It takes the keyboard. */
     get choices() {return choices},
+    get filtering() {return choices instanceof SearchPicker && !!choices.getValue()},
     /** What takes the keyboard in the editor's place: a list to pick from or the field an answer is typed in. */
     get input() {return choices??answer},
     /** The field being typed in. */
@@ -248,8 +280,11 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       asking.addChild(heading)
       if (choice.detail) asking.addChild(new Text(prose(choice.detail),2,0))
       if (choice.items.length) {
-        choices=new SelectList(choice.items.map((item,i)=>({...item,label:(i+1)+'. '+prose(item.label)})),9,listTheme)
-        choices.onSelect=item=>choice.pick(item.value)
+        if (choice.search) choices=new SearchPicker(choice)
+        else {
+          choices=new SelectList(choice.items.map((item,i)=>({...item,label:(i+1)+'. '+prose(item.label)})),9,listTheme)
+          choices.onSelect=item=>choice.pick(item.value)
+        }
         asking.addChild(choices)
         asking.addChild(hint)
       } else {

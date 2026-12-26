@@ -323,7 +323,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
       // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
       const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
-      const notes=[start?lasted(seconds*1000):'',usage,others?others+(others>1?' workers':' worker')+' active':'',
+      const pending=row.task==='leader'?snapshot.mail?.filter(m=>m.from==='user' && m.to==='leader' && m.status==='queued').length:0
+      const notes=[start?lasted(seconds*1000):'',usage,pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
         row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
         tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
       // A step folded to one line leaves room for the margin and for the branch it hangs on.
@@ -550,7 +551,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       routes.set(key,choose(repo,{...options,agent:c.tool}))
       items.push({value:key,label:c.tool,description:'New chat · '+c.vendor})
     }
-    menu={id:'agents',title:'Switch agent',items,hint:'↑↓ select · Enter open · Esc cancel',
+    menu={id:'agents',title:'Switch agent',items,current:items[index]?.value,search:'Search agents',hint:'↑↓ select · Enter open · Esc cancel',
       pick:guard((value:string)=>{
         menu=undefined
         const agent=routes.get(value)
@@ -621,7 +622,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const {home,list}=location(repo)
         const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && r.fleet!==data.fleet)
         if (!runs.length) throw Error('No other runs in this repository')
-        menu={id:'resume',title:'Open a run',hint:'↑↓ choose · Enter open · Esc cancel',
+        menu={id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
           items:runs.map(r=>({value:r.fleet,label:clean(r.objective??r.fleet),
             description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet].filter(Boolean).join(' · ')})),
           pick:guard((name:string)=>openRun(location(repo,name).dir!))}
@@ -711,7 +712,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (open && thisChat().choices) {
       if (menu && (k==='tab' || k==='shift+tab')) return true
-      const picked=/^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
+      const picked=!talk.filtering && /^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
       if (picked) {open.pick(picked.value);return true}
       if (k!=='tab' && k!=='shift+tab' && k!=='escape') return false
     }
@@ -758,6 +759,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leaving=false
     notice=''
     if (parseKey(raw)==='ctrl+c') {
+      if (chat && menu) {menu=undefined;draw();return {consume:true}}
       guard(()=>cancel(again))()
       return {consume:true}
     }
