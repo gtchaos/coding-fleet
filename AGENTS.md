@@ -38,7 +38,8 @@ Keep Fleet terminal-first. Use Pi for layout and focus, the existing runtime for
 
 - Resolve exact team names before local tools. A bare `@tool` opens or reuses a standalone native pane without creating a Run. Route addressed instructions through the managed leader or the existing worker mailbox and dispatch checks. Never simulate keystrokes to deliver agent messages. Keep review and publication gates independent.
 - Start a fresh native session for each new managed leader and worker assignment. Never reuse context across Runs by matching a name, tool or checkout. Scope embedded worker terminals to the Run, task and attempt. Disconnecting a dashboard or using `/new` leaves the original reservation in place.
-- Observe managed turns through their protocol events. Only resume a confirmed, idle session under an exclusive attachment. Hiding a pane preserves its process and reservation. Release on exit, check the worktree and require inspection when it changed.
+- **Attach first, resume second, fork explicitly.** Reconnect to the exact hosted terminal. Observe a busy protocol turn without interrupting it. Only resume a confirmed idle session under exclusive ownership. A failed reconnect must never silently start another CLI.
+- **Single writer.** Key ownership by tool, native storage scope and session ID across Runs. Hold it through idle live sessions and disconnects. Check for external owners before resuming. Keep independent work in a fresh session and isolate concurrent edits in separate worktrees. Recheck retained worktrees before delivery.
 - Keep **Ctrl+X A** for navigation, **Ctrl+X J** for the native pane and Fleet thread, and **Ctrl+X F** for returning to Fleet. Test draft isolation, input forwarding, resizing, process identity and release with real pseudo-terminals.
 
 ## Command Center colors

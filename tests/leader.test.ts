@@ -972,3 +972,60 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
   s.type('/quit\r')
   assert.equal(await s.exited,0)
 })
+
+test('the same native ID in different Runs has one writer until the first CLI exits',async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    if(process.argv[2]==='resume') {
+      require('fs').appendFileSync('writers','attached\\n')
+      ${waitForMail}
+    } else {${completed}}
+  `)
+  for (const name of ['one','two']) r.call('run','work','--agent','codex','-f',name)
+  const child=spawn(process.execPath,[cli,'attach','-f','one'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  const writers=path.join(r.cwd,'writers')
+  await until(()=>fs.existsSync(writers))
+  assert.match(r.invoke('attach','-f','two').stderr,/already controlled/)
+  assert.equal(fs.readFileSync(writers,'utf8'),'attached\n')
+  assert.equal(state(r,'two').leader.attachment,undefined)
+  fs.writeFileSync(path.join(r.cwd,'sent'),'')
+  await until(()=>child.exitCode===0)
+  assert.equal(r.invoke('attach','-f','two').status,0)
+  assert.equal(fs.readFileSync(writers,'utf8'),'attached\nattached\n')
+})
+
+test('external Claude owners and uncertain session lists block worker resume without spending an attempt',async t=>{
+  const r=repo(t)
+  r.stub('claude',`
+    if (process.argv[2]==='agents') return console.log(process.env.SESSIONS)
+    if (process.argv[2]==='--resume' && process.env.EXTERNAL) {
+      require('fs').writeFileSync('external','ready')
+      return setTimeout(()=>process.exit(),15000)
+    }
+    const resume=process.argv.includes('--resume')
+    const session_id=process.argv[process.argv.indexOf(resume?'--resume':'--session-id')+1]
+    console.log(JSON.stringify({type:'result',session_id,is_error:!resume,result:'work'}))
+    if (resume) require('fs').writeFileSync('api','done')
+    else process.exitCode=1
+  `)
+  r.init({tasks:[task('api',{tool:'claude'})],reviewer:{tool:'claude'}})
+  r.fail('dispatch','api','--wait')
+  const original=state(r).tasks[0].runs[0]
+  fs.mkdirSync(path.join(r.tmp,'.claude','sessions'),{recursive:true})
+  r.env.SESSIONS=JSON.stringify([{sessionId:original.session,pid:process.pid,status:'idle'}])
+  assert.match(r.invoke('attach','api').stderr,/active outside Fleet/)
+  assert.match(r.fail('resume','api').message,/active outside Fleet/)
+  r.env.SESSIONS='unavailable'
+  assert.match(r.fail('resume','api').message,/Cannot verify active/)
+  assert.deepEqual(state(r).tasks[0].runs,[original])
+  r.env.SESSIONS='[]'
+  const child=spawn(path.join(r.bin,'claude'),['--resume',original.session],{
+    cwd:r.cwd,env:{...r.env,EXTERNAL:'yes'},stdio:'ignore'})
+  t.after(()=>{if(child.exitCode===null && !child.killed) child.kill()})
+  await until(()=>fs.existsSync(path.join(r.cwd,'external')))
+  assert.match(r.fail('resume','api').message,/active outside Fleet/)
+  child.kill()
+  await until(()=>child.signalCode!==null)
+  assert.equal(r.call('resume','api').session,original.session)
+})

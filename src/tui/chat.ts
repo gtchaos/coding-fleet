@@ -55,7 +55,7 @@ const markdown=(text:string)=>new Markdown(text,2,0,theme,undefined,{renderLatex
 export const slashCommands=[
   {name:'agents',description:'Switch agent or open a new chat'},
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
-  {name:'attach',description:'Open the native CLI session'},
+  {name:'attach',description:'Reconnect, observe or resume a session'},
   {name:'sidebar',description:'Pin or unpin the team sidebar'},
   {name:'team',description:'Tasks, logs, diffs and decisions'},
   {name:'decide',description:'Answer a decision you set aside'},

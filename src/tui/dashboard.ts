@@ -7,7 +7,7 @@ import {clean,hung,measure,prLink,prSummary,tokenCount,tokenLabel} from './forma
 import {capabilities,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {connectTerminal,existingTerminal} from '../orchestration/terminal-host.ts'
-import {attach} from '../orchestration/attach.ts'
+import {attach,attachMode} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
@@ -31,7 +31,7 @@ import {summaries,view} from '../store/view.ts'
 interface View extends Fields {tasks:Fields[]}
 interface Prompt {field:Input,to?:string,gate?:string,options?:string[]}
 
-export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false) {
+export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false,reconnect?:{target:string,attempt:string}) {
   function windowStart(first:number,height:number,count:number) {
     return Math.max(0,Math.min(Math.max(first,index-height+1),index,count-height))
   }
@@ -151,7 +151,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
-    ...(cmd==='tui'?['g           Decide · type the option or its number','a           Attach native interactive CLI session','r / s       Resume / stop with confirmation',
+    ...(cmd==='tui'?['g           Decide · type the option or its number','a           Reconnect, observe or resume','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR','m           Chat with the selected participant']:[])
   ]
   const keys=getKeybindings()
@@ -663,6 +663,13 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } catch(e) {if (!(e instanceof Error)) throw e; notice = 'Stale: '+clean(e) }
     draw()
   }
+  if (reconnect) {
+    const next=data.tasks.findIndex(row=>row.task===reconnect.target && row.attempt===reconnect.attempt)
+    const address=next>=0 && workerPane(data.tasks[next])
+    if (!address) throw Error('Session already attached elsewhere or terminal closed')
+    openChat(next)
+    enterTerminal(undefined,address)
+  }
   bindLive()
   scheduleRefresh()
   function restore() {
@@ -691,8 +698,24 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   stdin.once('end',quit)
   for (const signal of ['SIGTERM','SIGHUP','SIGINT']) process.on(signal,quit)
   let attaching=false
-  async function attachSession(row:Fields) {
+  function attachSession(row:Fields) {
     if (attaching) return
+    const {mode,attempt}=attachMode(read(dir),row.task)
+    if (attempt!==(row.dispatchId??row.attempt??null)) throw Error('Assignment changed. Reopen the conversation.')
+    if (mode==='reconnect') {
+      const address=workerPane(row)
+      if (!address) throw Error('Session already attached elsewhere')
+      openChat(index)
+      return enterTerminal(undefined,address)
+    }
+    if (mode==='observe' || row.task==='leader' && liveLeader?.stream.streaming) {
+      openChat(index)
+      notice='Observing '+row.task+' · task still running'
+      return
+    }
+    void resumeSession(row)
+  }
+  async function resumeSession(row:Fields) {
     if (terminals.size) {notice='Exit embedded terminals before a full-screen attach';draw();return}
     attaching=true
     clearTimeout(timer)
@@ -916,7 +939,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       },
       attach() {
         if (!dir) throw Error('No active session to attach yet')
-        void attachSession(row)
+        attachSession(row)
       }}
     if (!Object.hasOwn(run,name)) return false
     run[name]()
@@ -1191,7 +1214,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } else if (!confirm && !page && cmd==='tui' && k==='m') {
       openChat(index)
     } else if (!confirm && !page && cmd==='tui' && k==='a') {
-      if (terminals.has(channel(row)) || workerPane(row)) return selectAgent(index)
       return attachSession(row)
     } else if (!confirm && !page && k==='space' && data.tasks[0].task==='leader') {
       folded=!folded

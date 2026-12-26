@@ -8,14 +8,28 @@ import {attachArgs,attached,discover,identified} from '../agents/agents.ts'
 import {need,snapshot} from '../governance/git.ts'
 import {edit,task} from '../store/store.ts'
 import {background} from './leader.ts'
+import {claimSession} from './session.ts'
 import {waiting} from './protocol.ts'
 
-export function attachTarget(s:Fleet,target:string,expected?:string|null) {
+function participant(s:Fleet,name:string) {
   need(!process.env.FLEET_ROLE,'Only a user can attach interactively')
-  need(target!=='review','Attach works on leader or worker sessions, not reviews')
-  const owner=target==='leader'?s.leader:task(s,target)
-  need(owner,'No '+target+' session to attach')
+  need(name!=='review','Attach works on leader or worker sessions, not reviews')
+  const owner=name==='leader'?s.leader:task(s,name)
+  need(owner,'No '+name+' session to attach')
   need(owner.agent?.tool && owner.agent.tool!=='native','Attach works on managed CLI sessions only')
+  return owner
+}
+
+// A disappearing terminal must never silently turn a reconnect into a resume.
+export function attachMode(s:Fleet,name:string) {
+  const owner=participant(s,name)
+  const attempt=owner.dispatch?.id??owner.runs.at(-1)?.id??null
+  const mode=attached(owner)?'reconnect':owner.state==='running' || owner.dispatch?'observe':'resume'
+  return {mode,attempt}
+}
+
+export function attachTarget(s:Fleet,target:string,expected?:string|null) {
+  const owner=participant(s,target)
   need(!attached(owner),'Session already attached')
   need(!owner.checking && !owner.dispatch && !['running','queued','dispatching'].includes(owner.state),
     'Wait for the active turn to finish or recover it first')
@@ -31,17 +45,19 @@ export function attachTarget(s:Fleet,target:string,expected?:string|null) {
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
 function reserve(dir:string,name:string,expected?:string|null,embedded=false) {
   const id=randomUUID()
-  const target=edit(dir,s=>{
+  const {spec,writer}=edit(dir,s=>{
     const spec=attachTarget(s,name,expected)
     const owner=name==='leader'?s.leader:task(s,name)
     if (embedded) {
       need(spec.tool==='claude','Embedded terminals currently support Claude workers')
       need(!owner.gate && owner.state!=='done','Select a confirmed, unfinished worker session')
     }
+    const writer=claimSession(dir,name,owner.agent,owner.runs.at(-1).session)
     owner.attachment={id,pid:process.pid,startedAt:new Date().toISOString()}
-    return spec
+    return {spec,writer}
   })
-  return {target,release() {
+  return {target:spec,writer,release() {
+    writer?.release()
     const wake=edit(dir,s=>{
       const owner=name==='leader'?s.leader:task(s,name)
       if (owner.attachment?.id!==id) return
@@ -100,9 +116,11 @@ export function localTerminal(repo:string,tool:string,cols:number,rows:number,cl
 /** Hiding a worker pane keeps its session reserved until the child exits. */
 export function workerTerminal(dir:string,name:string,attempt:string,cols:number,rows:number,closed:Closed) {
   need(name!=='leader' && attempt,'Select a worker with a confirmed session')
-  const {target,release}=reserve(dir,name,attempt,true)
+  const {target,writer,release}=reserve(dir,name,attempt,true)
   try {
-    return spawnTerminal(name,target.cwd,target.argv,cols,rows,closed,release)
+    const child=spawnTerminal(name,target.cwd,target.argv,cols,rows,closed,release)
+    try {writer?.track(child.pid)} catch(e) {child.kill();throw e}
+    return child
   } catch(e) {
     release()
     throw e

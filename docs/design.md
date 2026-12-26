@@ -37,8 +37,14 @@ A busy worker can read a new instruction later because Fleet saves it in an [inb
 
 To continue a stopped task, Fleet checks the native session ID. If it cannot confirm the session, it pauses for inspection. A handoff copies the changes allowed for that task to a new worktree and keeps the original checkout intact.
 
+## Who controls a session?
+
+Fleet allows multiple observers and [one local writer](../src/orchestration/session.ts) per tool, storage location and native session ID. An idle live leader still owns its session. Closing a pane disconnects the viewer. Exiting the CLI releases control.
+
+External programs can bypass this lock. Before resuming, Fleet checks explicit Claude and Codex resume commands and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. Another machine or a later in-app session switch can escape detection.
+
 ## Why check the commit again?
 
 Imagine the reviewer approved commit **A**. A worker then changes the retry logic, creating **B**. The tests and review covered **A**. The last edit still needs checking.
 
-Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. Protected changes also require human sign-off. Before [publishing](../src/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
+Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. Protected changes also require human sign-off. A change in a retained worker checkout or a task file on the checked-out integration branch invalidates the audit at the gate. Before [publishing](../src/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
