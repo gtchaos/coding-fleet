@@ -3,6 +3,7 @@ import {Input,ProcessTerminal,TuiAltScreen,visibleWidth,decodePrintableKey,isKey
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary} from './format.ts'
+import {capabilities,vendorList} from '../agents/agents.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
@@ -85,7 +86,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
-    'Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '←           Switch agents with an empty prompt','Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -148,8 +149,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return lines
   }
   // The line under the prompt starts where the prompt's text does.
+  let shortcutsOpen=false
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
+    if (shortcutsOpen) return ['← agents · Tab next · Shift+Tab previous','/ commands · Ctrl+T team · Ctrl+O activity',
+      '↑↓ history · PgUp/PgDn scroll · Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
+      .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
     const row=data.tasks[index]
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
@@ -161,8 +166,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),'warn')]
     const model=[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort].filter(Boolean).join(' ')
-    const shortcuts=data.tasks.length>1?'Tab switch · Ctrl+T team · /help':'/help for shortcuts'
-    if (rowCount()<18) return [paint(compact(w,[model,usage,ref,data.tasks.length>1?'Tab switch':'/help']),'muted')]
+    const shortcuts=data.tasks.length>1?'← for agents · ? for shortcuts · Tab switch · Ctrl+T team':'← for agents · ? for shortcuts'
+    if (rowCount()<18) return [paint(compact(w,[model,'← agents','? shortcuts',usage,ref,'/help']),'muted')]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
     const fields:[string,Role][]=[[model,'warn'],[usage,'muted'],[path,'ok'],[ref,'accent']]
     let line='',used=0
@@ -531,7 +536,35 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     scheduleRefresh()
     return refresh()
   }
-  function resetComposer() {
+  function switchAgent() {
+    const items=data.tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
+      description:i===index?'Current chat':nextLabel(t.state)}))
+    // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
+    const allowed=vendorList(options.vendors)
+    const routes=new Map<string,Route>()
+    for (const c of capabilities()) {
+      if (!c.installed || c.tool===data.tasks[0]?.tool || c.requiresModel || options.model || options.provider ||
+        allowed.length && !allowed.includes(c.vendor) || options.transport && !c.transports.includes(options.transport) ||
+        options.effort && !c.effort) continue
+      const key='new:'+c.tool
+      routes.set(key,choose(repo,{...options,agent:c.tool}))
+      items.push({value:key,label:c.tool,description:'New chat · '+c.vendor})
+    }
+    menu={id:'agents',title:'Switch agent',items,hint:'↑↓ select · Enter open · Esc cancel',
+      pick:guard((value:string)=>{
+        menu=undefined
+        const agent=routes.get(value)
+        if (agent) {
+          if ([...conversations.values()].some(c=>c.editor.getText())) throw Error('Send or clear drafts before starting a new chat')
+          resetComposer(agent)
+        } else {
+          const next=data.tasks.findIndex(t=>'chat:'+t.task===value)
+          if (next<0) throw Error('Agent no longer available')
+          openChat(next)
+        }
+      })}
+  }
+  function resetComposer(agent?:Route) {
     liveLeader?.detach()
     liveLeader=undefined
     conversations.clear()
@@ -540,7 +573,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     dir=''
     present()
     options={...options,publish:undefined,key:undefined}
-    draftAgent=choose(repo,options)
+    draftAgent=agent??choose(repo,options)
     snapshot=emptyRun(draftAgent)
     data=emptyView(draftAgent)
     index=0
@@ -578,7 +611,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (arg) return false
     const run:Record<string,()=>void>={
-      quit,exit:quit,q:quit,team:leaveChat,
+      quit,exit:quit,q:quit,team:leaveChat,agents:switchAgent,
       decide() {
         if (!decisions().length) throw Error('No pending decisions')
         later.clear()
@@ -652,6 +685,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
     const talk=thisChat(), {scroll}=talk, k=parseKey(raw)
+    if (shortcutsOpen) {
+      shortcutsOpen=false
+      if (raw==='?' || k==='escape') return true
+    } else if (raw==='?' && !talk.asked && !talk.field.getText()) {shortcutsOpen=true;return true}
     if (k==='ctrl+o') {
       const row=data.tasks[index]
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
@@ -659,7 +696,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return true
     }
     if (k==='ctrl+t') {leaveChat();return true}
-    if (talk.field.isShowingAutocomplete()) return false
+    if (!talk.choices && talk.field.isShowingAutocomplete()) return false
+    if (k==='left' && !talk.asked && !talk.field.getText()) {switchAgent();return true}
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
     // A choice on screen takes Escape to close it or set aside what is pending, and a digit to pick. Its list takes the rest.
     const open=choice()
@@ -672,6 +710,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return true
     }
     if (open && thisChat().choices) {
+      if (menu && (k==='tab' || k==='shift+tab')) return true
       const picked=/^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
       if (picked) {open.pick(picked.value);return true}
       if (k!=='tab' && k!=='shift+tab' && k!=='escape') return false

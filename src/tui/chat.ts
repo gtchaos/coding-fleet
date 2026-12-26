@@ -1,5 +1,5 @@
 import {Box,CombinedAutocompleteProvider,Container,Editor,HStack,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
-  truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
+  parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
 import {roles,surface} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
@@ -54,6 +54,7 @@ const reply=(text:string)=>{
 }
 
 export const slashCommands=[
+  {name:'agents',description:'Switch agent or open a new chat'},
   {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
   {name:'attach',description:'Open the native CLI session'},
   {name:'team',description:'Tasks, logs, diffs and decisions'},
@@ -79,9 +80,62 @@ export interface Choice {id:string,title:string,detail?:string,items:SelectItem[
 export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
   editable:()=>boolean,submit:(text:string)=>void}
 
+// Port the selection rules of openai/codex codex-rs/tui/src/bottom_pane/command_popup.rs
+// (f8cc658d). A redraw never changes the highlighted command. Only editing the token does.
+class CommandPopup {
+  token=''
+  items:typeof slashCommands=[]
+  index=0
+  update(text:string) {
+    if (text===this.token) return
+    this.token=text
+    const filter=text.slice(1).toLowerCase()
+    this.items=/^\/[a-z]*$/i.test(text)?slashCommands.filter(c=>c.name.startsWith(filter)):[]
+    const exact=this.items.findIndex(c=>c.name===filter)
+    this.index=exact>=0?exact:this.items[0]?.name==='quit'?-1:0
+  }
+  move(delta:number) {
+    const n=this.items.length
+    this.index=this.index<0?(delta>0?0:n-1):(this.index+n+delta)%n
+  }
+  render(width:number) {
+    const start=Math.max(0,Math.min(this.index-4,this.items.length-8))
+    const rows=this.items.slice(start,start+8).map((item,i)=>{
+      const selected=i+start===this.index
+      const label=(selected?'→ ':'  ')+('/'+item.name).padEnd(11)
+      const line=truncateToWidth(label+item.description,width,'…')
+      return selected?roles.selected(strong(line)):muted(line)
+    })
+    const hint=this.index<0?'↑↓ select · Tab complete · Esc close':'↑↓ select · Enter run · Tab complete · Esc close'
+    return [...rows,muted(truncateToWidth('  '+hint,width,'…'))]
+  }
+}
+
 // Draw inside pi-tui's padding so its IME cursor, wrapping and completion menu stay aligned.
 class Composer extends Editor {
   placeholder='Ask Fleet anything'
+  private commands=new CommandPopup()
+  private commandOpen() {
+    const text=this.getText()
+    this.commands.update(text)
+    return this.commands.items.length>0 && this.getCursor().col===text.length
+  }
+  override isShowingAutocomplete() {return this.commandOpen() || super.isShowingAutocomplete()}
+  override handleInput(raw:string) {
+    if (this.commandOpen()) {
+      const k=parseKey(raw), menu=this.commands
+      if (k==='escape') {menu.items=[];return}
+      if (k==='up' || k==='down') {menu.move(k==='up'?-1:1);return}
+      if (k==='enter' || k==='tab') {
+        if (menu.index<0 && k==='enter') return
+        this.setText('/'+menu.items[Math.max(0,menu.index)].name+' ')
+        menu.update('')
+        if (k==='tab') return
+      }
+    }
+    super.handleInput(raw)
+    this.commands.update(this.getText())
+  }
   protected override renderTopBorder(width:number,hidden:number) {
     return hidden?super.renderTopBorder(width,hidden):' '.repeat(width)
   }
@@ -96,7 +150,9 @@ class Composer extends Editor {
       const hint=truncateToWidth(this.placeholder,width-4,'…')
       lines[1]=lines[1].slice(0,-(width-3))+muted(hint)+' '.repeat(width-3-visibleWidth(hint))
     }
-    return lines.map(surface)
+    const shaded=lines.map(surface)
+    if (this.commandOpen()) shaded.push(...this.commands.render(width))
+    return shaded
   }
 }
 
@@ -107,7 +163,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const composer=()=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
-    field.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
+    field.setAutocompleteMaxVisible(5)
+    field.setAutocompleteProvider(new CombinedAutocompleteProvider([],cwd))
     return field
   }
   const editor=composer()
