@@ -53,6 +53,11 @@ async function isolated(s:Fleet,record:Fields,head:string,fn:(cwd:string)=>Promi
   }
 }
 
+/** A reviewer's reply: the JSON object alone, or alone inside one Markdown code fence, which models add unasked. */
+function verdict(reply:string):Fields {
+  const fenced=reply.trim().match(/^```(?:json)?[ \t]*\n([\s\S]*?)\n```$/i)
+  try {return JSON.parse(fenced?fenced[1]:reply)} catch {throw Error('The reviewer did not reply with the JSON it was asked for')}
+}
 function validate(s:Fleet,a:Audit,review:Fields) {
   const authors=s.tasks.flatMap(t=>t.runs.map(r=>r.session)).filter(Boolean)
   need(review?.commit===a.commit && ['pass','fail'].includes(review.verdict) &&
@@ -163,7 +168,7 @@ export async function audit(dir:string,options:Fields) {
           const answer=observe(s.reviewer.tool,run)
           need(run.failure!=='login_required','Sign in locally, then rerun fleet audit')
           need(run.state==='passed' && run.success!==false && run.evidence!=='mismatch','Review CLI failed')
-          validate(s,a,JSON.parse(answer))
+          validate(s,a,verdict(answer))
         } finally {
           need(fs.lstatSync(patch).isFile() && fs.readFileSync(patch,'utf8')===diff,'Review input changed')
           fs.unlinkSync(patch)

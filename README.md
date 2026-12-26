@@ -159,7 +159,7 @@ Following [Orca’s orchestration guide](https://github.com/stablyai/orca/blob/m
 
 Under `auto`, an ACP request to run Fleet inside a shell, behind `env` or chained with another command still goes to you. This catches the direct way for an agent to drop its role and approve its own work. It is a check on the command text, not a sandbox. An agent that writes a script and runs it gets around it, and an agent in CLI mode is never asked at all. The gate, the audit and your review of the PR are what protect the result.
 
-Use `--permissions ask` to answer prompts yourself. Then only a leader's own Fleet commands from a [closed list](src/governance/approval.ts) are allowed without you, headless Claude follows your own Claude settings, and Codex keeps its `workspace-write` sandbox. Reviewers stay read-only under both, and Gemini, Antigravity, Pi and OpenCode in CLI mode keep their own settings.
+Use `--permissions ask` to answer prompts yourself. Then only a leader's own Fleet commands from a [closed list](src/governance/approval.ts) are allowed without you, headless Claude follows your own Claude settings, and Codex keeps its `workspace-write` sandbox. Reviewers stay read-only under both, and a Claude or Pi reviewer starts without your MCP servers, and Gemini, Antigravity, Pi and OpenCode in CLI mode keep their own settings.
 
 **Publication can be authorized at startup.** `fleet run "Fix login" --publish draft` lets the leader open a draft PR once the gate passes. `--publish ready` also covers a PR that is ready for review. This authorization belongs to the Run: it stays in place after a human-initiated `fleet handoff leader`, while the delivery gate and independent review still apply to the exact commit. A single-use `fleet pr allow` grant (scoped to one audit) and any pending ACP permission prompts are revoked on leader handoff. Without `--publish` the leader waits for `fleet pr allow`. Fleet never merges a PR.
 
@@ -343,7 +343,7 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 
 ## Terminal controls
 
-Chat keeps one title line for the participant, provider and session state. The footer shows the model or CLI, effort, reported tokens and branch as space permits. A leading `~` marks a requested setting and a trailing `+` means usage is incomplete. The footer uses the integration branch once a plan exists, otherwise the checkout branch at startup. Type `/help` for commands.
+Chat keeps one title line for the participant, provider and session state. The footer shows the model or CLI, effort, reported tokens and branch as space permits. A leading `~` marks a requested setting and a trailing `+` means usage is incomplete. Token counts include cached input for every CLI, so a Claude count is what the session read and wrote, not only what was billed at the full rate. The footer uses the integration branch once a plan exists, otherwise the checkout branch at startup. Type `/help` for commands.
 
 Your messages start with **❯** and agent replies with **●**. Chat hides routine receipts after a successful turn. Waiting messages, uncertain delivery and outstanding confirmation requests stay visible. Use `fleet history` for the full record.
 

@@ -1,6 +1,6 @@
 import {needsDesign} from '../store/rules.ts'
 import {originalHost} from '../agents/agents.ts'
-import {references} from '../paths.ts'
+import {cli,references} from '../paths.ts'
 import type {Task,Fleet} from '../types.ts'
 import {guidance} from '../orchestration/protocol.ts'
 import {readFileSync} from 'node:fs'
@@ -19,6 +19,9 @@ export function instructions(role:string) {
   }
   return ['Fleet role: '+role,section('Shared'),section(role)].join('\n')
 }
+
+/** How an agent reaches this very CLI. A bare fleet on its PATH may be missing or another version. */
+export const cliPrefix=(s:Fleet)=>'Use this CLI argv prefix (no shell interpolation): '+JSON.stringify([process.execPath,cli,'-f',s.name])
 
 export function designInput(s:Fleet) {
   return {objective:s.leader?.goal,design:s.design,base:s.base,checks:s.checks,
