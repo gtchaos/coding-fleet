@@ -1,4 +1,4 @@
-import {ScrollView,VStack,wrapTextWithAnsi,type Input,type Component} from '@earendil-works/pi-tui'
+import {getKeybindings,getSelectPageIndex,ScrollView,VStack,wrapTextWithAnsi,type Input,type Component} from '@earendil-works/pi-tui'
 import type {Fields,Fleet} from '../types.ts'
 import {liveActivity,recent} from '../orchestration/logs.ts'
 import {diff} from '../orchestration/workers.ts'
@@ -119,7 +119,7 @@ export function teamBoard(cmd:string,state:()=>BoardState,handleInput:(raw:strin
     screen.push(input?input.field.render(w)[0]:
       paint(fit(confirm ? `${confirm} ${row.task}? y confirm / n cancel` : notice || (!page && row.gate && cmd==='tui'?'g decide  ':'')+keys,w),notice||confirm?'warn':'strong'))
     return screen
-  }),capturesViewportInput:true,handleInput}
+  }),get capturesViewportInput() {return !page},handleInput}
 
   let content='', patch=false
   function show(text:string, key?:string, isPatch=false) {
@@ -154,13 +154,25 @@ export function teamBoard(cmd:string,state:()=>BoardState,handleInput:(raw:strin
       content=''
       return from
     },
-    move(k:string) {
-      const step=k==='pageDown'||k==='pageUp'?Math.max(1,(scroll?.viewportHeight??shown)-1):
-        k==='home'||k==='end'?Number.MAX_SAFE_INTEGER:1
-      const delta=['down','j','pageDown','end'].includes(k)?step:-step
+    navigate(raw:string,key:string) {
       const {index,data}=state()
-      if (scroll) scroll.scrollBy(delta)
-      else if (!folded) return Math.max(0,Math.min(data.tasks.length-1,index+delta))
+      const count=folded?1:data.tasks.length
+      // Pi handles viewport paging and search on detail pages, selection paging on the roster.
+      if (!scroll) {
+        const next=getSelectPageIndex(getKeybindings(),raw,index,count,Math.max(1,shown-1))
+        if (next!==undefined) return next
+      }
+      if (key==='home' || key==='end') {
+        if (!scroll) return key==='home'?0:count-1
+        if (key==='home') scroll.scrollToStart()
+        else scroll.scrollToEnd()
+        return index
+      }
+      const up=key==='up' || key==='k'
+      if (!up && key!=='down' && key!=='j') return
+      const delta=up?-1:1
+      if (!scroll) return Math.max(0,Math.min(count-1,index+delta))
+      scroll.scrollBy(delta)
       return index
     },
     commands(index:number) {

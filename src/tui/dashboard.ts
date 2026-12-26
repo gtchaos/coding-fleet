@@ -6,7 +6,7 @@ import {adopt,paint} from './theme.ts'
 import {clean,prLink} from './format.ts'
 import {alive,capabilities,vendorList} from '../agents/agents.ts'
 import {authStatus,authenticate} from '../agents/auth.ts'
-import {authPicker,diagnostics,modelPicker,statuses} from './agent-controls.ts'
+import {authPicker,diagnostics,modelPicker,agentPicker} from './agent-controls.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {terminalPanes} from './panes.ts'
 import {attach,attachMode,newFork} from '../orchestration/attach.ts'
@@ -154,18 +154,26 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     sidebarPinned=!showSidebar()
   }
   let tokenStats:TokenUsage|undefined
+  function footerMode(quiet:boolean) {
+    if (reading) return 'transcript'
+    if (chord) return 'chord'
+    if (shortcutsOpen) return 'shortcuts'
+    if (side.focused) return 'sidebar'
+    return quiet?'quiet':'chat'
+  }
   function footer(width:number) {
     const talk=thisChat(), quiet=quietFooter(talk)
     const waiting=deciding()?[]:decisions()
     const next=waiting.find(d=>!later.has(d.id))
     const row=data.tasks[index]
     return footerLines(Math.max(1,width-2),{
-      row, quiet, reading, chord, shortcutsOpen, notice, directory,
+      row, notice, directory,
+      mode:footerMode(quiet),
       ref:snapshot.ref?.replace(/^refs\/heads\//,'')??branch,
       title:dir?clean(snapshot.title??row.goal??'').trim():'',
-      small:rowCount()<18, focused:side.focused, tokenStats,
+      small:rowCount()<18, tokenStats,
       target:quiet?undefined:footerTarget(), pull:data.pr,
-      pending:waiting.length>0, sender:next?.from,
+      decision:waiting.length?{sender:next?.from}:undefined,
       attention:row.attention && locked() && !choice()?row.attention:undefined,
       state:mode() || (quiet?'':talk.inlineStatus),
       shell:talk.shell.running?'running':talk.editor.shellMode?'editing':undefined,
@@ -256,12 +264,9 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     const history=shell?talk.shell.history.map(e=>e.body):prompts(talk)
     const items=[...new Set(history.reverse())].map(value=>({value,label:clean(value)}))
     if (!items.length) {notice=shell?'No local commands yet':'No prompts yet in this chat';return}
-    menu={id:'history',title:shell?'Shell history':'Prompt history',search:shell?'Search commands':'Search prompts',items,
+    show({id:'history',title:shell?'Shell history':'Prompt history',search:shell?'Search commands':'Search prompts',items,
       hint:'Ctrl+R next · ↑↓ select · Enter edit · Esc cancel',
-      pick:guard((value:string)=>{
-        menu=undefined
-        if (talk===thisChat() && !locked()) talk.editor.setText(value)
-      })}
+      pick:value=>{if (talk===thisChat() && !locked()) talk.editor.setText(value)}})
   }
   function thisChat() {
     let found=conversations.get(chat)
@@ -321,7 +326,11 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     notice=row.task==='leader' && leaderBlockReason(row) || 'Read only · Esc back to the leader'
   })}
   const terminalLayout=panes.layout(parts,()=>side.focused,()=>chord)
-  let focused:Component|undefined
+  function focusTarget(talk?:Conversation):Component {
+    if (panes.active || side.focused || reading) return lockedChat
+    if (!talk) return input?.field??board.focus
+    return talk.input??(locked()?lockedChat:talk.editor)
+  }
   let deferLeader=!!reconnect && 'name' in reconnect
   function draw() {
     if (deferLeader && !panes.active) {
@@ -336,8 +345,8 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       activeChat=talk
     }
     tui.setLayoutRoot(narrow?parts.side:terminal?terminalLayout:talk?.root??board.root)
-    const target=terminal || side.focused || reading?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board.focus
-    if (target!==focused) tui.setFocus(focused=target)
+    const target=focusTarget(talk)
+    if (!tui.hasOverlay() && target!==tui.getFocusedComponent()) tui.setFocus(target)
     tui.requestRender()
   }
   function ask(label:string,fields:Omit<Prompt,'field'>) {
@@ -354,12 +363,12 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       draw()
     }
   }
-  function onKey(run:(key:string,ch:string)=>void) {
+  function onKey(run:(key:string,ch:string,raw:string)=>void) {
     const act=guard(run)
     return (raw:string)=>{
       // A paste is text for a composer, never a series of shortcuts.
       if (raw.startsWith('\x1b[200~')) return
-      act(parseKey(raw)??'',decodePrintableKey(raw)??raw)
+      act(parseKey(raw)??'',decodePrintableKey(raw)??raw,raw)
     }
   }
   const nudge=monitor.wake
@@ -513,12 +522,9 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     if (!targets.length) {notice='No background terminals';return}
     const items=targets.map(({label,description},i)=>({value:String(i),label,description}))
     if (stop) items.unshift({value:'cancel',label:'Cancel',description:'Keep all terminals running'})
-    menu={id:stop?'stop':'ps',title:stop?'Close a background terminal':'Background terminals',items,
+    show({id:stop?'stop':'ps',title:stop?'Close a background terminal':'Background terminals',items,
       hint:stop?'↑↓ select · Enter close selected · Esc cancel':'↑↓ select · Enter view · Esc cancel',
-      pick:guard((value:string)=>{
-        menu=undefined
-        if (value!=='cancel') targets[Number(value)].select()
-      })}
+      pick:value=>{if (value!=='cancel') targets[Number(value)].select()}})
   }
   function show(choice:Choice) {
     menu={...choice,pick:guard((value:string)=>{menu=undefined;choice.pick(value)})}
@@ -574,44 +580,20 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       else handOff()
     }))
   }
+  function useAgent(agent:Route) {
+    checkDrafts()
+    resetComposer(agent)
+  }
   function pickModel(tool?:string) {
-    modelPicker(repo,options,participant('leader'),!!dir,show,agent=>{
-      checkDrafts()
-      resetComposer(agent)
-    },draw,tool)
+    modelPicker(repo,options,participant('leader'),!!dir,show,useAgent,draw,tool)
   }
   function switchAgent() {
-    const status=statuses(repo,draw)
-    const items=data.tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
-      get description(){return (i===index?'Current chat':nextLabel(t.state))+' · '+status(t.tool,participant(t.task)?.provider)}}))
-    // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
-    const routes=new Map<string,Route>()
-    for (const c of localTools()) {
-      if (c.tool===data.tasks[0]?.tool) continue
-      if (c.requiresModel || options.model || options.provider ||
-        options.transport && !c.transports.includes(options.transport) ||
-        options.effort && !c.effort) {
-        items.push({value:'model:'+c.tool,label:c.tool,get description(){return '/model · '+status(c.tool)}})
-        continue
-      }
-      const key='new:'+c.tool
-      routes.set(key,choose(repo,{...options,agent:c.tool}))
-      items.push({value:key,label:c.tool,get description(){return 'New chat · '+c.vendor+' · '+status(c.tool)}})
-    }
-    menu={id:'agents',title:'Switch agent',items,current:items[index]?.value,search:'Search agents',hint:'↑↓ select · Enter open · Esc cancel',
-      pick:guard((value:string)=>{
-        menu=undefined
-        if (value.startsWith('model:')) return pickModel(value.slice(6))
-        const agent=routes.get(value)
-        if (agent) {
-          checkDrafts()
-          resetComposer(agent)
-        } else {
-          const next=data.tasks.findIndex(t=>'chat:'+t.task===value)
-          if (next<0) throw Error('Agent no longer available')
-          selectAgent(next)
-        }
-      })}
+    show(agentPicker({repo,options,tasks:data.tasks,index,tools:localTools(),participant,draw,
+      model:pickModel,start:useAgent,open(task) {
+        const next=data.tasks.findIndex(t=>t.task===task)
+        if (next<0) throw Error('Agent no longer available')
+        selectAgent(next)
+      }}))
   }
   function checkDrafts() {
     if ([...conversations.values()].some(c=>c.editor.getText())) throw Error('Send or clear drafts before starting a new chat')
@@ -676,13 +658,12 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       if (!dir) throw Error('Start or resume a thread before renaming it')
       const save=(value:string)=>{
         snapshot.title=renameRun(dir,value)
-        menu=undefined
         notice='Renamed thread to '+snapshot.title
       }
       if (arg) save(arg)
-      else menu={id:'rename',title:'Rename thread',items:[],hint:'Enter save · Esc cancel',
+      else show({id:'rename',title:'Rename thread',items:[],hint:'Enter save · Esc cancel',
         initial:clean(snapshot.title??snapshot.leader?.goal??snapshot.tasks[0]?.goal??data.fleet).trim(),
-        pick:guard(save)}
+        pick:save})
       return true
     }
     if (name==='fork') {
@@ -716,10 +697,10 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
         const {home,list}=location(repo)
         const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && (!dir || r.fleet!==data.fleet))
         if (!runs.length) throw Error('No other runs in this repository')
-        menu={id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
+        show({id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
           items:runs.map(r=>({value:r.fleet,label:clean(r.title??r.objective??r.fleet),
             description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet,r.title && r.objective?clean(r.objective):''].filter(Boolean).join(' · ')})),
-          pick:guard((name:string)=>openRun(location(repo,name).dir!))}
+          pick:name=>openRun(location(repo,name).dir!)})
         draw()
       },
       help() {
@@ -855,7 +836,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       return true
     }
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
-    // A choice on screen takes Escape to close it or set aside what is pending, and a digit to pick. Its list takes the rest.
+    // Explicit menus can use one-key shortcuts. A decision can arrive while typing.
     const open=choice()
     if (open && k==='escape' && (menu || !locked())) {
       if (menu) menu=undefined
@@ -985,7 +966,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     guard(()=>{taken=chatKey(raw)})()
     return taken?{consume:true}:undefined
   })
-  function boardKey(k:string,ch:string) {
+  function boardKey(k:string,ch:string,raw:string) {
     const row=data.tasks[index]
     if (k==='q' || k==='ctrl+d') return quit()
     if (confirm) {
@@ -1002,10 +983,8 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
       notice='Requested one resume for '+row.task
       return
     }
-    if (['down','j','up','k','pageDown','pageUp','home','end'].includes(k)) {
-      index=board.move(k)
-      return
-    }
+    const selection=board.navigate(raw,k)
+    if (selection!==undefined) {index=selection;return}
     if (board.reading) {
       if (k!=='escape') return
       const from=board.close()

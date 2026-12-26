@@ -57,6 +57,8 @@ test('the board stays interactive during Git polling and remembers detail scroll
     fs.unlinkSync(wrapper)
     fs.rmSync(pending,{force:true})
   }
+  s.type('\x1b[6~')
+  await s.see('reportedTokens')
   s.type('\x1b[F')
   await s.see('originalHost')
   s.type('\x1b')

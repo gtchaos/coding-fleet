@@ -28,17 +28,12 @@ interface Footer {
   ref:string
   title:string
   small:boolean
-  quiet:boolean
-  focused:boolean
-  reading:boolean
-  chord:boolean
-  shortcutsOpen:boolean
+  mode:'transcript'|'chord'|'shortcuts'|'sidebar'|'quiet'|'chat'
   notice:string
   tokenStats?:TokenUsage
   target?:{label:string,pending:boolean}
   pull?:Fields
-  pending:boolean
-  sender?:string
+  decision?:{sender?:string}
   attention?:string
   state:string
   shell?:'running'|'editing'
@@ -48,11 +43,11 @@ interface Footer {
 
 /** Layout only. The controller chooses the same target for this hint and F2. */
 export function footerLines(w:number,info:Footer) {
-  const {row,reading,chord,shortcutsOpen,notice,quiet,target,small,tokenStats,pull,pending,sender,
-    attention,state,shell,ref,directory,title,focused}=info
-  if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
-  if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
-  if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J worker terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','!command run locally · Ctrl+C interrupt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+  const {row,mode,notice,target,small,tokenStats,pull,decision,attention,state,shell,ref,directory,title}=info
+  const quiet=mode==='quiet' || mode==='sidebar'
+  if (mode==='transcript') return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
+  if (mode==='chord') return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
+  if (mode==='shortcuts') return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J worker terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','!command run locally · Ctrl+C interrupt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
     'Ctrl+V paste image · Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','F2 view Needs You or active agents when shown','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
     .map(line=>paint(fit(line,w),'muted'))
   if (notice) return [paint(fit(notice,w),'warn')]
@@ -70,7 +65,8 @@ export function footerLines(w:number,info:Footer) {
     if (size>w) return paint(fit('F2 to view',w),'strong')
     return left+' '.repeat(w-room-size)+(pr?prLink(pr,right):right)
   }
-  if (pending) {
+  if (decision) {
+    const {sender}=decision
     const prompt=sender?'◆ '+sender+' needs your decision · send or clear your message to answer':'◆ Decision pending · /decide'
     return [withTail(paint(fit(sender && measure(prompt)>room?'◆ Clear draft to answer':prompt,room),'warn'))]
   }
@@ -93,7 +89,7 @@ export function footerLines(w:number,info:Footer) {
     used+=size
   }
   if (subject && used+7<=w) line+=paint(' · ','muted')+paint(truncateToWidth(subject,w-used-3,'…'),'accent')
-  if (focused) return [paint(fit([model,path,ref,subject].filter(Boolean).join(' · '),w),'muted'),'']
+  if (mode==='sidebar') return [paint(fit([model,path,ref,subject].filter(Boolean).join(' · '),w),'muted'),'']
   if (quiet) return [line,'']
   const keys=compact(room,[local,state,jobs,hint]).split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter|esc(?= to interrupt))/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
   return [line,withTail(keys)]
