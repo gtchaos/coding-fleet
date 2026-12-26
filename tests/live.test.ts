@@ -256,7 +256,7 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
 })
 
 // Holds each turn open until the test creates a file, like a leader that is still thinking.
-const slowCodex=(starts:string,go:string)=>String.raw`
+const slowCodex=(starts:string,go:string,ready='')=>String.raw`
   const fs=require('fs'), rl=require('readline')
   if(process.argv[2]!=='app-server') process.exit(9)
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
@@ -264,7 +264,13 @@ const slowCodex=(starts:string,go:string)=>String.raw`
   setTimeout(()=>process.exit(8),30000) // A failed test leaves nothing behind.
   rl.createInterface({input:process.stdin}).on('line',line=>{
     const msg=JSON.parse(line)
-    if(msg.method==='initialize') return send({id:msg.id,result:{}})
+    if(msg.method==='initialize') {
+      const ready=${JSON.stringify(ready)}
+      const initialize=()=>send({id:msg.id,result:{}})
+      if(!ready) return initialize()
+      const timer=setInterval(()=>{if(fs.existsSync(ready)){clearInterval(timer);initialize()}},25)
+      return
+    }
     if(msg.method==='thread/start'||msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
@@ -290,6 +296,65 @@ async function until(check:()=>unknown,ms=15000) {
   }
 }
 const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
+
+test('a cold start keeps the first message above progress on the same row through completion',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), ready=path.join(r.tmp,'ready'), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go,ready))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('hello\r')
+  const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ hello'))
+  const queued=await screen.see('❯ hello')
+  assert.doesNotMatch(queued,/You · waiting|1 queued/)
+  assert.ok(row(queued)>=0)
+  fs.writeFileSync(ready,'')
+  const running=await screen.see('working on it')
+  assert.equal(row(running),row(queued))
+  assert.ok(running.indexOf('❯ hello')<running.indexOf('working on it'))
+  fs.writeFileSync(go,'')
+  assert.equal(row(await screen.see('● finished turn-1')),row(queued))
+  fs.rmSync(go)
+  screen.type('second question\r')
+  const warmRow=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ second question'))
+  const sent=await screen.see('❯ second question')
+  assert.ok(warmRow(sent)>row(sent))
+  assert.doesNotMatch(sent,/You · waiting|1 queued/)
+  assert.equal(warmRow(await screen.see('working on it')),warmRow(sent))
+  fs.writeFileSync(go,'')
+  assert.equal(warmRow(await screen.see('● finished turn-2')),warmRow(sent))
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
+test('a busy follow-up stays separate from the reply and preserves the next draft',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('hello\r')
+  const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ hello'))
+  const first=await screen.see('working on it')
+  assert.ok(row(first)>=0)
+  screen.type('follow up\r')
+  const queued=await screen.see('You · waiting')
+  assert.equal(row(queued),row(first))
+  assert.match(queued,/working on it[\s\S]*You · waiting · follow up/)
+  assert.doesNotMatch(queued,/❯ follow up/)
+  screen.type('草稿')
+  await screen.see('草稿')
+  fs.writeFileSync(go,'')
+  const done=await screen.see('● finished turn-2')
+  assert.match(done,/❯ hello[\s\S]*finished turn-1[\s\S]*❯ follow up[\s\S]*finished turn-2[\s\S]*草稿/)
+  assert.equal(done.match(/follow up/g)?.length,1)
+  assert.doesNotMatch(done,/You · waiting/)
+  assert.equal(row(done),row(first))
+  screen.type('\x15\x04')
+  assert.equal(await screen.exited,0)
+})
 
 test('live commentary gives way to one reply in the same chat',
   {skip:!typesKeys,timeout:25000},async t=>{

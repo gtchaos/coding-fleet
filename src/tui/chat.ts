@@ -1,6 +1,6 @@
-import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
+import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,TruncatedText,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
-import {prose} from './format.ts'
+import {clean,prose} from './format.ts'
 import {roles,surface,subdued,selectedCommand} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
 
@@ -191,8 +191,12 @@ class Composer extends Editor {
 
 /** One thread with its own draft and reading position, which survive switching to another participant. */
 export function conversation(tui:TUI,cwd:string,parts:Parts) {
-  const log=new Container(), live=new Container(), waiting=new Container(), stream=new Container()
-  for (const part of [log,live,waiting]) stream.addChild(part)
+  // As in Pi's interactive mode, queue previews and status have their own
+  // space above the editor. Only conversation content belongs to ScrollView.
+  const log=new Container(), live=new Container(), stream=new Container()
+  const waiting=new Container(), status=new Container()
+  stream.addChild(log)
+  stream.addChild(live)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const composer=()=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
@@ -211,6 +215,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
     {component:new VStack([
       {component:scroll,basis:0,grow:1,minSize:1},
+      {component:status,shrink:0},
+      {component:waiting,shrink:0},
       {component:asking,shrink:0,visible:()=>!!asked},
       {component:editor,shrink:1,minSize:1,visible:()=>!asked && parts.editable()},
       {component:parts.hint,shrink:0}
@@ -222,7 +228,6 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,plain,'')
   loader.stop()
   let working=false
-  live.addChild(liveText.component)
   const expanded=new Set<string>()
   return {root,editor,scroll,expanded,
     toggleSteps(width:number,active?:string) {
@@ -307,6 +312,11 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late && old.block.error===block.error && old.block.foldableRun===block.foldableRun) {next.set(block.id,old);continue}
         changed=true
         const box=new Container()
+        if (block.late) {
+          box.addChild(new TruncatedText(muted(block.head+' · ')+clean(block.body),2))
+          next.set(block.id,{block,box})
+          continue
+        }
         const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
           block.markdown?reply(prose(block.body)).component:
           block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
@@ -323,7 +333,13 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       if (!changed) return
       log.clear()
       waiting.clear()
-      for (const {block,box} of next.values()) (block.late?waiting:log).addChild(box)
+      const pending=[]
+      for (const {block,box} of next.values()) {
+        if (block.late) pending.push(box)
+        else log.addChild(box)
+      }
+      // Bound the preview even when a long paste or several follow-ups arrive.
+      for (const box of pending.slice(-2)) waiting.addChild(box)
     },
     /** Draw everything again after the theme changed: a finished message keeps the colours it was drawn in. */
     restyle() {stream.invalidate()},
@@ -336,15 +352,14 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       if (!!now===working) return
       working=!!now
       if (working) {
+        live.addChild(liveText.component)
         live.addChild(liveSteps)
-        live.addChild(loader)
-        // Keep the turn apart from a message waiting below it.
-        live.addChild(new Spacer(1))
+        status.addChild(loader)
         loader.start()
       } else {
         loader.stop()
+        status.clear()
         live.clear()
-        live.addChild(liveText.component)
       }
     }}
 }

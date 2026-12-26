@@ -263,10 +263,18 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const runs=(row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task))?.runs??[]
     const expanded=thisChat().expanded
     const mail=transcript(snapshot.mail??[],row.task,runs,run=>{
-      if (working(row) && run===runs.at(-1)) return ''
+      if (run.state==='running' && run===runs.at(-1)) return ''
       const work=record(run)
       return {body:recap(work,expanded.has(run.id)),foldable:work.calls.length>1}
     })
+    // The host can be connecting before it claims the first message. Only a
+    // previous turn in flight should push queued input below the live reply.
+    if (row.task==='leader' && runs.at(-1)?.state!=='running') {
+      for (const block of mail) if (block.late) {
+        block.late=false
+        if (['queued','idle'].includes(row.state)) block.head=''
+      }
+    }
     // A worker's thread opens with what it was asked to do, so it is never an empty screen.
     if (row.task!=='leader' && row.goal)
       mail.unshift({id:'goal',head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
@@ -301,9 +309,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const live=liveFor(row)
     if (!row.userStopped && (live?.streaming || dir && ['running','queued','checking'].includes(row.state))) {
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
-      const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??owner?.runs.at(-1)?.startedAt)
-      const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
       const run=owner?.runs.at(-1)
+      const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??(run?.state==='running'?run.startedAt:''))
+      const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
       const current=row.state==='running' && run?activity(run,!!live?.streaming):undefined
       const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
       const expanded=!!run && talk.expanded.has(run.id)
@@ -312,7 +320,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
       // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
       const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
-      const pending=row.task==='leader'?snapshot.mail?.filter(m=>m.from==='user' && m.to==='leader' && m.status==='queued').length:0
+      const pending=row.task==='leader' && run?.state==='running'?snapshot.mail?.filter(m=>m.from==='user' && m.to==='leader' && m.status==='queued').length:0
       const notes=[start?lasted(seconds*1000):'',usage,pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
         row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
         tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
