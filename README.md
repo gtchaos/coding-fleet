@@ -2,22 +2,11 @@
 
 **Your agents. One terminal.**
 
-Coding Fleet is a terminal workspace for coding agents. Ask one agent a question or let it split a task across Codex, Claude Code and other local agents. Fleet gives each worker a Git worktree and checks the exact commit you want to publish.
+Ask one coding agent a question or let it split a task across your local agents. Coding Fleet keeps their sessions in one terminal, gives each worker a Git worktree and checks the exact commit you want to publish.
 
-[Install](#install) · [Guide](docs/guide.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Guide](docs/guide.md) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
 
-![Fleet Command Center showing Claude and Codex fixing checkout in parallel while the user sends a follow-up to the backend worker](docs/images/workspace.svg)
-
-*Example session on `main` with simulated agent replies.*
-
-## Work with your team
-
-| In Fleet | What happens |
-| --- | --- |
-| Press **←** at an empty prompt | See who's working, which tasks are blocked and who needs you. |
-| `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
-| `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
-| `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
+![Fleet startup screen with three blue jets in formation and an empty prompt on the main branch](docs/images/welcome.png)
 
 ## Install
 
@@ -33,6 +22,20 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 **Before sending a task**, review [permissions](docs/guide.md#permissions). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Start with `fleet --permissions ask` for more control.
 
+## Work with your team
+
+![Fleet Command Center showing Claude and Codex fixing checkout in parallel while the user sends a follow-up to the backend worker](docs/images/workspace.svg)
+
+*Example session with simulated agent replies.*
+
+| In Fleet | What happens |
+| --- | --- |
+| Press **←** at an empty prompt | See who's working, which tasks are blocked and who needs you. |
+| `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
+| `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
+| `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
+| `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
+
 ## How it works
 
 ![The TUI and CLI share a local runtime that coordinates native agents. Checks, independent review and authorization govern publication of the integrated commit.](docs/images/architecture.svg)
@@ -44,7 +47,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 | Layer | What it uses |
 | --- | --- |
 | Terminal | [Pi TUI](https://github.com/earendil-works/pi/tree/main/packages/tui) for chat. [`@lydell/node-pty` and `@xterm/headless`](package.json) for native panes. |
-| Agents | [Native CLIs and ACP](src/agents/adapters.ts) for Codex, Claude Code, Gemini CLI, Antigravity, Pi and OpenCode. |
+| Agents | [Native CLIs and ACP](src/agents/adapters.ts) for Codex, Claude Code, Gemini CLI, Antigravity, Pi, OpenCode, Kimi, Qwen and Cursor. |
 | Local coordination | [TypeScript on Node.js](src/orchestration), Git worktrees and local files. No database setup. |
 | GitHub delivery | [GitHub CLI](src/integrations/github.ts) (`gh`) for optional PR operations. |
 
