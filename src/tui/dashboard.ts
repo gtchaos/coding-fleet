@@ -47,7 +47,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const attention=(t:Fields):string|undefined=>t.attention
   // While a dashboard has the run open, nobody needs a notification about it.
   let leave=()=>{}, absent:Block|undefined
+  const lastReply=(state:Fleet)=>state.mail?.findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')
+  let initialReply:string|undefined
   function present(returning=false) {
+    initialReply=dir?lastReply(snapshot)?.id:undefined
     leave()
     leave=()=>{}
     absent=undefined
@@ -471,10 +474,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     liveLeader?.detach()
     leave()
     tui.stop({preserveScreen:true})
-    // Leave the conversation's last word in the terminal, so closing the dashboard does not take the answer with it.
-    const said=dir?(snapshot.mail??[]).findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')?.body:undefined
-    if (said) {
-      const lines=said.split('\n').map(clean)
+    // Reopening a thread should not copy the same reply into the terminal on every exit.
+    // A reply can reach disk between the last redraw and Ctrl+D.
+    let reply=dir?lastReply(snapshot):undefined
+    if (dir) try {reply=lastReply(read(dir))} catch { /* keep the last visible reply */ }
+    if (reply?.body && reply.id!==initialReply) {
+      const lines=reply.body.split('\n').map(clean)
       stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
     }
     if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
