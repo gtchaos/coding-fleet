@@ -170,12 +170,13 @@ async function main() {
     const data=view(dir)
     return output({fleet:data.fleet,duplicate,state:read(dir).leader.state,progress:data.progress,head:data.head})
   }
-  const {home,list}=location(repo)
+  const workspace=location(repo)
+  const {list}=workspace
   if (a.resume) {
     // A custom Run name can itself look like a short ID. Exact names win.
     const key=a.resume
     a.fleet=!list.includes(key) && /^[0-9a-f]{8}$/i.test(key)?'run-'+key.toLowerCase():key
-    need(list.includes(a.fleet),'Unknown Run. Use fleet list to find a saved Run in this repository.')
+    need(list.includes(a.fleet),'Unknown Run. Use fleet list to find a saved Run in this workspace.')
   }
   // Bare interactive startup is a blank composer. Only the explicit roster infers a Run.
   if (cmd==='tui' && !a.fleet && (chatFirst || !list.length)) {
@@ -183,11 +184,11 @@ async function main() {
     return dashboard({dir:'',repo,cmd:'tui',options:a,startInChat:true})
   }
   if (cmd==='tui' && !a.fleet && list.length>1) {
-    const latest=summaries(home,list).find(r=>r.state!=='unavailable')
+    const latest=summaries(workspace).find(r=>r.state!=='unavailable')
     if (latest) a.fleet=latest.fleet
   }
   if (cmd==='list') {
-    const rows=summaries(home,list)
+    const rows=summaries(workspace)
     return output(a.json?rows:overview(rows))
   }
   need(a.fleet || list.length===1,list.length?'Select '+(cmd==='tui'?'--resume ID':'--run NAME')+' from '+list.join(', '):'No runs here. Use fleet run GOAL.')

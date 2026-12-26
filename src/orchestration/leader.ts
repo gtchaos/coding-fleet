@@ -25,7 +25,7 @@ export const cleanEnv=()=>Object.fromEntries(Object.entries(process.env).filter(
 export function choose(repo:string,a:Fields):Route
 export function choose(repo:string,a:Fields,draft:true):Route|undefined
 export function choose(repo:string,a:Fields,draft=false) {
-  const {home,list}=location(repo)
+  const {runDir,list}=location(repo)
   const found=discover()
   const tool=a.agent
   if (!tool || tool==='auto') {
@@ -36,7 +36,7 @@ export function choose(repo:string,a:Fields,draft=false) {
       (c.vendor==='backend'?a.provider && a.model:!a.provider || a.provider===c.vendor) &&
       (!allowed.length || allowed.includes(c.vendor==='backend'?vendorList(a.provider)[0]:c.vendor)))
     const prior=list.flatMap(n=>{
-      const s=optionalRun(path.join(home,n))
+      const s=optionalRun(runDir(n))
       if (!s?.leader) return []
       const runs:Run[]=s.leader.runs
       return runs.flatMap(r=>r?.agent && (r.state==='passed'||r.failure)

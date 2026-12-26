@@ -1,8 +1,7 @@
 import type {Run,Fields,Task,Fleet} from '../types.ts'
-import path from 'node:path'
 import {commit,need,pollCommit} from '../governance/git.ts'
 import {attached,observe,originalHost,recovery,stalled} from '../agents/agents.ts'
-import {read,optionalRun} from './store.ts'
+import {read,optionalRun,type location} from './store.ts'
 import {designExhausted,needsDesign,integrated,blockers,turnLimit,idleTurns,runLimit,strikes,slots,budgetExhausted} from './rules.ts'
 
 // The read-only projection of a Run that status and the dashboard show.
@@ -169,11 +168,11 @@ function tokenCounts(runs:Partial<Run>[]) {
 }
 
 // A local overview uses persisted evidence only. Do not tail every live log or query GitHub.
-export function summaries(home:string,list:string[]) {
+export function summaries({list,runDir}:ReturnType<typeof location>) {
   return list.map(name=>{
-    let s=optionalRun(path.join(home,name))
+    let s=optionalRun(runDir(name))
     const gone=(x:typeof s)=>!!x?.leader && stalled(x.leader)
-    if (gone(s)) s=optionalRun(path.join(home,name))
+    if (gone(s)) s=optionalRun(runDir(name))
     if (!s) return {fleet:name,state:'unavailable',updated:'',tokens:null,partial:true,done:0,tasks:0,objective:'Unreadable run',pr:undefined}
     const runs=[...(s.leader?.runs??[]),...s.tasks.flatMap(t=>t.runs),...s.audits.flatMap(a=>a.run?[a.run]:[])]
     const counts=tokenCounts(runs)
