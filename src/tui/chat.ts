@@ -186,16 +186,19 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   let lastText='', queued=0
   live.addChild(liveText.component)
   live.addChild(liveSteps)
-  // A completed reply ends in a spacer. Use that row for the spinner while
-  // streaming, and reserve the first reply line before the host connects.
+  // Pi's loader includes the leading gap. Keep one line of status and
+  // leave another unshaded row before the composer.
   let working=false, awaitingReply=false
-  const status=panel(width=>working?loader.render(width).slice(1,2):[])
+  const status=panel(width=>working?[...loader.render(width).slice(0,2),'']:[])
   stream.addChild(log)
   stream.addChild({invalidate:()=>live.invalidate(),render(width) {
     const lines=live.render(width)
     if (awaitingReply && !lines.length) return working?['']:['','']
     return lines
   }})
+  // The reply's trailing spacer replaces the spinner. Keep both gaps in
+  // the scrollable tail so finishing a turn doesn't move the last reply.
+  stream.addChild(panel(()=>!working && parts.editable()?['','']:[]))
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const composer=()=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
