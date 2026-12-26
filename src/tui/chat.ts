@@ -95,8 +95,9 @@ class SearchPicker extends Input {
   private matches(query:string) {
     const {items,current,pick}=this.choice
     const filtered=query?fuzzyFilter(items,query,item=>item.label+' '+(item.description??'')):items
-    const rows=filtered.map((item,i)=>({...item,label:(query?'':(i+1)+'. ')+prose(item.label)}))
-    const list=new SelectList(rows,7,{...listTheme,noMatch:()=>muted('  No matches')})
+    const rows=filtered.map((item,i)=>({...item,label:(query || this.choice.id==='history'?'':(i+1)+'. ')+prose(item.label)}))
+    const visible=Math.max(1,Math.min(7,(process.stdout.rows??24)-11))
+    const list=new SelectList(rows,visible,{...listTheme,noMatch:()=>muted('  No matches')})
     if (!query && current) list.setSelectedIndex(Math.max(0,items.findIndex(item=>item.value===current)))
     list.onSelect=item=>pick(item.value)
     return list
@@ -115,6 +116,7 @@ class SearchPicker extends Input {
 // so a fast Enter cannot submit a partial command before suggestions arrive.
 class Composer extends Editor {
   placeholder='Ask Fleet anything'
+  fitsBelow?:(width:number,rows:number)=>boolean
   private commands?:SelectList
   private confirmQuit=false
   override onChange=(text:string)=>{
@@ -166,10 +168,15 @@ class Composer extends Editor {
       lines[1]=lines[1].slice(0,-(width-3))+muted(hint)+' '.repeat(width-3-visibleWidth(hint))
     }
     const shaded=lines.map(this.focused?surface:subdued)
-    // Grow upward into the scroll area. Keep the input and IME cursor on the same row.
+    // Use Pi's below-editor placement while there is space. At the bottom
+    // of the screen open upward so the IME cursor stays on the prompt.
     const menu=this.menu()
-    if (menu) shaded.unshift(...menu.render(width).map(line=>line.startsWith('› ')?
-      selectedCommand(line,'',' '.repeat(Math.max(0,width-visibleWidth(line)))):line))
+    if (menu) {
+      const items=menu.render(width).map(line=>line.startsWith('› ')?
+        selectedCommand(line,'',' '.repeat(Math.max(0,width-visibleWidth(line)))):line)
+      if (this.fitsBelow?.(width,shaded.length+items.length)) shaded.push(...items)
+      else shaded.unshift(...items)
+    }
     return shaded
   }
 }
@@ -181,24 +188,24 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const log=new Container(), live=new Container(), stream=new Container()
   const waiting=new Container()
   // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
-  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,plain,'')
+  const liveText=reply(''), commentary=new Text('',2,0), liveSteps=new Text('',4,0)
+  const loader=new Loader(tui,plain,plain,'',{frames:[muted('•'),'•'],intervalMs:450})
+  loader.setPaddingX(0)
   loader.stop()
   let lastText='', queued=0
   live.addChild(liveText.component)
+  live.addChild(marked(muted('·'),commentary))
   live.addChild(liveSteps)
-  // Pi's loader includes the leading gap. Keep one line of status and
-  // leave another unshaded row before the composer.
-  let working=false, awaitingReply=false
-  const status=panel(width=>working?[...loader.render(width).slice(0,2),'']:[])
+  // Saved messages end with a spacer. Live output needs the loader's own gap.
+  let working=false, hasLive=false, tip=''
+  const status=panel(width=>{
+    if (!working) return []
+    const rows=loader.render(width).slice(hasLive?0:1,2)
+    if (tip && visibleWidth(tip)<=width) rows.push(tip)
+    return [...rows,'']
+  })
   stream.addChild(log)
-  stream.addChild({invalidate:()=>live.invalidate(),render(width) {
-    const lines=live.render(width)
-    if (awaitingReply && !lines.length) return working?['']:['','']
-    return lines
-  }})
-  // The reply's trailing spacer replaces the spinner. Keep both gaps in
-  // the scrollable tail so finishing a turn doesn't move the last reply.
-  stream.addChild(panel(()=>!working && parts.editable()?['','']:[]))
+  stream.addChild(live)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const composer=()=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
@@ -213,15 +220,29 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // An answer set aside half written is kept with its question.
   const drafts=new Map<string,string>()
   editor.onSubmit=parts.submit
+  editor.fitsBelow=(width,rows)=>rows+log.render(width).length+live.render(width).length+
+    status.render(width).length+waiting.render(width).length+parts.hint.render(width).length<=tui.terminal.rows
+  const dock=new VStack([
+    {component:status},
+    {component:waiting},
+    {component:asking,visible:()=>!!asked},
+    {component:editor,minSize:3,visible:()=>!asked && parts.editable()},
+    {component:parts.hint}
+  ])
+  // Only a full transcript needs room for the first progress line and the
+  // spinner to come and go without scrolling the last message back and forth.
+  stream.addChild(panel(width=>{
+    if (hasLive || asked || !parts.editable() || editor.isShowingAutocomplete()) return []
+    const remaining=tui.terminal.rows-log.render(width).length
+    return remaining<=0 || remaining<dock.render(width).length+2?['','']:[]
+  }))
   const root=new HStack([
     {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
+    // Let Pi measure the transcript at its natural height and shrink only
+    // the scroll view once the conversation reaches the terminal bottom.
     {component:new VStack([
-      {component:scroll,basis:0,grow:1,minSize:1},
-      {component:status,shrink:0},
-      {component:waiting,shrink:0},
-      {component:asking,shrink:0,visible:()=>!!asked},
-      {component:editor,shrink:1,minSize:1,visible:()=>!asked && parts.editable()},
-      {component:parts.hint,shrink:0}
+      {component:scroll,minSize:1},
+      {component:dock,shrink:0}
     ]),basis:0,grow:1}
   ])
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
@@ -327,7 +348,6 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         log.addChild(box)
       }
       shown=next
-      awaitingReply=!!blocks.findLast(block=>!block.late)?.mine
       // Bound the preview even when a long paste or several follow-ups arrive.
       queued=pending.length
       waiting.clear()
@@ -338,14 +358,22 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     restyle() {stream.invalidate()},
     /** Show a turn in progress: the reply so far, the steps under way, and one line that says what is happening now
      *  with whatever else is worth knowing after it. Nothing happening ends it. */
-    setLive(now='',notes:string[]=[],steps:string[]=[],text='') {
+    setLive(now='',notes:string[]=[],{steps=[],text='',progress='',shortcut}:{
+      steps?:string[],text?:string,progress?:string,shortcut?:[key:string,action:string]
+    }={}) {
       // Markdown.setText invalidates Pi's render cache even for identical text.
       if (lastText!==text) {
         lastText=text
         liveText.body.setText(prose(text))
       }
+      hasLive=!!text || !!progress || steps.length>0
+      commentary.setText(prose(progress))
       liveSteps.setText(steps.length?faint(steps.join('\n')):'')
-      if (now) loader.setMessage(strong(prose(now))+muted(notes.length?' ('+notes.map(prose).join(' · ')+')':''))
+      tip=shortcut?muted('  └ ')+strong(roles.tip('Tip:'))+muted(' Press ')+roles.ok(shortcut[0])+muted(' to '+shortcut[1]+'.'):''
+      if (now) {
+        const label=prose(now)+(notes.length?' ('+notes.map(prose).join(' · ')+')':'')
+        loader.setMessage(label.split(/(Esc)(?= to interrupt)/).map((part,i)=>i%2?strong(part):muted(part)).join(''))
+      }
       if (!!now===working) return
       working=!!now
       if (working) loader.start()

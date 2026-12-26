@@ -93,7 +93,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
     '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
-    '←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
@@ -152,7 +152,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · Esc cancel','strong'),'']
     if (shortcutsOpen) return ['Ctrl+X A focus Command Center','/sidebar toggle Command Center','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
-      '↑↓ history · PgUp/PgDn scroll · Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
+      'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
     const row=data.tasks[index]
@@ -240,13 +240,26 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const parts={sideWidth,get splitAt(){return sidebarPinned || side.focused?sidebarMin:Infinity},
     side:panel(sideLines),hint:panel(footer),
     editable:()=>!reading && !locked(),submit}
+  // Search and arrow recall draw from the same participant's saved user messages.
+  function prompts() {
+    const to=data.tasks[index]?.task
+    return (snapshot.mail??[]).filter(m=>m.from==='user' && m.to===to && ['objective','message'].includes(m.kind)).map(m=>m.body)
+  }
+  function searchPrompts(talk:Conversation) {
+    const items=[...new Set(prompts().reverse())].map(value=>({value,label:clean(value)}))
+    if (!items.length) {notice='No prompts yet in this chat';return}
+    menu={id:'history',title:'Prompt history',search:'Search prompts',items,
+      hint:'Ctrl+R next · ↑↓ select · Enter edit · Esc cancel',
+      pick:guard((value:string)=>{
+        menu=undefined
+        if (talk===thisChat() && !locked()) talk.editor.setText(value)
+      })}
+  }
   function thisChat() {
     let found=conversations.get(chat)
     if (!found) {
       conversations.set(chat,found=conversation(tui,repo,parts))
-      // What this person already sent here is one Up away, in this session and the next.
-      const to=data.tasks[index]?.task
-      for (const m of snapshot.mail??[]) if (m.from==='user' && m.to===to && ['objective','message'].includes(m.kind)) found.editor.addToHistory(m.body)
+      for (const prompt of prompts()) found.editor.addToHistory(prompt)
     }
     return found
   }
@@ -320,7 +333,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function syncLive(row:Fields,talk:Conversation) {
     const live=liveFor(row)
-    if (!row.userStopped && (live?.streaming || dir && ['running','queued','checking'].includes(row.state))) {
+    // A warm leader can still be idle between accepting a message and claiming it.
+    const pendingTurn=row.task==='leader' && row.state==='idle' &&
+      snapshot.mail?.findLast(m=>m.from==='user' && m.to==='leader')?.status==='queued'
+    if (!row.userStopped && (live?.streaming || dir && (pendingTurn || ['running','queued','checking'].includes(row.state)))) {
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
       const run=owner?.runs.at(-1)
       const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??(run?.state==='running'?run.startedAt:''))
@@ -329,20 +345,27 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
       const expanded=!!run && talk.expanded.has(run.id)
       const usage=current?.tokens===undefined?'':'last '+current.tokens.toLocaleString('en-US')+' tokens'
-      const phase=live?.streaming?live.phase:row.state
+      const phase=live?.streaming?live.phase:pendingTurn?'queued':row.state
       const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
       // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
       const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
       const pending=talk.queued
+      const canInterrupt=row.task==='leader' && leaderBusy()
+      let shortcut:[string,string]|undefined
+      if (rowCount()>=20 && chatWidth()>=68 && !live?.text && !reading && !talk.asked && !side.focused &&
+          !talk.field.isShowingAutocomplete() && !locked()) {
+        if (tools.length>1) shortcut=['Ctrl+O',expanded?'collapse tool details':'expand tool details']
+        else if (seconds>=8 && canInterrupt) shortcut=talk.editor.getText()?
+          ['Tab','queue a follow-up while the leader works']:['Ctrl+R','search previous prompts']
+      }
       const notes=[start?lasted(seconds*1000):'',usage,pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
-        row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
-        tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
+        canInterrupt?'Esc to interrupt':'',
+        tools.length>1 && !shortcut?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
       // A step folded to one line leaves room for the margin and for the branch it hangs on.
-      const width=Math.max(1,chatWidth()-6)
+      const width=Math.max(1,chatWidth()-10)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
       const details=expanded?hung(steps):steps.map(line=>'▸ '+line)
-      if (live?.progress) details.unshift('· '+fit(clean(live.progress),width).trimEnd())
-      talk.setLive(action,notes,details,live?.text?live.text+'▍':'')
+      talk.setLive(action,notes,{steps:details,text:live?.text?live.text+'▍':'',progress:live?.progress,shortcut})
     } else talk.setLive()
   }
 
@@ -710,6 +733,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       renderedRow=undefined
       return true
     }
+    if (k==='ctrl+r') {
+      if (menu?.id==='history') talk.choices?.handleInput('\x1b[B')
+      else if (!talk.asked && !locked()) searchPrompts(talk)
+      return true
+    }
     if (k==='ctrl+t' && !talk.asked) {reading=true;return true}
     if (!talk.choices && talk.field.isShowingAutocomplete()) return false
     if (k==='left' && !talk.asked && !talk.field.getText()) {switchAgent();return true}
@@ -726,7 +754,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (open && thisChat().choices) {
       if (k==='tab' || k==='shift+tab') return true
-      const picked=!talk.filtering && /^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
+      const picked=open.id!=='history' && !talk.filtering && /^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
       if (picked) {open.pick(picked.value);return true}
       if (k!=='escape') return false
     }
@@ -784,7 +812,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (focus) {
         if (stdout.columns<sidebarMin) notice='Sidebar needs '+sidebarMin+' columns · ← agents'
         else if (side.focused) side.blur()
-        else {shortcutsOpen=false;side.focus(data.tasks[index])}
+        else {shortcutsOpen=false;menu=undefined;side.focus(data.tasks[index])}
       }
       draw()
       if (chord || focus || key==='escape') return {consume:true}
