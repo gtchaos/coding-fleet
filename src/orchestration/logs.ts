@@ -3,7 +3,7 @@ import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import type {Fields,Fleet,Run,Tool} from '../types.ts'
 import {adapters} from '../agents/adapters.ts'
-import {toolLabel} from '../agents/live.ts'
+import {toolLabel,extractTokens} from '../agents/live.ts'
 import {need} from '../governance/git.ts'
 import {read,task} from '../store/store.ts'
 import {clean} from '../tui/format.ts'
@@ -32,31 +32,85 @@ function unwrapShell(cmd:string) {
   return m?m[2]:cmd.trim()
 }
 
-// What a log shows an agent doing: a tool it called, or what it said on the way.
-const called=(text:string)=>({icon:'$',tone:36,text,tool:true}), said=(text:string)=>({icon:'·',tone:2,text,tool:false})
-export function progressLine(line:string,run:Run):ReturnType<typeof called>|undefined {
-  try {
-    const e=JSON.parse(line)
-    if (e.type==='item.started' && e.item?.type==='command_execution' && typeof e.item.command==='string')
-      return called(unwrapShell(e.item.command))
-    if (e.type==='item.completed' && e.item?.type==='agent_message' && typeof e.item.text==='string' && e.item.phase!=='final_answer')
-      return said(e.item.text)
-    if (e.type==='assistant' && Array.isArray(e.message?.content)) {
-      const tool=e.message.content.find((b:Fields)=>b?.type==='tool_use')
-      if (tool?.name) return called(toolLabel(tool.name,tool.input))
-      const text=e.message.content.find((b:Fields)=>b?.type==='text' && typeof b.text==='string')
-      if (text) return said(text.text)
+interface Step {tool:boolean,line:string,result?:string}
+// Give a reason without copying arbitrary tool output (which can contain credentials) into chat.
+function summary(code:unknown,failed:boolean,output:unknown) {
+  const exit=Number.isSafeInteger(code) && code!==0?'exit '+code:''
+  if (!failed && !exit) return 'ok'
+  if (Array.isArray(output)) output=output.filter(b=>typeof b?.text==='string').map(b=>b.text).join(' ')
+  const text=typeof output==='string'?output:''
+  const reason=/permission denied|operation not permitted|command not found|no such file or directory|timed out|connection refused|module not found|syntax error|assertionerror|cancelled/i.exec(text)?.[0]
+  return [exit || 'failed',reason].filter(Boolean).join(' · ')
+}
+// Usage snapshots describe the latest model request, not the session total in the footer.
+function usage(history:History,e:Fields) {
+  if (e.method==='thread/tokenUsage/updated') {
+    history.tokens=extractTokens(e.params?.tokenUsage?.last??e.params?.usage)
+    return
+  }
+  const event=e.type==='stream_event'?e.event:e
+  const start=event?.type==='message_start' || event?.type==='assistant'
+  const u=start?event.message?.usage:event?.type==='message_delta'?event.usage:undefined
+  if (!u) return
+  const current=history.usage={...(start?{}:history.usage),...u}
+  history.tokens=extractTokens({...current,input_tokens:(current.input_tokens??0)+(current.cache_creation_input_tokens??0)+(current.cache_read_input_tokens??0)})
+}
+interface History extends Trail {usage?:Fields,ids:Map<string,number>,legacy:number[]}
+function add(history:History,line:string,run:Run) {
+  if (!line) return
+  let e:Fields
+  try {e=JSON.parse(line)} catch {return}
+  if (!e || typeof e!=='object') return
+  usage(history,e)
+  const {steps,ids,legacy}=history
+  const say=(text:string)=>{
+    const line='· '+clean(text)
+    if (line!==steps.at(-1)?.line) steps.push({tool:false,line})
+  }
+  const call=(label:string,id:unknown,assistant=false)=>{
+    const line='$ '+clean(label)
+    const key=typeof id==='string' && id?id:undefined
+    if (key && ids.has(key)) return
+    // Older live logs wrote anonymous starts before Claude repeated them in an assistant message.
+    const match=assistant?legacy.findIndex(i=>steps[i].line===line):-1
+    if (match>=0) {
+      const [index]=legacy.splice(match,1)
+      if (key) ids.set(key,index)
+      return
     }
-    if (run.acp && typeof e.sid==='string') return said('session '+e.sid)
-  } catch {}
+    if (key) ids.set(key,steps.length)
+    else if (!assistant && run.agent?.tool==='claude') legacy.push(steps.length)
+    steps.push({tool:true,line})
+  }
+  const finish=(id:unknown,result:string)=>{
+    const i=typeof id==='string'?ids.get(id):undefined
+    if (i!==undefined) steps[i]={...steps[i],result}
+  }
+  const item=e?.method==='item/completed'?e.params?.item:e?.item
+  if ((e?.type==='item.completed' || e?.method==='item/completed') && ['command_execution','commandExecution'].includes(item?.type)) {
+    const code=item.exit_code??item.exitCode
+    const failed=['failed','declined','cancelled','canceled','interrupted'].includes(item.status)
+    if (failed || Number.isSafeInteger(code) || item.status==='completed')
+      finish(item.id,summary(code,failed,item.aggregated_output??item.aggregatedOutput))
+  } else if (e?.type==='user' && Array.isArray(e.message?.content)) {
+    for (const b of e.message.content) if (b?.type==='tool_result') finish(b.tool_use_id,summary(undefined,b.is_error===true,b.content))
+  } else if (e?.type==='item.started' && item?.type==='command_execution' && typeof item.command==='string')
+    call(unwrapShell(item.command),item.id)
+  else if (e?.type==='item.completed' && item?.type==='agent_message' && typeof item.text==='string' && item.phase!=='final_answer')
+    say(item.text)
+  else if (e?.type==='assistant' && Array.isArray(e.message?.content)) {
+    const tools=e.message.content.filter((b:Fields)=>b?.type==='tool_use' && typeof b.name==='string')
+    for (const tool of tools) call(toolLabel(tool.name,tool.input),tool.id,true)
+    const text=e.message.content.find((b:Fields)=>b?.type==='text' && typeof b.text==='string')
+    if (!tools.length && text) say(text.text)
+  } else if (run.acp && typeof e?.sid==='string') say('session '+e.sid)
 }
 
-interface Step {tool:boolean,line:string}
 // What each log has shown so far. Reading goes on from where it stopped, so a log is read once however long it is
 // and however often it is asked about, and a finished turn keeps every step it took. A log read after its run
 // ended has nothing more coming: it is not opened again, and its last write is when the run's work ended.
-interface Trail {steps:Step[],ended?:number}
-const followed=new Map<string,Trail & {offset:number,rest:Buffer}>()
+interface Trail {steps:Step[],ended?:number,tokens?:number}
+const followed=new Map<string,History & {offset:number,rest:Buffer}>()
 const none:Trail={steps:[]}
 function trail(run:Run|undefined):Trail {
   if (!run?.log) return none
@@ -70,15 +124,8 @@ function trail(run:Run|undefined):Trail {
       // A log that shrank is another log under the same name.
       if (!seen || size<seen.offset) {
         followed.delete(run.log)
-        followed.set(run.log,seen={offset:0,rest:Buffer.alloc(0),steps:[]})
+        followed.set(run.log,seen={offset:0,rest:Buffer.alloc(0),steps:[],ids:new Map(),legacy:[]})
         if (followed.size>256) followed.delete(followed.keys().next().value!)
-      }
-      const add=(list:Step[],line:string)=>{
-        const step=progressLine(line,run)
-        if (!step) return
-        const text=step.icon+' '+clean(step.text)
-        // A live turn logs a tool call twice: as it starts and in the finished message.
-        if (text!==list.at(-1)?.line) list.push({tool:step.tool,line:text})
       }
       const chunk=Buffer.alloc(Math.min(size-seen.offset,1<<20))
       while (seen.offset<size) {
@@ -86,27 +133,33 @@ function trail(run:Run|undefined):Trail {
         if (!n) break
         seen.offset+=n
         const bytes=Buffer.concat([seen.rest,chunk.subarray(0,n)]), end=bytes.lastIndexOf(10)+1
-        for (const line of bytes.subarray(0,end).toString('utf8').split('\n')) add(seen.steps,line)
+        for (const line of bytes.subarray(0,end).toString('utf8').split('\n')) add(seen,line,run)
         seen.rest=bytes.subarray(end)
       }
       // The last line may still be being written. It counts once it reads as a whole event, and is read again
       // next time unless the run is over.
       if (run.state && run.state!=='running') seen.ended=mtimeMs
       if (!seen.rest.length) return seen
-      const steps=seen.ended===undefined?[...seen.steps]:seen.steps
-      add(steps,seen.rest.toString('utf8'))
-      return {steps,ended:seen.ended}
+      const preview=seen.ended===undefined?{...seen,steps:[...seen.steps],ids:new Map(seen.ids),legacy:[...seen.legacy]}:seen
+      add(preview,seen.rest.toString('utf8'),run)
+      return preview
     } finally {fs.closeSync(fd)}
   } catch { return none }
 }
+export function activity(run:Run,toolsOnly=false) {
+  const {steps,tokens}=trail(run)
+  return {lines:(toolsOnly?steps.filter(step=>step.tool):steps).map(display),tokens}
+}
+export const progressSteps=(run:Run):readonly Step[]=>trail(run).steps
+const display=(step:Step)=>step.line+(step.result?'  · '+step.result:'')
 const latest=(s:Fleet,name:string):Run|undefined=>
   name==='review'?s.audits.at(-1)?.run:(name==='leader'?s.leader:s.tasks.find(t=>t.id===name))?.runs?.at(-1)
 /** The latest steps of whatever a participant ran last. */
-export const liveActivity=(s:Fleet,name:string,limit=8)=>trail(latest(s,name)).steps.slice(-limit).map(step=>step.line)
+export const liveActivity=(s:Fleet,name:string,limit=8)=>trail(latest(s,name)).steps.slice(-limit).map(display)
 /** What a run did: every tool it called, oldest first, and how long that took once the run is over. */
 export function record(run:Run):{calls:string[],ms?:number} {
   const {steps,ended}=trail(run), began=Date.parse(run.startedAt)
-  return {calls:steps.filter(step=>step.tool).map(step=>step.line),ms:ended!==undefined && began?Math.max(0,ended-began):undefined}
+  return {calls:steps.filter(step=>step.tool).map(display),ms:ended!==undefined && began?Math.max(0,ended-began):undefined}
 }
 
 // A background reservation precedes both the worker record and its output files.

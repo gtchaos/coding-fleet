@@ -2,7 +2,6 @@
 /** Terminal client. Host commands and human-readable inspection share the same local state. */
 import type {Fields} from '../src/types.ts'
 import {execFileSync} from 'node:child_process'
-import {closeSync,existsSync,openSync,readSync,statSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {stdin,stdout} from 'node:process'
 import {json,need,verify} from '../src/governance/git.ts'
@@ -26,7 +25,7 @@ import {audit,gate,amend} from '../src/governance/audit.ts'
 import {outcome} from '../src/tui/thread.ts'
 import {parseCommand} from '../src/cli/help.ts'
 import {version} from '../src/paths.ts'
-import {recent,follow,progressLine} from '../src/orchestration/logs.ts'
+import {recent,follow,progressSteps} from '../src/orchestration/logs.ts'
 import {configure,listen} from '../src/orchestration/notify.ts'
 
 listen()
@@ -181,31 +180,19 @@ async function main() {
     const live=!a.json && process.stderr.isTTY
     const color=live && !('NO_COLOR' in process.env) && process.env.TERM!=='dumb'
     const paint=(s:string,code:number)=>color?'\x1b['+code+'m'+s+'\x1b[0m':s
-    let timer:NodeJS.Timeout|undefined, seenLog='', offset=0, pending=''
+    let timer:NodeJS.Timeout|undefined, seenLog='', offset=0
     if (live) {
       const s=read(dir), tool=resume?.agent && resume.agent!=='auto'?resume.agent:s.leader?.agent?.tool
       process.stderr.write(paint('▸ ',36)+paint(s.name,1)+paint(' · '+(tool??'leader')+' · running (open `fleet` in another pane for dashboard)\n',2))
       const poll=()=>{
         try {
           const run=read(dir).leader?.runs.at(-1)
-          if (!run?.log || !existsSync(run.log)) return
-          if (run.log!==seenLog) {seenLog=run.log;offset=0;pending=''}
-          const size=statSync(run.log).size
-          if (size<=offset) return
-          const fd=openSync(run.log,'r')
-          try {
-            const buf=Buffer.alloc(Math.min(size-offset,65536))
-            const n=readSync(fd,buf,0,buf.length,offset)
-            offset+=n
-            const chunk=pending+buf.subarray(0,n).toString('utf8')
-            const cut=chunk.lastIndexOf('\n')
-            if (cut<0) {pending=chunk.slice(-65536);return}
-            pending=chunk.slice(cut+1)
-            for (const line of chunk.slice(0,cut).split('\n')) {
-              const step=progressLine(line,run)
-              if (step) process.stderr.write('  '+paint(step.icon,step.tone)+' '+clean(step.text).slice(0,160)+'\n')
-            }
-          } finally {closeSync(fd)}
+          if (!run?.log) return
+          if (run.log!==seenLog) {seenLog=run.log;offset=0}
+          const steps=progressSteps(run)
+          for (const step of steps.slice(offset))
+            process.stderr.write('  '+paint(step.line[0],step.tool?36:2)+step.line.slice(1,162)+'\n')
+          offset=steps.length
         } catch {}
       }
       timer=setInterval(poll,400)

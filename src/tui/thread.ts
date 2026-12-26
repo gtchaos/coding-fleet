@@ -30,7 +30,7 @@ export function recap({calls,ms}:{calls:string[],ms?:number},unfolded:boolean) {
 
 /** A thread as chat blocks: its messages, and what `work` has to say about each of the participant's runs.
  *  What a person typed is shown verbatim; agents write Markdown. */
-export function transcript(mail:Message[],name:string,runs:Run[]=[],work:(run:Run)=>string=()=>''):Block[] {
+export function transcript(mail:Message[],name:string,runs:Run[]=[],work:(run:Run)=>string|{body:string,foldable:boolean}=()=>''):Block[] {
   const started=new Map(runs.map(r=>[r.id,r.startedAt]))
   // A message sent while the leader was busy is read in a later turn. It sorts by the start of that turn,
   // so each reply follows what it answers. One still waiting goes below the reply being written.
@@ -43,10 +43,12 @@ export function transcript(mail:Message[],name:string,runs:Run[]=[],work:(run:Ru
     head:m.from==='user' && (m.status==='processed' || m.status==='unconfirmed' && !m.required)?'':heading(m,name)}}))
   // What a turn did stands where the turn began: after the messages it read, before whatever came later.
   for (const run of runs) {
-    const body=work(run), at=String(run.startedAt??'')
+    const result=work(run), body=typeof result==='string'?result:result.body
+    const foldableRun=typeof result!=='string' && result.foldable?run.id:undefined
+    const at=String(run.startedAt??'')
     if (!body) continue
     const next=blocks.findIndex(b=>b.block.late || b.at>at)
-    blocks.splice(next<0?blocks.length:next,0,{at,block:{id:'work:'+run.id,head:'',body,quiet:true}})
+    blocks.splice(next<0?blocks.length:next,0,{at,block:{id:'work:'+run.id,head:'',body,quiet:true,foldableRun}})
   }
   return blocks.map(b=>b.block)
 }

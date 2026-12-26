@@ -77,11 +77,11 @@ test('claude stream-json live session stays warm across two turns and streams pa
       const msg=JSON.parse(line), text=msg.message.content
       console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}))
       const ev=event=>console.log(JSON.stringify({type:'stream_event',event}))
-      ev({type:'content_block_start',index:1,content_block:{type:'tool_use',name:'Read',input:{}}})
+      ev({type:'content_block_start',index:1,content_block:{type:'tool_use',id:'read',name:'Read',input:{}}})
       ev({type:'content_block_delta',index:1,delta:{type:'input_json_delta',partial_json:'{"file_path":"/work/repo'}})
       ev({type:'content_block_delta',index:1,delta:{type:'input_json_delta',partial_json:'/src/add.js"}'}})
       ev({type:'content_block_stop',index:1})
-      ev({type:'content_block_start',index:2,content_block:{type:'tool_use',name:'Bash',input:{}}})
+      ev({type:'content_block_start',index:2,content_block:{type:'tool_use',id:'bash',name:'Bash',input:{}}})
       ev({type:'content_block_delta',index:2,delta:{type:'input_json_delta',partial_json:'{"command":"npm test\\necho done"}'}})
       ev({type:'content_block_stop',index:2})
       console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'Hi '}}}))
@@ -93,9 +93,10 @@ test('claude stream-json live session stays warm across two turns and streams pa
   t.after(()=>{process.env.PATH=prev})
   const session=await openLiveSession(route({tool:'claude'}),r.cwd,{...r.env,FLEET_ROLE:'leader',FLEET_TURN:'live-tok',FLEET_NAME:'demo'},{auto:true,token:'live-tok'})
   t.after(()=>session.close())
-  const deltas:string[]=[], tools:string[]=[]
-  const r1=await session.turn('one',{onDelta:d=>deltas.push(d),onTool:x=>tools.push(x)},5000)
+  const deltas:string[]=[], tools:string[]=[], ids:(string|undefined)[]=[]
+  const r1=await session.turn('one',{onDelta:d=>deltas.push(d),onTool:(x,id)=>{tools.push(x);ids.push(id)}},5000)
   // A tool call shows what it works on, and a shell call shows the command.
+  assert.deepEqual(ids,['read','bash'])
   assert.deepEqual(tools,['$ Read src/add.js','$ npm test'])
   const r2=await session.turn('two',{onDelta:d=>deltas.push(d)},5000)
   assert.equal(r1.ok,true)

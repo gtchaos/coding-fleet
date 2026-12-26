@@ -10,7 +10,7 @@ import {need} from '../governance/git.ts'
 export interface LiveHooks {
   onSession?: (sid:string)=>void
   onDelta?: (text:string)=>void
-  onTool?: (label:string)=>void
+  onTool?: (label:string,id?:string)=>void
   onPhase?: (phase:string)=>void
   onLog?: (event:Fields)=>void
 }
@@ -62,7 +62,7 @@ function classifyFailure(detail:string):'login_required'|'quota_exhausted'|undef
     return 'quota_exhausted'
 }
 
-function extractTokens(usage:Fields|undefined) {
+export function extractTokens(usage:Fields|undefined) {
   if (!usage || typeof usage!=='object') return undefined
   const input=usage.input_tokens??usage.inputTokens??usage.input
   const output=usage.output_tokens??usage.outputTokens??usage.output
@@ -152,7 +152,7 @@ async function openCodexLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:{
       activeTurn.streamed+=delta
       activeTurn.hooks.onDelta?.(delta)
     } else if (method==='item/started' && (params.item?.type==='commandExecution'||params.item?.type==='command_execution') && typeof params.item?.command==='string') {
-      activeTurn.hooks.onTool?.('$ '+unwrapShell(params.item.command))
+      activeTurn.hooks.onTool?.('$ '+unwrapShell(params.item.command),params.item.id)
     } else if (method==='item/completed' && (params.item?.type==='agentMessage'||params.item?.type==='agent_message') && typeof params.item?.text==='string') {
       activeTurn.finalText=params.item.text
       activeTurn.ended=true
@@ -249,7 +249,7 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
   await new Promise(r=>setTimeout(r,120))
   if (closed) throw Error('Claude stream-json exited during startup')
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
-  const calls=new Map<unknown,{name:string,json:string}>()
+  const calls=new Map<unknown,{name:string,json:string,id?:string}>()
   lines.on('line',line=>{
     let msg:Fields
     try {msg=JSON.parse(line)} catch {return}
@@ -266,7 +266,7 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
         activeTurn.hooks.onDelta?.(ev.delta.text)
       } else if (ev?.type==='content_block_start' && ev.content_block?.type==='tool_use' && typeof ev.content_block.name==='string') {
         // The arguments arrive in pieces after the name. Report the call once they are complete.
-        calls.set(ev.index,{name:ev.content_block.name,json:''})
+        calls.set(ev.index,{id:ev.content_block.id,name:ev.content_block.name,json:''})
         activeTurn.hooks.onPhase?.('calling '+ev.content_block.name)
       } else if (ev?.type==='content_block_delta' && ev.delta?.type==='input_json_delta' && typeof ev.delta.partial_json==='string') {
         const call=calls.get(ev.index)
@@ -276,7 +276,7 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
         calls.delete(ev.index)
         let input:Fields|undefined
         try {input=JSON.parse(call.json)} catch {}
-        activeTurn.hooks.onTool?.('$ '+toolLabel(call.name,input))
+        activeTurn.hooks.onTool?.('$ '+toolLabel(call.name,input),call.id)
       }
     } else if (msg.type==='result') {
       clearTimeout(activeTurn.timer)

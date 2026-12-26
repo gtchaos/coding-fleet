@@ -694,6 +694,7 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   const r=repo(t)
   r.stub('codex',[
     "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:1234}}}}))",
     "for(const command of ['git status','npm test']) console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command}}))",
     "setTimeout(()=>{},20000)"
   ].join('\n'))
@@ -707,6 +708,7 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   s.type('m草稿')
   const folded=await s.see('Ctrl+O +1')
   assert.equal(folded.includes('TEAM (Tab switch)'),width===120)
+  assert.match(folded,/last 1,234 tokens/)
   assert.match(folded,/\$ npm test/)
   assert.doesNotMatch(folded,/\$ git status/)
   s.type('\x0f')
@@ -760,4 +762,76 @@ test('your own message stands on a shade of the terminal background, once the te
   assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m(?!\x1b\[1m❯)/)
   s.type('\x04')
   assert.equal(await s.exited,0)
+})
+
+test('Claude keeps parallel calls in order, including across an unfinished log line',async t=>{
+  const {record}=await import('../src/orchestration/logs.ts')
+  const log=path.join(repo(t).tmp,'parallel.log'), run={log} as any
+  const content=['a','b'].map(id=>({type:'tool_use',id,name:'Read',input:{file_path:'src/'+id}}))
+  fs.writeFileSync(log,JSON.stringify({type:'assistant',message:{content}}))
+  assert.deepEqual(record(run).calls,['$ Read src/a','$ Read src/b'])
+  fs.appendFileSync(log,'\n'+JSON.stringify({type:'assistant',message:{content}})+'\n')
+  assert.deepEqual(record(run).calls,['$ Read src/a','$ Read src/b'])
+})
+
+test('identical commands count per invocation, even when the live call is replayed',async t=>{
+  const {record}=await import('../src/orchestration/logs.ts')
+  const log=path.join(repo(t).tmp,'repeat.log'), run={log} as any
+  const start=(id?:string)=>({type:'item.started',item:{type:'command_execution',command:'npm test',id}})
+  const content=['a','b'].map(id=>({type:'tool_use',id,name:'Bash',input:{command:'npm test'}}))
+  fs.writeFileSync(log,[start('a'),start('b'),{type:'assistant',message:{content}},start(),start()].map(e=>JSON.stringify(e)).join('\n'))
+  assert.deepEqual(record(run).calls,Array(4).fill('$ npm test'))
+})
+
+test('tool results follow their IDs out of order and never echo arbitrary output',async t=>{
+  const {record}=await import('../src/orchestration/logs.ts')
+  const log=path.join(repo(t).tmp,'results.log'), run={log} as any
+  const content=['a','b'].map(id=>({type:'tool_use',id,name:'Bash',input:{command:'npm test'}}))
+  const events=[
+    {type:'assistant',message:{content}},
+    {type:'user',message:{content:[
+      {type:'tool_result',tool_use_id:'b',is_error:true,content:[{type:'text',text:'Permission denied SECRET'}]},
+      {type:'tool_result',tool_use_id:'a',content:'SECRET'}
+    ]}},
+    {type:'item.started',item:{type:'command_execution',id:'c',command:'build'}},
+    {type:'item.started',item:{type:'command_execution',id:'d',command:'unknown'}},
+    {type:'item.completed',item:{type:'command_execution',id:'d'}},
+    {method:'item/completed',params:{item:{type:'commandExecution',id:'c',exitCode:127,aggregatedOutput:'SECRET command not found'}}}
+  ]
+  fs.writeFileSync(log,events.map(e=>JSON.stringify(e)).join('\n'))
+  const expected=['$ npm test  · ok','$ npm test  · failed · Permission denied','$ build  · exit 127 · command not found','$ unknown']
+  assert.deepEqual(record(run).calls,expected)
+  fs.appendFileSync(log,'\n')
+  assert.deepEqual(record(run).calls,expected)
+})
+
+test('live token snapshots include Claude cache reads and replace cumulative deltas',async t=>{
+  const {activity}=await import('../src/orchestration/logs.ts')
+  const log=path.join(repo(t).tmp,'usage.log'), run={log} as any
+  const append=(event:object)=>fs.appendFileSync(log,JSON.stringify({type:'stream_event',event})+'\n')
+  assert.equal(activity(run).tokens,undefined)
+  append({type:'message_start',message:{usage:{input_tokens:10,cache_read_input_tokens:7,output_tokens:1}}})
+  assert.equal(activity(run).tokens,18)
+  append({type:'message_delta',usage:{output_tokens:4}})
+  append({type:'message_delta',usage:{output_tokens:7}})
+  assert.equal(activity(run).tokens,24)
+  fs.appendFileSync(log,JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:33},total:{totalTokens:300}}}}))
+  assert.equal(activity(run).tokens,33)
+})
+
+test('Ctrl+O targets the newest turn, a scrolled recap or live work independently',async ()=>{
+  const {conversation,panel}=await import('../src/tui/chat.ts')
+  const empty=panel(()=>[])
+  const talk=conversation({requestRender(){}} as any,'.',{title:empty,side:empty,hint:empty,sideWidth:0,splitAt:111,editable:()=>true,submit(){}})
+  talk.sync(['a','b','c'].map(id=>({id:'work:'+id,foldableRun:id,head:'',quiet:true,body:recap({calls:['one','two']},false)})))
+  talk.scroll.updateLayout(6,4,()=>{})
+  talk.toggleSteps(80)
+  assert.deepEqual([...talk.expanded],['c'])
+  talk.scroll.scrollToStart()
+  talk.toggleSteps(80,'live')
+  assert.deepEqual([...talk.expanded],['c','a'])
+  talk.toggleSteps(80)
+  talk.scroll.scrollToEnd()
+  talk.toggleSteps(80,'live')
+  assert.deepEqual([...talk.expanded],['c','live'])
 })

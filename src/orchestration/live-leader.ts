@@ -196,10 +196,10 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
               stream.text+=chunk
               notifyStream(false)
             },
-            onTool(label) {
+            onTool(label,id) {
               stream.phase='running tool'
               stream.tools=[...stream.tools.slice(-5),label]
-              writeLog({type:'item.started',item:{type:'command_execution',command:label.replace(/^\$\s*/,'')}})
+              writeLog({type:'item.started',item:{type:'command_execution',id,command:label.replace(/^\$\s*/,'')}})
               notifyStream(true)
             },
             onLog(ev) {writeLog(ev)}
