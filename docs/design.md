@@ -31,7 +31,7 @@ Worktrees separate edits. They still share the machine, credentials and Git hist
 
 Fleet keeps task records, messages and session IDs under `fleet-node/` in Git's common directory. Managed agents can continue after the dashboard closes.
 
-A [terminal host](../src/orchestration/terminal-host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded Claude workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
+A [terminal host](../src/orchestration/terminal-host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 
 A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
 
@@ -41,7 +41,9 @@ To continue a stopped task, Fleet checks the native session ID. If it cannot con
 
 Fleet allows multiple observers and [one local writer](../src/orchestration/session.ts) per tool, storage location and native session ID. An idle live leader still owns its session. Closing a pane disconnects the viewer. Exiting the CLI releases control.
 
-External programs can bypass this lock. Before resuming, Fleet checks explicit Claude and Codex resume commands and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. Another machine or a later in-app session switch can escape detection.
+Each [CLI adapter](../src/agents/adapters.ts) declares its own interactive capabilities. Pi hosts providers such as DeepSeek and MiniMax. ACP sessions use the server’s advertised recovery method. A native fork creates a separate session and worktree without copying Fleet tasks, checks, review results or publication grants.
+
+External programs can bypass this lock. Before resuming, Fleet checks known CLI resume arguments and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. Another machine or a later in-app session switch can escape detection.
 
 ## Why check the commit again?
 

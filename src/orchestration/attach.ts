@@ -2,12 +2,13 @@ import {createRequire} from 'node:module'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
-import {existsSync} from 'node:fs'
+import {existsSync,lstatSync} from 'node:fs'
+import path from 'node:path'
 import type {Fleet} from '../types.ts'
-import {attachArgs,attached,discover,identified} from '../agents/agents.ts'
-import {need,snapshot} from '../governance/git.ts'
-import {edit,task} from '../store/store.ts'
-import {background} from './leader.ts'
+import {attachArgs,attached,discover,forkArgs,identified} from '../agents/agents.ts'
+import {commit,git,need,safeWorkspace,snapshot} from '../governance/git.ts'
+import {edit,id,read,task} from '../store/store.ts'
+import {background,cleanEnv} from './leader.ts'
 import {claimSession} from './session.ts'
 import {waiting} from './protocol.ts'
 
@@ -28,18 +29,23 @@ export function attachMode(s:Fleet,name:string) {
   return {mode,attempt}
 }
 
-export function attachTarget(s:Fleet,target:string,expected?:string|null) {
-  const owner=participant(s,target)
-  need(!attached(owner),'Session already attached')
-  need(!owner.checking && !owner.dispatch && !['running','queued','dispatching'].includes(owner.state),
-    'Wait for the active turn to finish or recover it first')
+function confirmed(owner:ReturnType<typeof participant>,target:string,s:Fleet,expected?:string|null) {
   const run=owner.runs.at(-1)
   need(run && identified(run) && run.session,'No confirmed session to attach yet')
   need((expected===undefined || expected===run.id) && isDeepStrictEqual(run.agent,owner.agent) &&
     !['claimed','pending','dispatch_failed'].includes(owner.state),'Assignment changed. Wait for a confirmed session.')
   const cwd=target==='leader'?s.root:owner.worktree
   need(cwd && !owner.cleaned && existsSync(cwd),'Session worktree unavailable')
-  return {task:target,tool:owner.agent.tool,cwd,argv:attachArgs(owner.agent,run.session)}
+  return {run,cwd,session:run.session}
+}
+
+export function attachTarget(s:Fleet,target:string,expected?:string|null) {
+  const owner=participant(s,target)
+  need(!attached(owner),'Session already attached')
+  need(!owner.checking && !owner.dispatch && !['running','queued','dispatching'].includes(owner.state),
+    'Wait for the active turn to finish or recover it first')
+  const {session,cwd}=confirmed(owner,target,s,expected)
+  return {task:target,tool:owner.agent.tool,cwd,argv:attachArgs(owner.agent,session)}
 }
 
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
@@ -49,7 +55,6 @@ function reserve(dir:string,name:string,expected?:string|null,embedded=false) {
     const spec=attachTarget(s,name,expected)
     const owner=name==='leader'?s.leader:task(s,name)
     if (embedded) {
-      need(spec.tool==='claude','Embedded terminals currently support Claude workers')
       need(!owner.gate && owner.state!=='done','Select a confirmed, unfinished worker session')
     }
     const writer=claimSession(dir,name,owner.agent,owner.runs.at(-1).session)
@@ -96,7 +101,7 @@ function spawnTerminal(name:string,cwd:string,argv:string[],cols:number,rows:num
   try {pty=createRequire(import.meta.url)('@lydell/node-pty')}
   catch {throw Error('Embedded terminal unavailable on this platform')}
   const child=pty.spawn(argv[0],argv.slice(1),{
-    cols,rows,cwd,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color'}
+    cols,rows,cwd,name:'xterm-256color',env:{...cleanEnv(),TERM:'xterm-256color'}
   })
   child.onExit(({exitCode,signal})=>{
     try {release?.()} catch(e) {closed('Unable to release @'+name+': '+String(e));return}
@@ -125,4 +130,38 @@ export function workerTerminal(dir:string,name:string,attempt:string,cols:number
     release()
     throw e
   }
+}
+
+// A fork reads the original history once. It never reserves or resumes the original writer.
+function forkSource(s:Fleet,target:string,expected?:string) {
+  const owner=participant(s,target)
+  need(!owner.dispatch,'Wait for a confirmed session')
+  const {run,cwd,session}=confirmed(owner,target,s,expected)
+  return {...forkArgs(owner.agent,session),attempt:run.id,cwd}
+}
+
+export const forkName=/^fork:([a-z0-9][a-z0-9-]{0,47})-[a-f0-9]{8}$/
+export function newFork(s:Fleet,target:string,expected?:string) {
+  const {attempt}=forkSource(s,id(target),expected)
+  return {name:'fork:'+target+'-'+randomUUID().slice(0,8),attempt}
+}
+
+export function forkTerminal(dir:string,name:string,attempt:string,cols:number,rows:number,closed:Closed) {
+  const target=forkName.exec(name)?.[1]
+  need(target && attempt,'Select a confirmed session to fork')
+  const s=read(dir)
+  const {nativeWorktree,argv,cwd}=forkSource(s,target,attempt)
+  if (nativeWorktree) return spawnTerminal(name,cwd,argv,cols,rows,closed)
+
+  // Keep Fleet-created worktrees outside the source checkout.
+  const key=name.slice(5), head=commit(cwd,'HEAD')
+  const workspace=path.join(path.dirname(s.root),path.basename(s.root)+'-fleet',id(s.name),'.forks')
+  safeWorkspace({...s,workspace})
+  const dest=path.join(workspace,key)
+  need(!lstatSync(dest,{throwIfNoEntry:false}),'Fork checkout already exists')
+  git(s.root,'worktree','add','-b','fleet-fork/'+s.name+'/'+key,dest,head)
+  const retained=' · worktree '+dest
+  try {
+    return spawnTerminal(name,dest,argv,cols,rows,message=>closed(message+retained))
+  } catch(e) {throw Error(String(e)+retained)}
 }

@@ -8,7 +8,7 @@ import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys} fro
 import {outcome,recap,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
 import {heading,nextLabel} from '../src/tui/words.ts'
-import {route,invocation,observe} from '../src/agents/agents.ts'
+import {route,invocation,observe,attachArgs,forkArgs} from '../src/agents/agents.ts'
 
 test('real terminal renders, navigates and restores cursor without launching workers',
   {skip:!typesKeys,timeout:12000},async t=>{
@@ -49,6 +49,15 @@ for (const tool of ['codex','claude','agy','gemini','pi','opencode']) {
     const run={...invocation(agent,{session,evidence:'observed'}),log:r.file(event)}
     assert.ok(run.argv.includes(session))
     assert.ok(!run.argv.includes('--continue'))
+    assert.equal(attachArgs(agent,session).at(-1),session)
+    if (tool==='pi') {
+      for (const provider of ['deepseek','minimax']) {
+        const pi=route({tool,provider,model:'test'})
+        assert.deepEqual(forkArgs(pi,session).argv,[pi.binary,'--fork',session])
+      }
+    } else if (!['codex','claude'].includes(tool)) {
+      assert.throws(()=>forkArgs(agent,session),/Native fork unavailable/)
+    }
     observe(tool,run)
     assert.equal(run.evidence,'confirmed')
     run.requested='different'
@@ -1313,6 +1322,12 @@ test('leading @ routes only to the chosen task and dispatches an eligible assign
   const r=repo(t)
   r.stub('codex',`
     const fs=require('fs')
+    if (process.argv[2]==='resume') {
+      console.log('Worker session '+process.argv[3])
+      process.stdin.setRawMode(true)
+      process.stdin.once('data',()=>process.exit())
+      return setTimeout(()=>process.exit(),20000).unref()
+    }
     fs.writeFileSync('api',process.argv.at(-1))
     console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
     console.log(JSON.stringify({type:'turn.completed'}))
@@ -1352,6 +1367,11 @@ test('leading @ routes only to the chosen task and dispatches an eligible assign
   await s.see('Implement api')
   await s.see('检查连接池')
   await s.see('Read only')
+  s.type('\x18j')
+  await s.see('Worker session '+sid)
+  assert.match(r.fail('attach','api').message,/already attached/)
+  s.type('\x04')
+  await s.see('native terminal closed')
   s.type('\x04')
   assert.equal(await s.exited,0)
   const state=r.call('history')
@@ -1375,7 +1395,11 @@ function dispatchedClaudeWorker(t:Parameters<typeof repo>[0]) {
     setTimeout(()=>process.exit(),45000).unref()
     process.stdin.setRawMode(true)
     const out=s=>process.stdout.write(s)
-    out('\x1b[2J\x1b[H\x1b[?2004h\x1b[32mClaude 中文\x1b[0m '+process.pid+' '+process.argv[3]+'\r\n')
+    if (process.argv.includes('--fork-session')) {
+      if (process.argv.length!==5 || process.env.FLEET_NAME || process.env.FLEET_TURN) process.exit(1)
+      fs.writeFileSync('fork-only',process.argv[3])
+      out('Independent '+process.pid+'\r\n')
+    } else out('\x1b[2J\x1b[H\x1b[?2004h\x1b[32mClaude 中文\x1b[0m '+process.pid+' '+process.argv[3]+'\r\n')
     out('\x1b]52;c;Zm9yYmlkZGVu\x07')
     process.stdin.on('data',b=>{
       const data=b.toString()
@@ -1746,4 +1770,69 @@ test('a team ID takes precedence over an installed CLI and vendor restrictions a
   assert.equal(await s.exited,0)
   assert.equal(fs.existsSync(path.join(r.cwd,'unexpected')),false)
   assert.equal(r.call('history').mail.at(-1).to,'codex')
+})
+
+test('fork a Claude worker at committed HEAD and rejoin only from the original Run',
+  {skip:!typesKeys,timeout:35000},async t=>{
+  const r=dispatchedClaudeWorker(t)
+  const before=r.call('history'), worker=before.tasks[1]
+  const open=(args:string)=>openScreen('node "'+cli+'" '+args,120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  const s=open('fork api -f demo')
+  t.after(()=>s.child.kill())
+  const pid=(await s.see(/Independent \d+/)).match(/Independent \d+/)![0]
+  const parent=path.join(before.workspace,'.forks'), dest=path.join(parent,fs.readdirSync(parent)[0])
+  assert.equal(fs.readFileSync(path.join(dest,'fork-only'),'utf8'),worker.runs.at(-1).session)
+  assert.match(r.git(dest,'branch','--show-current'),/^fleet-fork\/demo\/api-/)
+  assert.equal(r.git(dest,'rev-parse','HEAD'),r.git(worker.worktree,'rev-parse','HEAD'))
+  assert.equal(fs.existsSync(path.join(dest,'api')),false)
+  assert.equal(fs.readFileSync(path.join(worker.worktree,'api'),'utf8'),'managed')
+  s.type('\x18f')
+  await s.see('Ask Fleet anything')
+  s.type('/new\r')
+  await s.see('Ask a question')
+  s.type('/ps\r')
+  await s.see('No background terminals')
+  s.type('\x04')
+  await s.exited
+  const back=open('--resume demo')
+  t.after(()=>back.child.kill())
+  await back.see('q quit')
+  back.type('m/ps\r')
+  await back.see('Isolated fork · reconnect')
+  back.type('\r')
+  await back.see(pid)
+  back.type('\x04')
+  await back.see('native terminal closed')
+  assert.equal(fs.readFileSync(path.join(dest,'api'),'utf8'),'edited interactively')
+  assert.deepEqual(r.call('history'),before)
+})
+
+test('/fork uses Codex native worktree mode and never resumes the source on failure',
+  {skip:!typesKeys,timeout:28000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    if (process.argv[2]==='app-server') process.exit(1)
+    if (process.argv[2]==='exec') {
+      console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Original result'}}))
+      console.log(JSON.stringify({type:'turn.completed'}))
+      return
+    }
+    require('fs').appendFileSync('observed',process.argv.slice(2).join(' ')+'\\n')
+    process.exit(1)
+  `)
+  const s=openScreen('node "'+cli+'" --agent codex',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask a question')
+  s.type('/fork\r')
+  await s.see('Open a saved conversation')
+  s.type('\x15hello\r')
+  await s.see('Original result')
+  const before=r.call('history')
+  s.type('/fork\r')
+  await s.see('native terminal closed · exit 1')
+  assert.equal(fs.readFileSync(path.join(r.cwd,'observed'),'utf8'),'fork '+sid+' --worktree\n')
+  assert.deepEqual(r.call('history'),before)
+  s.type('\x04')
+  await s.exited
 })

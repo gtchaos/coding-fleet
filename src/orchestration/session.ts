@@ -4,8 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
-import type {Route} from '../types.ts'
-import {alive,discover} from '../agents/agents.ts'
+import {adapters} from '../agents/adapters.ts'
+import type {Route,Tool} from '../types.ts'
+import {alive,discover,nativeSession} from '../agents/agents.ts'
 import {need} from '../governance/git.ts'
 import {locked,receipt} from '../store/store.ts'
 
@@ -19,38 +20,36 @@ export class SessionBusy extends Error {
 
 function storage(tool:string) {
   const home=fs.realpathSync(os.homedir())
-  const root=tool==='claude'?process.env.CLAUDE_CONFIG_DIR || path.join(home,'.claude'):
-    tool==='codex'?process.env.CODEX_HOME || path.join(home,'.codex'):home
+  const root=adapters[tool as Tool]?.session?.storage?.(home)??home
   return fs.existsSync(root)?fs.realpathSync(root):path.resolve(root)
 }
 
-// External CLIs need not honor Fleet locks. Query Claude's local agent list
-// where available, and check explicit resume arguments without logging argv.
+// External CLIs need not honor Fleet locks. Check known resume arguments
+// and optional native activity reports, without logging the command line.
 function checkExternal(agent:Route,root:string,id:string) {
-  const {tool}=agent
-  if (tool!=='claude' && tool!=='codex') return
+  const {tool}=agent, session=nativeSession(tool,agent.transport)
+  if (!session) return
   const conflict='Session active outside Fleet. Close the other session before resuming.'
-  if (tool==='claude' && ['sessions','jobs'].some(d=>fs.existsSync(path.join(root,d)))) {
-    const binary=discover().claude
-    need(binary && binary===agent.binary,'Claude CLI unavailable or changed')
-    const result=spawnSync(binary,['agents','--json'],{cwd:os.homedir(),encoding:'utf8',timeout:3000,killSignal:'SIGKILL'})
-    let rows
-    try {rows=JSON.parse(result.stdout)} catch {}
-    need(result.status===0 && Array.isArray(rows),'Cannot verify active Claude sessions. Check claude agents --json before resuming.')
-    need(!rows.some(row=>row?.sessionId===id && (row.pid || row.state==='working' || row.state==='blocked')),conflict)
+  if (session.active) {
+    const binary=discover()[tool]
+    need(binary && binary===agent.binary,'CLI unavailable or changed')
+    need(!session.active(binary,root,id),conflict)
   }
+  const flags=[session.attach,...session.aliases??[]]
+  const binary=agent.binary
+  const real=binary && fs.existsSync(binary)?fs.realpathSync(binary):undefined
   const ps=spawnSync('/bin/ps',['-ww','-U',String(process.getuid!()),'-o','args='],
     {encoding:'utf8',maxBuffer:16*1024*1024,timeout:2000})
   need(ps.status===0,'Cannot check for local session conflicts')
   for (const line of ps.stdout.split('\n')) {
     if (!line.includes(id)) continue
     const command=line.trim().replace(/^(?:\S*\/)?(?:node|bun)\s+/,'')
-    const argv=agent.binary && command.startsWith(agent.binary+' ')?command.slice(agent.binary.length):
-      command.replace(new RegExp('^(?:\\S*/)?'+tool+'\\s+'),'')
+    const argv=binary && command.startsWith(binary+' ')?command.slice(binary.length):
+      real && command.startsWith(real+' ')?command.slice(real.length):
+      command.replace(new RegExp('^(?:\\S*/)?'+(adapters[tool as Tool].command??tool)+'\\s+'),'')
     if (command===argv) continue
     const args=argv.trim().split(/\s+/)
-    if (tool==='claude' && args.includes('--fork-session')) continue
-    const flags=tool==='claude'?['--resume','-r','--session-id']:['resume']
+    if (session.fork?.(id).every(arg=>args.includes(arg))) continue
     need(!args.some((arg,i)=>flags.includes(arg) && args[i+1]===id || flags.some(f=>arg===f+'='+id)),conflict)
   }
 }

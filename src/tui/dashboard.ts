@@ -4,10 +4,10 @@ import {HStack,getKeybindings,wrapTextWithAnsi,visibleWidth,Input,ProcessTermina
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary,tokenCount,tokenLabel} from './format.ts'
-import {capabilities,vendorList} from '../agents/agents.ts'
+import {capabilities,nativeSession,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
-import {connectTerminal,existingTerminal} from '../orchestration/terminal-host.ts'
-import {attach,attachMode} from '../orchestration/attach.ts'
+import {connectTerminal,existingTerminal,forkNames} from '../orchestration/terminal-host.ts'
+import {attach,attachMode,newFork} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
@@ -31,7 +31,7 @@ import {summaries,view} from '../store/view.ts'
 interface View extends Fields {tasks:Fields[]}
 interface Prompt {field:Input,to?:string,gate?:string,options?:string[]}
 
-export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false,reconnect?:{target:string,attempt:string}) {
+export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,width:number,style:(key:string,value:string,row:Fields)=>string)=>string[],format:(data:Fields|string)=>string,fit:(value:unknown,width:number)=>string,options:Fields,startInChat=false,reconnect?:{target:string,attempt:string}|ReturnType<typeof newFork>) {
   function windowStart(first:number,height:number,count:number) {
     return Math.max(0,Math.min(Math.max(first,index-height+1),index,count-height))
   }
@@ -75,19 +75,21 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     index=next
     chat=channel(data.tasks[index])
   }
+  const workerSession=(row:Fields)=>row.type?nativeSession(row.tool,row.transport):undefined
   const workerTarget=(row:Fields)=>({cwd:dir,name:row.task,attempt:row.attempt})
   function workerPane(row:Fields) {
-    if (!row.interactive || !row.type || row.tool!=='claude' || !row.attempt) return
+    if (!row.interactive || !workerSession(row) || !row.attempt) return
     const owner=snapshot.tasks.find(t=>t.id===row.task)?.attachment
     if (!owner) return
     try {return existingTerminal(workerTarget(row),owner.pid)}
     catch(e) {notice=clean(e)}
   }
-  function enterTerminal(tool?:string,expected?:string) {
+  const localTarget=(name:string)=>({cwd:name.startsWith('fork:')?dir:root,name})
+  function enterTerminal(tool?:string,expected?:string,attempt?:string) {
     const row=data.tasks[index], key=tool?'@'+tool:chat
     if (!terminals.has(key)) {
       if (!tool) {
-        if (!row.type || row.tool!=='claude') throw Error('Use @tool for a new CLI or /attach for a saved session')
+        if (!workerSession(row)) throw Error('Use @tool for a new CLI or /attach for a saved session')
         if (row.interactive && !expected) {
           expected=workerPane(row)
           if (!expected) throw Error('Session already attached in another terminal')
@@ -102,7 +104,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       }
       const cols=chatWidth(), rows=Math.max(1,rowCount()-1)
       const redraw=()=>{if (native===key) tui.requestRender()}
-      const target=tool?{cwd:root,name:tool}:workerTarget(row)
+      const target=tool?{...localTarget(tool),attempt}:workerTarget(row)
       const screen=connectTerminal(target,cols,rows,closed,redraw,expected)
       terminals.set(key,{task:tool??row.task,...screen})
     }
@@ -113,8 +115,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     openChat(next)
     const row=data.tasks[next]
     // A running protocol turn is observable but has no interactive PTY to join.
-    if (terminals.has(chat) || row.type && row.tool==='claude' && row.attempt &&
-        (row.interactive || !row.gate && ['passed','failed','interrupted','timed_out','no_output'].includes(row.state))) {
+    if (terminals.has(chat) || row.attempt && (row.interactive && workerSession(row) ||
+        workerSession(row)?.autoOpen && !row.gate && ['passed','failed','interrupted','timed_out','no_output'].includes(row.state))) {
       try {enterTerminal()} catch(e) {notice=clean(e)}
     }
   }
@@ -146,7 +148,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
     '!command    Run locally · Ctrl+C interrupt · Ctrl+R history',
     'F2          View Needs You or active agents when shown','/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
-    'Ctrl+X J    Claude worker terminal / chat · Ctrl+X F Fleet',
+    'Ctrl+X J    Worker terminal / chat · Ctrl+X F Fleet',
     '@agent      Open a teammate or installed CLI · add a message to assign work','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
@@ -210,13 +212,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // The line under the prompt starts where the prompt's text does.
   let shortcutsOpen=false, sidebarPinned:boolean|undefined, reading=false
   const sidebarMin=111
+  const standalone=(key:string)=>key.startsWith('@') && !key.startsWith('@fork:')
   const localPanes=()=>[...terminals.keys()].filter(key=>key.startsWith('@'))
   function otherPanes() {
     const found=new Map<string,string>()
-    if (!process.env.FLEET_ROLE) for (const {tool} of localTools()) {
+    if (process.env.FLEET_ROLE) return found
+    const names=localTools().map(t=>t.tool)
+    if (dir) names.push(...forkNames(dir))
+    for (const tool of names) {
       if (terminals.has('@'+tool)) continue
       try {
-        const address=existingTerminal({cwd:root,name:tool})
+        const address=existingTerminal(localTarget(tool))
         if (address) found.set('@'+tool,address)
       } catch(e) {notice=clean(e);break}
     }
@@ -253,7 +259,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','!command run locally · Ctrl+C interrupt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+    if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J worker terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','!command run locally · Ctrl+C interrupt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+V paste image · Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','F2 view Needs You or active agents when shown','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -597,7 +603,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     {component:terminalPane,basis:0,grow:1}
   ])
   let focused:Component|undefined
+  let deferLeader=!!reconnect && 'name' in reconnect
   function draw() {
+    if (deferLeader && !native) {
+      deferLeader=false
+      bindLive()
+    }
     const narrow=side.focused && stdout.columns<sidebarMin
     const terminal=pane()
     const talk=chat && !terminal && !narrow?syncChat():undefined
@@ -657,20 +668,22 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (notice.startsWith('Stale:')) notice = ''
       // Something that died without reporting is news for the leader. It hears of it when it next wakes.
       const dead=next.tasks.filter(t=>t.stale && t.task!=='leader').map(t=>t.task+':'+t.attempt).join()
-      if (dead && dead!==reported && state.leader && cmd==='tui') nudge()
+      if (!deferLeader && dead && dead!==reported && state.leader && cmd==='tui') nudge()
       else liveLeader?.pump()
       reported=dead
     } catch(e) {if (!(e instanceof Error)) throw e; notice = 'Stale: '+clean(e) }
     draw()
   }
-  if (reconnect) {
+  if (reconnect && 'name' in reconnect) {
+    enterTerminal(reconnect.name,undefined,reconnect.attempt)
+  } else if (reconnect) {
     const next=data.tasks.findIndex(row=>row.task===reconnect.target && row.attempt===reconnect.attempt)
     const address=next>=0 && workerPane(data.tasks[next])
     if (!address) throw Error('Session already attached elsewhere or terminal closed')
     openChat(next)
     enterTerminal(undefined,address)
   }
-  bindLive()
+  if (!deferLeader) bindLive()
   scheduleRefresh()
   function restore() {
     for (const talk of conversations.values()) talk.shell.stop(true)
@@ -682,13 +695,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leave()
     tui.stop({preserveScreen:true})
     if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
-    if (localPanes().length) stdout.write('Still running · '+localPanes().join(', ')+' · reopen Fleet here and use /ps to return or /stop to close.\n')
-    const workers=[...terminals].filter(([key])=>!key.startsWith('@')).map(([,screen])=>'@'+screen.task)
-    if (workers.length) stdout.write('Worker terminal · '+workers.join(', ')+' · fleet --resume '+data.fleet+' then /ps to return or /stop to close.\n')
+    const local=localPanes().filter(standalone)
+    if (local.length) stdout.write('Still running · '+local.join(', ')+' · reopen Fleet here and use /ps to return or /stop to close.\n')
+    const workers=[...terminals].filter(([key])=>!standalone(key)).map(([,screen])=>'@'+screen.task)
+    if (workers.length) stdout.write((workers.some(k=>k.startsWith('@fork:'))?'Run terminal':'Worker terminal')+' · '+workers.join(', ')+' · fleet --resume '+data.fleet+' then /ps to return or /stop to close.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
   function detachWorkers() {
-    for (const [key,screen] of terminals) if (!key.startsWith('@')) {
+    for (const [key,screen] of terminals) if (!standalone(key)) {
       screen.detach()
       terminals.delete(key)
     }
@@ -764,7 +778,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function terminalMenu(stop:boolean) {
     // Bind each choice to the original process. A terminal can exit while the picker is open.
     const targets=[...terminals].map(([key,screen])=>({
-      label:'@'+screen.task,description:key.startsWith('@')?'Native CLI':'Worker terminal',
+      label:'@'+screen.task,description:key.startsWith('@fork:')?'Isolated fork':key.startsWith('@')?'Native CLI':'Worker terminal',
       select() {
         if (terminals.get(key)!==screen) throw Error('Terminal already closed')
         if (stop) return screen.stop()
@@ -792,7 +806,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       }})
     }
     for (const [key,address] of otherPanes()) {
-      targets.push({label:key,description:'Native CLI · reconnect',select() {
+      targets.push({label:key,description:key.startsWith('@fork:')?'Isolated fork · reconnect':'Native CLI · reconnect',select() {
         enterTerminal(key.slice(1),address)
         if (stop) {native='';terminals.get(key)?.stop()}
       }})
@@ -899,6 +913,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (name==='ps' || name==='stop') {
       if (arg) throw Error('Use /'+name+' without arguments to select a terminal')
       terminalMenu(name==='stop')
+      return true
+    }
+    if (name==='fork') {
+      if (!dir) throw Error('Open a saved conversation before forking')
+      const target=arg?arg.replace(/^@/,''):row.task
+      if (target===row.task && changed()) throw Error('Worker changed. Reopen the conversation.')
+      const fork=newFork(read(dir),target,data.tasks.find(t=>t.task===target)?.attempt)
+      enterTerminal(fork.name,undefined,fork.attempt)
       return true
     }
     if (name==='new') {
