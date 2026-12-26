@@ -14,7 +14,7 @@ import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
 import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orchestration/workers.ts'
 import {githubStatus} from '../src/integrations/github.ts'
 import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
-import {attach,attachMode,attachTarget} from '../src/orchestration/attach.ts'
+import {attach,attachMode,attachTarget,newFork} from '../src/orchestration/attach.ts'
 import {discover,vendorList} from '../src/agents/agents.ts'
 import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
@@ -303,6 +303,12 @@ async function main() {
       return output(nativeBrief(s,name==='review'?undefined:task(s,name)))
     }
     if (cmd==='history') return output(read(dir))
+    if (cmd==='fork') {
+      need(tty,'Fork requires an interactive terminal')
+      const fork=newFork(read(dir),name??'leader')
+      const {dashboard}=await import('../src/tui/dashboard.ts')
+      return dashboard(dir,repo,'tui',roster,format,fit,a,true,fork)
+    }
     if (cmd==='attach') {
       const target=name??'leader', state=read(dir)
       if (a.json) return output(attachTarget(state,target))

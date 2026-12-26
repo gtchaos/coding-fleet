@@ -18,6 +18,7 @@ export const commands:Record<string,CommandSpec>={
   list:spec('List local runs'),
   status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
   tui:spec('Open the roster (bare fleet starts a fresh chat)','',launch+' resume'),
+  fork:spec('Branch a native conversation in an independent worktree at HEAD','[TASK]'),
   attach:spec('Reconnect to a terminal, observe a turn or resume an idle session','[TASK]'),
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),
@@ -94,7 +95,7 @@ export const fileText=new Set(['message','note','summary','reason','body'])
 const base=(k:string)=>k.endsWith('-file') && fileText.has(k.slice(0,-5))?k.slice(0,-5):k
 // Display order only. Every command stays at the top level.
 const groups:[string,string[]][]=[
-  ['Run',['run','list','status','tui','attach','history','update']],
+  ['Run',['run','list','status','tui','attach','fork','history','update']],
   ['Worker',['dispatch','logs','diff','stop','resume','handoff','recover','claim','brief','bind','finish','cleanup','repair']],
   ['Message and decision',['send','inbox','ack','ask','reply','gates','wake']],
   ['Review and delivery',['verify','audit','gate','approve','pr']],
@@ -106,7 +107,7 @@ function supported(name:string,key:string) {
   if (key==='help'||key==='version') return true
   if (name==='update') return false
   if (key==='run') return !!name && !unscoped.has(name)
-  return key!=='json'||name!=='tui'
+  return key!=='json'||(name!=='tui' && name!=='fork')
 }
 const flags=Object.values(commands).flatMap(c=>[c,...Object.values(c.children??{})].flatMap(x=>x.flags))
 const options=Object.fromEntries([...globals,...new Set(flags),...[...fileText].map(k=>k+'-file')].map(k=>[k,{

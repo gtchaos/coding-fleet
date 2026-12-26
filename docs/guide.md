@@ -48,9 +48,11 @@ A standalone CLI like `@claude` keeps running when you quit Fleet. Reopen Fleet 
 
 Use `fleet attach backend --run ID` in a terminal, or select the worker and press **a** in Fleet’s team list. Fleet reconnects to its existing terminal, shows progress for a running task, or resumes a confirmed idle session. In chat, use `/attach` for the current agent.
 
-An embedded Claude worker stays reserved for its original Run. Use `fleet --resume ID` and `/ps` to return. Avoid opening the same session in a second CLI. For independent work, use `/new`.
+Press **Ctrl+X J** in a worker chat to enter a supported native CLI session or switch back. The worker stays reserved for its original Run until the CLI exits. Use `fleet --resume ID` and `/ps` to return. Avoid opening the same session in a second CLI. Use `/new` for a fresh conversation.
 
-Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s files on release and flags changes for inspection.
+To explore an alternative with the saved conversation, use `/fork` or `/fork backend` (from a shell, `fleet fork backend --run ID`). Codex, Claude and Pi open an independent terminal at the source checkout’s committed HEAD. Uncommitted edits stay behind. Press **Ctrl+X F** to return and use `/ps` in the same Run to reconnect.
+
+Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s files on release and flags changes for inspection. Find retained fork checkouts with `git worktree list`.
 
 ## Find your way around
 

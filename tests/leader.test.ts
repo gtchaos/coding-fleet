@@ -1029,3 +1029,31 @@ test('external Claude owners and uncertain session lists block worker resume wit
   await until(()=>child.signalCode!==null)
   assert.equal(r.call('resume','api').session,original.session)
 })
+
+test('Pi external resume blocks a second writer, but an explicit fork does not',async t=>{
+  const r=repo(t)
+  r.stub('pi',`
+    const fs=require('fs')
+    if (process.env.EXTERNAL) {
+      fs.writeFileSync(process.env.EXTERNAL,'ready')
+      return setTimeout(()=>process.exit(),20000)
+    }
+    if (process.argv[2]==='--session') return
+    const id=process.argv[process.argv.indexOf('--session-id')+1]
+    console.log(JSON.stringify({type:'session',id}))
+    console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:'minimax',
+      model:'test',stopReason:'stop',content:[{type:'text',text:'ready'}]}}))
+  `)
+  r.call('run','draft','-f','demo','--agent','pi','--provider','minimax','--model','test')
+  const id=state(r).leader.runs[0].session
+  for (const flag of ['--session','--fork']) {
+    const child=spawn(path.join(r.bin,'pi'),[flag,id],{cwd:r.cwd,env:{...r.env,EXTERNAL:flag},stdio:'ignore'})
+    try {
+      await until(()=>fs.existsSync(path.join(r.cwd,flag)))
+      const result=r.invoke('attach')
+      if (flag==='--session') assert.match(result.stderr,/active outside Fleet/)
+      else assert.equal(result.status,0,result.stderr)
+    } finally {child.kill()}
+    await until(()=>child.signalCode!==null)
+  }
+})

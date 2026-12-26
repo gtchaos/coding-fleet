@@ -1,7 +1,7 @@
 // External JSON and optional provider-specific fields are validated at their use sites.
 export type Fields = Record<string, any>
 export type Checks = Record<string,string[]>
-export type Tool = 'codex'|'claude'|'gemini'|'agy'|'opencode'|'pi'|'kimi'|'qwen'|'cursor'
+export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
   tool: Tool|'native'
   provider: string
@@ -23,8 +23,20 @@ export interface AgentEvent {
   error?:unknown
 }
 export interface Adapter {
+  openLive?:import('./agents/stream.ts').OpenLive
   vendor?:string
   resume:string
+  // Interactive CLI capabilities are distinct from managed (including ACP) resume.
+  session?:{
+    attach:string
+    autoOpen?:boolean
+    idPattern?:RegExp
+    aliases?:string[]
+    fork?:(id:string)=>string[]
+    nativeWorktree?:boolean
+    storage?:(home:string)=>string
+    active?:(binary:string,root:string,id:string)=>boolean
+  }
   effort?:boolean
   assign?:boolean
   modelHint?:RegExp

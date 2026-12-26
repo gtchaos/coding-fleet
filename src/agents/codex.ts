@@ -1,0 +1,187 @@
+import {createInterface} from 'node:readline'
+import {spawn} from 'node:child_process'
+import {turnEnv,killGroup,classifyFailure,extractTokens,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
+import path from 'node:path'
+import {need} from '../governance/git.ts'
+import type {Adapter,Fields} from '../types.ts'
+
+function unwrapShell(cmd:string) {
+  const m=/^\/(?:usr\/)?bin\/(?:z|ba)?sh\s+-[a-z]*c\s+(['"])([\s\S]*)\1$/.exec(cmd.trim())
+  return m?m[2]:cmd.trim()
+}
+
+const openLive:OpenLive=async (agent,cwd,env,opts)=>{
+  const {binary}=agent
+  const args=['app-server',
+    ...turnEnv.flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[]),
+    ...(agent.effort?['-c','model_reasoning_effort='+JSON.stringify(agent.effort)]:[])
+  ]
+  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','pipe']})
+  const onAbort=()=>killGroup(child.pid)
+  opts.signal?.addEventListener('abort',onAbort,{once:true})
+  let closed=false, seq=0, threadId:string|undefined, activeTurnId:string|undefined
+  const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
+  let activeTurn:{
+    hooks:LiveHooks,streamed:string,commentary?:string,finalText?:string,ended?:boolean,tokens?:number,
+    resolve:(r:LiveTurnResult)=>void,timer:NodeJS.Timeout
+  }|undefined
+  const send=(frame:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify(frame)+'\n')}
+  const request=(method:string,params:Fields,timeoutMs=10000)=>new Promise<Fields>((resolve,reject)=>{
+    const id=++seq
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error('Codex app-server timeout: '+method))},timeoutMs)
+    pending.set(id,{resolve,reject,timer})
+    send({id,method,params})
+  })
+  const cleanup=(reason:string)=>{
+    if (closed) return
+    closed=true
+    for (const p of pending.values()) {clearTimeout(p.timer);p.reject(Error(reason))}
+    pending.clear()
+    if (activeTurn) {
+      clearTimeout(activeTurn.timer)
+      const done=activeTurn
+      activeTurn=undefined
+      done.resolve({ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:reason,failure:classifyFailure(reason)})
+    }
+  }
+  child.once('error',e=>cleanup(e.message))
+  child.once('exit',code=>cleanup('Codex app-server exited ('+(code??'signal')+')'))
+  child.stdin.on('error',()=>cleanup('Codex app-server stdin closed'))
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
+  lines.on('line',line=>{
+    let msg:Fields
+    try {msg=JSON.parse(line)} catch {return}
+    if (!msg || typeof msg!=='object') return
+    if (msg.id!==undefined && msg.method===undefined) {
+      const p=pending.get(msg.id)
+      if (!p) return
+      pending.delete(msg.id)
+      clearTimeout(p.timer)
+      if (msg.error) p.reject(Error(String(msg.error.message??'Codex app-server error')))
+      else p.resolve(msg.result??{})
+      return
+    }
+    if (msg.id!==undefined && typeof msg.method==='string') {
+      if (/approval/i.test(msg.method)) {
+        const decision=opts.auto?'accept':'decline'
+        send({id:msg.id,result:{decision}})
+      } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
+      return
+    }
+    const method=msg.method, params=msg.params??{}
+    if (!activeTurn || typeof method!=='string') return
+    activeTurn.hooks.onLog?.(msg)
+    if (method==='turn/started' && typeof params.turn?.id==='string') {
+      activeTurnId=params.turn.id
+      activeTurn.hooks.onPhase?.('thinking')
+    } else if (method==='mcpServer/startupStatus/updated' && typeof params.name==='string') {
+      if (params.status==='starting') activeTurn.hooks.onPhase?.('starting MCP '+params.name)
+    } else if ((method==='item/reasoning/summaryTextDelta'||method==='item/reasoning/textDelta') && typeof params.delta==='string') {
+      activeTurn.hooks.onPhase?.('reasoning')
+    } else if (method==='item/started' && params.item?.type==='agentMessage') {
+      activeTurn.commentary=params.item.phase==='commentary'?'':undefined
+    } else if (method==='item/agentMessage/delta' && typeof params.delta==='string') {
+      // Codex marks progress separately. Never promote it to an answer on interrupt.
+      if (activeTurn.commentary!==undefined) {
+        activeTurn.commentary+=params.delta
+        activeTurn.hooks.onProgress?.(activeTurn.commentary)
+        return
+      }
+      // Each message the agent finishes is a paragraph of its own, so a preamble does not run into the answer.
+      const delta=(activeTurn.ended && activeTurn.streamed?'\n\n':'')+params.delta
+      activeTurn.ended=false
+      activeTurn.streamed+=delta
+      activeTurn.hooks.onDelta?.(delta)
+    } else if (method==='item/started' && (params.item?.type==='commandExecution'||params.item?.type==='command_execution') && typeof params.item?.command==='string') {
+      activeTurn.hooks.onTool?.('$ '+unwrapShell(params.item.command),params.item.id)
+    } else if (method==='item/completed' && (params.item?.type==='agentMessage'||params.item?.type==='agent_message') && typeof params.item?.text==='string') {
+      if (params.item.phase==='commentary' || (activeTurn.commentary!==undefined && !params.item.phase)) {
+        if (activeTurn.commentary!==params.item.text) activeTurn.hooks.onProgress?.(params.item.text)
+        activeTurn.commentary=undefined
+        return
+      }
+      activeTurn.finalText=params.item.text
+      activeTurn.ended=true
+      if (!activeTurn.streamed) activeTurn.hooks.onDelta?.(params.item.text)
+    } else if (method==='thread/tokenUsage/updated') {
+      const count=extractTokens(params.tokenUsage?.last??params.tokenUsage?.total??params.usage)
+      if (count!==undefined) activeTurn.tokens=count
+    } else if (method==='turn/completed') {
+      clearTimeout(activeTurn.timer)
+      const done=activeTurn
+      activeTurn=undefined
+      activeTurnId=undefined
+      const status=params.turn?.status
+      const errMsg=params.turn?.error?.message??(typeof params.turn?.error==='string'?params.turn.error:undefined)
+      const ok=!errMsg && (!status || status==='completed')
+      const detail=errMsg??(ok?'':'Turn '+status)
+      done.resolve({ok,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,
+        error:ok?undefined:detail,failure:ok?undefined:classifyFailure(detail)})
+    }
+  })
+  try {
+    await request('initialize',{clientInfo:{name:'coding_fleet',title:'Coding Fleet',version:'0.3.0'},capabilities:{experimentalApi:true}},8000)
+    send({method:'initialized'})
+    const policy={cwd,sandbox:opts.auto?'danger-full-access':'workspace-write',approvalPolicy:opts.auto?'never':'on-request',...(agent.model?{model:agent.model}:{})}
+    const opened=opts.old
+      ? await request('thread/resume',{threadId:opts.old,...policy},10000)
+      : await request('thread/start',policy,10000)
+    threadId=opened?.thread?.id
+    need(typeof threadId==='string' && threadId.length>0,'Codex app-server missing thread id')
+  } catch(e) {
+    lines.close()
+    killGroup(child.pid)
+    throw e
+  }
+  return {
+    tool:'codex',token:opts.token,get sessionId(){return threadId},get pid(){return child.pid},get closed(){return closed},
+    async turn(prompt,hooks,timeoutMs,images=[]) {
+      need(!closed,'Codex live session closed')
+      hooks.onSession?.(threadId!)
+      return await new Promise<LiveTurnResult>((resolve)=>{
+        const timer=setTimeout(()=>{
+          if (!activeTurn) return
+          const done=activeTurn
+          activeTurn=undefined
+          if (activeTurnId) send({id:++seq,method:'turn/interrupt',params:{threadId,turnId:activeTurnId}})
+          done.resolve({ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:'Leader turn timed out'})
+        },timeoutMs)
+        activeTurn={hooks,streamed:'',resolve,timer}
+        request('turn/start',{threadId,input:[{type:'text',text:prompt},...images.map(({path})=>({type:'localImage',path}))]},15000).then(res=>{
+          if (typeof res?.turn?.id==='string') activeTurnId=res.turn.id
+        }).catch(e=>{
+          if (!activeTurn) return
+          clearTimeout(activeTurn.timer)
+          const done=activeTurn
+          activeTurn=undefined
+          const detail=e instanceof Error?e.message:String(e)
+          done.resolve({ok:false,session:threadId,answer:done.streamed,error:detail,failure:classifyFailure(detail)})
+        })
+      })
+    },
+    interrupt() {if (!closed && activeTurnId) send({id:++seq,method:'turn/interrupt',params:{threadId,turnId:activeTurnId}})},
+    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+  }
+}
+
+export const codex:Adapter={
+  openLive,
+  session:{attach:'resume',storage:home=>process.env.CODEX_HOME || path.join(home,'.codex'),
+    fork:id=>['fork',id,'--worktree'],nativeWorktree:true},
+  vendor:'openai',modelHint:/^(gpt-|codex|o[134]\b)/i,resume:'exec resume',terminal:true,effort:true,
+  launch({binary,model,effort},old,session,review,auto) {
+    const args=[binary,'exec','--sandbox',review?'read-only':auto?'danger-full-access':'workspace-write']
+    if (old) args.push('resume')
+    if (effort) args.push('-c','model_reasoning_effort='+JSON.stringify(effort))
+    if (model) args.push('--model',model)
+    args.push('--json')
+    if (old) args.push(old)
+    return args
+  },
+  event(e) {
+    if (e.type==='turn.failed') return {ok:false,error:e.error}
+    if (e.type==='thread.started') return {sid:e.thread_id}
+    if (e.type==='turn.completed') return {ok:true,usage:e.usage}
+    if (e.type==='item.completed' && e.item?.type==='agent_message') return {answer:e.item.text}
+  }
+}

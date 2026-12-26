@@ -9,7 +9,7 @@ import {createInterface} from 'node:readline'
 import {need} from '../governance/git.ts'
 import {locked} from '../store/store.ts'
 import {terminalScreen} from '../tui/terminal.ts'
-import {localTerminal,workerTerminal} from './attach.ts'
+import {forkName,forkTerminal,localTerminal,workerTerminal} from './attach.ts'
 import {listen} from './notify.ts'
 
 // Standalone CLIs belong to the checkout. Worker sessions belong to a particular
@@ -24,8 +24,13 @@ function prefix({cwd,name,attempt}:Target) {
   const stat=fs.lstatSync(home)
   need(stat.isDirectory() && stat.uid===process.getuid!() && !(stat.mode&0o077),'Unsafe terminal socket directory')
   const root=fs.realpathSync(cwd), {dev,ino}=fs.statSync(root)
-  const tool=attempt?['worker',name,attempt]:name
+  const tool=attempt && !name.startsWith('fork:')?['worker',name,attempt]:name
   return createHash('sha256').update(JSON.stringify([root,dev,ino,tool])).digest('hex').slice(0,32)+'.'
+}
+
+// A Run-local hint is only for discovery. Always verify the live socket before reconnecting.
+export function forkNames(dir:string) {
+  return fs.readdirSync(dir).filter(n=>forkName.test(n))
 }
 
 export function existingTerminal(target:Target,ownerPid?:number) {
@@ -57,7 +62,9 @@ function send(socket:Socket,message:Command|Frame) {
 
 function host(target:Target) {
   const {cwd,name,attempt}=target
-  if (attempt) listen()
+  const isFork=name.startsWith('fork:')
+  if (isFork) need(attempt && forkName.test(name),'Invalid fork target')
+  if (attempt && !isFork) listen()
   fs.mkdirSync(home,{recursive:true,mode:0o700})
   const key=prefix(target), address=home+'/'+key+process.pid
   let client:Socket|undefined, screen:ReturnType<typeof terminalScreen>|undefined
@@ -91,7 +98,11 @@ function host(target:Target) {
         if ('size' in cmd) {
           size=cmd.size
           if (!screen) {
-            const child=attempt?workerTerminal(cwd,name,attempt,size[0],size[1],finish):
+            if (isFork) {
+              fs.writeFileSync(name,'',{flag:'wx',mode:0o600})
+              process.on('exit',()=>fs.rmSync(name,{force:true}))
+            }
+            const child=attempt?(isFork?forkTerminal:workerTerminal)(cwd,name,attempt,size[0],size[1],finish):
               localTerminal(cwd,name,size[0],size[1],finish)
             screen=terminalScreen(child,redraw)
             clearTimeout(startup)

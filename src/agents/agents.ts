@@ -8,9 +8,9 @@ import {need,text} from '../governance/git.ts'
 
 import {adapters} from './adapters.ts'
 import {converse} from './acp.ts'
-/** What tells Fleet that a command comes from an agent's turn, and from which one. */
-export const turnEnv=['FLEET_ROLE','FLEET_TURN','FLEET_NAME'] as const
-export {piArgs} from './adapters.ts'
+import {turnEnv} from './stream.ts'
+export {turnEnv}
+export {piArgs} from './pi.ts'
 
 const tools:string[]=Object.keys(adapters)
 const aliases = new Map(Object.entries({'openai-codex':'openai','google-vertex':'google',
@@ -107,7 +107,8 @@ export function recovery(run:Partial<Run>,stopped=false) {
 export function capabilities(found=discover()) {
   return Object.entries(adapters).map(([tool,a])=>({
     tool,installed:!!found[tool],vendor:a.vendor??'backend',requiresModel:!!a.modelPattern || !a.vendor,authorization:'unknown',
-    transports:[...(a.launch?['cli']:[]),...(a.acp?['acp']:[])],effort:!!a.effort,resume:a.resume
+    transports:[...(a.launch?['cli']:[]),...(a.acp?['acp']:[])],effort:!!a.effort,resume:a.resume,
+    interactiveResume:!!a.session,fork:!!a.session?.fork
   }))
 }
 
@@ -128,20 +129,29 @@ export function attached(owner:Fields) {
   return !!a && alive(a.pid,a.startedAt)
 }
 
-export function attachArgs(agent:Route,session:string) {
-  const {tool}=agent, binary=discover()[tool]
+const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
+export function nativeSession(tool:string,transport?:string) {
+  return transport==='acp'?undefined:adapters[tool as Tool]?.session
+}
+
+function interactive(agent:Route) {
+  const {tool}=agent, session=nativeSession(tool,agent.transport)
+  need(session,'No native interactive session for '+tool+' via '+(agent.transport??'CLI'))
+  const binary=discover()[tool]
   need(binary && (!agent.binary || binary===agent.binary),'CLI unavailable or changed')
-  const map:Partial<Record<Tool,string[]>>={
-    codex:[binary,'resume',session],
-    claude:[binary,'--resume',session],
-    gemini:[binary,'--resume',session],
-    agy:[binary,'--conversation',session],
-    pi:[binary,'--session',session],
-    opencode:[binary,'--session',session]
-  }
-  const argv=map[tool as Tool]
-  need(argv,'Interactive attach is not supported for '+tool)
-  return argv
+  return {binary,session}
+}
+
+export function forkArgs(agent:Route,id:string) {
+  const {binary,session}=interactive(agent)
+  need(session.fork,'Native fork unavailable for '+agent.tool+'. Use /new for a fresh conversation.')
+  need((session.idPattern??uuid).test(id),'Invalid native session ID')
+  return {argv:[binary,...session.fork(id)],nativeWorktree:session.nativeWorktree}
+}
+
+export function attachArgs(agent:Route,id:string) {
+  const {binary,session}=interactive(agent)
+  return [binary,session.attach,id]
 }
 
 // Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
@@ -202,7 +212,7 @@ function parse(tool:string,run:Partial<Run>) {
         run.authRejected=true
     }
     if (ok!==undefined) success=ok
-    if (typeof sid==='string' && (acp?/^[^\s\x00-\x1f]{1,256}$/:tool==='opencode'? /^ses_[\w-]+$/ : /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i).test(sid)) seen.add(sid)
+    if (typeof sid==='string' && (acp?/^[^\s\x00-\x1f]{1,256}$/:adapter.session?.idPattern??uuid).test(sid)) seen.add(sid)
     if (usage) {
       const input=usage.input_tokens??usage.inputTokens??usage.input, output=usage.output_tokens??usage.outputTokens??usage.output
       const count=usage.totalTokens??usage.total_tokens??usage.total??(input+output)

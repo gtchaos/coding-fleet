@@ -64,7 +64,8 @@ export const slashCommands=[
   {name:'help',description:'Show commands'},
   {name:'ps',description:'View a background terminal or local command'},
   {name:'stop',description:'Choose a terminal or local command to stop'},
-  {name:'quit',description:'Leave the dashboard'}]
+  {name:'quit',description:'Leave the dashboard'},
+  {name:'fork',argumentHint:'[task]',description:'Branch a conversation in a separate worktree at HEAD'}]
 
 /** A component whose lines are computed on every frame. */
 export function panel(lines:(width:number)=>string[]):Component {
