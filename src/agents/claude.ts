@@ -172,6 +172,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
 }
 
 export const claude:Adapter={
+  version:['--version'],checked:{version:'2.1.358',level:'handshake'},
   auth:{
     check:()=>['auth','status','--json'],
     parse(code,out) {

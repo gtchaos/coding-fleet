@@ -205,6 +205,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
 }
 
 export const codex:Adapter={
+  version:['--version'],checked:{version:'0.180.0',level:'handshake'},
   auth:{
     check:()=>['login','status'],
     parse:(code,out)=>code===0 && /^Logged in\b/im.test(out)?'Signed in':
@@ -226,7 +227,7 @@ export const codex:Adapter={
   session:{attach:'resume',storage:home=>process.env.CODEX_HOME || path.join(home,'.codex'),
     fork:id=>['fork',id,'--worktree'],nativeWorktree:true},
   vendor:'openai',modelHint:/^(gpt-|codex|o[134]\b)/i,resume:'exec resume',terminal:true,effort:true,
-  launch({binary,model,effort,folder},old,session,review,auto) {
+  launch({binary,model,effort,folder},old,_session,review,auto) {
     const args=[binary,'exec','--sandbox',review?'read-only':auto?'danger-full-access':'workspace-write']
     if (folder) args.push('--skip-git-repo-check')
     if (old) args.push('resume')

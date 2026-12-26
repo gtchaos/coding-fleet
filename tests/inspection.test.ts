@@ -8,6 +8,8 @@ import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {cli,repo,sid,task} from './helpers.ts'
 import {commands,help} from '../src/cli/help.ts'
+import {adapters} from '../src/agents/adapters.ts'
+import {support} from '../src/agents/doctor.ts'
 
 const codex={tool:'codex'}
 const begin="console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"
@@ -203,6 +205,24 @@ test('native doctor does not require an ACP handshake',t=>{
   assert.equal(d.acp,undefined)
 })
 
+test('doctor says which real CLI an adapter was checked on, and asks only a CLI known to answer for its version',t=>{
+  const r=repo(t), asked=path.join(r.tmp,'asked')
+  const record=`require('fs').appendFileSync(${JSON.stringify(asked)},process.argv.slice(2).join(' ')+'\\n');`
+  r.stub('codex',record+"if(process.argv[2]==='--version')console.log('codex-cli 9.9.9');else process.exit(1)")
+  r.stub('claude',record+"if(process.argv[2]==='--version')console.log(adapterVersion+' (Claude Code)');else process.exit(1)".replace('adapterVersion',JSON.stringify(adapters.claude.checked!.version)))
+  r.stub('kimi',record+'process.exit(1)')
+  const rows=Object.fromEntries(r.call('doctor').agents.map((a:{tool:string,version?:string,support?:string})=>[a.tool,[a.version,a.support]]))
+  // A CLI other than the one checked is worth a small task first. So is an adapter no real CLI has exercised.
+  assert.deepEqual(rows.codex,['9.9.9','Protocol checked on '+adapters.codex.checked!.version+' · try a small task first'])
+  assert.deepEqual(rows.claude,[adapters.claude.checked!.version,'Protocol checked on '+adapters.claude.checked!.version])
+  assert.deepEqual(rows.kimi,[undefined,'Stand-in tests only · try a small task first'])
+  assert.equal(support({version:'1.2.3',level:'session'},'1.2.3'),'Session checked on 1.2.3')
+  // Nothing was sent to a CLI whose version flag is unverified. An unknown flag could be taken for a prompt.
+  const sent=fs.readFileSync(asked,'utf8').split('\n').filter(Boolean)
+  assert.deepEqual(sent.filter(line=>line==='--version').length,2)
+  assert.match(r.invoke('doctor').stdout,/codex +9\.9\.9 · .*Protocol checked on [\d.]+ · try a small task first\n[\s\S]*kimi +.*Stand-in tests only/)
+})
+
 test('status accounts for occupied slots even without dependencies',t=>{
   const r=repo(t)
   r.init({tasks:[task(),task('db')],limit:1})
@@ -233,21 +253,45 @@ test('installed vendor diversity requires an explanation without granting access
   assert.equal(r.call('status').progress.singleVendorReason,'Only local host authorized')
 })
 
-test('live smoke is opt-in and verifies both identity and recall with a fake CLI',async t=>{
+test('live smoke is opt-in, checks identity and recall in a per-turn and a live session, and names the version to record',async t=>{
   const r=repo(t)
   const smoke=new URL('../scripts/smoke.ts',import.meta.url)
   const call=(...args:string[])=>promisify(execFile)(process.execPath,[fileURLToPath(smoke),'--agent','codex',...args],{cwd:r.cwd,env:r.env})
   const log=r.tmp+'/nonce'
-  r.stub('codex',begin+[
-    "const fs=require('fs'), file="+JSON.stringify(log),
-    "const id=process.argv.includes('resume')?fs.readFileSync(file,'utf8'):process.argv.at(-1).split(' ').at(-1)",
-    "if(process.argv.includes('resume') && (!process.argv.includes('"+sid+"')||process.argv.at(-1).includes(id)))process.exit(2)",
-    "fs.writeFileSync(file,id)",
-    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:id}}))",end
-  ].join('\n'))
+  // A stand-in that recalls what it was told. A resumed turn must name the session and must not be handed the answer.
+  const fake=(live:string)=>String.raw`
+    const fs=require('fs'), file=${JSON.stringify(log)}, send=m=>process.stdout.write(JSON.stringify(m)+'\n')
+    const recall=prompt=>{
+      const told=/identifier and reply with it only: (\S+)/.exec(prompt)?.[1]
+      if(told) fs.writeFileSync(file,told)
+      return fs.readFileSync(file,'utf8')
+    }
+    if(process.argv[2]==='--version') return console.log('codex-cli 7.8.9')
+    if(process.argv[2]!=='app-server') {
+      const resumed=process.argv.includes('resume'), prompt=process.argv.at(-1)
+      if(resumed && (!process.argv.includes(${JSON.stringify(sid)}) || prompt.includes(fs.readFileSync(file,'utf8')))) process.exit(2)
+      send({type:'thread.started',thread_id:${JSON.stringify(sid)}})
+      send({type:'item.completed',item:{type:'agent_message',text:recall(prompt)}})
+      return send({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}})
+    }
+    let turn=0
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.method==='initialize') return send({id:msg.id,result:{}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method!=='turn/start') return
+      const id='t'+(++turn), text=recall(msg.params.input[0].text)
+      send({id:msg.id,result:{turn:{id}}})
+      send({method:'item/agentMessage/delta',params:{turnId:id,delta:${live}}})
+      send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
+    })`
+  r.stub('codex',fake('text'))
   await assert.rejects(call(),/Explicit --live/)
   assert.equal(fs.existsSync(log),false)
-  assert.match((await call('--live')).stdout,/recall confirmed/)
+  assert.deepEqual((await call('--live')).stdout.trim().split('\n'),['codex 7.8.9 · per-turn session and live session recalled an earlier turn',
+    "Record it in src/agents/codex.ts as checked:{version:'7.8.9',level:'session'}"])
+  r.stub('codex',fake("turn>1?'forgotten':text"))
+  await assert.rejects(call('--live'),/Live session recall failed/)
   r.stub('codex',begin+end)
   await assert.rejects(call('--live'),/Initial session/)
 })
@@ -300,7 +344,7 @@ test('old Git limits integration but allows chat',t=>{
   const ok=r.invoke('doctor')
   assert.equal(ok.status,0)
   assert.match(ok.stdout,/Environment\n  ✓ Git      ok\n/)
-  assert.match(ok.stdout,/Agents \(1\)\n  claude     Unknown\n/)
+  assert.match(ok.stdout,/Agents \(1\)\n  claude     Unknown · Protocol checked on [\d.]+\n/)
   assert.match(ok.stdout,/Quota is not checked/)
   assert.match(ok.stdout,/✓ PTY +ok|! PTY +Embedded terminal unavailable/)
   assert.doesNotMatch(ok.stdout,/ \[\d+m/)

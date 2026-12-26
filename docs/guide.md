@@ -27,7 +27,7 @@ A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. T
 
 **Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` to decide yourself. A request from the leader then appears in Fleet as a pending decision with **Allow once** and **Reject**, in chat and in `fleet gates`. The leader's turn waits for your answer and its time limit stops meanwhile. This works for live Codex, Claude Code and ACP sessions. Fleet answers the leader's own plain Fleet commands itself. Codex wraps its commands in a shell, so it asks about each one. A background turn that cannot ask refuses instead. See [trust boundaries](design.md#what-does-fleet-trust).
 
-The offline suite exercises adapters with stand-in CLIs. Treat Kimi, Qwen and Cursor support via ACP as experimental. Check a new CLI version with a small task before unattended use.
+The offline suite exercises adapters with stand-in CLIs. `fleet doctor` shows each installed agent's version and how far a real CLI was checked. **Session checked** means a real session recalled an earlier turn. **Protocol checked** means the real CLI answered Fleet's opening exchange and no model was called. **Stand-in tests only** means no real CLI was used, which currently includes Kimi, Qwen and Cursor. Try a small task first whenever doctor suggests it.
 
 ## Chat commands
 
@@ -205,6 +205,7 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | `fleet discover` | List agents. Use `fleet discover --models --agent pi` for a model catalog. |
 | `fleet notify` | Inspect [channels and event filters](#notifications). |
 | `fleet update` | Install the latest stable release. |
+| `fleet skills remove`, `fleet skills link` | Remove the Fleet skill from installed agents or link it again. The choice holds across updates. |
 | `fleet run "Fix checkout retries"` | Start a managed goal. Reuse the same `--key` on retries to avoid duplicate starts. |
 | `fleet list` | List this repository’s Runs. |
 | `fleet status` | Show team progress. Add a task name for details or `--watch` for a live view. |

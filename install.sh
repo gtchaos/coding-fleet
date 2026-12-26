@@ -29,18 +29,40 @@ const command=name=>execFileSync('sh',['-c','command -v "$1" || :','sh',name],{e
 function download(url,file) {
   execFileSync('curl',['-q','-fsSL','--proto','=https','--retry','2','--max-time','120','-o',file,url],{stdio:['ignore','ignore','inherit']})
 }
+// An agent finds the Fleet skill through a link in its own folder. A person can decline the links,
+// and that choice holds across updates until they ask for them again.
+const source=path.join(current,'skills/fleet')
+const declined=path.join(root,'.no-skills')
+const hosts=Object.entries({codex:'.agents',claude:'.claude',gemini:'.gemini',agy:'.gemini/config',pi:'.pi/agent',opencode:'.config/opencode'})
+  .map(([tool,folder])=>({tool,skill:path.join(home,folder,'skills/fleet')}))
 function linkSkills() {
-  const source=path.join(current,'skills/fleet')
-  const hosts={codex:'.agents',claude:'.claude',gemini:'.gemini',agy:'.gemini/config',pi:'.pi/agent',opencode:'.config/opencode'}
-  for (const [tool,folder] of Object.entries(hosts)) {
+  if (exists(declined)) return console.log('Agent skill not linked. Add it with fleet skills link.')
+  const linked=[]
+  for (const {tool,skill} of hosts) {
     if (!command(tool)) continue
-    const skill=path.join(home,folder,'skills/fleet')
-    if (linkIs(skill,source)) continue
     try {
-      fs.mkdirSync(path.dirname(skill),{recursive:true})
-      fs.symlinkSync(source,skill)
+      if (!linkIs(skill,source)) {
+        fs.mkdirSync(path.dirname(skill),{recursive:true})
+        fs.symlinkSync(source,skill)
+      }
+      linked.push(tool)
     } catch {console.warn('Skill link unavailable, existing files preserved: '+skill)}
   }
+  if (linked.length) console.log('Fleet skill linked for '+linked.join(', ')+'. Remove it with fleet skills remove.')
+}
+// Only links that point at this installation are Fleet's to remove.
+function unlinkSkills() {
+  const removed=hosts.filter(({skill})=>linkIs(skill,source))
+  for (const {skill} of removed) fs.unlinkSync(skill)
+  fs.writeFileSync(declined,'')
+  console.log(removed.length?'Fleet skill removed for '+removed.map(host=>host.tool).join(', ')+'.':'No Fleet skill links found.')
+}
+function skills(action) {
+  requireThat(exists(current) && fs.realpathSync(current)===process.cwd(),'Run fleet skills from the active release installation.')
+  requireThat(action==='link' || action==='remove','Use fleet skills link or fleet skills remove.')
+  if (action==='remove') return unlinkSkills()
+  fs.rmSync(declined,{force:true})
+  linkSkills()
 }
 
 // Publish a populated directory atomically. Only reap the exact dead owner's file.
@@ -73,6 +95,8 @@ function acquire(stage) {
 }
 function install() {
   const update=process.argv[2]==='--update'
+  const skip=process.env.FLEET_SKILLS==='skip'
+  requireThat(skip || !process.env.FLEET_SKILLS || process.env.FLEET_SKILLS==='link','FLEET_SKILLS must be link or skip')
   let bin=process.env.FLEET_BIN_DIR
   if (!bin) {
     bin=path.join(home,'.local/bin')
@@ -151,6 +175,7 @@ function install() {
       throw error
     }
     if (!update) fs.unlinkSync(pending)
+    if (!update && skip) fs.writeFileSync(declined,'')
     linkSkills()
     console.log((update?'Updated':'Installed')+' Coding Fleet '+tag)
     if (!update && command('fleet')!==target) console.log('Add '+bin+' to PATH to use fleet.')
@@ -160,5 +185,8 @@ function install() {
     fs.rmSync(tmp,{recursive:true,force:true})
   }
 }
-try {install()} catch(error) {console.error(error.message);process.exitCode=1}
+try {
+  if (process.argv[2]==='--skills') skills(process.argv[3])
+  else install()
+} catch(error) {console.error(error.message);process.exitCode=1}
 INSTALL

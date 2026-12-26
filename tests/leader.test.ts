@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
-import {setTimeout as wait} from 'node:timers/promises'
 import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys,until} from './helpers.ts'
 import {edit} from '../src/store/store.ts'
 import {post,openGate,resolveGate} from '../src/orchestration/protocol.ts'
@@ -275,7 +274,9 @@ test('reserved participant IDs, bad routes and missing binaries fail before laun
 test('doctor runs the local probe without a model and denies a blocked leader before bootstrap',t=>{
   const r=repo(t)
   const unexpected="require('fs').writeFileSync('unexpected','model')"
-  const checked="if (process.argv.slice(2).join(' ')==='login status') {console.log('Logged in using ChatGPT');process.exit(0)};"+unexpected
+  // The two questions doctor may ask the CLI itself. Anything else would be a model call.
+  const checked="const asked=process.argv.slice(2).join(' ');if (asked==='login status') {console.log('Logged in using ChatGPT');process.exit(0)};"+
+    "if (asked==='--version') {console.log('codex-cli 0.0.1');process.exit(0)};"+unexpected
   r.stub('codex',checked,"const a=process.argv.slice(process.argv.indexOf('--')+1);require('child_process').execFileSync(a.shift(),a,{stdio:'inherit'});process.exit(0)")
   r.stub('gh',"process.exit(process.argv.slice(2).join(' ')==='auth status --hostname github.com'?0:1)")
   const d=r.call('doctor')

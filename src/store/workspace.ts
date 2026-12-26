@@ -20,7 +20,7 @@ export function workspace(repo:string) {
   catch (error) {
     if ((error as NodeJS.ErrnoException).code!=='ENOENT') throw error
   }
-  if (!top || top.status!==0) {
+  if (top?.status!==0) {
     const reason=top?.stderr.toString().trim()
     // Some systems ship a Git launcher before the developer tools are installed.
     if (reason && !/not a git repository|must be run in a work tree/i.test(reason) && gitVersion(cwd)) throw Error(reason)

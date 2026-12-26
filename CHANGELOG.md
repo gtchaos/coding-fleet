@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show each agent's CLI version in `fleet doctor` and `/doctor`, with how far a real CLI was checked: a session, the protocol's opening exchange or stand-in tests only. Doctor suggests a small task first when the installed CLI differs from the checked one.
+- Name the agents the installer linked the Fleet skill for. Install with `FLEET_SKILLS=skip` to decline, or use `fleet skills remove` and `fleet skills link`. The choice holds across updates.
+- Cover the live session in the optional smoke test and print the version to record.
+- Lint with Biome through `npm run lint`. Release builds run it.
 - Say so when a chat command that takes no argument is given one, such as `/team now`. Some of these lines used to reach the agent as a message.
 - List `?` in the team view's key help.
 - Ask before acting under `--permissions ask` in live sessions. A request from live Codex, Claude Code or an ACP agent becomes a pending decision with **Allow once** and **Reject**, answered in chat or with `fleet gates resolve`. Live Codex used to decline every request and live ACP to cancel it. The turn's time limit stops while you decide.

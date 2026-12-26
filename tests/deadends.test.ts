@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
-import {setTimeout as wait} from 'node:timers/promises'
 import {repo,task,cli,sid,until} from './helpers.ts'
 
 // Mirrors Claude Code stream-json: an init event at startup, one result at the end.

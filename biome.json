@@ -1,0 +1,20 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "vcs": {"enabled": true, "clientKind": "git", "useIgnoreFile": true},
+  "files": {"includes": ["bin/**", "src/**", "scripts/**", "tests/**"]},
+  "formatter": {"enabled": false},
+  "assist": {"enabled": false},
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "style": {"useTemplate": "off", "noNonNullAssertion": "off"},
+      "suspicious": {
+        "noControlCharactersInRegex": "off",
+        "noAssignInExpressions": "off",
+        "noExplicitAny": "off",
+        "noImplicitAnyLet": "off"
+      },
+      "complexity": {"noUselessStringRaw": "off", "noAdjacentSpacesInRegex": "off"}
+    }
+  }
+}
