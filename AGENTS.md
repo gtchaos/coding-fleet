@@ -37,6 +37,7 @@ Show shortcut hints only when the action applies to the current focus and input.
 
 Keep Fleet terminal-first. Use Pi for layout and focus, the existing runtime for dispatch and exclusive session ownership, and the native CLI for interactive work. Keep tmux optional and external. Reuse a PTY binding and a terminal parser for embedded panes. Never replay raw child control sequences into the outer terminal.
 
+- Keep startup, diagnostics, native panes and chat usable without Git. Require a committed Git base for worktrees, audit and delivery. Never upgrade a folder conversation into a governed Run.
 - Resolve exact team names before local tools. A bare `@tool` opens or reuses a standalone native pane without creating a Run. Route addressed instructions through the managed leader or the existing worker mailbox and dispatch checks. Never simulate keystrokes to deliver agent messages. Keep review and publication gates independent.
 - Start a fresh native session for each new managed leader and worker assignment. Never reuse context across Runs by matching a name, tool or checkout. Scope embedded worker terminals to the Run, task and attempt. Disconnecting a dashboard or using `/new` leaves the original reservation in place.
 - Keep one adapter per CLI in `src/agents/<tool>.ts` and register it in [adapters.ts](src/agents/adapters.ts). Reuse the host CLI for its model providers and the shared ACP transport for protocol sessions. Declare only verified native capabilities. Never emulate Fork with Resume, transcript copies or keystrokes.

@@ -28,7 +28,7 @@ function fixture(t:import('node:test').TestContext) {
     if(url!==base+(file==='SHA256SUMS'?'latest/download/':'download/'+tag+'/')+file)process.exit(2)
     fs.copyFileSync(process.env.DIST+'/'+file,a[a.indexOf('-o')+1])
   `)
-  const install=()=>spawnSync('sh',[],{input:fs.readFileSync(path.join(dist,'install.sh')),cwd:home,env,encoding:'utf8'})
+  const install=(environment:NodeJS.ProcessEnv=env)=>spawnSync('sh',[],{input:fs.readFileSync(path.join(dist,'install.sh')),cwd:home,env:environment,encoding:'utf8'})
   const run=(arg:string)=>spawnSync(bin,[arg],{cwd:home,env,encoding:'utf8'})
   return {build,install,run,bin,current,skill,dist,home,env}
 }
@@ -36,7 +36,10 @@ function fixture(t:import('node:test').TestContext) {
 test('released CLI and skills switch together, same version is a no-op',t=>{
   const f=fixture(t)
   f.build('0.2.0')
-  const fresh=f.install()
+  // A first install needs only the shell, Node, curl and tar (plus tar's gzip helper).
+  const tools=path.dirname(f.bin)
+  for(const tool of ['sh','tar','gzip']) fs.symlinkSync(execFileSync('sh',['-c','command -v '+tool],{env:f.env,encoding:'utf8'}).trim(),path.join(tools,tool))
+  const fresh=f.install({...f.env,PATH:tools})
   assert.equal(fresh.status,0,fresh.stderr)
   assert.equal(f.run('--version').stdout.trim(),'v0.2.0')
   assert.match(f.run('--help').stdout,/update/)

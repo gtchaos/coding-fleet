@@ -20,7 +20,7 @@ Run `fleet pr pause` to pause follow-up. The new `delivery` notification event r
 
 ### Install or update
 
-Existing release users can run `fleet update`. For a first install on macOS or Linux, you’ll need Node.js 24+, Git 2.38+, curl, tar and a signed-in coding agent.
+Existing release users can run `fleet update`. For a first install on macOS or Linux, you’ll need Node.js 24+, curl and tar. Sign in to a coding agent for chat. Team worktrees and delivery require Git 2.38+ and a first commit.
 
 ```sh
 curl -fsSL https://github.com/gtchaos/coding-fleet/releases/latest/download/install.sh | sh
@@ -28,6 +28,6 @@ fleet --version
 fleet doctor
 ```
 
-Open a trusted Git repository and run `fleet --permissions ask` to limit automatic approval. Some agents decline requests without a prompt. Bare `fleet` defaults to automatic permissions.
+Open a trusted folder and run `fleet --permissions ask` to limit automatic approval. Some agents decline requests without a prompt. Bare `fleet` defaults to automatic permissions.
 
 [Commands and shortcuts](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#chat-commands) · [Notification channels](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#notifications) · [PR follow-up](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#open-a-pull-request)

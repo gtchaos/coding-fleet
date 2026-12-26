@@ -1,7 +1,7 @@
 #!/bin/sh
 # The same installer handles fresh installs and explicit updates.
 set -eu
-for tool in node git curl tar; do
+for tool in node curl tar; do
     command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required" >&2; exit 1; }
 done
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || {

@@ -12,7 +12,7 @@ Ask one coding agent a question or let it split a task across your local agents.
 
 ## Install
 
-On macOS or Linux, you'll need Node.js 24+, Git 2.38+, curl, tar and one signed-in [coding agent](#components). Run these commands in a trusted Git repository with at least one commit.
+Install with Node.js 24+, curl and tar on macOS or Linux. Open Fleet in any trusted folder. Sign in to a [coding agent](#components) to chat. Team worktrees, audits and delivery require Git 2.38+ and a repository with a commit.
 
 ```sh
 curl -fsSL https://github.com/gtchaos/coding-fleet/releases/latest/download/install.sh | sh

@@ -8,6 +8,7 @@ import {json,need,verify} from '../src/governance/git.ts'
 import {nativeBrief} from '../src/governance/brief.ts'
 import {location,read,edit,task} from '../src/store/store.ts'
 import {init} from '../src/store/plan.ts'
+import {requireProject,workspace as inspectWorkspace} from '../src/store/workspace.ts'
 import {view,summaries,filtered} from '../src/store/view.ts'
 import {leaderWork} from '../src/store/rules.ts'
 import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
@@ -109,6 +110,7 @@ async function main() {
   }
   if (cmd==='verify') {
     need(a.base && !!a.head!==!!a.worktree,'Supply --base and exactly one of --head or --worktree')
+    requireProject(inspectWorkspace(repo))
     const data=verify(repo,a.base,a.head,a.protect)
     process.exitCode=data.code
     return output(data)
@@ -191,6 +193,7 @@ async function main() {
     const rows=summaries(workspace)
     return output(a.json?rows:overview(rows))
   }
+  if (!list.length && ['audit','gate','pr','claim','dispatch','fork'].includes(cmd)) requireProject(workspace)
   need(a.fleet || list.length===1,list.length?'Select '+(cmd==='tui'?'--resume ID':'--run NAME')+' from '+list.join(', '):'No runs here. Use fleet run GOAL.')
   const {dir}=location(repo,a.fleet??list[0])
   need(dir && list.includes(a.fleet??list[0]),'Unknown fleet')

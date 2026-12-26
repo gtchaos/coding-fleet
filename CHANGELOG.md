@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open Fleet, chat, resume and use native terminals without Git. Both doctor commands report sign-in, PTY support and Git readiness.
+
 - Start with a blank chat. Use `/resume` or `fleet --resume ID` to return, and `/rename` to label a Run.
 - Press **←** at an empty prompt to find agents. Send a task with `@name`, switch to a native terminal, reconnect to a running pane or fork a supported session in a separate worktree.
 - Browse agents and models, open native sign-in, paste images and search prompt history with **Ctrl+R**. Run local commands with `!` without sending their output to the model.

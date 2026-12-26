@@ -1,3 +1,4 @@
+import {requirePlan} from '../store/workspace.ts'
 import type {Fields} from '../types.ts'
 import {isDeepStrictEqual} from 'node:util'
 import {github,checks} from '../integrations/github.ts'
@@ -38,7 +39,7 @@ function authorize(dir:string,grant:Fields,allow:boolean) {
 
 export function delivery(dir:string,action:string,a:Fields) {
   const s=read(dir), allow=action==='allow', create=allow || action==='create'
-  need(s.ref,'Initialize a plan first')
+  requirePlan(s)
   if (process.env.FLEET_ROLE) need(actor(s)==='leader' && !['open','fix','allow'].includes(action),'User action required')
   const automatic=s.autoPublish==='merge'
   if (automatic) need(!allow && action!=='fix','Automatic follow-up owns PR repair and publication')

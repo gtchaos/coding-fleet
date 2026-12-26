@@ -1,3 +1,4 @@
+import {requirePlan} from '../store/workspace.ts'
 import type {Run,AcpOptions,Task,Fields,Audit,Fleet} from '../types.ts'
 import {designInput,instructions,nativeBrief,reviewGoals} from './brief.ts'
 import {isDeepStrictEqual} from 'node:util'
@@ -111,6 +112,7 @@ function validChecks(s:Fleet,a:Audit) {
 
 export async function audit(dir:string,options:Fields) {
   const {state:s,record:a}=edit(dir,s=>{
+    requirePlan(s)
     need(!process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure!=='login_required','User must sign in locally and rerun fleet audit')
     need(s.audits.at(-1)?.state!=='running','Audit in progress')
     const head=commit(s.root,s.ref)
@@ -207,7 +209,9 @@ function checkCheckouts(s:Fleet,head:string) {
 }
 
 export function gate(dir:string) {
-  const s=read(dir), head=commit(s.root,s.ref), a=s.audits.at(-1)
+  const s=read(dir)
+  requirePlan(s)
+  const head=commit(s.root,s.ref), a=s.audits.at(-1)
   need(!a?.plan,'Require independent code review after design review')
   const protectedChange=inspect(s,head)
   need(a?.commit===head && validChecks(s,a),'Missing, stale or failed audit')
@@ -238,6 +242,7 @@ export function gate(dir:string) {
 
 export function amend(dir:string,command:string,options:Fields) {
   return edit(dir,s=>{
+    requirePlan(s)
     const failed=s.tasks.filter(t=>t.state==='verification_failed')
     const retry=command==='repair' && failed.length>0
     const a=s.audits.at(-1)!, head=commit(s.root,s.ref)

@@ -10,7 +10,7 @@ import {spawn} from 'node:child_process'
 import {commit,need,text,git} from '../governance/git.ts'
 import {agentMessages,autoReceipt,validateKey,actor,post,confirm,duplicate,inbox,openGate,ack,report,reserve,settle,permission,waiting,noteStalled} from './protocol.ts'
 import {optionalRun,requestIndex,receipt,locked,id,location,read,edit,save,task} from '../store/store.ts'
-import {workspaceHead} from '../store/workspace.ts'
+import {workspaceHead,requireProject} from '../store/workspace.ts'
 import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns,asked,mayTurn} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
@@ -102,7 +102,9 @@ export function bootstrap(repo:string,a:Fields,goal:string,agent=choose(repo,a),
   need(!process.env.FLEET_ROLE,'Agents cannot recursively start leaders')
   const name=id(a.fleet??'run-'+randomUUID().slice(0,8))
   const ws=location(repo,name)
+  if (a.publish) requireProject(ws)
   const {root,dir,home}=ws
+  need(!dir || path.dirname(dir)===home,'Run already exists in folder history. Choose a new name.')
   need(dir,"Missing fleet directory")
   const vendors=vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor),'Leader outside authorized vendors')

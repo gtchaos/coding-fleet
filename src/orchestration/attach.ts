@@ -1,3 +1,4 @@
+import {requireGitRun} from '../store/workspace.ts'
 import {loadPty} from '../terminal/pty.ts'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
@@ -131,6 +132,7 @@ export function workerTerminal(dir:string,name:string,attempt:string,cols:number
 
 // A fork reads the original history once. It never reserves or resumes the original writer.
 function forkSource(s:Fleet,target:string,expected?:string) {
+  requireGitRun(s)
   const owner=participant(s,target)
   need(!owner.dispatch,'Wait for a confirmed session')
   const {run,cwd,session}=confirmed(owner,target,s,expected)

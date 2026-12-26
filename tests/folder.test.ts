@@ -3,19 +3,19 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawnSync} from 'node:child_process'
-import {cli,openScreen,repo,sid,typesKeys} from './helpers.ts'
+import {cli,openScreen,repo,sid,task,native,typesKeys} from './helpers.ts'
 
 function folders(t:import('node:test').TestContext) {
   const r=repo(t)
   const cwd=path.join(r.tmp,'ordinary folder')
   fs.mkdirSync(cwd)
-  const env={...r.env,PATH:r.bin}
-  function call(...args:string[]) {
+  const env:NodeJS.ProcessEnv & {PATH:string}={...r.env,PATH:r.bin}
+  function invoke(success:boolean,...args:string[]) {
     const result=spawnSync(process.execPath,[cli,...args,'--json'],{cwd,env,encoding:'utf8',timeout:20000})
-    assert.equal(result.status,0,result.stderr+result.stdout)
+    assert.equal(result.status,success?0:2,args.join(' ')+result.stderr+result.stdout)
     return JSON.parse(result.stdout)
   }
-  return {...r,cwd,env,call}
+  return {...r,cwd,env,call:(...args:string[])=>invoke(true,...args),fail:(...args:string[])=>invoke(false,...args).message}
 }
 
 test('doctor reports folder capabilities without Git, exposing neither credentials nor raw errors',t=>{
@@ -38,6 +38,26 @@ test('doctor reports folder capabilities without Git, exposing neither credentia
   assert.equal(d.agents.find((a:{tool:string})=>a.tool==='codex').next,'/login codex')
   assert.doesNotMatch(JSON.stringify(d),/hidden/)
   assert.deepEqual(fs.readdirSync(r.cwd),[])
+})
+
+test('doctor survives an unavailable Git launcher and a broken native PTY module',t=>{
+  const r=folders(t)
+  r.stub('git',"console.error('developer tools unavailable');process.exit(1)")
+  r.stub('claude','process.exit(1)')
+  fs.writeFileSync(path.join(r.cwd,'fail-pty.cjs'),`
+    const Module=require('node:module'),load=Module._load
+    Module._load=function(name,...args){
+      if (name==='@lydell/node-pty') throw Error('private native loader error')
+      return load.call(this,name,...args)
+    }
+  `)
+  r.env.NODE_OPTIONS='--require=./fail-pty.cjs'
+  const d=r.call('doctor')
+  assert.equal(d.mode,'folder')
+  assert.match(d.git,/Git unavailable/)
+  assert.match(d.pty,/Reinstall Fleet/)
+  assert.doesNotMatch(JSON.stringify(d),/private native/)
+  assert.deepEqual(r.call('list'),[])
 })
 
 test('a blank terminal and native CLI work with no Git or Run', {skip:!typesKeys,timeout:25000},async t=>{
@@ -85,6 +105,9 @@ test('folder chat survives a restart, stays private to its real path and remains
   assert.equal(r.call('status').progress.nextAction,'idle')
   assert.equal(r.call('history').base,'')
   assert.deepEqual(fs.readdirSync(r.cwd),[])
+  assert.match(r.fail('audit'),/Folder mode/)
+  assert.match(r.fail('pr','create'),/Folder mode/)
+  assert.match(r.fail('init',r.file({name:'team'})),/Git/)
   const other=path.join(r.tmp,'another')
   fs.mkdirSync(other)
   assert.deepEqual(r.call('list','--repo',other),[])
@@ -146,4 +169,31 @@ test('folder TUI resumes the original native conversation across launches withou
   assert.equal(saved.leader.runs.length,3)
   assert.equal(saved.leader.runs[2].session,original.leader.runs[0].session)
   assert.deepEqual(fs.readdirSync(r.cwd),[])
+})
+
+test('the first commit enables new plans without converting existing chats into governed Runs',t=>{
+  const r=folders(t)
+  r.env.PATH+=':/usr/bin:/bin'
+  r.git(r.cwd,'init','-q','-b','main')
+  r.git(r.cwd,'config','user.name','Test')
+  r.git(r.cwd,'config','user.email','test@example.invalid')
+  r.stub('claude',`console.log(JSON.stringify({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'Hello'}))`)
+  assert.equal(r.call('run','hi','-f','solo','--agent','claude').answer,'Hello')
+  const chat=r.call('history')
+  assert.equal(chat.base,'')
+  assert.ok(fs.existsSync(path.join(r.cwd,'.git/fleet-node/solo/state.json')))
+  for (const args of [['audit'],['gate'],['pr','create'],['dispatch','api'],['claim','api'],
+    ['run','hello','--agent','claude','--publish','draft']]) {
+    assert.match(r.fail(...args),/Git|commit|Folder mode/,args.join(' '))
+  }
+  const plan={singleVendorReason:'offline test',base:'HEAD',branch:'integration',tasks:[task()],checks:{unit:['node','--version']},reviewer:native}
+  assert.match(r.fail('init',r.file({...plan,name:'solo'})),/first commit/)
+  assert.deepEqual(r.call('history'),chat)
+  r.git(r.cwd,'commit','--allow-empty','-qm','first')
+  assert.match(r.fail('init',r.file({...plan,name:'solo'})),/folder mode/)
+  assert.equal(r.git(r.cwd,'branch','--list','integration'),'')
+  r.call('init',r.file({...plan,name:'team'}))
+  r.call('claim','api','-f','team')
+  assert.equal(r.git(r.cwd,'worktree','list','--porcelain').match(/^worktree /gm)?.length,2)
+  assert.deepEqual(r.call('history','-f','solo'),chat)
 })

@@ -1,3 +1,4 @@
+import {requirePlan} from '../store/workspace.ts'
 import type {Fields,Route,Phase,Run,Task,Fleet} from '../types.ts'
 import {claimSession} from './session.ts'
 import {instructions,nativeBrief,cliPrefix} from '../governance/brief.ts'
@@ -31,6 +32,7 @@ function checkout(s:Fleet,t:Task,base:string,suffix='') {
   Object.assign(t,{base,branch,worktree})
 }
 export function available(s:Fleet) {
+  requirePlan(s)
   need(s.audits.at(-1)?.state!=='running','Audit in progress')
 }
 // Runs inside the caller's transaction, after the caller's own checks, so a refused command reserves nothing.
