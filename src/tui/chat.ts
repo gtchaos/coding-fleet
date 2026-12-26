@@ -1,7 +1,7 @@
 import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
-import {roles,surface} from './theme.ts'
+import {roles,surface,selectedCommand} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
 
 const plain=(text:string)=>text, {strong,muted,accent,warn}=roles
@@ -130,16 +130,16 @@ class CommandPopup {
     const n=this.items.length
     this.index=this.index<0?(delta>0?0:n-1):(this.index+n+delta)%n
   }
-  render(width:number) {
-    const start=Math.max(0,Math.min(this.index-4,this.items.length-8))
-    const rows=this.items.slice(start,start+8).map((item,i)=>{
+  render(width:number,limit:number) {
+    const start=Math.max(0,Math.min(this.index-Math.floor(limit/2),this.items.length-limit))
+    const column=width>=64?17:13
+    return this.items.slice(start,start+limit).map((item,i)=>{
       const selected=i+start===this.index
-      const label=(selected?'→ ':'  ')+('/'+item.name).padEnd(11)
-      const line=truncateToWidth(label+item.description,width,'…')
-      return selected?roles.selected(strong(line)):muted(line)
+      const label=truncateToWidth(((selected?'› ':'  ')+'/'+item.name).padEnd(column),width,'…')
+      const remaining=Math.max(0,width-visibleWidth(label))
+      const description=remaining?truncateToWidth(item.description,remaining,'…'):''
+      return selected?selectedCommand(label,description,' '.repeat(remaining-visibleWidth(description))):label+muted(description)
     })
-    const hint=this.index<0?'↑↓ select · Tab complete · Esc close':'↑↓ select · Enter run · Tab complete · Esc close'
-    return [...rows,muted(truncateToWidth('  '+hint,width,'…'))]
   }
 }
 
@@ -183,7 +183,8 @@ class Composer extends Editor {
       lines[1]=lines[1].slice(0,-(width-3))+muted(hint)+' '.repeat(width-3-visibleWidth(hint))
     }
     const shaded=lines.map(surface)
-    if (this.commandOpen()) shaded.push(...this.commands.render(width))
+    // Grow upward into the scroll area. Keep the input and IME cursor on the same row.
+    if (this.commandOpen()) shaded.unshift(...this.commands.render(width,Math.min(8,Math.max(1,(process.stdout.rows??24)-8))))
     return shaded
   }
 }

@@ -1,4 +1,4 @@
-import {backgroundAnsi,getTerminalColorMode,mixColors,rgbColor,type RgbColor,type TerminalColors} from '@earendil-works/pi-tui'
+import {backgroundAnsi,foregroundAnsi,getTerminalColorMode,mixColors,rgbColor,type RgbColor,type TerminalColors} from '@earendil-works/pi-tui'
 
 // The dashboard's colours, named by what they mean. Hues are the terminal's own sixteen, so the person's theme
 // decides how they look. Each style closes only what it opened, so one can sit inside another.
@@ -21,3 +21,11 @@ export function adopt({foreground,background}:TerminalColors) {
 }
 /** Set a whole line on the shaded surface. */
 export const surface=(line:string)=>shade?shade+line+'\x1b[49m':line
+
+// Keep both sides of the selection legible regardless of the terminal's default background.
+export function selectedCommand(label:string,description:string,padding:string) {
+  if ('NO_COLOR' in process.env) return label+description+padding
+  const mode=getTerminalColorMode()
+  return backgroundAnsi(rgbColor(114,169,242),mode)+foregroundAnsi(rgbColor(6,17,35),mode)+
+    roles.strong(label)+description+padding+'\x1b[39;49m'
+}

@@ -185,6 +185,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       line+=(line?paint(' · ','muted'):'')+paint(clean(value),role)
       used+=size
     }
+    if (chat && thisChat().field.isShowingAutocomplete()) return [line,'']
     return [line,paint(compact(w,[...shortcuts,dir?row.task+' · '+data.fleet:'Enter send']),'muted')]
   }
   // Chat
