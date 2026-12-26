@@ -29,7 +29,9 @@ Worktrees separate edits. They still share the machine, credentials and Git hist
 
 ## What survives when you leave?
 
-Fleet keeps task records, messages and session IDs under `fleet-node/` in Git's common directory. Managed agents can continue after the dashboard closes. A standalone native terminal belongs to the dashboard and ends with it.
+Fleet keeps task records, messages and session IDs under `fleet-node/` in Git's common directory. Managed agents can continue after the dashboard closes.
+
+A [small process](../src/orchestration/terminal-host.ts) keeps each standalone CLI and its terminal screen alive. A new dashboard reconnects over a private local socket. The screen stays in memory, so a reboot or termination of that process ends the session.
 
 A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
 
