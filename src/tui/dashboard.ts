@@ -171,7 +171,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     return footerLines(Math.max(1,width-2),{
       row, notice, directory,
       mode:footerMode(quiet),
-      ref:snapshot.ref?.replace(/^refs\/heads\//,'')??branch,
+      ref:snapshot.base===''?'Folder mode':snapshot.ref?.replace(/^refs\/heads\//,'')??branch,
       title:dir?clean(snapshot.title??row.goal??'').trim():'',
       small:rowCount()<18, tokenStats,
       target:quiet?undefined:footerTarget(), pull:data.pr,

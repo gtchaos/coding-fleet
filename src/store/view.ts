@@ -68,7 +68,7 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   const delivery=pr?.state==='MERGED'?'merged':pr?.state==='CLOSED'?'pr_closed':
     s.follow?'pr_'+s.follow.phase:pr?.review==='CHANGES_REQUESTED'?'changes_requested':pr?.ci==='failed'?'ci_failed':
     pr?.ci==='pending'?'ci_pending':pr?.draft?'draft':pr?.review==='APPROVED'?'approved':'awaiting_review'
-  const nextAction=stopped.length?'user_stopped':exhausted.length?'budget_exhausted':login.length?'login_required':!s.ref?'planning_required':
+  const nextAction=stopped.length?'user_stopped':exhausted.length?'budget_exhausted':login.length?'login_required':s.base===''?(input.length?'input_required':s.leader?.state??'idle'):!s.ref?'planning_required':
     needsDesign(s)?(audit?.state==='running'?'reviewing_design':'design_review_required'):ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
     integrate.length?'integration_required':input.length?'input_required':running.length?'running':
     unacked?'ack_required':blocked.length?'blocked':audit?.state==='running'?'reviewing':

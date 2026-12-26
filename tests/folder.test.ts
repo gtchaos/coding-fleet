@@ -71,3 +71,79 @@ test('a blank terminal and native CLI work with no Git or Run', {skip:!typesKeys
   assert.deepEqual(fs.readdirSync(r.cwd),[])
 })
 
+test('folder chat survives a restart, stays private to its real path and remains readable after git init',t=>{
+  const r=folders(t)
+  r.stub('codex',`
+    if(!process.argv.includes('--skip-git-repo-check') || !process.argv.at(-1).includes('Folder mode')) process.exit(9)
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'offline answer'}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  const run=r.call('run','hello','--agent','codex','-f','demo','--key','first')
+  assert.equal(run.answer,'offline answer')
+  assert.equal(r.call('run','hello','--agent','codex','-f','demo','--key','first').duplicate,true)
+  assert.equal(r.call('status').progress.nextAction,'idle')
+  assert.equal(r.call('history').base,'')
+  assert.deepEqual(fs.readdirSync(r.cwd),[])
+  const other=path.join(r.tmp,'another')
+  fs.mkdirSync(other)
+  assert.deepEqual(r.call('list','--repo',other),[])
+  const alias=path.join(r.tmp,'alias')
+  fs.symlinkSync(r.cwd,alias)
+  assert.equal(r.call('list','--repo',alias)[0].fleet,'demo')
+  r.env.PATH+=':/usr/bin:/bin'
+  r.git(r.cwd,'init','-q')
+  assert.equal(r.call('doctor').mode,'unborn')
+  assert.equal(r.call('history','-f','demo').leader.runs[0].session,sid)
+  r.git(r.cwd,'-c','user.email=t@example.test','-c','user.name=T','commit','-qm','first','--allow-empty')
+  assert.equal(r.call('list')[0].fleet,'demo')
+  assert.equal(r.call('history','-f','demo').base,'')
+})
+
+test('folder TUI resumes the original native conversation across launches without Git',
+  {skip:!typesKeys,timeout:45000},async t=>{
+  const r=folders(t)
+  r.stub('claude',String.raw`
+    const resumed=process.argv.includes('--resume')
+    const id=process.argv[process.argv.indexOf(resumed?'--resume':'--session-id')+1]
+    if(!id) process.exit(9)
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const prompt=JSON.stringify(JSON.parse(line).message.content)
+      if (prompt.includes('fleet init FILE')) process.exit(10)
+      console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}))
+      const result=resumed?'Resumed reply':prompt.includes('next question')?'Second answer':'First answer'
+      console.log(JSON.stringify({type:'result',session_id:id,is_error:false,result}))
+    })
+  `)
+  const start=(args='')=>{
+    const s=openScreen('PATH="$HOME/bin" node "'+cli+'" '+args,110,25,
+      {cwd:r.cwd,env:{...r.env,PATH:r.bin+':/usr/bin:/bin',TERM:'xterm'}})
+    t.after(()=>s.child.kill())
+    return s
+  }
+  const first=start()
+  await first.see('Ask Fleet anything')
+  first.type('hello\r')
+  await first.see('First answer')
+  first.type('next question\r')
+  await first.see('Second answer')
+  first.type('\x04')
+  assert.equal(await first.exited,0)
+  const original=r.call('history')
+  const s=start('--resume '+original.name.slice(4))
+  await s.see('Second answer')
+  s.type('continue\r')
+  await s.see('Resumed reply')
+  s.type('/new\r')
+  await s.see('Your agents. One terminal.')
+  s.type('/resume\r')
+  await s.see('Open a run')
+  s.type('\r')
+  await s.see('Resumed reply')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const saved=r.call('history')
+  assert.equal(saved.leader.runs.length,3)
+  assert.equal(saved.leader.runs[2].session,original.leader.runs[0].session)
+  assert.deepEqual(fs.readdirSync(r.cwd),[])
+})
