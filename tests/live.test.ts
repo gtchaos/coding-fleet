@@ -296,11 +296,11 @@ test('closing the dashboard leaves the leader working through its turn and the m
   // A second dashboard watches the same turn and must not open the session again.
   const second=open()
   t.after(()=>second.child.kill())
-  await second.see('running · ')
+  await second.see('Working (')
   second.type('then this\r')
   // A message nobody has read yet waits below the turn in progress. A chat with no plan is not a demand.
   const busy=await second.see('You · waiting')
-  assert.ok(busy.indexOf('running · ')<busy.indexOf('then this'),busy)
+  assert.ok(busy.indexOf('Working (')<busy.indexOf('then this'),busy)
   assert.doesNotMatch(busy,/no plan yet/)
   second.type('\x04')
   assert.equal(await second.exited,0)
@@ -382,7 +382,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   await s.see('half a thought')
   // Ctrl+C backs out one step at a time: the draft, then the turn, then the dashboard.
   s.type('\x03')
-  await s.see(/❯\s*$/m)
+  await s.see('Ask Fleet anything')
   assert.equal(read(dir).leader.state,'running')
   s.type('\x03')
   await s.see('Interrupted · send a message to continue')

@@ -15,7 +15,7 @@ export function thread(mail:Message[],name:string) {
     : m.from===name || m.to===name)
 }
 
-const lasted=(ms:number)=>{
+export const lasted=(ms:number)=>{
   const s=Math.round(ms/1000)
   return s<60?s+'s':Math.floor(s/60)+'m '+s%60+'s'
 }
@@ -24,8 +24,9 @@ const lasted=(ms:number)=>{
 export function recap({calls,ms}:{calls:string[],ms?:number},unfolded:boolean) {
   if (!calls.length) return ''
   const many=calls.length>1
-  return [[many?calls.length+' steps':'1 step',ms===undefined?'':lasted(ms),many?'Ctrl+O to '+(unfolded?'collapse':'expand'):'']
-    .filter(Boolean).join(' · '),...(many && !unfolded?[]:hung(calls))].join('\n')
+  const title=(many && !unfolded?'▸ ':'▾ ')+(many?calls.length+' tool calls':'1 tool call')
+  const header=[title,ms===undefined?'':lasted(ms),many?'Ctrl+O to '+(unfolded?'collapse':'expand'):''].filter(Boolean).join(' · ')
+  return [header,...(many && !unfolded?[]:hung(calls))].join('\n')
 }
 
 /** A thread as chat blocks: its messages, and what `work` has to say about each of the participant's runs.

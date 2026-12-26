@@ -405,7 +405,7 @@ test('/resume opens another run, Up recalls what was sent there, and quitting le
   await s.see(/CODING FLEET {2}\/ {2}one/)
   // Up recalls what was sent to this leader, also from an earlier session.
   s.type('\x1b[A')
-  await s.see(/❯ tidy the parser\s*\n─/)
+  await s.see(/❯ tidy the parser[^❯]*❯ tidy the parser/)
   // The editor puts the cursor at the start of a recalled message. Ctrl+E moves to its end.
   s.type('\x05 again\r')
   const dir=path.join(r.cwd,'.git/fleet-node/one')
@@ -485,9 +485,9 @@ test('a finished turn leaves what it did where it began, folded until asked for'
   // and a turn that is over says how long it took.
   const calls=['$ git status','$ npm test']
   assert.equal(recap({calls:[],ms:4000},false),'')
-  assert.equal(recap({calls:['$ npm test']},false),'1 step\n└ $ npm test')
-  assert.equal(recap({calls,ms:12400},false),'2 steps · 12s · Ctrl+O to expand')
-  assert.equal(recap({calls,ms:75000},true),'2 steps · 1m 15s · Ctrl+O to collapse\n├ $ git status\n└ $ npm test')
+  assert.equal(recap({calls:['$ npm test']},false),'▾ 1 tool call\n└ $ npm test')
+  assert.equal(recap({calls,ms:12400},false),'▸ 2 tool calls · 12s · Ctrl+O to expand')
+  assert.equal(recap({calls,ms:75000},true),'▾ 2 tool calls · 1m 15s · Ctrl+O to collapse\n├ $ git status\n└ $ npm test')
 
   // A turn's log is read whole, however long, and what is added to it later is read without starting over.
   const {record,liveActivity}=await import('../src/orchestration/logs.ts')
@@ -522,10 +522,10 @@ test('what the leader did stays in the conversation after its turn, and Ctrl+O u
   const s=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const folded=await s.see('● all green')
-  assert.match(folded,/❯ check it\s*\n\s*\n● 2 steps · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
+  assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
   assert.doesNotMatch(folded,/\$ npm test/)
   s.type('\x0f')
-  assert.match(await s.see('$ npm test'),/● 2 steps · \d+s · Ctrl\+O to collapse\s*\n  ├ \$ git status\s*\n  └ \$ npm test\s*\n\s*\n● all green/)
+  assert.match(await s.see('$ npm test'),/▾ 2 tool calls · \d+s · Ctrl\+O to collapse\s*\n    ├ \$ git status\s*\n    └ \$ npm test\s*\n\s*\n● all green/)
   s.type('\x0f')
   assert.doesNotMatch(await s.see('Ctrl+O to expand'),/\$ npm test/)
   s.type('\x04')
@@ -560,6 +560,7 @@ test('the side column shows what a worker is doing while another chat is open',
   s.type('jm')
   const shown=await s.see(/^.{0,26}\$ npm test/m)
   assert.match(shown,/api\s+│/)
+  assert.match(shown,/TASKS  0\/2[\s\S]*Implement api/)
   s.type('\x04')
   assert.equal(await s.exited,0)
   // The stub ends by itself if the test fails before this line.
@@ -604,13 +605,13 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
   s.type('你')
   // The input method follows the real cursor: the prompt occupies two columns, followed by "/quit你".
   await s.see('/quit你')
-  assert.equal(s.cursor().col,9)
+  assert.equal(s.cursor().col,29+9)
   s.type('\x7f\r')
   // The live activity shows the raw report on one line first. Wait for the rendered reply.
   const shown=await s.see('Use one parser.',25000)
   assert.match(shown,/- keep tests/)
   // A message of several lines stays clear of its mark.
-  assert.match(shown,/^❯ 第一行\s*\n  second line\s*$/m)
+  assert.match(shown,/│ ❯ 第一行 *\n[^\n]+│   second line *$/m)
   assert.match(shown,/- 中文/)
   assert.match(shown,/echo \$HOME/)
   s.type('/qu')
@@ -655,7 +656,7 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
   await s.see('unsent draft')
   // Ctrl+C backs out a step at a time: first the draft, then the dashboard on a second press.
   s.type('\x03')
-  assert.doesNotMatch(await s.see(/❯\s*$/m),/unsent draft/)
+  assert.doesNotMatch(await s.see('Ask Fleet anything'),/unsent draft/)
   s.type('\x03')
   await s.see('Press Ctrl+C again to quit')
   s.type('\x03')
@@ -675,13 +676,17 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   const s=openScreen('node "'+cli+'"',width,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const start=await s.see('Ask a question')
+  assert.match(start,/❯ +Ask Fleet anything/)
+  assert.doesNotMatch(start,/^─+$/m)
   assert.match(start,/codex · integration · \/help/)
   // What Fleet itself says stands in a frame, apart from the conversation.
-  assert.match(start,/╭─ Coding Fleet v[\d.]+ ─+╮\n│ Ask a question/)
-  assert.doesNotMatch(start,/TEAM|Ctrl\+O|no plan yet/)
+  assert.match(start,/╭─ Coding Fleet v[\d.]+ ─+╮ *\n[^\n]*│ Ask a question/)
+  assert.doesNotMatch(start,/Ctrl\+O|no plan yet/)
+  assert.equal(start.includes('TEAM'),width===120)
+  if (width===120) assert.match(start,/TASKS[\s\S]*No tasks yet[\s\S]*│ ❯ +Ask Fleet anything/)
   s.type('你好')
   await s.see('❯ 你好')
-  assert.equal(s.cursor().col,6)
+  assert.equal(s.cursor().col,width===120?29+6:6)
   s.type('\r')
   const done=await s.see(/● 检查完成/)
   assert.match(done,/❯ 你好/)
@@ -708,7 +713,8 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   s.type('m草稿')
   const folded=await s.see('Ctrl+O +1')
   assert.equal(folded.includes('TEAM (Tab switch)'),width===120)
-  assert.match(folded,/last 1,234 tokens/)
+  assert.match(folded,/Working \(\d+s · last 1,234 tokens/)
+  assert.match(folded,/Tab switch · Ctrl\+T team/)
   assert.match(folded,/\$ npm test/)
   assert.doesNotMatch(folded,/\$ git status/)
   s.type('\x0f')
@@ -758,8 +764,9 @@ test('your own message stands on a shade of the terminal background, once the te
   while (s.raw().split('\x1b]11;?').length<3) await new Promise(resolve=>setTimeout(resolve,20))
   report('0000/0000/0000','ffff/ffff/ffff')
   await shaded('224;224;224')
-  // Only the message is shaded. The reply and the prompt keep the terminal's background.
-  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m(?!\x1b\[1m❯)/)
+  // Both the prompt and the message have a surface. Agent replies remain unshaded.
+  assert.match(s.raw(),/\x1b\[48;2;224;224;224m[^\n]*Ask Fleet anything/)
+  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m● done/)
   s.type('\x04')
   assert.equal(await s.exited,0)
 })
