@@ -826,10 +826,10 @@ test('interactive run starts in chat and a new objective drops publication permi
   const s=openScreen('node "'+cli+'" run one --agent codex -f demo --publish ready',120,24,
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  await s.see('Leader only')
+  await s.see('Ask Fleet anything')
   await until(()=>state(r).leader.state==='idle')
   s.type('/new second\r')
-  await s.see('CODING FLEET  /  run-')
+  await s.see('❯ second')
   const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
   // Leaving interrupts a turn, so let the new leader finish first.
   await until(()=>state(r,name).leader.state==='idle')
@@ -935,13 +935,13 @@ test('a blank /new opens a solo draft and clears the prior publication grant',
   const s=openScreen('node "'+cli+'" run first --agent codex -f demo --publish ready',120,24,
     {cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  await s.see('Leader only')
+  await s.see('Ask Fleet anything')
   await until(()=>state(r).leader.state==='idle')
   s.type('/new\r')
   assert.doesNotMatch(await s.see('Ask a question'),/TEAM \(Tab switch/)
   assert.equal(r.call('list').length,1)
   s.type('another question\r')
-  await s.see('CODING FLEET  /  run-')
+  await s.see('❯ another question')
   const name=fs.readdirSync(path.join(r.cwd,'.git/fleet-node')).find(n=>n.startsWith('run-'))!
   await until(()=>state(r,name).leader.state==='idle')
   assert.equal(state(r,name).autoPublish,undefined)

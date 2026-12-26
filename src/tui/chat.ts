@@ -1,7 +1,7 @@
 import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
-import {roles,surface,selectedCommand} from './theme.ts'
+import {roles,surface,subdued,selectedCommand} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
 
 const plain=(text:string)=>text, {strong,muted,accent,warn}=roles
@@ -78,7 +78,7 @@ export interface Block {id:string,head:string,body:string,markdown?:boolean,mine
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
-export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
+export interface Parts {side:Component,sideWidth:number,splitAt:number,hint:Component,
   editable:()=>boolean,submit:(text:string)=>void}
 
 // Like Pi's model selector, keep the search field focused while arrows move through matches.
@@ -176,13 +176,13 @@ class Composer extends Editor {
   }
   override render(width:number) {
     const lines=super.render(width)
-    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=strong('❯ ')+lines[1].slice(2)
+    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=(this.focused?strong('❯ '):muted('› '))+lines[1].slice(2)
     // Leave pi-tui's real and simulated cursors in place. Only replace trailing padding.
-    if (!this.getText() && width>=12) {
+    if (this.focused && !this.getText() && width>=12) {
       const hint=truncateToWidth(this.placeholder,width-4,'…')
       lines[1]=lines[1].slice(0,-(width-3))+muted(hint)+' '.repeat(width-3-visibleWidth(hint))
     }
-    const shaded=lines.map(surface)
+    const shaded=lines.map(this.focused?surface:subdued)
     // Grow upward into the scroll area. Keep the input and IME cursor on the same row.
     if (this.commandOpen()) shaded.unshift(...this.commands.render(width,Math.min(8,Math.max(1,(process.stdout.rows??24)-8))))
     return shaded
@@ -207,17 +207,15 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // An answer set aside half written is kept with its question.
   const drafts=new Map<string,string>()
   editor.onSubmit=parts.submit
-  const root=new VStack([
-    {component:parts.title,shrink:0},
-    {component:new HStack([
-      {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
-      {component:new VStack([
-        {component:scroll,basis:0,grow:1,minSize:1},
-        {component:asking,shrink:0,visible:()=>!!asked},
-        {component:editor,shrink:1,minSize:1,visible:()=>!asked && parts.editable()},
-        {component:parts.hint,shrink:0}
-      ]),basis:0,grow:1}
-    ]),basis:0,grow:1,minSize:1}])
+  const root=new HStack([
+    {component:parts.side,basis:parts.sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
+    {component:new VStack([
+      {component:scroll,basis:0,grow:1,minSize:1},
+      {component:asking,shrink:0,visible:()=>!!asked},
+      {component:editor,shrink:1,minSize:1,visible:()=>!asked && parts.editable()},
+      {component:parts.hint,shrink:0}
+    ]),basis:0,grow:1}
+  ])
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
   let shown=new Map<string,{block:Block,box:Container}>()
   // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.

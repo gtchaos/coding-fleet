@@ -12,15 +12,19 @@ export const paint=(text:string,role:Role)=>roles[role](text)
 // A surface is a shade of the terminal's background, and only the terminal knows what that is. Until it has
 // said, and on a terminal that never does, a surface is left as it is.
 const rgb=({r,g,b}:RgbColor)=>rgbColor(r,g,b)
-let shade=''
+let shade='', inactive=''
 /** Take the colours the terminal reports for its theme. */
 export function adopt({foreground,background}:TerminalColors) {
   // A step from the background toward the text reads the same on a light theme and a dark one.
-  shade=foreground && background && !('NO_COLOR' in process.env)
-    ?backgroundAnsi(mixColors(rgb(background),rgb(foreground),0.12,'srgb'),getTerminalColorMode()):''
+  const tone=(amount:number)=>foreground && background && !('NO_COLOR' in process.env)
+    ?backgroundAnsi(mixColors(rgb(background),rgb(foreground),amount,'srgb'),getTerminalColorMode()):''
+  shade=tone(0.12)
+  inactive=tone(0.055)
 }
 /** Set a whole line on the shaded surface. */
 export const surface=(line:string)=>shade?shade+line+'\x1b[49m':line
+
+export const subdued=(line:string)=>inactive?inactive+line+'\x1b[49m':line
 
 // Keep both sides of the selection legible regardless of the terminal's default background.
 export function selectedCommand(label:string,description:string,padding:string) {
