@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {repo,task,sid} from './helpers.ts'
+import {repo,task,sid,until} from './helpers.ts'
 
 test('approval rejection blocks progress until human reopens and approves',t=>{
   const r=repo(t)
@@ -42,7 +42,7 @@ test('dispatch startup errors have a receipt and permit retry',async t=>{
   const {worktree}=r.call('claim','api')
   fs.writeFileSync(path.join(worktree,'api'),'unexpected')
   r.call('dispatch','api')
-  for(let i=0;i<30 && !r.call('history').mail?.length;i++) await new Promise(f=>setTimeout(f,80))
+  await until(()=>r.call('history').mail?.length,'the failed dispatch report')
   const s=r.call('history')
   assert.equal(s.mail[0].kind,'dispatch_failed')
   assert.equal(s.tasks[0].state,'dispatch_failed')
@@ -111,7 +111,7 @@ test('dispatch reserves the worktree of a ready external task and leaves native 
   r.call('dispatch','api','--wait')
   assert.equal(r.call('history').tasks[0].runs.length,1)
   r.call('dispatch','web')
-  for(let i=0;i<60 && !r.call('history').tasks[1].runs.length;i++) await new Promise(f=>setTimeout(f,80))
+  await until(()=>r.call('history').tasks[1].runs.length,'the web attempt to start')
   assert.equal(r.call('history').tasks[1].runs.length,1)
   r.fail('dispatch','docs')
   assert.equal(r.call('history').tasks[2].state,'pending')

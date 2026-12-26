@@ -1,7 +1,7 @@
 import {once} from 'node:events'
 import {createInterface} from 'node:readline'
 import {spawn,spawnSync} from 'node:child_process'
-import {killGroup,classifyFailure,extractTokens,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
+import {killGroup,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
 import fs,{readFileSync} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -30,26 +30,48 @@ export function toolLabel(name:string,input:Fields|undefined) {
 }
 
 
+const allowOnce='allow'
+
 const openLive:OpenLive=async (agent,cwd,env,opts)=>{
   const {binary}=agent
   const requested=opts.old??randomUUID()
   const args=['--print','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages',
     ...(agent.model?['--model',agent.model]:[]),...(agent.effort?['--effort',agent.effort]:[]),
-    ...(opts.auto?['--permission-mode','bypassPermissions']:[]),...(opts.old?['--resume',opts.old]:['--session-id',requested])]
+    // Without the bypass the CLI sends what it would prompt for to its host, as it does for the Agent SDK.
+    ...(opts.auto?['--permission-mode','bypassPermissions']:['--permission-prompt-tool','stdio']),
+    ...(opts.old?['--resume',opts.old]:['--session-id',requested])]
   const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']})
   const onAbort=()=>killGroup(child.pid)
   opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, sessionId:string|undefined=opts.old
   let activeTurn:{
-    hooks:LiveHooks,streamed:string,tokens?:number,resolve:(r:LiveTurnResult)=>void,timer:NodeJS.Timeout
+    hooks:LiveHooks,streamed:string,tokens?:number,resolve:(r:LiveTurnResult)=>void,clock:ReturnType<typeof turnClock>
   }|undefined
+  const write=(frame:Fields)=>{if (!closed && child.stdin.writable) child.stdin.write(JSON.stringify(frame)+'\n')}
+  // Whatever ends a turn ends its clock and the requests it left open.
+  const endTurn=()=>{
+    const done=activeTurn!
+    done.clock.stop()
+    activeTurn=undefined
+    requests.withdrawAll()
+    return done
+  }
+  const answer=(request_id:unknown,response:Fields)=>write({type:'control_response',response:{subtype:'success',request_id,response}})
+  const refuse=(id:unknown)=>answer(id,{behavior:'deny',message:'Declined in Fleet.'})
+  const requests=permissionQueue((request,withdrawn)=>turnPermit(activeTurn?.hooks.permit,activeTurn?.clock)(request,withdrawn),
+    (id,{optionId,withdrawn},request)=>{
+      // The CLI gave up on a withdrawn request. It expects no answer.
+      if (withdrawn) return
+      if (optionId===allowOnce) answer(id,{behavior:'allow',updatedInput:request.toolCall.rawInput})
+      else refuse(id)
+    },(_,id)=>refuse(id))
+  let ready:((ok:boolean)=>void)|undefined
   const cleanup=(reason:string)=>{
     if (closed) return
     closed=true
+    ready?.(false)
     if (activeTurn) {
-      clearTimeout(activeTurn.timer)
-      const done=activeTurn
-      activeTurn=undefined
+      const done=endTurn()
       done.resolve({ok:false,session:sessionId,answer:done.streamed,tokens:done.tokens,error:reason,failure:classifyFailure(reason)})
     }
   }
@@ -62,7 +84,18 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
   lines.on('line',line=>{
     let msg:Fields
     try {msg=JSON.parse(line)} catch {return}
-    if (!msg || typeof msg!=='object' || !activeTurn) return
+    if (!msg || typeof msg!=='object') return
+    if (msg.type==='control_response') return ready?.(msg.response?.subtype==='success')
+    if (msg.type==='control_cancel_request') return requests.withdraw(msg.request_id)
+    if (msg.type==='control_request') {
+      const {subtype,tool_name,input}=msg.request??{}
+      // Only the turn in progress can ask, and only about a tool call.
+      if (subtype!=='can_use_tool' || !activeTurn) return refuse(msg.request_id)
+      return requests.ask(msg.request_id,{
+        toolCall:{title:String(msg.request.display_name??tool_name??'tool call'),rawInput:input && typeof input==='object'?input:{}},
+        options:[{optionId:allowOnce,name:'Allow once',kind:'allow_once'},{optionId:'reject',name:'Reject',kind:'reject_once'}]})
+    }
+    if (!activeTurn) return
     // A CLI can echo user input. Keep image data out of the persisted event log.
     if (msg.type==='user' && Array.isArray(msg.message?.content)) {
       msg.message.content=msg.message.content.filter((part:Fields)=>part?.type!=='image')
@@ -92,9 +125,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
         activeTurn.hooks.onTool?.('$ '+toolLabel(call.name,input),call.id)
       }
     } else if (msg.type==='result') {
-      clearTimeout(activeTurn.timer)
-      const done=activeTurn
-      activeTurn=undefined
+      const done=endTurn()
       const tokens=extractTokens(msg.usage)
       const ok=!msg.is_error
       // On failure the result is the CLI's error notice, not the model's reply.
@@ -103,6 +134,20 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
       done.resolve({ok,session:sessionId??requested,answer,tokens,error:ok?undefined:detail,failure:ok?undefined:classifyFailure(detail)})
     }
   })
+  if (!opts.auto) {
+    // The Agent SDK opens the control channel this way before the CLI sends it any request.
+    const opened=new Promise<boolean>(resolve=>{ready=resolve})
+    const timer=setTimeout(()=>ready?.(false),8000)
+    write({type:'control_request',request_id:randomUUID(),request:{subtype:'initialize',hooks:null}})
+    const ok=await opened
+    clearTimeout(timer)
+    ready=undefined
+    if (!ok) {
+      lines.close()
+      killGroup(child.pid)
+      throw Error('Claude did not open its permission channel')
+    }
+  }
   return {
     tool:'claude',token:opts.token,requestedId:requested,get sessionId(){return sessionId},get pid(){return child.pid},get closed(){return closed},
     async turn(prompt,hooks,timeoutMs,images=[]) {
@@ -111,15 +156,14 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
         type:'image',source:{type:'base64',media_type:image.mimeType,data:readFileSync(image.path,'base64')}
       }))]:prompt
       return await new Promise<LiveTurnResult>((resolve)=>{
-        const timer=setTimeout(()=>{
-          if (!activeTurn) return
-          const done=activeTurn
-          activeTurn=undefined
+        const clock=turnClock(timeoutMs,()=>{
+          if (activeTurn?.clock!==clock) return
+          const done=endTurn()
           killGroup(child.pid)
           done.resolve({ok:false,session:sessionId,answer:done.streamed,tokens:done.tokens,error:'Leader turn timed out'})
-        },timeoutMs)
-        activeTurn={hooks,streamed:'',resolve,timer}
-        child.stdin.write(JSON.stringify({type:'user',message:{role:'user',content}})+'\n')
+        })
+        activeTurn={hooks,streamed:'',resolve,clock}
+        write({type:'user',message:{role:'user',content}})
       })
     },
     interrupt() {killGroup(child.pid)},

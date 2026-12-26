@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
 import {execute} from '../src/agents/agents.ts'
-import {repo,task,cli} from './helpers.ts'
+import {repo,task,cli,until} from './helpers.ts'
 
 // No transport: ACP is agy's default.
 const agent={tool:'agy',model:'Gemini High'}
@@ -201,7 +201,7 @@ for (const action of ['allow','stop']) test('ACP worker permission · '+action,a
   proc.stdout.on('data',chunk=>{out+=chunk})
   const done=once(proc,'exit')
   let gates:{id:string,body:string,options:string[]}[]=[]
-  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
   assert.equal(gates[0].body,'Permission requested: Write api')
   assert.deepEqual(gates[0].options,['Allow once','Reject'])
   assert.equal(r.call('status','api').tasks[0].state,'input_required')
@@ -281,11 +281,10 @@ for (const action of ['answer','stop']) test('ACP leader permission · '+action,
   proc.stdout.on('data',chunk=>{out+=chunk})
   const done=once(proc,'exit')
   let gates:{id:string,body:string,task:string}[]=[]
-  for(let i=0;i<100 && !gates.length;i++) {
-    await wait(50)
+  gates=await until(()=>{
     const result=r.invoke('gates','--json')
-    if (result.status===0) gates=JSON.parse(result.stdout)
-  }
+    return result.status===0?JSON.parse(result.stdout):[]
+  },'a permission request',rows=>rows.length)
   assert.equal(gates[0].body,'Permission requested: Run fleet status')
   assert.equal(gates[0].task,'leader')
   const view=r.call('status')
@@ -394,7 +393,7 @@ test('a permission request whose controller was killed shows stale and cannot be
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
   const done=once(proc,'exit')
   let gates:{id:string}[]=[]
-  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
   assert.equal(gates.length,1)
   const run=r.call('history').tasks[0].runs[0]
   proc.kill('SIGKILL')
@@ -446,7 +445,7 @@ test('a permission request shows the command when the title holds only the tool 
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
   const done=once(proc,'exit')
   let gates:{id:string,body:string}[]=[]
-  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
   assert.equal(gates[0].body,'Permission requested: Shell: rm -rf build')
   r.call('gates','resolve',gates[0].id,'--message','Reject')
   await done
@@ -471,7 +470,7 @@ test('the automatic policy allows a worker request once and keeps Fleet-in-a-she
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
   const done=once(proc,'exit')
   let gates:{id:string,body:string}[]=[]
-  for(let i=0;i<100 && !gates.length;i++) {await wait(50);gates=r.call('gates')}
+  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
   assert.match(gates[0].body,/env -u FLEET_ROLE fleet approve/)
   const t0=r.call('history').tasks[0]
   assert.equal(t0.runs[0].autoApproved,1)
@@ -508,8 +507,8 @@ test('two permission requests sent together are answered in order, and a withdra
   proc.stdout.on('data',chunk=>{out+=chunk})
   const done=once(proc,'exit')
   const next=async(after?:string)=>{
-    let gates:{id:string,body:string}[]=[]
-    for(let i=0;i<200 && (!gates.length || gates[0].id===after);i++) {await wait(50);gates=r.call('gates')}
+    const gates:{id:string,body:string}[]=await until(()=>r.call('gates'),'the next permission request',
+      rows=>rows.length && rows[0].id!==after)
     return gates
   }
   const first=await next()

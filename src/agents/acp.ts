@@ -1,35 +1,28 @@
 import type {Fields,AcpOptions} from '../types.ts'
 import {createInterface} from 'node:readline'
 import {need} from '../governance/git.ts'
+import {permissionQueue,type Permit} from './stream.ts'
+
+/** ACP's answer to session/request_permission. Both the one-turn and the persistent transport send it. */
+export function permissionReply(id:unknown,{optionId,withdrawn}:{optionId?:string,withdrawn:boolean}):Fields {
+  if (withdrawn) return {id,error:{code:-32800,message:'Request cancelled'}}
+  return {id,result:{outcome:optionId?{outcome:'selected',optionId}:{outcome:'cancelled'}}}
+}
 
 // One ACP v1 turn per supervised process. Only this turn can request permission.
-export async function converse(child:import('node:child_process').ChildProcess,cwd:string,options:AcpOptions,prompt:string,emit:(event:Fields)=>void,permit?:(request:Fields,withdrawn:AbortSignal)=>Promise<string|undefined>) {
+export async function converse(child:import('node:child_process').ChildProcess,cwd:string,options:AcpOptions,prompt:string,emit:(event:Fields)=>void,permit?:Permit) {
   need(child.stdout && child.stdin,"Missing ACP pipes")
   const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
   const input=lines[Symbol.asyncIterator]()
   let seq=0,sessionId:string|undefined,denied=false,broken:Error|undefined
-  // Permission requests are answered one at a time, in order, while the agent's other frames keep flowing.
-  // The agent can withdraw one with $/cancel_request before it is answered.
-  const open=new Map<unknown,AbortController>()
-  let answers=Promise.resolve()
-  function ask(id:unknown,params:Fields) {
-    if (open.has(id)) return
-    const withdrawn=new AbortController()
-    open.set(id,withdrawn)
-    answers=answers.then(async()=>{
-      const optionId=withdrawn.signal.aborted?undefined:await permit?.(params,withdrawn.signal)
-      open.delete(id)
-      if (withdrawn.signal.aborted) send({id,error:{code:-32800,message:'Request cancelled'}})
-      else if (optionId) send({id,result:{outcome:{outcome:'selected',optionId}}})
-      else {
-        denied=true
-        send({id,result:{outcome:{outcome:'cancelled'}}})
-      }
-    }).catch(e=>{
-      broken??=e instanceof Error?e:Error(String(e))
-      lines.close()
-    })
-  }
+  // The agent can withdraw a request with $/cancel_request before it is answered.
+  const requests=permissionQueue(async (request,withdrawn)=>permit?.(request,withdrawn),(id,answer)=>{
+    if (!answer.withdrawn && !answer.optionId) denied=true
+    send(permissionReply(id,answer))
+  },e=>{
+    broken??=e
+    lines.close()
+  })
   const send=(body:Fields)=>child.stdin!.write(JSON.stringify({jsonrpc:'2.0',...body})+'\n')
   child.stdin.on('error',()=>lines.close())
   async function call(method:string,params:Fields) {
@@ -47,9 +40,9 @@ export async function converse(child:import('node:child_process').ChildProcess,c
         if (msg.id!==undefined) {
           if (msg.method==='session/request_permission') {
             need(method==='session/prompt' && sessionId && msg.params?.sessionId===sessionId,'ACP permission session mismatch')
-            ask(msg.id,msg.params)
+            requests.ask(msg.id,msg.params)
           } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
-        } else if (msg.method==='$/cancel_request') open.get(msg.params?.requestId)?.abort()
+        } else if (msg.method==='$/cancel_request') requests.withdraw(msg.params?.requestId)
         else if (msg.method==='session/update') {
           const sid=msg.params?.sessionId, update=msg.params?.update
           need(sid===(sessionId??options.old),'ACP session mismatch')
@@ -70,9 +63,9 @@ export async function converse(child:import('node:child_process').ChildProcess,c
         throw Error('ACP request failed: '+method)
       }
       // Abort any permission request abandoned by an early reply, then let the queue finish cleanup.
-      const abandoned=[...open.values()].some(withdrawn=>!withdrawn.signal.aborted)
-      for (const withdrawn of open.values()) withdrawn.abort()
-      await answers
+      const abandoned=requests.waiting>0
+      requests.withdrawAll()
+      await requests.settled()
       if (broken) throw broken
       need(!abandoned,'ACP returned with pending permission requests')
       need(!denied,'ACP permission requires manual intervention')
@@ -118,7 +111,7 @@ export async function converse(child:import('node:child_process').ChildProcess,c
     need(result.stopReason==='end_turn','Incomplete ACP turn')
     emit({ok:true,usage:result.usage})
   } finally {
-    for (const withdrawn of open.values()) withdrawn.abort()
+    requests.withdrawAll()
     lines.close()
   }
 }

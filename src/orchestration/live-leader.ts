@@ -10,7 +10,7 @@ import {attached,identified,stalled} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,cleanEnv,checkTurnBudget,beginLeaderTurn,finishLeaderTurn} from './leader.ts'
 import {claimSession,SessionBusy} from './session.ts'
-import {settle,waiting,noteStalled} from './protocol.ts'
+import {settle,waiting,noteStalled,permission} from './protocol.ts'
 
 export interface LiveStreamState {
   streaming:boolean
@@ -24,6 +24,8 @@ export interface LiveStreamState {
 
 export interface LiveLeaderController {
   readonly stream:LiveStreamState
+  /** Whether a turn is starting or running. An idle session can be handed over at once. */
+  readonly working:boolean
   warm():void
   pump():void
   interrupt():void
@@ -214,7 +216,12 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
               writeLog({type:'item.started',item:{type:'command_execution',id,command:label.replace(/^\$\s*/,'')}})
               notifyStream(true)
             },
-            onLog(ev) {writeLog(ev)}
+            onLog(ev) {writeLog(ev)},
+            // The same policy and the same decision as a background turn. Only the way to reach the agent differs.
+            permit:(request,withdrawn)=>permission(dir,'leader',run.id,request,AbortSignal.any([withdrawn,lifecycle.signal]),()=>{
+              stream.phase='waiting for your decision'
+              onState()
+            })
           },timeout,turnImages(dir,batch))
         } catch (error) {
           result={ok:false,answer:'',error:String(error)}
@@ -252,6 +259,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
 
   return {
     stream,
+    get working() {return busy},
     warm() {if (!closed && !busy) void ensureSession(true)},
     pump,
     async drain() {

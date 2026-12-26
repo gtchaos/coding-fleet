@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
-import {repo,cli,sid,openTerminal,typesKeys,task} from './helpers.ts'
+import {repo,cli,sid,openTerminal,typesKeys,task,until} from './helpers.ts'
 import {reviewAction} from '../src/orchestration/follow-pr.ts'
 import {checks} from '../src/integrations/github.ts'
 
@@ -353,8 +353,7 @@ test('opt-in publication starts a monitor, reconciles a lost merge reply and men
   r.env.LOSTMERGE='1'
   r.fail('pr','create','--draft')
   r.call('pr','create')
-  for(let i=0;i<180 && read().follow.phase!=='failed' && !read().follow.notification;i++)
-    await new Promise(resolve=>setTimeout(resolve,100))
+  await until(read,'the follow-up to finish',s=>s.follow.phase==='failed' || s.follow.notification)
   const f=read().follow
   assert.equal(f.phase,'merged',JSON.stringify(f))
   assert.equal(f.notification,'sent')
@@ -373,8 +372,7 @@ test('third repair wakes once per head and never merges with outstanding feedbac
   const {poll,read}=automated(r,['one','two'])
   r.patch(reviewed(r.head,'FAILURE'))
   poll()
-  for(let i=0;i<180 && (read().leader.runs.length<2 || read().leader.state==='running');i++)
-    await new Promise(resolve=>setTimeout(resolve,100))
+  await until(read,'the second leader turn to finish',s=>s.leader.runs.length>=2 && s.leader.state!=='running')
   poll()
   assert.equal(read().leader.runs.length,2)
   assert.equal(read().follow.phase,'repairing')

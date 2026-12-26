@@ -461,7 +461,13 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     if (panes.size) {notice='Exit embedded terminals before a full-screen attach';draw();return}
     attaching=true
     monitor.pause()
-    if (row.task==='leader') await monitor.leader?.release()
+    // A turn that began meanwhile keeps the session. Its only writer is never interrupted for a handover.
+    if (row.task==='leader' && monitor.leader && !await monitor.leader.release()) {
+      attaching=false
+      notice='Observing leader · turn still running'
+      monitor.schedule()
+      return refresh()
+    }
     tui.stop({preserveScreen:true})
     try {
       notice='Returned from '+attach(dir,row.task,row.attempt??null)

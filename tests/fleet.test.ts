@@ -5,7 +5,7 @@ import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,task,native,cli,sid} from './helpers.ts'
+import {repo,task,native,cli,sid,until} from './helpers.ts'
 import {planTasks} from '../src/store/plan.ts'
 import {verify} from '../src/governance/git.ts'
 
@@ -123,7 +123,7 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   const {worktree}=r.call('claim','api')
   const proc=spawn(process.execPath,[cli,'dispatch','api','--wait'],{cwd:r.cwd,env:r.env})
   const done=once(proc,'exit')
-  for(let i=0;i<120 && !fs.existsSync(path.join(worktree,'api'));i++) await wait(50)
+  await until(()=>fs.existsSync(path.join(worktree,'api')),'the worker to write its file')
   const row=r.call('status','api').tasks[0]
   assert.equal(row.session,sid)
   r.fail('dispatch','api','--wait')

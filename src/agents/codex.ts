@@ -1,6 +1,6 @@
 import {createInterface} from 'node:readline'
 import {spawn,spawnSync} from 'node:child_process'
-import {turnEnv,killGroup,classifyFailure,extractTokens,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
+import {turnEnv,killGroup,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
 import path from 'node:path'
 import {version} from '../paths.ts'
 import {need} from '../governance/git.ts'
@@ -9,6 +9,28 @@ import type {Adapter,Fields} from '../types.ts'
 function unwrapShell(cmd:string) {
   const m=/^\/(?:usr\/)?bin\/(?:z|ba)?sh\s+-[a-z]*c\s+(['"])([\s\S]*)\1$/.exec(cmd.trim())
   return m?m[2]:cmd.trim()
+}
+
+// The approvals Codex asks its client for, and the decision each protocol generation takes.
+// A request missing here has no yes-or-no answer, so Fleet reports it as unsupported and never guesses.
+const approvals:Record<string,{kind:string,title:string,allow:string,refuse:string}>={
+  'item/commandExecution/requestApproval':{kind:'execute',title:'Run command',allow:'accept',refuse:'decline'},
+  'item/fileChange/requestApproval':{kind:'edit',title:'Change files',allow:'accept',refuse:'decline'},
+  execCommandApproval:{kind:'execute',title:'Run command',allow:'approved',refuse:'denied'},
+  applyPatchApproval:{kind:'edit',title:'Change files',allow:'approved',refuse:'denied'}
+}
+/** A Codex approval as an ACP permission request, so Fleet's one policy can answer it. */
+function approvalRequest(method:string,params:Fields):Fields|undefined {
+  const approval=approvals[method]
+  if (!approval) return
+  const command=Array.isArray(params.command)?params.command.join(' '):params.command
+  const reason=typeof params.reason==='string' && params.reason.trim()?params.reason.trim():undefined
+  return {
+    toolCall:{kind:approval.kind,title:reason?approval.title+' ('+reason+')':approval.title,
+      rawInput:typeof command==='string' && command?{command}:{}},
+    // The refusal comes second. A request nobody answers gets it.
+    options:[{optionId:approval.allow,name:'Allow once',kind:'allow_once'},{optionId:approval.refuse,name:'Reject',kind:'reject_once'}]
+  }
 }
 
 const openLive:OpenLive=async (agent,cwd,env,opts)=>{
@@ -24,8 +46,22 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeTurn:{
     hooks:LiveHooks,streamed:string,commentary?:string,finalText?:string,ended?:boolean,tokens?:number,
-    resolve:(r:LiveTurnResult)=>void,timer:NodeJS.Timeout
+    resolve:(r:LiveTurnResult)=>void,clock:ReturnType<typeof turnClock>,expired?:boolean,grace?:NodeJS.Timeout
   }|undefined
+  // Whatever ends a turn ends its clock and the requests it left open.
+  const endTurn=()=>{
+    const done=activeTurn!
+    done.clock.stop()
+    clearTimeout(done.grace)
+    activeTurn=activeTurnId=undefined
+    requests.withdrawAll()
+    return done
+  }
+  const timedOut=(done:NonNullable<typeof activeTurn>):LiveTurnResult=>
+    ({ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:'Leader turn timed out'})
+  const requests=permissionQueue((request,withdrawn)=>turnPermit(activeTurn?.hooks.permit,activeTurn?.clock)(request,withdrawn),
+    (id,{optionId,withdrawn},request)=>{if (!withdrawn) send({id,result:{decision:optionId??request.options[1].optionId}})},
+    (_,id,request)=>send({id,result:{decision:request.options[1].optionId}}))
   const send=(frame:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify(frame)+'\n')}
   const request=(method:string,params:Fields,timeoutMs=10000)=>new Promise<Fields>((resolve,reject)=>{
     const id=++seq
@@ -39,10 +75,9 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     for (const p of pending.values()) {clearTimeout(p.timer);p.reject(Error(reason))}
     pending.clear()
     if (activeTurn) {
-      clearTimeout(activeTurn.timer)
-      const done=activeTurn
-      activeTurn=undefined
-      done.resolve({ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:reason,failure:classifyFailure(reason)})
+      const done=endTurn()
+      done.resolve(done.expired?timedOut(done):
+        {ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:reason,failure:classifyFailure(reason)})
     }
   }
   child.once('error',e=>cleanup(e.message))
@@ -63,13 +98,19 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
       return
     }
     if (msg.id!==undefined && typeof msg.method==='string') {
-      if (/approval/i.test(msg.method)) {
-        const decision=opts.auto?'accept':'decline'
-        send({id:msg.id,result:{decision}})
-      } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
+      const request=approvalRequest(msg.method,msg.params??{})
+      if (!request) send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
+      // Only the turn in progress can ask.
+      else if (activeTurn) requests.ask(msg.id,request)
+      else send({id:msg.id,result:{decision:approvals[msg.method].refuse}})
       return
     }
     const method=msg.method, params=msg.params??{}
+    // Codex withdrew a request, for instance because the turn was interrupted.
+    if (method==='serverRequest/resolved') {
+      requests.withdraw(params.requestId)
+      return
+    }
     if (!activeTurn || typeof method!=='string') return
     activeTurn.hooks.onLog?.(msg)
     if (method==='turn/started' && typeof params.turn?.id==='string') {
@@ -108,10 +149,8 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
       const count=extractTokens(params.tokenUsage?.last??params.tokenUsage?.total??params.usage)
       if (count!==undefined) activeTurn.tokens=count
     } else if (method==='turn/completed') {
-      clearTimeout(activeTurn.timer)
-      const done=activeTurn
-      activeTurn=undefined
-      activeTurnId=undefined
+      const done=endTurn()
+      if (done.expired) return done.resolve(timedOut(done))
       const status=params.turn?.status
       const errMsg=params.turn?.error?.message??(typeof params.turn?.error==='string'?params.turn.error:undefined)
       const ok=!errMsg && (!status || status==='completed')
@@ -140,21 +179,21 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
       need(!closed,'Codex live session closed')
       hooks.onSession?.(threadId!)
       return await new Promise<LiveTurnResult>((resolve)=>{
-        const timer=setTimeout(()=>{
-          if (!activeTurn) return
-          const done=activeTurn
-          activeTurn=undefined
+        // A turn that ran out of time must be over before the thread takes another one.
+        // Ask Codex to interrupt it, and end the process if it does not confirm.
+        const clock=turnClock(timeoutMs,()=>{
+          const turn=activeTurn
+          if (!turn || turn.clock!==clock) return
+          turn.expired=true
           if (activeTurnId) send({id:++seq,method:'turn/interrupt',params:{threadId,turnId:activeTurnId}})
-          done.resolve({ok:false,session:threadId,answer:done.finalText??done.streamed,tokens:done.tokens,error:'Leader turn timed out'})
-        },timeoutMs)
-        activeTurn={hooks,streamed:'',resolve,timer}
+          turn.grace=setTimeout(()=>killGroup(child.pid),stopGrace)
+        })
+        activeTurn={hooks,streamed:'',resolve,clock}
         request('turn/start',{threadId,input:[{type:'text',text:prompt},...images.map(({path})=>({type:'localImage',path}))]},15000).then(res=>{
           if (typeof res?.turn?.id==='string') activeTurnId=res.turn.id
         }).catch(e=>{
           if (!activeTurn) return
-          clearTimeout(activeTurn.timer)
-          const done=activeTurn
-          activeTurn=undefined
+          const done=endTurn()
           const detail=e instanceof Error?e.message:String(e)
           done.resolve({ok:false,session:threadId,answer:done.streamed,error:detail,failure:classifyFailure(detail)})
         })

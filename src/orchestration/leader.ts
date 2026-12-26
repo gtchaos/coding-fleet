@@ -473,7 +473,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
     const {s,c,run,input}=turn
     try {
       Object.assign(run,await execute([...run.argv,input],s.root,run.log,c.timeout,
-        pid=>{turn.writer?.track(pid);edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
+        (pid,guard)=>{turn.writer?.track(pid);edit(dir,state=>{Object.assign(state.leader.runs.at(-1),{pid,guard})})},
         {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp,
         (request,signal,pause)=>permission(dir,'leader',run.id,request,signal,pause)))
       const answer=observe(c.agent.tool,run)

@@ -4,9 +4,9 @@ import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {adapters} from './adapters.ts'
 import {discover} from './agents.ts'
-import {autoAllow} from '../governance/approval.ts'
 import {need} from '../governance/git.ts'
-import {killGroup,classifyFailure,extractTokens,type LiveHooks,type LiveSession,type LiveOptions} from './stream.ts'
+import {permissionReply} from './acp.ts'
+import {killGroup,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveHooks,type LiveSession,type LiveOptions} from './stream.ts'
 export type {LiveSession} from './stream.ts'
 
 export function supportsLive(agent?:Route) {
@@ -20,15 +20,18 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
   const onAbort=()=>killGroup(child.pid)
   opts.signal?.addEventListener('abort',onAbort,{once:true})
   let closed=false, seq=0, sessionId:string|undefined, acceptsImages=false
-  const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
-  let activeHooks:LiveHooks|undefined, streamed='', noticeErr:unknown
+  const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer?:NodeJS.Timeout}>()
+  let activeHooks:LiveHooks|undefined, clock:ReturnType<typeof turnClock>|undefined, streamed='', noticeErr:unknown
   const send=(body:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify({jsonrpc:'2.0',...body})+'\n')}
+  // A prompt runs on the turn's own clock, which a waiting decision can stop.
   const request=(method:string,params:Fields,timeoutMs=10000)=>new Promise<Fields>((resolve,reject)=>{
     const id=++seq
-    const timer=setTimeout(()=>{pending.delete(id);reject(Error('ACP timeout: '+method))},timeoutMs)
+    const timer=timeoutMs?setTimeout(()=>{pending.delete(id);reject(Error('ACP timeout: '+method))},timeoutMs):undefined
     pending.set(id,{resolve,reject,timer})
     send({id,method,params})
   })
+  const requests=permissionQueue((request,withdrawn)=>turnPermit(activeHooks?.permit,clock)(request,withdrawn),
+    (id,answer)=>send(permissionReply(id,answer)),(_,id)=>send(permissionReply(id,{withdrawn:false})))
   const cleanup=(reason:string)=>{
     if (closed) return
     closed=true
@@ -46,10 +49,12 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
     if (msg.method) {
       if (msg.id!==undefined) {
         if (msg.method==='session/request_permission') {
-          const allow=opts.auto?autoAllow(msg.params):undefined
-          send({id:msg.id,result:{outcome:allow?{outcome:'selected',optionId:allow}:{outcome:'cancelled'}}})
+          // Only the turn in progress can ask, and only for its own session.
+          if (activeHooks && msg.params?.sessionId===sessionId) requests.ask(msg.id,msg.params)
+          else send(permissionReply(msg.id,{withdrawn:false}))
         } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
-      } else if (msg.method==='session/update' && activeHooks) {
+      } else if (msg.method==='$/cancel_request') requests.withdraw(msg.params?.requestId)
+      else if (msg.method==='session/update' && activeHooks) {
         const update=msg.params?.update
         if (update?.sessionUpdate==='agent_message_chunk' && update.content?.type==='text') {
           const text=String(update.content.text)
@@ -109,9 +114,19 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
       need(!closed,'ACP live session closed')
       hooks.onSession?.(sessionId!)
       activeHooks=hooks; streamed=''; noticeErr=undefined
+      let expired=false, grace:NodeJS.Timeout|undefined
+      // A turn that ran out of time must be over before the session takes another one.
+      // Ask the agent to stop, and end the process if it does not confirm.
+      clock=turnClock(timeoutMs,()=>{
+        expired=true
+        send({method:'session/cancel',params:{sessionId}})
+        grace=setTimeout(()=>killGroup(child.pid),stopGrace)
+      })
+      const timedOut=()=>({ok:false,session:sessionId,answer:streamed,error:'Leader turn timed out'})
       try {
         const parts=acceptsImages?images.map(image=>({type:'image',mimeType:image.mimeType,data:readFileSync(image.path,'base64')})):[]
-        const res=await request('session/prompt',{sessionId,prompt:[{type:'text',text:prompt},...parts]},timeoutMs)
+        const res=await request('session/prompt',{sessionId,prompt:[{type:'text',text:prompt},...parts]},0)
+        if (expired) return timedOut()
         if (noticeErr) {
           const msg=String((noticeErr as Fields).message??noticeErr)
           return {ok:false,session:sessionId,answer:streamed,error:msg,failure:classifyFailure(msg)}
@@ -119,9 +134,15 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
         const ok=res.stopReason==='end_turn'
         return {ok,session:sessionId,answer:streamed,tokens:extractTokens(res.usage),error:ok?undefined:'Incomplete ACP turn'}
       } catch(e) {
+        if (expired) return timedOut()
         const detail=e instanceof Error?e.message:String(e)
         return {ok:false,session:sessionId,answer:streamed,error:detail,failure:classifyFailure(detail)}
-      } finally {activeHooks=undefined}
+      } finally {
+        clock.stop()
+        clearTimeout(grace)
+        requests.withdrawAll()
+        activeHooks=clock=undefined
+      }
     },
     interrupt() {killGroup(child.pid)},
     close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}

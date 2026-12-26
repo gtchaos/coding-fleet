@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys} from './helpers.ts'
+import {repo,cli,task,sid,waitForMail,openTerminal,openScreen,typesKeys,until} from './helpers.ts'
 import {edit} from '../src/store/store.ts'
 import {post,openGate,resolveGate} from '../src/orchestration/protocol.ts'
 import {chatSendLeader,beginLeaderTurn,finishLeaderTurn} from '../src/orchestration/leader.ts'
@@ -25,15 +25,6 @@ function mock(r:ReturnType<typeof repo>,tool:string,code:string) {
     "const events=()=>JSON.parse(prompt.split('Incoming events: ').at(-1))",
     code,tool==='codex'?"emit({type:'turn.completed'})":''
   ].join('\n'))
-}
-async function until(fn:()=>unknown) {
-  const deadline=Date.now()+45000
-  while(Date.now()<deadline) {
-    const result=fn()
-    if (result) return result
-    await wait(60)
-  }
-  assert.fail('event not received')
 }
 const state=(r:ReturnType<typeof repo>,name='demo')=>JSON.parse(fs.readFileSync(path.join(r.cwd,'.git/fleet-node',name,'state.json'),'utf8'))
 

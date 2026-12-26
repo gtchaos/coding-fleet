@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {repo,task} from './helpers.ts'
+import {repo,task,until} from './helpers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {lastSeen,watch} from '../src/store/presence.ts'
 import http from 'node:http'
@@ -11,12 +11,6 @@ import {configure,events,listen,news} from '../src/orchestration/notify.ts'
 import {post,noteStalled} from '../src/orchestration/protocol.ts'
 import {away} from '../src/tui/thread.ts'
 
-const until=async(done:()=>boolean,ms=5000)=>{
-  for (const end=Date.now()+ms;!done();) {
-    assert.ok(Date.now()<end,'timed out')
-    await new Promise(resolve=>setTimeout(resolve,20))
-  }
-}
 function run(t:Parameters<typeof repo>[0]) {
   const r=repo(t), home=process.env.HOME
   // Settings are read from the home directory. Each test gets its own.
