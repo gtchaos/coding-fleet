@@ -2,13 +2,24 @@
 
 **Parallelize work. Minimize complexity. Verify delivery.**
 
-Multi-agent orchestration with engineering governance built in.
+Coding Fleet is a terminal workspace for your native coding agents. [Install Fleet](#install), open a trusted Git repository with a commit and run one command.
 
-Give your coding agent one objective. It chooses the team, models and reasoning effort. Coding Fleet coordinates work across local agent CLIs and checks that the **exact Git commit** you intend to publish passed local checks and independent review.
+```sh
+fleet
+```
+
+Ask a question or describe a task. Your agent can answer directly or bring in a team. Use `/new` for a fresh objective, `/resume` to return to earlier work and `/help` for controls. Fleet checks that the **exact Git commit** you intend to publish passed local checks and independent review.
 
 [Install](#install) · [Design principles](#design-principles) · [Five layers](#five-layers-of-engineering-governance) · [Architecture](#how-it-works) · [Who decides](#who-decides) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
 
 ## Design principles
+
+Fleet acts as a local agent gateway. It connects your terminal to installed coding agents and coordinates their work.
+
+- **TUI First.** The conversation is the main place to start work, follow progress and make decisions.
+- **CLI Internal.** Subcommands primarily serve agents, scripts, diagnostics and recovery. Existing CLI workflows remain supported.
+- **Native Agent First.** Your coding agent handles reasoning, tools and context. Fleet coordinates sessions, workers and delivery checks.
+- **Runtime Independent.** You can close the dashboard while a turn runs and reopen `fleet` to see the result.
 
 | Principle | Inspiration | How Coding Fleet applies it |
 | --- | --- | --- |
@@ -98,6 +109,14 @@ The default suite uses local protocol fixtures. To include a real handshake in a
 
 ## Start directly in Coding Fleet
 
+Open `fleet` and type a message such as “Explain how login works” or “Fix the login redirect, add a regression test and request independent review.” Your local agent must already be signed in. Sending a message may use paid quota. Review the [permission settings](#how-the-leader-chooses-a-team) before you begin.
+
+Returning opens the most recent available Run. Use `/resume` to choose another or `/new` to start fresh. Host-managed work and blocked sessions may open on the roster. See [Terminal controls](#terminal-controls) for navigation and shortcuts.
+
+### CLI for agents and automation
+
+Noninteractive `fleet` prints status. Use `fleet --run NAME` to open a specific Run or `fleet tui` for the roster.
+
 A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single ready worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. Use an explicit `run` or enter the goal in the TUI. A bare sentence or misspelled command exits before a model can spend quota.
 
 `fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/tui/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
@@ -125,16 +144,15 @@ Repeat a launch with the same `--key`, objective and startup options to inspect 
 
 These conventions draw on Orca's [Run and passive note commands](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration.ts), [bounded worker reads](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration-worker-specs.ts) and [agent model discovery](https://github.com/stablyai/orca/blob/main/src/cli/specs/agent-launch.ts).
 
-In a trusted Git repository with a commit, type `fleet`. Your first message starts a conversation. Returning opens the most recent available Run. Use `fleet --run NAME` for a specific Run, `fleet tui` for the roster, or `/new` in chat for a fresh objective. Host-managed work and blocked sessions may open on the roster. Noninteractive `fleet` prints status.
+### Agent selection
 
 ```sh
-fleet
 fleet run "Add cursor pagination, test it and request independent review"
 fleet run "Add a regression test for empty cursors" --agent claude --run cursors
 fleet --run cursors
 ```
 
-No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto filters the installed adapter registry by vendor scope, transport, effort and model requirements. An explicit `--model` narrows eligible clients before Fleet consults history. For example, `--model "Gemini Neon High"` selects agy. When a model matches several installed clients, specify `--agent` before Fleet sends a prompt. Auto selection ranks clients with a recent login or quota failure below other eligible routes, then prefers previous success in this repository and registry order. An explicit agent still takes precedence. For agy, provide a Gemini model or reuse a previous successful selection. If agy is the only eligible client and Google was explicitly authorized via `--vendors`, Fleet can use the sole Gemini entry from `agy models`. Multiple entries require a choice. Pi and OpenCode require both an explicit provider and model. An ambiguous or unavailable route stops before sending a prompt. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
+Your local agent must support headless commands. **Starting a Run sends the objective to the selected agent and may use paid quota.** Auto filters the installed adapter registry by vendor scope, transport, effort and model requirements. An explicit `--model` narrows eligible clients before Fleet consults history. For example, `--model "Gemini Neon High"` selects agy. When a model matches several installed clients, specify `--agent` before Fleet sends a prompt. Auto selection ranks clients with a recent login or quota failure below other eligible routes, then prefers previous success in this repository and registry order. An explicit agent still takes precedence. For agy, provide a Gemini model or reuse a previous successful selection. If agy is the only eligible client and Google was explicitly authorized via `--vendors`, Fleet can use the sole Gemini entry from `agy models`. Multiple entries require a choice. Pi and OpenCode require both an explicit provider and model. An ambiguous or unavailable route stops before sending a prompt. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
 
 The **leader** is the main agent that coordinates the workers and reviewer. A new fleet begins with a `leader` row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and leader logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Review the permission policy below before launching it.
 
