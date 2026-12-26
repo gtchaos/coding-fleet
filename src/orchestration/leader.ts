@@ -292,6 +292,7 @@ export function leaderPrompt(s:Fleet,batch:Message[],rules:string,briefed=false)
       !s.ref?'For code, fleet init FILE with name '+s.name+', base '+s.base+' and a dedicated branch. Choose small, standard or complex. Complex requires a design and audit --design before dispatch.':'',
       'Run dispatch TASK for ready CLI work. Forward fleet brief TASK or fleet brief review for native work and verify receipts. Wait for finish TASK, then audit and gate.',
       'Run Fleet commands separately. Never poll, self-approve, merge, or bypass Fleet via Git or gh.',
+      'Only on explicit user request for Feishu PR review, add --notify-feishu default (or all, none or comma-separated aliases as requested) to authorized pr create. Report notification status separately. Never retry.',
       s.autoPublish==='merge'?'After gate, pr create on the default base. Fleet owns merge. Leave reviews and discussions to reviewers.':
         s.autoPublish?'After gate, pr create'+(s.autoPublish==='draft'?' --draft only.':'.'):
         'Require a human pr allow grant before pr create. Match draft mode.'

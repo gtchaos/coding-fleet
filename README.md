@@ -38,6 +38,24 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 | `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 
+## Feishu PR review requests
+
+Add a custom bot to the review group with the group administrator’s permission. Check that the bot can post and that group policy permits any requested @all. A successful webhook response cannot confirm who received a mention.
+
+Set the webhook in your local environment before launching Fleet. It applies across repositories. Keep it out of chat, command arguments and version control. Only use it with trusted agents and child processes that inherit the environment.
+
+```sh
+export FLEET_FEISHU_WEBHOOK="$FEISHU_WEBHOOK_URL"
+export FLEET_FEISHU_MEMBERS='{"Ada":"ou_example1","Lin":"ou_example2"}'
+export FLEET_FEISHU_DEFAULT_MENTION=none
+```
+
+Use the bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/…`. The optional JSON map associates aliases with group members’ Feishu open IDs. The optional default is `none` or `all` and falls back to no mentions when unset.
+
+Ask the leader “After creating the PR, request review in Feishu and mention Ada and Lin.” For an authorized publication the equivalent command is `fleet pr create --notify-feishu Ada,Lin`. Use `all`, `none` or `default` for everyone, no mentions or the configured default. An unknown name cancels the notification.
+
+This is separate from `/notify` alerts. Only an explicit request on a confirmed new PR sends the submitted title and verified link. The usual gate and publication authorization still apply. Reuse, repairs and uncertain creation skip the message. Check the separate Feishu outcome (`feishu` in JSON). Failure or uncertain delivery leaves the PR intact. Fleet never retries the notification.
+
 ## How it works
 
 ![The TUI and CLI share a local runtime that coordinates native agents. Checks, independent review and authorization govern publication of the integrated commit.](docs/images/architecture.svg)

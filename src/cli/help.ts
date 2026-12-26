@@ -29,7 +29,7 @@ export const commands:Record<string,CommandSpec>={
   handoff:spec('Transfer scoped progress','TASK|review|leader',route+' summary reason native-stopped reviewer once '+target),
   pr:spec('Inspect the pull request','','',{
     allow:spec('Authorize publication once','','base draft'),
-    create:spec('Publish the audited commit','','base draft title body'),
+    create:spec('Publish the audited commit','','base draft title body notify-feishu'),
     open:spec('Open the PR in a browser'),
     checks:spec('Show GitHub checks'),
     fix:spec('Request local PR repair','','retry'),
@@ -92,7 +92,7 @@ const examples:Record<string,string[]>={
 export const bool=new Set('design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
 const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',resume:'ID',session:'ID',attempt:'ID',tail:'LINES',limit:'COUNT',
-  transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready|merge',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
+  'notify-feishu':'default|none|all|ALIAS[,ALIAS...]',transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready|merge',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
 // Like Orca's --body-file: text comes from a file, so no shell quoting can change it.
 export const fileText=new Set(['message','note','summary','reason','body'])
 const base=(k:string)=>k.endsWith('-file') && fileText.has(k.slice(0,-5))?k.slice(0,-5):k
