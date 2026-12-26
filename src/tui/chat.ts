@@ -62,6 +62,7 @@ export const slashCommands=[
   {name:'resume',description:'Open another run in this repository'},
   {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
   {name:'help',description:'Show commands'},
+  {name:'rename',description:'Rename this thread',argumentHint:'[name]'},
   {name:'ps',description:'View a background terminal or local command'},
   {name:'stop',description:'Choose a terminal or local command to stop'},
   {name:'quit',description:'Leave the dashboard'},
@@ -82,7 +83,7 @@ function highlightImages(text:string,indices?:number[]) {
 }
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
-export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
+export interface Choice {id:string,title:string,detail?:string,initial?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {side:Component,sideWidth:number,splitAt:number,hint:Component,
   terminalHint?:(room:number)=>string,
   canInterrupt?:()=>boolean,
@@ -150,6 +151,7 @@ class Composer extends Editor {
     return this.images.filter(image=>text.includes(imageMarker(image.index)))
       .sort((a,b)=>text.indexOf(imageMarker(a.index))-text.indexOf(imageMarker(b.index)))
   }
+  literal=false
   placeholder='Ask Fleet anything'
   fitsBelow?:(width:number,rows:number)=>boolean
   agents?:()=>SelectItem[]
@@ -159,6 +161,7 @@ class Composer extends Editor {
     // Pi clears the editor immediately before calling onSubmit. Let submission claim the images first.
     if (this.images.length) queueMicrotask(()=>{this.images=this.images.filter(i=>this.getText().includes(imageMarker(i.index)))})
     this.commands=undefined
+    if (this.literal) return
     const token=text.slice(1).toLowerCase()
     this.confirmQuit=false
     let items:SelectItem[]
@@ -284,8 +287,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   stream.addChild(log)
   stream.addChild(live)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
-  const composer=(agents?:Parts['agents'])=>{
+  const composer=(agents?:Parts['agents'],literal=false)=>{
     const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
+    if (literal) {field.literal=true;return field}
     field.setAutocompleteMaxVisible(5)
     field.agents=agents
     const files=new CombinedAutocompleteProvider([],cwd)
@@ -374,7 +378,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       if (choice?.id===asked?.id) return
       // An answer being typed is never swapped for something else under the person's hands. It says that nobody is
       // waiting for it any more, and stays until they dismiss it.
-      if (answer?.getText()) {
+      if (answer?.getText() && asked?.initial===undefined) {
         withdrawn=true
         heading.setText(warn('◆ ')+strong('This is no longer waiting for an answer'))
         hint.setText(muted('Nothing was sent · Enter or Esc to dismiss'))
@@ -400,9 +404,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         asking.addChild(hint)
       } else {
         asking.addChild(hint)
-        answer=composer()
-        answer.placeholder='Type your answer'
-        answer.setText(drafts.get(choice.id)??'')
+        answer=composer(undefined,choice.initial!==undefined)
+        answer.placeholder=choice.initial!==undefined?'Thread name':'Type your answer'
+        answer.setText(choice.initial??drafts.get(choice.id)??'')
         drafts.delete(choice.id)
         answer.onSubmit=text=>{if (text.trim()) choice.pick(text)}
         asking.addChild(answer)
@@ -462,7 +466,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       hasProgress=!!progress || steps.length>0
       commentary.setText(prose(progress))
       liveSteps.setText(steps.length?faint(steps.join('\n')):'')
-      tip=shortcut?muted('  └ ')+strong(roles.tip('Tip:'))+muted(' Press ')+roles.ok(shortcut[0])+muted(' to '+shortcut[1]+'.'):''
+      tip=shortcut?muted('  └ ')+strong(roles.tip('Tip:'))+muted(shortcut[0].startsWith('/')?' Use ':' Press ')+roles.ok(shortcut[0])+muted(' to '+shortcut[1]+'.'):''
       detail=notes.map(prose).join(' · ')
       const label=prose(now)
       inlineStatus=text && !hasProgress?label:''

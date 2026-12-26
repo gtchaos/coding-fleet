@@ -107,6 +107,7 @@ export interface Audit extends Fields {
 }
 export interface Fleet extends Fields {
   name:string
+  title?:string
   root:string
   base:string
   limit:number

@@ -1836,3 +1836,90 @@ test('/fork uses Codex native worktree mode and never resumes the source on fail
   s.type('\x04')
   await s.exited
 })
+
+test('/rename edits only the saved title, supports cancellation and finds the same run after /new',
+  {skip:!typesKeys,timeout:40000},async t=>{
+  const r=repo(t)
+  r.stub('codex',[
+    "if(process.argv[2]==='app-server') process.exit(1)",
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))",
+    "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ready to code'}}))",
+    "console.log(JSON.stringify({type:'turn.completed'}))"
+  ].join('\n'))
+  r.call('run','fix login','--agent','codex','-f','one')
+  const before=r.call('history')
+  const open=(args:string)=>openScreen('node "'+cli+'" '+args,120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=open('--resume one')
+  t.after(()=>s.child.kill())
+  await s.see('ready to code')
+  s.type('/ren')
+  await s.see('› /rename')
+  s.type('\r')
+  assert.match(await s.see('Rename thread'),/❯ +fix login/)
+  s.type(' discarded')
+  await s.see('discarded')
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  assert.doesNotMatch(s.text(),/discarded|no longer waiting/)
+  assert.equal(r.call('history').title,undefined)
+  s.type('/rename 登录修复\r')
+  await s.see('Renamed thread to 登录修复')
+  s.type('/rename\r')
+  await s.see(/❯ +登录修复/)
+  s.type(' v2\r')
+  await s.see('Renamed thread to 登录修复 v2')
+  const after=r.call('history')
+  assert.equal(after.title,'登录修复 v2')
+  assert.equal(after.name,before.name)
+  assert.deepEqual(after.leader,before.leader)
+  assert.deepEqual(after.mail,before.mail)
+  assert.equal(r.call('list')[0].objective,'fix login')
+  assert.match(r.invoke('list').stdout,/登录修复 v2/)
+  s.type('/new\r')
+  assert.doesNotMatch(await s.see('Ask a question'),/登录修复/)
+  s.type('/rename unused\r')
+  await s.see('Start or resume a thread')
+  assert.equal(r.call('list').length,1)
+  s.type('\x03')
+  await s.see('Ask Fleet anything')
+  for(const query of ['fix login','登录']) {
+    s.type('/resume\r')
+    await s.see('Open a run')
+    s.type(query)
+    await s.see('→ 登录修复 v2')
+    if(query==='fix login'){s.type('\x1b');await s.see('Ask Fleet anything')}
+  }
+  s.type('\r')
+  assert.match(await s.see('ready to code'),/登录修复 v2/)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const again=open('--resume one')
+  t.after(()=>again.child.kill())
+  assert.match(await again.see('登录修复 v2'),/ready to code/)
+  again.type('\x04')
+  assert.equal(await again.exited,0)
+})
+
+test('the rename tip disappears after naming a busy thread without interrupting it',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.init()
+  const file=path.join(r.cwd,'.git/fleet-node/demo/state.json')
+  const state=r.call('history')
+  const agent={tool:'codex',vendor:'openai'}
+  state.leader={id:'leader',agent,state:'running',goal:'fix retries',runs:[
+    {id:'first',state:'passed',agent},
+    {id:'second',state:'running',owner:process.pid,agent,startedAt:new Date(Date.now()-12000).toISOString()}
+  ]}
+  fs.writeFileSync(file,JSON.stringify(state))
+  const s=openScreen('node "'+cli+'" --resume demo',130,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  await s.see('Tip: Use /rename <name>')
+  s.type('/rename retry policy\r')
+  const screen=await s.see('Renamed thread to retry policy')
+  assert.match(screen,/Working/)
+  assert.doesNotMatch(screen,/Tip: Use \/rename/)
+  assert.deepEqual(r.call('history').leader,state.leader)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+})
