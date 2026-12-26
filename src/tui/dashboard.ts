@@ -147,7 +147,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
     const ref=snapshot.ref?.replace(/^refs\/heads\//,'')??branch
-    if (later.size && decisions().length && !deciding()) return [paint(fit('◆ Decision pending · /decide',w),33)]
+    const waiting=decisions()
+    if (waiting.length && !deciding()) {
+      const next=waiting.find(d=>!later.has(d.id))
+      return [paint(fit(next?'◆ '+next.from+' needs your decision · send or clear your message to answer':'◆ Decision pending · /decide',w),33)]
+    }
     if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),33)]
     return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
       usage,ref,data.tasks.length>1?'Tab switch':'/help',
@@ -195,7 +199,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return m?[{id:m.id,from:t.task,question:m.body,options:m.options??[]}]:[]
     })
   }
-  const deciding=()=>decisions().find(d=>locked() || !later.has(d.id))
+  // What a person is typing never changes its destination. A decision takes the keyboard from an empty message box
+  // only, and once on screen it stays there until it is settled or set aside.
+  function deciding() {
+    const waiting=decisions().filter(d=>locked() || !later.has(d.id)), talk=conversations.get(chat)
+    return waiting.find(d=>d.id===talk?.asked?.id)??(!locked() && talk?.editor.getText()?undefined:waiting[0])
+  }
   function decide({id,from}:Decision,chosen:string) {
     const result=resolveGate(dir,id,chosen)
     if (!result.duplicate && snapshot.leader) nudge()
@@ -209,7 +218,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return menu??(open && {id:open.id,title:open.from+' needs your decision',detail:open.question,
       items:open.options.map(option=>({value:option,label:option})),
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
-      pick:guard((answer:string)=>decide(open,answer))})
+      pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
   const parts={sideWidth,get splitAt(){return data.tasks.length>1?111:Infinity},
     title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
@@ -345,7 +354,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function draw() {
     const talk=chat?syncChat():undefined
     tui.setLayoutRoot(talk?.root??board)
-    const target=talk?(talk.choices??(locked() && !choice()?lockedChat:talk.editor)):input?.field??board
+    const target=talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
   }
@@ -496,27 +505,31 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     draw()
   }
-  function sendChat(text:string) {
+  /** Run a line that is a command, wherever it was typed. Anything else is for whoever the line was typed to. */
+  function command(text:string):boolean {
     const row=data.tasks[index]
     const slash=text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i)
     const name=slash?.[1].toLowerCase()??'', arg=(slash?.[2]??'').trim()
-    if (!slash) absent=undefined
-    if (name==='new') return arg?startNewRun(arg,choose(repo,options),true):resetComposer()
+    if (name==='new') {
+      if (arg) startNewRun(arg,choose(repo,options),true)
+      else resetComposer()
+      return true
+    }
     if (name==='notify') {
       // Saving a channel sends a test, which can take a few seconds. The result replaces this line.
       notice='Notifications: working…'
       void configure(arg?arg.split(/\s+/):[]).then(text=>{notice=text},e=>{notice=clean(e)}).finally(()=>draw())
-      return
+      return true
     }
-    if (!arg) {
-      if (['quit','exit','q'].includes(name)) return quit()
-      if (name==='team') return leaveChat()
-      if (name==='decide') {
+    if (arg) return false
+    const run:Record<string,()=>void>={
+      quit,exit:quit,q:quit,team:leaveChat,
+      decide() {
         if (!decisions().length) throw Error('No pending decisions')
         later.clear()
-        return refresh()
-      }
-      if (name==='resume') {
+        refresh()
+      },
+      resume() {
         const {home,list}=location(repo)
         const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && r.fleet!==data.fleet)
         if (!runs.length) throw Error('No other runs in this repository')
@@ -524,24 +537,28 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           items:runs.map(r=>({value:r.fleet,label:clean(r.objective??r.fleet),
             description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet].filter(Boolean).join(' · ')})),
           pick:guard((name:string)=>openRun(location(repo,name).dir!))}
-        return draw()
-      }
-      if (name==='help') {
+        draw()
+      },
+      help() {
         // A page opened from a conversation closes back into it.
         page=['Commands',...slashCommands.map(c=>('/'+c.name).padEnd(12)+c.description+(c.argumentHint?' · '+c.argumentHint:'')),'',...chatHelp,'',...teamHelp].join('\n')
         resume=index
         chat=''
-        return refresh()
-      }
-      if (name==='attach') {
+        refresh()
+      },
+      attach() {
         if (!dir) throw Error('No active session to attach yet')
-        return attachSession(row)
-      }
-    }
+        void attachSession(row)
+      }}
+    if (!Object.hasOwn(run,name)) return false
+    run[name]()
+    return true
+  }
+  function sendChat(text:string) {
+    if (command(text)) return
+    absent=undefined
     if (!dir) return startNewRun(text,draftAgent,false)
-    // A decision with no listed options is answered in the person's own words.
-    const open=menu?undefined:deciding()
-    if (open) return decide(open,text)
+    const row=data.tasks[index]
     if (row.task==='leader') chatSendLeader(dir,text,{transferId:row.transferId??null})
     else send(dir,row.task,text,{expected:row.attempt??null,transferId:row.transferId??null,multiline:true})
     thisChat().scroll.scrollToEnd()
@@ -579,15 +596,19 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
-    const {editor,scroll}=thisChat(), k=parseKey(raw)
+    const talk=thisChat(), {scroll}=talk, k=parseKey(raw)
     if (k==='ctrl+o') {expanded=!expanded;return true}
     if (k==='ctrl+t') {leaveChat();return true}
-    if (editor.isShowingAutocomplete()) return false
+    if (talk.field.isShowingAutocomplete()) return false
+    if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
     // A choice on screen takes Escape to close it or set aside what is pending, and a digit to pick. Its list takes the rest.
     const open=choice()
     if (open && k==='escape' && (menu || !locked())) {
       if (menu) menu=undefined
-      else for (const d of decisions()) later.add(d.id)
+      else {
+        talk.setAside()
+        for (const d of decisions()) later.add(d.id)
+      }
       return true
     }
     if (open && thisChat().choices) {
@@ -605,7 +626,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       else leaveChat()
       return true
     }
-    if (k==='ctrl+d' && !editor.getText()) {quit();return true}
+    if (k==='ctrl+d' && !talk.field.getText()) {quit();return true}
     if (k==='tab' || k==='shift+tab') {
       folded=false
       openChat((index+(k==='tab'?1:-1)+data.tasks.length)%data.tasks.length)
@@ -613,7 +634,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     // Up and Down belong to the editor: they move through a draft and recall what was sent before.
     // With no editor on screen they scroll the thread, as PgUp and PgDn always do.
-    if ((k==='up' || k==='down') && locked()) {
+    if ((k==='up' || k==='down') && locked() && !talk.input) {
       scroll.scrollBy(k==='up'?-1:1)
       return true
     }
@@ -622,8 +643,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Ctrl+C backs out one step at a time: the draft, then the leader's turn, then the dashboard on a second press.
   let leaving=false
   function cancel(again:boolean) {
-    const editor=chat?thisChat().editor:undefined
-    if (editor?.getText()) editor.setText('')
+    const field=chat?thisChat().field:undefined
+    if (field?.getText()) field.setText('')
     else if (chat && data.tasks[index].task==='leader' && !changed() && leaderBusy()) stop(data.tasks[index])
     else if (again) quit()
     else {

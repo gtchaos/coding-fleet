@@ -48,7 +48,8 @@ export function panel(lines:(width:number)=>string[]):Component {
 
 /** A late block is a message nobody has read yet. It is shown below the live reply. */
 export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean}
-/** Something to pick, shown where the person types. With no items the answer is typed in the editor. */
+/** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
+ * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
 export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:number,hint:Component,
   editable:()=>boolean,submit:(text:string)=>void}
@@ -67,11 +68,17 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const log=new Container(), live=new Container(), waiting=new Container(), stream=new Container()
   for (const part of [log,live,waiting]) stream.addChild(part)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
-  const editor=new Composer(tui,{borderColor:dim,selectList:listTheme},{paddingX:2})
-  // A choice waits where the person types: its list takes the editor's place until one is picked or it is set aside.
-  const asking=new Container()
-  let asked:Choice|undefined, choices:SelectList|undefined
-  editor.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
+  const composer=()=>{
+    const field=new Composer(tui,{borderColor:dim,selectList:listTheme},{paddingX:2})
+    field.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
+    return field
+  }
+  const editor=composer()
+  // A choice waits where the person types: it takes the editor's place until it is settled or set aside.
+  const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0)
+  let asked:Choice|undefined, choices:SelectList|undefined, answer:Editor|undefined, withdrawn=false
+  // An answer set aside half written is kept with its question.
+  const drafts=new Map<string,string>()
   editor.onSubmit=parts.submit
   const root=new VStack([
     {component:parts.title,shrink:0},
@@ -80,7 +87,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       {component:new VStack([
         {component:scroll,basis:0,grow:1,minSize:1},
         {component:asking,shrink:0,visible:()=>!!asked},
-        {component:editor,shrink:1,minSize:1,visible:()=>asked?!choices:parts.editable()},
+        {component:editor,shrink:1,minSize:1,visible:()=>!asked && parts.editable()},
         {component:parts.hint,shrink:0}
       ]),basis:0,grow:1}
     ]),basis:0,grow:1,minSize:1}])
@@ -92,22 +99,54 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   let working=false
   live.addChild(liveText.component)
   return {root,editor,scroll,
+    /** The choice on screen. */
+    get asked() {return asked},
     /** The list of choices, while one is shown. It takes the keyboard. */
     get choices() {return choices},
+    /** What takes the keyboard in the editor's place: a list to pick from or the field an answer is typed in. */
+    get input() {return choices??answer},
+    /** The field being typed in. */
+    get field() {return answer??editor},
+    /** Whether the answer on screen has lost its question. It stays until the person dismisses it. */
+    get withdrawn() {return withdrawn},
+    dismiss() {answer?.setText('')},
+    /** Put away what is being answered, so that asking for it again finds the answer as it was left. */
+    setAside() {
+      if (asked && answer && !withdrawn) drafts.set(asked.id,answer.getText())
+      answer?.setText('')
+    },
     ask(choice?:Choice) {
       if (choice?.id===asked?.id) return
+      // An answer being typed is never swapped for something else under the person's hands. It says that nobody is
+      // waiting for it any more, and stays until they dismiss it.
+      if (answer?.getText()) {
+        withdrawn=true
+        heading.setText(yellow('◆ ')+bold('This is no longer waiting for an answer'))
+        hint.setText(dim('Nothing was sent · Enter or Esc to dismiss'))
+        return
+      }
       asked=choice
-      choices=undefined
+      choices=answer=undefined
+      withdrawn=false
       asking.clear()
       if (!choice) return
-      asking.addChild(new Text(yellow('◆ ')+bold(prose(choice.title)),0,0))
+      heading.setText(yellow('◆ ')+bold(prose(choice.title)))
+      hint.setText(dim(choice.hint))
+      asking.addChild(heading)
       if (choice.detail) asking.addChild(new Text(prose(choice.detail),2,0))
       if (choice.items.length) {
         choices=new SelectList(choice.items.map((item,i)=>({...item,label:(i+1)+'. '+prose(item.label)})),9,listTheme)
         choices.onSelect=item=>choice.pick(item.value)
         asking.addChild(choices)
+        asking.addChild(hint)
+      } else {
+        asking.addChild(hint)
+        answer=composer()
+        answer.setText(drafts.get(choice.id)??'')
+        drafts.delete(choice.id)
+        answer.onSubmit=text=>{if (text.trim()) choice.pick(text)}
+        asking.addChild(answer)
       }
-      asking.addChild(new Text(dim(choice.hint),2,0))
     },
     sync(blocks:Block[]) {
       const next=new Map<string,{block:Block,box:Container}>()
