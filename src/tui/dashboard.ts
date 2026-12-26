@@ -1,10 +1,11 @@
 import type {Fields,Fleet,Route} from '../types.ts'
-import {Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
+import {Input,ProcessTerminal,TuiAltScreen,visibleWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary} from './format.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
+import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
 import {git} from '../governance/git.ts'
 import {cli,version} from '../paths.ts'
@@ -15,7 +16,7 @@ import {control,diff} from '../orchestration/workers.ts'
 import {choose,bootstrap,background,send,chatSendLeader,leaderBlockReason} from '../orchestration/leader.ts'
 import {resolveGate} from '../orchestration/protocol.ts'
 import {configure} from '../orchestration/notify.ts'
-import {away,channel,outcome,recap,thread,transcript,unreadMail,markRead} from './thread.ts'
+import {away,channel,outcome,recap,lasted,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {lastSeen,watch} from '../store/presence.ts'
 import {mark,nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
@@ -121,7 +122,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
 
   // Keep Git off the streaming redraw path.
-  const project=basename(resolve(snapshot.root??repo))
+  const root=resolve(snapshot.root??repo), project=basename(root)
+  const directory=root.startsWith(homedir()+'/')?'~'+root.slice(homedir().length):root
   const branch=git(repo,'rev-parse','--abbrev-ref','HEAD').trim()
   const chatWidth=()=>Math.max(1,stdout.columns-(stdout.columns>=parts.splitAt?sideWidth:0))
   function compact(width:number,items:string[]) {
@@ -155,9 +157,20 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return [paint(fit(next?'◆ '+next.from+' needs your decision · send or clear your message to answer':'◆ Decision pending · /decide',w),'warn')]
     }
     if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),'warn')]
-    return [paint(compact(w,[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort,
-      usage,ref,data.tasks.length>1?'Tab switch':'/help',
-      !dir?'Enter send':data.tasks.length>1?'Ctrl+T team':'']),'muted')]
+    const model=[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort].filter(Boolean).join(' ')
+    const shortcuts=data.tasks.length>1?'Tab switch · Ctrl+T team · /help':'/help for shortcuts'
+    if (rowCount()<18) return [paint(compact(w,[model,usage,ref,data.tasks.length>1?'Tab switch':'/help']),'muted')]
+    const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
+    const fields:[string,Role][]=[[model,'warn'],[usage,'muted'],[path,'ok'],[ref,'accent']]
+    let line='',used=0
+    for (const [value,role] of fields) {
+      if (!value) continue
+      const size=measure(value)+(line?3:0)
+      if (line && used+size>w) continue
+      line+=(line?paint(' · ','muted'):'')+paint(clean(value),role)
+      used+=size
+    }
+    return [line,paint(compact(w,[shortcuts,dir?row.task+' · '+data.fleet:'Enter send']),'muted')]
   }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
@@ -177,7 +190,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     // With room to spare, each participant at work elsewhere shows its latest step. The open chat shows its own.
     const busy=data.tasks.filter((t,i)=>i!==index && t.state==='running')
     const steps=dir && data.tasks.length+busy.length<rows?new Map(busy.map(t=>[t.task,liveActivity(snapshot,t.task,1)[0]])):new Map<string,string>()
-    const lines=[paint(fit('TEAM (Tab switch)',w),'strong'),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
+    const title=data.tasks.length>1?'TEAM (Tab switch)':'TEAM'
+    const lines=[paint(fit(title,w),'strong'),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
       const i=chatTop+n, step=steps.get(t.task)
       const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
       const dot=paint(...mark(t.state,!!attention(t)))
@@ -187,7 +201,25 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const row=(i===index?'›':' ')+badge+branch+dot+' '+label
       return step?[row,paint(fit('     '+step,w),'muted')]:[row]
     })]
-    return Array.from({length:rows},(_,i)=>(lines[i]??' '.repeat(w))+paint(' │ ','muted'))
+    // The participant list gets priority. Fill spare rows with task goals and current states.
+    const tasks=data.tasks.filter(t=>t.task!=='leader' && t.task!=='review')
+    const room=rows-lines.length-2
+    if (room>=2) {
+      const done=tasks.filter(t=>t.state==='done' || t.state==='passed').length
+      lines.push('',paint(fit(tasks.length?'TASKS  '+done+'/'+tasks.length:'TASKS',w),'strong'))
+      if (!tasks.length) lines.push(paint('No tasks yet','muted'))
+      const count=Math.floor(room/2)
+      const first=Math.max(0,tasks.indexOf(data.tasks[index])-count+1)
+      for (const task of tasks.slice(first,first+count)) {
+        const state=fit(nextLabel(task.state),w-8).trimEnd(), name=fit(task.task,Math.max(1,w-measure(state)-3))
+        lines.push(paint(...mark(task.state,!!attention(task)))+' '+name+' '+paint(state,'muted'))
+        lines.push(paint('  '+fit(task.goal??'',w-2),'muted'))
+      }
+    }
+    return Array.from({length:rows},(_,i)=>{
+      const line=lines[i]??''
+      return line+' '.repeat(Math.max(0,w-visibleWidth(line)))+paint(' │ ','muted')
+    })
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
   // Without an editor there is nothing else to do in the thread, so a decision cannot be set aside there.
@@ -222,7 +254,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
-  const parts={sideWidth,get splitAt(){return data.tasks.length>1?111:Infinity},
+  const parts={sideWidth,splitAt:111,
     title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
     editable:()=>!locked(),submit}
   function thisChat() {
@@ -255,11 +287,11 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       // The worker's completion message already contains its report.
       const result=outcome(snapshot,row.task,data.head,true).filter(line=>!line.startsWith('Agent report · ')).slice(0,3)
       if (!result.length && row.error) result.push(clean(row.error))
-      if (result.length) mail.push({id:'result',head:'Result · '+row.state,body:result.join('\n')})
+      if (result.length) mail.push({id:'result',head:'Result · '+row.state,error:['failed','verification_failed'].includes(row.state),body:result.join('\n')})
     }
     // The thread itself says why the leader stopped, unless the person stopped it.
     if (row.task==='leader' && (row.phase??row.state)==='blocked' && row.error && !row.userStopped)
-      mail.push({id:'stopped',head:'Leader stopped',body:clean(row.error)})
+      mail.push({id:'stopped',head:'',error:true,body:'Leader stopped · '+clean(row.error)})
     if (absent && row.task==='leader') mail.push(absent)
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
@@ -279,16 +311,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
       const expanded=!!run && talk.expanded.has(run.id)
       const usage=current?.tokens===undefined?'':'last '+current.tokens.toLocaleString('en-US')+' tokens'
-      const phase=live?.streaming?live.phase||'Thinking':row.state
+      const phase=live?.streaming?live.phase:row.state
+      const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
       // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
       const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
-      const notes=[start?seconds+'s':'',usage,others?others+(others>1?' workers':' worker')+' active':'',
+      const notes=[start?lasted(seconds*1000):'',usage,others?others+(others>1?' workers':' worker')+' active':'',
         row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
         tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
       // A step folded to one line leaves room for the margin and for the branch it hangs on.
       const width=Math.max(1,chatWidth()-6)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
-      talk.setLive(phase,notes,hung(steps),live?.text?live.text+'▍':'')
+      talk.setLive(action,notes,expanded?hung(steps):steps.map(line=>'▸ '+line),live?.text?live.text+'▍':'')
     } else talk.setLive()
     const marker=unread.get(row.task)
     if (!changed() && talk.scroll.isFollowingEnd && marker) {

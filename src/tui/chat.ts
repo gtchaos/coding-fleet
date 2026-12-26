@@ -27,7 +27,7 @@ function marked(mark:string,inner:Component):Component {
 }
 /** Set a component on the shaded surface, across the whole width. */
 function band(inner:Component):Component {
-  const box=new Box(0,0,surface)
+  const box=new Box(0,1,surface)
   box.addChild(inner)
   return box
 }
@@ -72,7 +72,7 @@ export function panel(lines:(width:number)=>string[]):Component {
 /** A late block is a message nobody has read yet. It is shown below the live reply.
  *  A framed block is Fleet's own notice, with its head as the title. A quiet block records work done, and stays
  *  in the background. */
-export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string}
+export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string,error?:boolean}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
@@ -81,10 +81,22 @@ export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:
 
 // Draw inside pi-tui's padding so its IME cursor, wrapping and completion menu stay aligned.
 class Composer extends Editor {
+  placeholder='Ask Fleet anything'
+  protected override renderTopBorder(width:number,hidden:number) {
+    return hidden?super.renderTopBorder(width,hidden):' '.repeat(width)
+  }
+  protected override renderBottomBorder(width:number,hidden:number) {
+    return hidden?super.renderBottomBorder(width,hidden):' '.repeat(width)
+  }
   override render(width:number) {
     const lines=super.render(width)
     if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=strong('❯ ')+lines[1].slice(2)
-    return lines
+    // Leave pi-tui's real and simulated cursors in place. Only replace trailing padding.
+    if (!this.getText() && width>=12) {
+      const hint=truncateToWidth(this.placeholder,width-4,'…')
+      lines[1]=lines[1].slice(0,-(width-3))+muted(hint)+' '.repeat(width-3-visibleWidth(hint))
+    }
+    return lines.map(surface)
   }
 }
 
@@ -101,7 +113,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const editor=composer()
   // A choice waits where the person types: it takes the editor's place until it is settled or set aside.
   const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0), edge=panel(w=>[warn(rule(w))])
-  let asked:Choice|undefined, choices:SelectList|undefined, answer:Editor|undefined, withdrawn=false
+  let asked:Choice|undefined, choices:SelectList|undefined, answer:Composer|undefined, withdrawn=false
   // An answer set aside half written is kept with its question.
   const drafts=new Map<string,string>()
   editor.onSubmit=parts.submit
@@ -186,6 +198,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       } else {
         asking.addChild(hint)
         answer=composer()
+        answer.placeholder='Type your answer'
         answer.setText(drafts.get(choice.id)??'')
         drafts.delete(choice.id)
         answer.onSubmit=text=>{if (text.trim()) choice.pick(text)}
@@ -199,12 +212,13 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       for (const [i,block] of blocks.entries()) {
         if (before[i]!==block.id) changed=true
         const old=shown.get(block.id)
-        if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late && old.block.foldableRun===block.foldableRun) {next.set(block.id,old);continue}
+        if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late && old.block.error===block.error && old.block.foldableRun===block.foldableRun) {next.set(block.id,old);continue}
         changed=true
         const box=new Container()
-        const said=block.markdown?reply(prose(block.body)).component:
+        const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
+          block.markdown?reply(prose(block.body)).component:
           block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
-          block.quiet?marked(muted('●'),new Text(faint(block.body),2,0)):new Text(prose(block.body),0,0)
+          block.quiet?new Text(faint(block.body),4,0):new Text(prose(block.body),0,0)
         if (block.frame) box.addChild(framed(prose(block.head),said))
         else {
           if (block.head) box.addChild(new Text(muted(prose(block.head)),0,0))
@@ -226,7 +240,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     setLive(now='',notes:string[]=[],steps:string[]=[],text='') {
       liveText.body.setText(prose(text))
       liveSteps.setText(faint(steps.join('\n')))
-      if (now) loader.setMessage(prose(now)+muted(notes.map(note=>' · '+prose(note)).join('')))
+      if (now) loader.setMessage(strong(prose(now))+muted(notes.length?' ('+notes.map(prose).join(' · ')+')':''))
       if (!!now===working) return
       working=!!now
       if (working) {
