@@ -40,22 +40,24 @@ const ink=([onDark,onLight,ansi]:Ink)=>{
   if (light===undefined) return '\x1b['+ansi+'m'
   return foreground(light?onLight:onDark)
 }
-// The F is cut out of the shield so the silhouette also works without colour.
-const gold:Ink=[0xffd577,0x985000,33], amber:Ink=[0xffa552,0xa33e0a,33]
-const sky:Ink=[0x81e3ef,0x006579,36], blue:Ink=[0x61aaff,0x215abd,34], violet:Ink=[0xa6a2ff,0x6242a6,35]
+// Repeat one silhouette so the formation also reads in monochrome.
 export function fleetBadge() {
   const tint=(color:Ink,line:string)=>'NO_COLOR' in process.env?line:ink(color)+line+'\x1b[39m'
-  const row=(left:string,center:string,wing:Ink,shield:Ink=gold)=>
-    tint(wing,left)+' '+tint(shield,center)+' '+tint(wing,[...left].reverse().join(''))
+  const sky:Ink=[0x9deaff,0x006579,96], blue:Ink=[0x61aaff,0x215abd,94]
+  const nose=tint(sky,'▄'), cockpit=tint(sky,'▄')+tint([0xffc45c,0x985000,33],'█')+tint(sky,'▄')
+  const body=tint([0x64d9f8,0x006c89,36],'▄███▄')
+  const wings=tint(blue,'▄█████████▄'), engine=tint(blue,'▀▀  ███  ▀▀')
+  const tail=tint([0x508aff,0x304e99,34],'▀█ █▀')
   return [
-    row('        ',' ▄▄█████▄▄ ',sky),
-    row('        ','███▀▀▀▀▀███',sky),
-    row('▀███████','███  ▄▄▄███',sky),
-    row('  ▄▄▄▄▄▄','███  ▀▀████',blue),
-    row('   ▀████','███  ▄▄████',blue),
-    row('     ▄▄▄',' ██  █████ ',violet,amber),
-    row('      ▀██',' ▀█████▀ ',violet,amber),
-    row('        ','    ▀█▀    ',violet,amber)
+    '              '+nose+'              ',
+    '             '+cockpit+'             ',
+    '            '+body+'            ',
+    '     '+nose+'   '+wings+'   '+nose+'     ',
+    '    '+cockpit+'  '+engine+'  '+cockpit+'    ',
+    '   '+body+'    '+tail+'    '+body+'   ',
+    wings+'       '+wings,
+    engine+'       '+engine,
+    '   '+tail+'             '+tail+'   '
   ]
 }
 

@@ -805,8 +805,8 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   assert.doesNotMatch(start,/^─+$/m)
   assert.match(start,/codex · integration/)
   assert.doesNotMatch(start,/agents ·|shortcuts|\/help|F2/)
-  // The winged badge belongs to the blank welcome screen, never to the transcript.
-  assert.equal(start.match(/▀███████ .* ███████▀/g)?.length,1)
+  // The formation belongs to the blank welcome screen, never to the transcript.
+  assert.equal(start.match(/▄█████████▄/g)?.length,3)
   assert.match(start,/Coding Fleet v[\d.]+/)
   assert.match(start,/Your agents\. One terminal\./)
   assert.doesNotMatch(start,/Ctrl\+O|no plan yet/)
@@ -824,7 +824,7 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   const done=await s.see(/^  检查完成/m)
   assert.match(done,/❯ 你好/)
   assert.match(done,/← agents · \? shortcuts/)
-  assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet|▀███████|Coding Fleet v/)
+  assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet|▄█████████▄|Coding Fleet v/)
   s.type('/quit\r')
   assert.equal(await s.exited,0)
   assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● run-|检查完成/)
