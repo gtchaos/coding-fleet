@@ -1,25 +1,46 @@
-import {CombinedAutocompleteProvider,Container,Editor,HStack,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
+import {Box,CombinedAutocompleteProvider,Container,Editor,HStack,Loader,Markdown,ScrollView,SelectList,Spacer,Text,VStack,
   truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
 import {prose} from './format.ts'
+import {roles,surface} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
 
-export const paint=(text:string,code:string|number)=>'NO_COLOR' in process.env ? text : '\x1b['+code+'m'+text+'\x1b[0m'
-const style=(on:number,off:number)=>(text:string)=>'NO_COLOR' in process.env ? text : '\x1b['+on+'m'+text+'\x1b['+off+'m'
-const plain=(text:string)=>text, bold=style(1,22), dim=style(2,22), cyan=style(36,39), yellow=style(33,39)
-const green=style(32,39), red=style(31,39)
+const plain=(text:string)=>text, {strong,muted,accent,warn}=roles
 /** One line of a patch in the colours a terminal diff uses. */
-export const tint=(line:string)=>line.startsWith('+')?green(line):line.startsWith('-')?red(line):line.startsWith('@@')?cyan(line):line
-const listTheme={selectedPrefix:cyan,selectedText:cyan,description:dim,scrollInfo:dim,noMatch:dim}
+export const tint=(line:string)=>line.startsWith('+')?roles.ok(line):line.startsWith('-')?roles.bad(line):line.startsWith('@@')?accent(line):line
+const listTheme={selectedPrefix:accent,selectedText:accent,description:muted,scrollInfo:muted,noMatch:muted}
 // Print link targets: agent text must not hide where a link goes.
-const theme:MarkdownTheme={heading:bold,link:cyan,linkUrl:dim,code:cyan,codeBlock:plain,codeBlockBorder:dim,quote:dim,
-  quoteBorder:dim,hr:dim,listBullet:cyan,bold,italic:style(3,23),strikethrough:style(9,29),underline:style(4,24),showLinkUrls:true,
-  highlightCode:(code,lang)=>code.split('\n').map(lang==='diff'?tint:plain)}
-/** Hang a mark in the margin of a component that is drawn two columns in, so its text wraps clear of the mark. */
+const theme:MarkdownTheme={heading:strong,link:accent,linkUrl:muted,code:accent,codeBlock:plain,codeBlockBorder:muted,quote:muted,
+  quoteBorder:muted,hr:muted,listBullet:accent,bold:strong,italic:roles.italic,strikethrough:roles.struck,underline:roles.underline,
+  showLinkUrls:true,highlightCode:(code,lang)=>code.split('\n').map(lang==='diff'?tint:plain)}
+/** Hang a mark in the margin of a component that is drawn two columns in, so its text wraps clear of the mark.
+ *  Unchanged lines come back as the same array, which is how whatever holds this knows to keep its own. */
 function marked(mark:string,inner:Component):Component {
+  let from:readonly string[]|undefined, lines:string[]=[]
   return {invalidate:()=>inner.invalidate?.(),render(width) {
-    const lines=[...inner.render(width)]
-    if (lines[0]?.startsWith('  ')) lines[0]=mark+' '+lines[0].slice(2)
+    const next=inner.render(width)
+    if (next!==from) {
+      lines=[...from=next]
+      if (lines[0]?.startsWith('  ')) lines[0]=mark+' '+lines[0].slice(2)
+    }
     return lines
+  }}
+}
+/** Set a component on the shaded surface, across the whole width. */
+function band(inner:Component):Component {
+  const box=new Box(0,0,surface)
+  box.addChild(inner)
+  return box
+}
+const rule=(n:number)=>'─'.repeat(Math.max(0,n))
+/** A rounded frame with a title set into its top edge. It holds what Fleet itself says, apart from the conversation. */
+function framed(title:string,inner:Component):Component {
+  return {invalidate:()=>inner.invalidate?.(),render(width) {
+    const w=Math.min(width,80)-4
+    if (w<12) return [muted(truncateToWidth(title,width,'')),...inner.render(width)]
+    const name=truncateToWidth(title,w-2,'')
+    return [muted('╭─ ')+strong(name)+muted(' '+rule(w-1-visibleWidth(name))+'╮'),
+      ...inner.render(w).map(line=>muted('│')+' '+line+' '.repeat(Math.max(0,w-visibleWidth(line)))+' '+muted('│')),
+      muted('╰'+rule(w+2)+'╯')]
   }}
 }
 // Shell variables such as $HOME are not math.
@@ -46,8 +67,9 @@ export function panel(lines:(width:number)=>string[]):Component {
     render:width=>lines(width).map(line=>visibleWidth(line)>width?truncateToWidth(line,width,''):line)}
 }
 
-/** A late block is a message nobody has read yet. It is shown below the live reply. */
-export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean}
+/** A late block is a message nobody has read yet. It is shown below the live reply.
+ *  A framed block is Fleet's own notice, with its head as the title. */
+export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
@@ -58,7 +80,7 @@ export interface Parts {title:Component,side:Component,sideWidth:number,splitAt:
 class Composer extends Editor {
   override render(width:number) {
     const lines=super.render(width)
-    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=bold('❯ ')+lines[1].slice(2)
+    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=strong('❯ ')+lines[1].slice(2)
     return lines
   }
 }
@@ -69,13 +91,13 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   for (const part of [log,live,waiting]) stream.addChild(part)
   const scroll=new ScrollView(stream,{follow:'end',primary:true,scrollbar:'hidden'})
   const composer=()=>{
-    const field=new Composer(tui,{borderColor:dim,selectList:listTheme},{paddingX:2})
+    const field=new Composer(tui,{borderColor:muted,selectList:listTheme},{paddingX:2})
     field.setAutocompleteProvider(new CombinedAutocompleteProvider(slashCommands,cwd))
     return field
   }
   const editor=composer()
   // A choice waits where the person types: it takes the editor's place until it is settled or set aside.
-  const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0)
+  const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0), edge=panel(w=>[warn(rule(w))])
   let asked:Choice|undefined, choices:SelectList|undefined, answer:Editor|undefined, withdrawn=false
   // An answer set aside half written is kept with its question.
   const drafts=new Map<string,string>()
@@ -94,7 +116,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
   let shown=new Map<string,{block:Block,box:Container}>()
   // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
-  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,cyan,dim,'')
+  const liveText=reply(''), liveSteps=new Text('',2,0), loader=new Loader(tui,accent,muted,'')
   loader.stop()
   let working=false
   live.addChild(liveText.component)
@@ -121,8 +143,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       // waiting for it any more, and stays until they dismiss it.
       if (answer?.getText()) {
         withdrawn=true
-        heading.setText(yellow('◆ ')+bold('This is no longer waiting for an answer'))
-        hint.setText(dim('Nothing was sent · Enter or Esc to dismiss'))
+        heading.setText(warn('◆ ')+strong('This is no longer waiting for an answer'))
+        hint.setText(muted('Nothing was sent · Enter or Esc to dismiss'))
         return
       }
       asked=choice
@@ -130,8 +152,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       withdrawn=false
       asking.clear()
       if (!choice) return
-      heading.setText(yellow('◆ ')+bold(prose(choice.title)))
-      hint.setText(dim(choice.hint))
+      heading.setText(warn('◆ ')+strong(prose(choice.title)))
+      hint.setText(muted(choice.hint))
+      asking.addChild(edge)
       asking.addChild(heading)
       if (choice.detail) asking.addChild(new Text(prose(choice.detail),2,0))
       if (choice.items.length) {
@@ -158,9 +181,13 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         if (old && old.block.head===block.head && old.block.body===block.body && old.block.late===block.late) {next.set(block.id,old);continue}
         changed=true
         const box=new Container()
-        if (block.head) box.addChild(new Text(dim(prose(block.head)),0,0))
-        box.addChild(block.markdown?reply(prose(block.body)).component:
-          block.mine?marked(bold('❯'),new Text(prose(block.body),2,0)):new Text(prose(block.body),0,0))
+        const said=block.markdown?reply(prose(block.body)).component:
+          block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):new Text(prose(block.body),0,0)
+        if (block.frame) box.addChild(framed(prose(block.head),said))
+        else {
+          if (block.head) box.addChild(new Text(muted(prose(block.head)),0,0))
+          box.addChild(said)
+        }
         box.addChild(new Spacer(1))
         next.set(block.id,{block,box})
       }
@@ -170,10 +197,12 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       waiting.clear()
       for (const {block,box} of next.values()) (block.late?waiting:log).addChild(box)
     },
+    /** Draw everything again after the theme changed: a finished message keeps the colours it was drawn in. */
+    restyle() {stream.invalidate()},
     /** Show a turn in progress: its status line, the steps under way and the reply so far. No status ends it. */
     setLive([status,...steps]:string[],text='') {
       liveText.body.setText(prose(text))
-      liveSteps.setText(steps.map(line=>dim(prose(line))).join('\n'))
+      liveSteps.setText(steps.map(line=>muted(prose(line))).join('\n'))
       if (status) loader.setMessage(prose(status))
       if (!!status===working) return
       working=!!status

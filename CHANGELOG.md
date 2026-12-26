@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Set your own messages on a shade of the terminal's background in a conversation, as Claude Code and pi do. The shade is mixed from the colors the terminal reports, so it suits a light theme and a dark one and follows a theme change. A terminal that reports none shows the messages unshaded.
+- Frame what Fleet itself says: the welcome with the version, a worker's task and result, why the leader stopped, and the summary of your time away.
+- Start the line under the prompt where the prompt's text starts, and set a pending decision apart with a rule.
+- Name the dashboard's colors by what they mean, in one place (`src/tui/theme.ts`).
+
 ## v0.3.1 — 2026-12-25
 
 - Add `fleet notify` and `/notify` to choose how Fleet notifies you. `fleet notify feishu URL` sends to a Feishu or Lark bot webhook, and `dingtalk`, `wecom`, `slack` and `telegram` work the same way. The choice is saved for your user, outside any repository, and is tested as soon as you make it.

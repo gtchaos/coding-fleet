@@ -104,7 +104,7 @@ export function away(since:number|undefined,s:Fleet,now=Date.now()):Block|undefi
     ['Review',audit && audit.state.replaceAll('_',' ')+' on '+String(audit.commit).slice(0,8)],
     ['Needs you',gates>0 && gates+(gates>1?' decisions':' decision')+' · press !'],
     ['Next',!gates && quiet(s) && 'Nothing is running. Your move.']]
-  return {id:'away',head:'While you were away · '+span(now-since),
+  return {id:'away',frame:true,head:'While you were away · '+span(now-since),
     body:rows.filter(([,value])=>value).map(([key,value])=>key.padEnd(10)+value).join('\n')}
 }
 export function markRead(dir:string,name:string,id:string) {
