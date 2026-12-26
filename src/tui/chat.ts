@@ -388,6 +388,9 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     get asked() {return asked},
     /** The list of choices, while one is shown. It takes the keyboard. */
     get choices() {return choices},
+    highlight(index:number) {
+      if (choices instanceof SelectList) choices.setSelectedIndex(index)
+    },
     get filtering() {return choices instanceof SearchPicker && !!choices.getValue()},
     /** What takes the keyboard in the editor's place: a list to pick from or the field an answer is typed in. */
     get input() {return choices??answer},

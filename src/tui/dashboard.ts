@@ -378,7 +378,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return menu??(open && {id:open.id,title:open.from+' needs your decision',detail:open.question,
       items:open.options.map(option=>({value:option,label:option})),
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
-      pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
+      pick:guard((answer:string)=>{if (open.options.length || !command(answer)) decide(open,answer)})})
   }
   const parts={sideWidth,get splitAt(){return showSidebar() || side.focused?sidebarMin:Infinity},
     side:panel(sideLines),hint:panel(footer),terminalHint,canInterrupt,
@@ -1212,7 +1212,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (open && thisChat().choices) {
       if (k==='tab' || k==='shift+tab') return true
       const picked=open.id!=='history' && !talk.filtering && /^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
-      if (picked) {open.pick(picked.value);return true}
+      if (picked) {
+        // A decision may have appeared between keystrokes. Only Enter commits it.
+        if (!menu) talk.highlight(Number(raw)-1)
+        else open.pick(picked.value)
+        return true
+      }
       if (k!=='escape') return false
     }
     // Escape stops or steps back, and never opens another screen: it interrupts the leader's turn, reopens a thread
