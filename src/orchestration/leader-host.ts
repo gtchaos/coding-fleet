@@ -15,7 +15,7 @@ export interface LeaderConnection {
   interrupt():void
   /** Stop watching. The host finishes the turn and any waiting events, then exits. */
   detach():void
-  /** End the session now, interrupting a turn, and wait until it is free for someone else. */
+  /** Release an idle session. A racing turn must finish before handover. */
   release():Promise<void>
 }
 
@@ -77,19 +77,23 @@ async function host(dir:string) {
     process.send!({stream:{...state,...body},changed},undefined,undefined,()=>{})
   }
   const live=createLiveLeader(dir,()=>report(false),()=>report(true))
-  const end=()=>{live.close();process.exit()}
+  const end=()=>{
+    live.close()
+    // Wait for the native child to exit before handing over to another CLI.
+    if (process.connected) process.disconnect()
+  }
   let leaving=false
   const leave=async()=>{
     if (leaving) return
     leaving=true
     try {await live.drain()} finally {end()}
   }
-  process.on('SIGTERM',end)
+  process.on('SIGTERM',()=>{leaving=true;end()})
   process.on('disconnect',leave)
   process.on('message',command=>{
     if (command==='pump') live.pump()
     else if (command==='interrupt') live.interrupt()
-    else if (command==='release') end()
+    else if (command==='release') void leave()
   })
   // The dashboard may have closed while this process was starting.
   if (!process.connected) return leave()

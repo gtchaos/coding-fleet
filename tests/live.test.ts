@@ -813,7 +813,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   assert.equal(read(dir).leader.runs[1].session,read(dir).leader.runs[0].session)
 })
 
-test('attaching in the middle of a turn ends it before the native CLI takes the session',
+test('attach observes the current turn and leaves its only writer running',
   {skip:!typesKeys,timeout:30000},async t=>{
   const r=repo(t)
   r.stub('codex',slowCodex(path.join(r.tmp,'starts'),path.join(r.tmp,'go')))
@@ -825,11 +825,18 @@ test('attaching in the middle of a turn ends it before the native CLI takes the 
   const dir=path.join(r.cwd,'.git/fleet-node',r.call('list')[0].fleet)
   const {owner,pid}=read(dir).leader.runs[0]
   s.type('/attach\r')
-  // This stub has no interactive mode, so the handover itself reports its exit code.
-  await s.see('codex exited with 9')
+  await s.see('Observing leader')
+  const observer=openScreen('node "'+cli+'" attach',110,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  t.after(()=>observer.child.kill())
+  await observer.see('Observing leader')
+  assert.ok(running(owner) && running(pid))
+  fs.writeFileSync(path.join(r.tmp,'go'),'')
+  await s.see('finished turn-1')
+  assert.equal(await observer.exited,0)
   const {leader}=read(dir)
-  assert.deepEqual([leader.runs[0].state,leader.attachment],['interrupted',undefined])
-  await until(()=>!running(owner) && !running(pid))
+  assert.deepEqual([leader.runs[0].state,leader.attachment],['passed',undefined])
+  assert.match(r.invoke('attach').stderr,/already controlled/)
   s.type('\x04')
   assert.equal(await s.exited,0)
+  await until(()=>!running(owner) && !running(pid))
 })

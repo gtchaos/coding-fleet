@@ -30,6 +30,7 @@ export interface LiveSession {
   readonly tool:string
   readonly token:string
   readonly sessionId?:string
+  readonly requestedId?:string
   readonly pid?:number
   readonly closed:boolean
   turn(prompt:string,hooks:LiveHooks,timeoutMs:number,images?:ImageFile[]):Promise<LiveTurnResult>
@@ -310,7 +311,7 @@ async function openClaudeLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:
     }
   })
   return {
-    tool:'claude',token:opts.token,get sessionId(){return sessionId},get pid(){return child.pid},get closed(){return closed},
+    tool:'claude',token:opts.token,requestedId:requested,get sessionId(){return sessionId},get pid(){return child.pid},get closed(){return closed},
     async turn(prompt,hooks,timeoutMs,images=[]) {
       need(!closed,'Claude live session closed')
       const content=images.length?[{type:'text',text:prompt},...images.map(image=>({

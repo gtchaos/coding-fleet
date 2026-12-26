@@ -18,7 +18,7 @@ export const commands:Record<string,CommandSpec>={
   list:spec('List local runs'),
   status:spec('Roster, token usage or task details','[TASK]','ready running blocked watch'),
   tui:spec('Open the roster (bare fleet starts a fresh chat)','',launch+' resume'),
-  attach:spec('Open a confirmed session in its native interactive CLI','[TASK]'),
+  attach:spec('Reconnect to a terminal, observe a turn or resume an idle session','[TASK]'),
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),
   send:spec('Send a message or passive note','TO','message note require-ack key'),
@@ -81,7 +81,7 @@ const examples:Record<string,string[]>={
   notify:['fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN','fleet notify slack https://hooks.slack.com/services/T000/B000/TOKEN','fleet notify events decision,done'],
   discover:['fleet discover --models --agent pi'],
   status:['fleet status --ready','fleet status --watch','fleet status api --json'],
-  attach:['fleet attach','fleet attach api   Open the worker session directly in its native CLI'],
+  attach:['fleet attach','fleet attach api   Reconnect, observe or resume the worker'],
   send:['fleet send api --message "Run checks"','fleet send leader --note "Testing"   Active workers only'],
   handoff:['fleet handoff leader --agent claude','fleet handoff api --agent pi --provider deepseek --model MODEL --summary "Continue draft"']
 }

@@ -219,7 +219,7 @@ export function record(run:Run):{calls:string[],ms?:number} {
 // A background reservation precedes both the worker record and its output files.
 async function awaitSource(dir:string,name:string,a:Fields) {
   const until=Date.now()+5000
-  let expected:string|undefined
+  let expected:string|undefined=a.attempt
   for (;;) {
     const s=read(dir)
     const owner=name==='review'?s.audits.at(-1):name==='leader'?s.leader:task(s,name)

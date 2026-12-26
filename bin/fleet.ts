@@ -14,7 +14,7 @@ import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
 import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orchestration/workers.ts'
 import {githubStatus} from '../src/integrations/github.ts'
 import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
-import {attach,attachTarget} from '../src/orchestration/attach.ts'
+import {attach,attachMode,attachTarget} from '../src/orchestration/attach.ts'
 import {discover,vendorList} from '../src/agents/agents.ts'
 import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
@@ -304,8 +304,18 @@ async function main() {
     }
     if (cmd==='history') return output(read(dir))
     if (cmd==='attach') {
-      if (a.json) return output(attachTarget(read(dir),name??'leader'))
-      attach(dir,name??'leader')
+      const target=name??'leader', state=read(dir)
+      if (a.json) return output(attachTarget(state,target))
+      const {mode,attempt}=attachMode(state,target)
+      if (tty && mode==='observe') {
+        console.log('Observing '+target+' · Ctrl+C to leave the task running')
+        return follow(dir,target,{attempt},line=>console.log(line))
+      }
+      if (tty && mode==='reconnect') {
+        const {dashboard}=await import('../src/tui/dashboard.ts')
+        return dashboard(dir,repo,'tui',roster,format,fit,a,true,{target,attempt})
+      }
+      attach(dir,target,attempt)
       return
     }
     if (cmd==='logs') {

@@ -46,7 +46,9 @@ An existing teammate takes priority over a tool with the same name.
 
 A standalone CLI like `@claude` keeps running when you quit Fleet. Reopen Fleet in the same checkout on the same machine, then type `@claude` again or select it with **←** or `/ps`. Only one Fleet window can control it at a time.
 
-An embedded Claude worker stays reserved for its original Run. Reopen it with `fleet --resume ID` and select the worker with **←** or `/ps`. In the team list, select the worker and press **a**.
+Use `fleet attach backend --run ID` in a terminal, or select the worker and press **a** in Fleet’s team list. Fleet reconnects to its existing terminal, shows progress for a running task, or resumes a confirmed idle session. In chat, use `/attach` for the current agent.
+
+An embedded Claude worker stays reserved for its original Run. Use `fleet --resume ID` and `/ps` to return. Avoid opening the same session in a second CLI. For independent work, use `/new`.
 
 Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s files on release and flags changes for inspection.
 

@@ -272,3 +272,22 @@ for (const [mode,ready] of [['draft',false],['ready',true]] as const) test('--pu
     assert.equal(r.call('pr','create','--draft').url,url)
   }
 })
+
+test('edits outside Fleet revoke the audit before a push even when the integration SHA is unchanged',t=>{
+  const r=fixture(t)
+  r.audit()
+  const worker=r.call('history').tasks[0]
+  const file=path.join(worker.worktree,'api')
+  const source=fs.readFileSync(file)
+  fs.writeFileSync(file,'manual edit')
+  assert.match(r.fail('pr','create').message,/Worker checkout changed/)
+  assert.equal(fs.existsSync(r.env.CALLS!),false)
+  fs.writeFileSync(file,source)
+  assert.equal(r.call('history').audits.at(-1).state,'superseded')
+  assert.match(r.fail('gate').message,/stale or failed audit/)
+  r.audit()
+  assert.equal(r.call('gate').state,'pass')
+  fs.writeFileSync(path.join(r.cwd,'api'),'another edit')
+  assert.match(r.fail('pr','create').message,/Integration checkout changed/)
+  assert.equal(fs.existsSync(r.env.CALLS!),false)
+})

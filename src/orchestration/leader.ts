@@ -16,6 +16,7 @@ import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
 import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,turnEnv,vendorList} from '../agents/agents.ts'
 
+import {claimSession,SessionBusy} from './session.ts'
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
 /** The environment for a background process: everything except what identifies an agent's turn. */
@@ -437,6 +438,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
         const run:Run={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask'),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
         if (!last || replacement) run.startDigest=cleanStart(s.root)
+        const writer=claimSession(dir,'leader',run.agent!,run.session,{fresh:!run.resuming})
         delete c.userStopped
         const batch=retryHandoff??pending.slice(0,resume && !retryWake?7:8)
         if (retryHandoff) {
@@ -451,9 +453,11 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
           delete s.publication
         } else if (resume && !retryWake) batch.unshift(post(s,'user','leader',
           'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
-        return {run,c,s,input:beginLeaderTurn(s,run,batch,rules)}
+        return {run,c,s,writer,input:beginLeaderTurn(s,run,batch,rules)}
       } catch(e) {
         if (resume || !(e instanceof Error)) throw e
+        // The warm host will consume the pending mail through its normal pump.
+        if (e instanceof SessionBusy && e.local) return
         c.state='blocked'
         c.error=e.message
         if (last?.state==='passed' && c.runs.at(-1)===last && identified(last)) {
@@ -466,7 +470,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
     const {s,c,run,input}=turn
     try {
       Object.assign(run,await execute([...run.argv,input],s.root,run.log,c.timeout,
-        pid=>{edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
+        pid=>{turn.writer?.track(pid);edit(dir,state=>{state.leader.runs.at(-1).pid=pid})},
         {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:run.id,FLEET_NAME:s.name},run.acp,
         (request,signal,pause)=>permission(dir,'leader',run.id,request,signal,pause)))
       const answer=observe(c.agent.tool,run)
@@ -479,6 +483,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       if (!['timed_out','interrupted'].includes(run.state??'')) run.state='failed'
       run.error=e.message
     }
+    finally {turn.writer?.release()}
     edit(dir,state=>finishLeaderTurn(state,run))
     replacement=undefined
     resume=undefined

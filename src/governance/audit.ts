@@ -8,7 +8,7 @@ import {safeWorkspace,git,gitResult,commit,ancestor,inside,need,text,json,verify
 import {designExhausted,needsDesign,runLimit,strikes,independent,integrated} from '../store/rules.ts'
 import {edit,read} from '../store/store.ts'
 import {planTasks} from '../store/plan.ts'
-import {piArgs,identified,invocation,execute,observe} from '../agents/agents.ts'
+import {attached,piArgs,identified,invocation,execute,observe} from '../agents/agents.ts'
 
 const writeScopes=(tasks:Task[])=>tasks.filter(t=>t.type==='implement').flatMap(t=>t.paths)
 
@@ -186,13 +186,45 @@ export async function audit(dir:string,options:Fields) {
   return a
 }
 
+// Interactive or external changes can leave the integration SHA unchanged.
+// Recheck the retained checkouts before trusting evidence for that SHA.
+function checkCheckouts(s:Fleet,head:string) {
+  for (const t of s.tasks) {
+    if (t.cleaned) continue
+    const current=verify(t.worktree,t.commit)
+    need(current.head===t.commit && !current.code && !current.changed_paths.length &&
+      git(t.worktree,'symbolic-ref','--short','HEAD').trim()===t.branch,
+      'Worker checkout changed: '+t.id+'. Inspect the changes and rerun the audit.')
+  }
+  if (gitResult(s.root,['symbolic-ref','-q','HEAD']).stdout.toString().trim()===s.ref) {
+    const current=verify(s.root,head), scopes=writeScopes(s.tasks)
+    need(current.head===head && !Object.keys(current.index_visibility_flags).length &&
+      !current.changed_paths.some(p=>scopes.some(scope=>inside(p,scope))),
+      'Integration checkout changed. Inspect the changes and rerun the audit.')
+  }
+}
+
 export function gate(dir:string) {
   const s=read(dir), head=commit(s.root,s.ref), a=s.audits.at(-1)
   need(!a?.plan,'Require independent code review after design review')
   const protectedChange=inspect(s,head)
   need(a?.commit===head && validChecks(s,a),'Missing, stale or failed audit')
+  need(!(s.leader && attached(s.leader)) && !s.tasks.some(attached),'Release attached sessions before delivery')
+  try {checkCheckouts(s,head)} catch (e) {
+    edit(dir,current=>{
+      const last=current.audits.at(-1)
+      if (last?.id!==a.id || last.state!=='pass') return
+      last.state='superseded'
+      last.error='Recheck the worktrees and rerun the audit before delivery.'
+      delete current.gated
+      delete current.owner
+      delete current.publication
+    })
+    throw e
+  }
   validate(s,a,a.review)
-  need(read(dir).audits.at(-1)?.id===a.id && commit(s.root,s.ref)===head,'Audit or branch changed')
+  const latest=read(dir).audits.at(-1)
+  need(latest?.id===a.id && latest.state==='pass' && commit(s.root,s.ref)===head,'Audit or branch changed')
   if (protectedChange && s.owner?.commit!==head) return {commit:head,state:'review_required'}
   if (s.gated!==a.id) edit(dir,current=>{
     const latest=current.audits.at(-1)

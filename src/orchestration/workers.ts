@@ -1,4 +1,5 @@
 import type {Fields,Route,Phase,Run,Task,Fleet} from '../types.ts'
+import {claimSession} from './session.ts'
 import {instructions,nativeBrief,cliPrefix} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -214,7 +215,7 @@ function authorizeAttempt(t:Task,a:Fields) {
 }
 
 export async function launch(dir:string,name:string,a:Fields,command:string) {
-  const {run,t,prompt,fleet}=edit(dir,s=>{
+  const {run,t,prompt,fleet,writer}=edit(dir,s=>{
     available(s)
     const t=ready(s,name)
     if (a.dispatch) need(t.dispatch?.id===a.dispatch && t.dispatch.pid===process.pid,'Stale dispatcher')
@@ -262,15 +263,18 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     delete t.dispatchFailures
     t.runs.push(run)
     t.state='running'
-    return {run,t,prompt,fleet:s.name}
+    const writer=claimSession(dir,name,t.agent,run.session,{fresh:!run.resuming})
+    return {run,t,prompt,fleet:s.name,writer}
   })
   let result
   try {
     result=await execute([...run.argv,prompt],t.worktree,run.log,a.timeout,pid=>{
+      writer?.track(pid)
       edit(dir,s=>{selected(task(s,name),{attempt:run.id}).pid=pid})
     },{...process.env,FLEET_ROLE:name,FLEET_TURN:run.id,FLEET_NAME:fleet},run.acp,
       (request,signal,pause)=>permission(dir,name,run.id,request,signal,pause))
   } catch(e) {if (!(e instanceof Error)) throw e; result={state:'failed' as const,error:e.message} }
+  finally {writer?.release()}
   return edit(dir,s=>{
     const current=task(s,name)
     const receipt=selected(current,{attempt:run.id})

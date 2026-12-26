@@ -9,6 +9,7 @@ import {mayTurn} from '../store/rules.ts'
 import {attached,identified,stalled} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,cleanEnv,checkTurnBudget,beginLeaderTurn,finishLeaderTurn} from './leader.ts'
+import {claimSession,SessionBusy} from './session.ts'
 import {settle,waiting,noteStalled} from './protocol.ts'
 
 export interface LiveStreamState {
@@ -33,6 +34,7 @@ export interface LiveLeaderController {
 
 /** Keeps one warm persistent leader process for instant, token-by-token streaming. Runs inside leader-host. */
 export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=onStream):LiveLeaderController {
+  let writer:ReturnType<typeof claimSession>, remote=false
   let session:LiveSession|undefined
   let opening:Promise<LiveSession|undefined>|undefined
   let busy=false, fallback=false, closed=false, sessionKey='', activeRunId='', lastRun:string|undefined
@@ -58,6 +60,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
   function dropSession() {
     session?.close()
     session=undefined
+    writer?.release()
+    writer=undefined
     sessionKey=''
   }
 
@@ -86,16 +90,24 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     if (!silent) {setStreaming(true,'connecting '+c.agent.tool); stream.text=''; stream.tools=[]; notifyStream(true)}
     const token=randomUUID()
     opening=(async()=>{
+      let opened:LiveSession|undefined
+      remote=false
       try {
-        const opened=await openLiveSession(c.agent,snap.root,
+        writer=claimSession(dir,'leader',c.agent,old,{live:true})
+        opened=await openLiveSession(c.agent,snap.root,
           {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:token,FLEET_NAME:snap.name},
           {old,auto:snap.permissions!=='ask',token,signal:lifecycle.signal})
         if (closed) {opened.close();return}
+        if (!old) writer=claimSession(dir,'leader',c.agent,opened.sessionId??opened.requestedId,{live:true,fresh:true})
+        if (opened.pid) writer?.track(opened.pid)
         session=opened
         sessionKey=key
         lastRun=c.runs.at(-1)?.id
         return opened
-      } catch {
+      } catch(e) {
+        opened?.close()
+        dropSession()
+        if (e instanceof SessionBusy && e.local) {remote=true;return}
         // Older CLI or test stub without persistent protocol: fall back seamlessly to wake().
         fallback=true
         return
@@ -134,6 +146,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         if (closed) return
         if (!live) {
           setStreaming(false)
+          if (remote) return
           onState()
           background(dir,'wake')
           return
@@ -146,6 +159,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           if (!due.length || !checkTurnBudget(leader,due)) return
           const batch=due.slice(0,8)
           const old=latestSession(leader)
+          if (leader.runs.at(-1)?.id!==lastRun) return
           const sid=live.sessionId??old??null
           const run:Run={
             id:randomUUID(),live:live.token,owner:process.pid,pid:live.pid,
@@ -156,7 +170,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           }
           return {run,batch,timeout:(leader.timeout??900)*1000,input:beginLeaderTurn(s,run,batch,rules)}
         })
-        if (!claimed) {setStreaming(false);onState();return}
+        if (!claimed) {dropSession();setStreaming(false);onState();return}
         const {run,batch,timeout,input}=claimed
         activeRunId=lastRun=run.id
         setStreaming(true,'thinking')
@@ -252,6 +266,9 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
       lifecycle.abort()
       clearTimeout(flushTimer)
       clearInterval(tickTimer)
+      // The host drains its native child before exiting.
+      if (writer) process.once('exit',writer.release)
+      writer=undefined
       dropSession()
       if (activeRunId) {
         const id=activeRunId
