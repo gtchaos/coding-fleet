@@ -5,7 +5,7 @@ import {LocalShell} from './shell.ts'
 import {imageMarker,readPaste} from './clipboard.ts'
 import type {DraftImage} from '../store/images.ts'
 import {clean,prose} from './format.ts'
-import {roles,surface,subdued,selectedCommand} from './theme.ts'
+import {fleetBadge,roles,surface,subdued,selectedCommand} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
 
 const plain=(text:string)=>text, {strong,muted,accent,warn}=roles
@@ -36,6 +36,28 @@ function band(inner:Component):Component {
   return box
 }
 const rule=(n:number)=>'─'.repeat(Math.max(0,n))
+function welcome(block:Block,tui:TUI) {
+  const body=new Text(prose(block.body),0,0)
+  return panel(width=>{
+    const title=strong(accent(prose(block.head)))
+    const badge=fleetBadge()
+    const size=visibleWidth(badge[0]), room=width-size-4
+    // Leave room for the composer and footer. Never cut the badge or a publication notice in half.
+    const available=tui.terminal.rows-7
+    if (available>=badge.length && room>=visibleWidth(title)) {
+      const copy=[title,...body.render(room)]
+      const tagline='Your agents. One terminal.'
+      if (room>=visibleWidth(tagline) && copy.length+2<=badge.length) copy.splice(1,0,muted(tagline),'')
+      if (copy.length<=badge.length) {
+        const top=Math.floor((badge.length-copy.length)/2)
+        return badge.map((line,i)=>'  '+line+'  '+(copy[i-top]??''))
+      }
+    }
+    const lines=[title,...body.render(width)]
+    return width>=size && available>=badge.length+1+lines.length?[...badge,'',...lines]:lines
+  })
+}
+
 /** A rounded frame with a title set into its top edge. It holds what Fleet itself says, apart from the conversation. */
 function framed(title:string,inner:Component):Component {
   return {invalidate:()=>inner.invalidate?.(),render(width) {
@@ -430,7 +452,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
           continue
         }
         const box=new Container()
-        if (block.shell) {
+        if (block.id==='welcome') box.addChild(welcome(block,tui))
+        else if (block.shell) {
           box.addChild(new Text(warn(prose(block.head)),0,0))
           if (block.body) box.addChild(new Text(block.body,2,0))
           box.addChild(new Text((block.error?roles.bad:muted)('Local · '+block.shell),2,0))

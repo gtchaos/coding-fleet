@@ -40,6 +40,25 @@ const ink=([onDark,onLight,ansi]:Ink)=>{
   if (light===undefined) return '\x1b['+ansi+'m'
   return foreground(light?onLight:onDark)
 }
+// The F is cut out of the shield so the silhouette also works without colour.
+const gold:Ink=[0xffd577,0x985000,33], amber:Ink=[0xffa552,0xa33e0a,33]
+const sky:Ink=[0x81e3ef,0x006579,36], blue:Ink=[0x61aaff,0x215abd,34], violet:Ink=[0xa6a2ff,0x6242a6,35]
+export function fleetBadge() {
+  const tint=(color:Ink,line:string)=>'NO_COLOR' in process.env?line:ink(color)+line+'\x1b[39m'
+  const row=(left:string,center:string,wing:Ink,shield:Ink=gold)=>
+    tint(wing,left)+' '+tint(shield,center)+' '+tint(wing,[...left].reverse().join(''))
+  return [
+    row('        ',' ▄▄█████▄▄ ',sky),
+    row('        ','███▀▀▀▀▀███',sky),
+    row('▀███████','███  ▄▄▄███',sky),
+    row('  ▄▄▄▄▄▄','███  ▀▀████',blue),
+    row('   ▀████','███  ▄▄████',blue),
+    row('     ▄▄▄',' ██  █████ ',violet,amber),
+    row('      ▀██',' ▀█████▀ ',violet,amber),
+    row('        ','    ▀█▀    ',violet,amber)
+  ]
+}
+
 export function identityTitle(run:string,task:string,text:string) {
   let hash=2166136261
   for (const c of run+'\0'+task) hash=Math.imul(hash^c.codePointAt(0)!,16777619)

@@ -417,10 +417,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return found
   }
   function blocks(row:Fields):Block[] {
-    if (!dir && !draftAgent) return [{id:'setup',frame:true,head:'Coding Fleet',body:
-      'Check installed agents with /doctor. Use /login to sign in and /model to choose a leader.'}]
-    if (!dir) return [{id:'welcome',frame:true,head:'Coding Fleet v'+version(),body:'Ask a question or describe a task.\n'+
-      'The leader answers directly, or brings in a team when the work needs one.'+
+    if (!dir) return [{id:'welcome',head:'Coding Fleet v'+version(),body:
+      (draftAgent?'Ask a question or describe a task.':
+        'Check installed agents with /doctor. Use /login to sign in and /model to choose a leader.')+
       (options.publish?'\nPR publication enabled · '+options.publish:'')}]
     if (row.task==='review') return [{id:'review',head:'',body:outcome(snapshot,row.task,data.head).join('\n')||'No review yet.'}]
     // A finished turn leaves what it did in the thread. The turn under way shows its steps as they happen.
