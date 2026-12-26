@@ -1,8 +1,8 @@
 import {truncateToWidth,visibleWidth} from '@earendil-works/pi-tui'
 import type {Fields} from '../types.ts'
-import {clean,fit} from './format.ts'
+import {clean} from './format.ts'
 import {mark,nextLabel} from './words.ts'
-import {paint,selectedCommand,subdued} from './theme.ts'
+import {identityTitle,paint,selectedCommand,statusMark,subdued} from './theme.ts'
 
 export const sideWidth=34
 const width=sideWidth-3
@@ -46,7 +46,7 @@ export class Sidebar {
     const next=k==='home'?0:k==='end'?list.length-1:k==='up'?at-1:k==='down'?at+1:at
     this.cursor=list[Math.max(0,Math.min(next,list.length-1))].task
   }
-  render(rows:Fields[],current:number,height:number,path:string,branch:string,unread:Map<string,string>,activity:(task:string)=>string|undefined) {
+  render(rows:Fields[],current:number,height:number,run:string,path:string,branch:string,unread:Map<string,string>,activity:(task:string)=>string|undefined) {
     const list=this.list(rows), focused=this.focused
     const active=focused?this.cursor:rows[current].task
     const index=list.findIndex(t=>t.task===active)
@@ -67,16 +67,15 @@ export class Sidebar {
       lines.push(...['↑↓ move · Enter open','← All · → Needs you','^G names / goals','Home / End jump','Esc back · F2 hide'].map(muted))
     } else for (const t of list.slice(this.first,this.first+count)) {
       const selected=t.task===active
-      const [dot,color]=mark(t.state,!!t.attention)
+      const dot=statusMark(mark(t.state,!!t.attention,unread.has(t.task)),selected && focused)
       const name=clip(this.goals && t.goal?t.goal:t.task,width-4)
-      const prefix=(selected?'›':' ')+(unread.has(t.task)?'•':' ')
+      const prefix=(selected?'› ':'  ')+dot+' '
       const busy=t.state==='running' && t!==rows[current]?activity(t.task):undefined
       const state=nextLabel(t.state) || 'unknown'
       const detail=busy || [state[0].toUpperCase()+state.slice(1),this.goals?t.task:branch].filter(Boolean).join(' · ')
-      const line=prefix+dot+' '+name
       const second='    '+clip(detail,width-4)
-      const shade=(s:string)=>focused?selectedCommand(fit(s,width),'',''):subdued(pad(s))
-      lines.push(selected?shade(line):prefix+paint(dot,color)+' '+paint(name,t.attention?'warn':t.task==='leader'?'accent':'ok'))
+      const shade=(s:string)=>focused?selectedCommand(pad(s),'',''):subdued(pad(s))
+      lines.push(selected?shade(prefix+name):prefix+identityTitle(run,t.task,name))
       if (step===2) lines.push(selected?shade(second):muted(second))
       if (!this.goals && t.type && t.goal && room>=3*list.length) lines.push(muted('    '+clip(t.goal,width-4)))
     }

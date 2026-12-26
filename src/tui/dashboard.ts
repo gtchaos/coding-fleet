@@ -206,7 +206,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       row.state==='blocked'?'Paused · Enter message to continue':''
   }
   function sideLines() {
-    return side.render(data.tasks,index,rowCount(),directory,branch,unread,
+    return side.render(data.tasks,index,rowCount(),data.fleet,directory,branch,unread,
       task=>dir?liveActivity(snapshot,task,1)[0]:undefined)
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.

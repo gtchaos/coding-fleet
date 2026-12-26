@@ -22,6 +22,14 @@ For a new action, find the existing runtime operation first. Put any missing bus
 
 For example, `resolveGate` decides whether a committed decision needs a wake-up. The caller supplies how to reach the leader. Likewise, live and background execution share `beginLeaderTurn` and `finishLeaderTurn`. Keep transport-specific session startup and streaming outside those functions. Test the rule once and check each entry point's wiring.
 
+## Command Center colors
+
+Keep three independent visual cues, following the [Codex CLI thread colors](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/thread_color.rs) and [row rendering](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/app/agent_center/rows.rs#L470-L529).
+
+- **Titles identify conversations.** Choose a stable theme-aware accent from the Run and participant IDs. Keep it across renames, reordering, filters, retries and status changes. Palette collisions are fine.
+- **One marker communicates state.** Unread takes priority (blue ●), then errors (red !), human attention (red ●), active work (green ●) and idle or finished work (gray ○). Keep the state text or current activity visible when space permits. Browsing must preserve unread markers.
+- **Background shows focus.** Use a full-width blue highlight with dark text for keyboard selection and a subtle surface for the open thread when focus returns to chat. Preserve the marker and the › pointer. Use distinct symbols under `NO_COLOR` and verify light and dark themes.
+
 ## Agent communication
 
 Use Orca's [agent-facing message views](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-agent-views.ts) and [mailbox handlers](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-inbox-handlers.ts) as design references. Preserve Fleet's local protocol and existing callers.

@@ -962,3 +962,45 @@ test('Command Center owns navigation until Enter or Esc and preserves the chat d
   s.type('\x15\x04')
   assert.equal(await s.exited,0)
 })
+
+test('sidebar separates stable identity, unread state and keyboard focus across themes',async t=>{
+  const {Sidebar,sideWidth}=await import('../src/tui/sidebar.ts')
+  const {adopt,identityTitle,statusMark}=await import('../src/tui/theme.ts')
+  const {mark}=await import('../src/tui/words.ts')
+  const {visibleWidth}=await import('@earendil-works/pi-tui')
+  const old=process.env.NO_COLOR
+  t.after(()=>{adopt({});if (old===undefined) delete process.env.NO_COLOR;else process.env.NO_COLOR=old})
+  delete process.env.NO_COLOR
+  const side=new Sidebar(), unread=new Map([['api','id']])
+  const rows=[{task:'leader',state:'idle'},{task:'api',state:'running',goal:'检查接口'},{task:'manager',state:'failed'}]
+  const draw=()=>side.render(rows,0,16,'demo','~/repo','main',unread,()=>undefined)
+  const row=()=>draw().find(line=>line.includes('api'))!
+  const title=()=>identityTitle('demo','api','api')
+  const gray=(n:number)=>({r:n,g:n,b:n})
+  adopt({foreground:gray(230),background:gray(30)})
+  const dark=title()
+  assert.notEqual(dark,identityTitle('demo','manager','api'))
+  assert.ok(row().includes(dark) && row().includes(statusMark('unread',false)))
+  assert.equal(row().match(/●/g)?.length,1)
+  assert.equal(visibleWidth(row()),sideWidth)
+  side.focus(rows[0])
+  side.key('down',rows,()=>assert.fail())
+  assert.ok(row().includes(statusMark('unread',true)) && !row().includes(dark))
+  assert.equal(visibleWidth(row()),sideWidth)
+  assert.ok(unread.has('api'))
+  side.blur()
+  unread.clear()
+  assert.ok(row().includes(statusMark('working',false)))
+  rows[1].state='done'
+  rows.push(rows.splice(1,1)[0])
+  assert.ok(row().includes(dark) && row().includes(statusMark('idle',false)))
+  assert.equal(mark('failed',true,false),'error')
+  assert.equal(mark('running',true,false),'attention')
+  assert.equal(mark('running',true,true),'unread')
+  adopt({foreground:gray(20),background:gray(250)})
+  assert.notEqual(title(),dark)
+  process.env.NO_COLOR='1'
+  assert.doesNotMatch(draw().join(''),/\x1b/)
+  assert.deepEqual([statusMark('unread',true),statusMark('attention',false),statusMark('error',false),
+    statusMark('working',false),statusMark('idle',false)],['•','◆','!','●','○'])
+})

@@ -406,7 +406,9 @@ At 110 columns and 12 rows the roster and live preview sit side by side. Smaller
 
 **Needs You** appears for a human decision, login, native host change, exhausted attempt budget or required owner approval. Press **!** to cycle through flagged rows and **g** to answer a decision. When a managed run clears its delivery gate, the leader row suggests `fleet pr allow` if you intend to publish. This reminder grants no permission. The leader handles routine coordination within the existing plan and limits. A failed test or review alone does not page you.
 
-A **•** marks unread direct messages across dashboard restarts. Fleet saves an empty local read marker in the run directory when you reach the bottom of the thread. Visit the latest message in **m** to clear it locally. Selecting a row leaves the mark in place. This never acknowledges protocol events or starts an agent.
+In Command Center, each conversation keeps its title color as the list changes. A blue **●** marks unread messages, a red **!** signals failure, a red **●** requests attention, a green **●** indicates work in progress and a gray **○** means idle or finished. Unread takes priority until you read the thread. The blue row follows keyboard focus. With `NO_COLOR`, **•** marks unread and **◆** requests attention.
+
+The roster uses **•** for unread direct messages across dashboard restarts. Fleet saves an empty local read marker in the run directory when you reach the bottom of the thread. Visit the latest message in **m** to clear it locally. Selecting a row leaves the mark in place. This never acknowledges protocol events or starts an agent.
 
 Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
 
