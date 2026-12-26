@@ -30,6 +30,8 @@ Reuse pi-tui for editing, selection, layout, cell widths, scrolling and search. 
 
 Open a blank, full-width chat on bare interactive `fleet` startup. Create a Run only after the first message. Restore prior work explicitly through `/resume` or `fleet --resume ID` and keep existing background tasks running. Use `--run` and `-f` for scoped subcommands only. Keep `fleet resume leader` separate from reopening a conversation. Show Command Center for teams on wide terminals and open it on demand on narrow terminals. Match Codex CLI's keyboard help for shared actions and keep Fleet-specific operations discoverable through slash commands. At an empty Fleet prompt, ← directly opens and focuses Command Center on the current participant. Keep /agents for the searchable picker and Alt+←/→ for switching participants. Preserve cursor movement when editing. Keep Tab completion ahead of queueing a follow-up. Test the bindings in a terminal with a draft and with an empty prompt.
 
+Show shortcut hints only when the action applies to the current focus and input. Keep the fresh chat quiet and the editor position stable as hints change. Share the eligibility check between the hint and its key handler. Give pending decisions priority over activity and preserve drafts when previewing either. Leave native terminal keys to the embedded CLI.
+
 ## Native agent workspace
 
 Keep Fleet terminal-first. Use Pi for layout and focus, the existing runtime for dispatch and exclusive session ownership, and the native CLI for interactive work. Keep tmux optional and external. Reuse a PTY binding and a terminal parser for embedded panes. Never replay raw child control sequences into the outer terminal.

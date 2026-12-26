@@ -16,7 +16,7 @@ const pad=(s:string)=>s+' '.repeat(Math.max(0,width-visibleWidth(s)))
 
 const preview=3
 const states=['Working','Ready','Inactive']
-function status(t:Fields) {
+export function sidebarStatus(t:Fields) {
   if (t.interactive) return 'Ready'
   if (t.userStopped) return 'Inactive'
   if (working(t.state)) return 'Working'
@@ -36,13 +36,13 @@ export class Sidebar {
   // Headers are not selectable. The keyboard and screen share the same ordered rows and controls.
   private list(rows:Fields[],active=this.cursor) {
     const filtered=this.pending?rows.filter(t=>t.attention):rows
-    const groups=Map.groupBy(filtered,t=>this.byAgent?t.tool||'Unknown':status(t))
+    const groups=Map.groupBy(filtered,t=>this.byAgent?t.tool||'Unknown':sidebarStatus(t))
     const entries:Entry[]=[]
     // Keep agent headers in team order as their tasks start and finish.
     for (const group of this.byAgent?groups.keys():states) {
       const items=groups.get(group)
       if (!items) continue
-      if (this.byAgent) items.sort((a,b)=>states.indexOf(status(a))-states.indexOf(status(b)))
+      if (this.byAgent) items.sort((a,b)=>states.indexOf(sidebarStatus(a))-states.indexOf(sidebarStatus(b)))
       const key='#'+this.byAgent+':'+this.pending+':'+group
       const total=items.length
       // Direct switches and status changes can land beyond a collapsed preview.
@@ -54,10 +54,10 @@ export class Sidebar {
     return entries
   }
   reset() {this.blur();this.first=0;this.expanded.clear()}
-  focus(row:Fields) {
+  focus(row:Fields,pending=false) {
     this.focused=true
     this.cursor=row.task
-    this.pending=false
+    this.pending=pending
   }
   blur() {this.focused=this.pending=this.help=false}
   key(k:string,rows:Fields[],open:(index:number)=>void) {
@@ -131,13 +131,13 @@ export class Sidebar {
           return selected?shade(prefix+name):prefix+identityTitle(run,t.task,name)
         })
         if (room>=3) body.push(()=>{
-          const busy=t.state==='running' && t!==rows[current]?activity(t.task):undefined
+          const busy=t.state==='running' && (t!==rows[current] || focused)?activity(t.task):undefined
           const state=t.interactive?'interactive':t.userStopped?'stopped':t.state==='running'?'working':nextLabel(t.state) || 'unknown'
           const model=t.model!=='?'?t.model:''
           const role=t.task==='leader'?'Leader':t.task==='review'?'Review':t.type==='verify'?'Verify':'Worker'
           const detail=this.byAgent?[state,t.goal && t.task,busy||model]:[state,t.task!=='@'+t.tool && t.tool,model||role]
           const text=busy && !this.byAgent?busy:detail.filter(Boolean).join(' · ')
-          const second='    '+clip(text[0].toUpperCase()+text.slice(1),width-4)
+          const second='    '+clip(this.pending && t.attention || text[0].toUpperCase()+text.slice(1),width-4)
           return selected?shade(second):muted(second)
         })
         if (goals && t.type && t.goal) body.push(()=>muted('    '+clip(t.goal,width-4)))
