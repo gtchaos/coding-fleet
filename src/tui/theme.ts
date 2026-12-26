@@ -34,61 +34,29 @@ const identities:Ink[]=[
   [0xb9bdfb,0x6242a6,35],[0x82b5ff,0x2256a6,34],[0x8fdae7,0x006579,36],
   [0xf3c7c5,0x983d56,31],[0xffdf9a,0x825000,33],[0xffae82,0xa33e0a,91],
   [0x90e1cc,0x11634f,32],[0xd4acf6,0x834288,95]]
-const pixel=(n:number)=>rgbColor(n>>16,n>>8&255,n&255)
-const foreground=(n:number)=>foregroundAnsi(pixel(n),getTerminalColorMode())
+const foreground=(n:number)=>foregroundAnsi(rgbColor(n>>16,n>>8&255,n&255),getTerminalColorMode())
 const ink=([onDark,onLight,ansi]:Ink)=>{
   if ('NO_COLOR' in process.env) return ''
   if (light===undefined) return '\x1b['+ansi+'m'
   return foreground(light?onLight:onDark)
 }
-// One carrier, two escorts. Each pair of pixel rows fits into a terminal row.
-const fleet=[
-  '                         w',
-  '                       sswsb',
-  '                      s sb',
-  '                     swwssb',
-  '                      naaab',
-  '  s          wssbbabbsdssbb       s',
-  ' sss        sswbbbbbbwbbddn      sss',
-  '  b        sswbmmmammmwbbdb       b',
-  ' ssb      sswbmmmmmmmmbwbbbs     bss',
-  ' daab    sswmmmmmmammmmmwbbbs   baad',
-  'sssbbs   dbbwwwwwwawwwwwwbbd   sbbsss',
-  'sbmmmd c  nadbsbsbsbsbsbdan  c dmmmbs',
-  ' ddn wc     ndddddbmmmmdn     cw ndd',
-  'tcwwct  ttc  nddddbmmmdn  ctt  tcwwct',
-  '           cw ndddbmmdn wc',
-  '      ttttt  cwnddbmdnwc  ttttt',
-  '           ttt cwnbnwc ttt',
-  '               ttcwctt'
-]
-const fleetWidth=Math.max(...fleet.map(line=>line.length))
+// The F is cut out of the shield so the silhouette also works without colour.
+const gold:Ink=[0xffd577,0x985000,33], amber:Ink=[0xffa552,0xa33e0a,33]
+const sky:Ink=[0x81e3ef,0x006579,36], blue:Ink=[0x61aaff,0x215abd,34], violet:Ink=[0xa6a2ff,0x6242a6,35]
 export function fleetBadge() {
-  const mono='NO_COLOR' in process.env, mode=getTerminalColorMode()
-  const colors:Record<string,number>={
-    w:light?0xc2e7ff:0xddf8ff,s:0x97c8ff,b:0x6199e7,m:0x3969b1,d:0x345a97,n:0x203966,
-    a:0xffbf47,c:light?0x00adbd:0x63e0ec,t:light?0x146c90:0x297fa2
-  }
-  const solid=(key:string)=>colors[key] && key!=='m' && key!=='t'
-  const lines:string[]=[]
-  for (let i=0;i<fleet.length;i+=2) {
-    let line=''
-    for (let x=0;x<fleetWidth;x++) {
-      const top=fleet[i][x], bottom=fleet[i+1][x]
-      if (mono) {
-        // Cut out the flight deck and wave shadows to keep the runway visible.
-        line+=' ▀▄█'[(solid(top)?1:0)+(solid(bottom)?2:0)]
-      } else if (!colors[top] && !colors[bottom]) line+=' '
-      else {
-        line+=foreground(colors[top] || colors[bottom])
-        if (colors[top] && colors[bottom] && top!==bottom) {
-          line+=backgroundAnsi(pixel(colors[bottom]),mode)+'▀\x1b[49m'
-        } else line+=top===bottom?'█':colors[top]?'▀':'▄'
-      }
-    }
-    lines.push(mono?line:line+'\x1b[39m')
-  }
-  return lines
+  const tint=(color:Ink,line:string)=>'NO_COLOR' in process.env?line:ink(color)+line+'\x1b[39m'
+  const row=(left:string,center:string,wing:Ink,shield:Ink=gold)=>
+    tint(wing,left)+' '+tint(shield,center)+' '+tint(wing,[...left].reverse().join(''))
+  return [
+    row('        ',' ▄▄█████▄▄ ',sky),
+    row('        ','███▀▀▀▀▀███',sky),
+    row('▀███████','███  ▄▄▄███',sky),
+    row('  ▄▄▄▄▄▄','███  ▀▀████',blue),
+    row('   ▀████','███  ▄▄████',blue),
+    row('     ▄▄▄',' ██  █████ ',violet,amber),
+    row('      ▀██',' ▀█████▀ ',violet,amber),
+    row('        ','    ▀█▀    ',violet,amber)
+  ]
 }
 
 export function identityTitle(run:string,task:string,text:string) {
