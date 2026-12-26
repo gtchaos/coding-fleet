@@ -6,7 +6,7 @@ import {adopt,paint} from './theme.ts'
 import {clean,prLink} from './format.ts'
 import {alive,capabilities,vendorList} from '../agents/agents.ts'
 import {authStatus,authenticate} from '../agents/auth.ts'
-import {authPicker,diagnostics,modelPicker,agentPicker} from './agent-controls.ts'
+import {authPicker,diagnostics,usageView,modelPicker,agentPicker} from './agent-controls.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {terminalPanes} from './panes.ts'
 import {attach,attachMode,newFork} from '../orchestration/attach.ts'
@@ -646,7 +646,17 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
     if (name==='usage' || name==='doctor' || name==='model') {
       if (arg) throw Error('Use /'+name+' without arguments')
       if (name==='model') pickModel()
-      else diagnostics(repo,data.tasks,name==='usage',show,draw)
+      else if (name==='usage') show(usageView(data.tasks))
+      else {
+        const request=inputSequence
+        notice='Checking local environment…'
+        void diagnostics(repo).then(result=>{
+          if (request!==inputSequence) return
+          notice=''
+          show(result)
+          draw()
+        },error=>{if (request===inputSequence) {notice=clean(error);draw()}})
+      }
       return true
     }
     if (name==='ps' || name==='stop') {

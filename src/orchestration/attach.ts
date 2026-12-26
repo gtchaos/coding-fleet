@@ -1,4 +1,4 @@
-import {createRequire} from 'node:module'
+import {loadPty} from '../terminal/pty.ts'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
@@ -97,10 +97,7 @@ export function attach(dir:string,name:string,expected?:string|null) {
 type Closed=(message:string)=>void
 
 function spawnTerminal(name:string,cwd:string,argv:string[],cols:number,rows:number,closed:Closed,release?:()=>void) {
-  let pty:typeof import('@lydell/node-pty')
-  try {pty=createRequire(import.meta.url)('@lydell/node-pty')}
-  catch {throw Error('Embedded terminal unavailable on this platform')}
-  const child=pty.spawn(argv[0],argv.slice(1),{
+  const child=loadPty().spawn(argv[0],argv.slice(1),{
     cols,rows,cwd,name:'xterm-256color',env:{...cleanEnv(),TERM:'xterm-256color'}
   })
   child.onExit(({exitCode,signal})=>{

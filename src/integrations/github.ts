@@ -1,5 +1,5 @@
 /** Optional GitHub.com delivery. Git and gh own authentication. */
-import {spawnSync} from 'node:child_process'
+import {spawnSync,execFile} from 'node:child_process'
 import {git,need} from '../governance/git.ts'
 
 // Only metadata enters Fleet. Review text and log output are untrusted.
@@ -18,9 +18,11 @@ const fields='number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCros
 const slug=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
 
 export function githubStatus(root:string) {
-  const auth=spawnSync('gh',['auth','status','--hostname','github.com'],{
-    cwd:root,stdio:'ignore',timeout:5000,env:{...process.env,GH_PROMPT_DISABLED:'1'}})
-  return auth.status===0?'ok':(auth.error as NodeJS.ErrnoException)?.code==='ENOENT'?'gh not installed':'check gh auth status or connectivity'
+  return new Promise<string>(resolve=>{
+    execFile('gh',['auth','status','--hostname','github.com'],{
+      cwd:root,timeout:5000,killSignal:'SIGKILL',env:{...process.env,GH_PROMPT_DISABLED:'1'}
+    },error=>resolve(!error?'ok':error.code==='ENOENT'?'gh not installed':'check gh auth status or connectivity')).stdin?.end()
+  })
 }
 
 function run(cwd:string,tool:string,args:string[]) {

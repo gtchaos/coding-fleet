@@ -2,7 +2,7 @@ import type {Adapter,Fields,Route,Tool} from '../types.ts'
 import {adapters} from '../agents/adapters.ts'
 import {discover,capabilities,vendorList} from '../agents/agents.ts'
 import {authStatus} from '../agents/auth.ts'
-import {doctor,nativeModels} from '../agents/doctor.ts'
+import {doctor,nativeModels,checks,agentStatus} from '../agents/doctor.ts'
 import {choose} from '../orchestration/leader.ts'
 import {nextLabel} from './words.ts'
 import type {Choice} from './chat.ts'
@@ -150,14 +150,16 @@ export function modelPicker(repo:string,options:Fields,current:Route|undefined,a
       label:c.tool,value:c.tool,get description(){return (c.vendor==='backend'?'Choose provider and model':c.vendor)+' · '+status(c.tool)}}))]})
 }
 
-export function diagnostics(repo:string,rows:Fields[],usage:boolean,show:Show,draw:()=>void) {
-  if (usage) {
-    show({id:'usage',title:'Reported tokens · current run',detail:'? = unreported · excludes subscription quotas',hint,
-      items:rows.map(t=>({label:t.task+' · '+t.tool,description:t.tokens,value:t.task})),pick:()=>{}})
-    return
-  }
-  const report=doctor(repo,undefined,false), status=statuses(repo,draw)
-  show({id:'doctor',title:'Local environment',detail:'Git · '+report.git+'   Workspace · '+report.local,search:'Search agents',hint,
-    items:report.agents.map(c=>({value:c.tool,label:c.tool,
-      get description(){return c.installed?'Installed · '+status(c.tool):'Not installed'}})),pick:()=>{}})
+export function usageView(rows:Fields[]):Choice {
+  return {id:'usage',title:'Reported tokens · current run',detail:'? = unreported · excludes subscription quotas',hint,
+    items:rows.map(t=>({label:t.task+' · '+t.tool,description:t.tokens,value:t.task})),pick:()=>{}}
+}
+
+export async function diagnostics(repo:string):Promise<Choice> {
+  const report=await doctor(repo)
+  const installed=report.agents.filter(c=>c.installed)
+  const items=installed.map(c=>({value:c.tool,label:c.tool,description:'Installed · '+agentStatus(c)}))
+  if (!items.length) items.push({label:'Agents',value:'agents',description:'Install and sign in to a supported coding agent'})
+  return {id:'doctor',title:'Local environment',search:'Search checks',hint,
+    items:[...items,...checks(report).map(([label,description])=>({label,description,value:label}))],pick:()=>{}}
 }

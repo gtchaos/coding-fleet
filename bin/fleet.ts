@@ -12,8 +12,7 @@ import {view,summaries,filtered} from '../src/store/view.ts'
 import {leaderWork} from '../src/store/rules.ts'
 import {dispatch,dispatchedRun} from '../src/orchestration/dispatch.ts'
 import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orchestration/workers.ts'
-import {githubStatus} from '../src/integrations/github.ts'
-import {doctor,probeAcp,catalogs} from '../src/agents/doctor.ts'
+import {doctor,checks,agentStatus,probeAcp,catalogs,type Diagnosis} from '../src/agents/doctor.ts'
 import {attach,attachMode,attachTarget,newFork} from '../src/orchestration/attach.ts'
 import {discover,vendorList} from '../src/agents/agents.ts'
 import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
@@ -85,41 +84,18 @@ async function main() {
   const repo=a.repo??'.'
   const output=(data:unknown)=>console.log(a.json || typeof data==='object' ? JSON.stringify(data,null,2) : format(data))
   if (cmd==='doctor') {
-    const d:ReturnType<typeof doctor> & {acp?:Fields,github?:string}=doctor(repo,a.tool)
-    if (a.agent) {
-      need(Object.hasOwn(d.tools,a.agent),'Agent not installed')
-      d.agents=d.agents.filter(x=>x.tool===a.agent)
-      d.tools={[a.agent]:d.tools[a.agent]}
-    }
+    const d:Diagnosis & {acp?:Fields}=await doctor(repo,a.tool)
     if (a.transport) d.acp=await probeAcp(d,a.tool)
-    d.github=githubStatus(d.root)
-    if (d.git!=='ok'||d.local!=='ok'||!Object.keys(d.tools).length) process.exitCode=1
-    if (a.json) return output(d)
-    const color=process.stdout.isTTY && !('NO_COLOR' in process.env) && process.env.TERM!=='dumb'
-    const paint=(s:string,code:number)=>color?'\x1b['+code+'m'+s+'\x1b[0m':s
-    const row=(icon:string,tone:number,label:string,detail:string)=>'  '+paint(icon,tone)+' '+fit(label,9)+detail
-    const gitOk=d.git==='ok' && d.local==='ok'
-    const envLines=[
-      paint('Environment',1),
-      row(gitOk?'✓':'✗',gitOk?32:31,'Git',clean(d.git==='ok'?d.local:d.git)),
-      row(d.github==='ok'?'✓':'·',d.github==='ok'?32:2,'GitHub',clean(d.github??'unknown')),
-      ...(a.agent && a.agent!=='codex'?[]:[d.codex==='ok'?row('✓',32,'Codex','ok'):
-        !d.codex?row('·',2,'Codex',paint('not installed',2)):
-        row('✓',32,'Codex','auto ok'+paint(' (ask sandbox: '+clean(d.codex)+')',2))]),
-      ...(d.acp?[row('✓',32,'ACP v1',clean(a.tool)+' · '+clean(d.acp.resume??'no resume'))]:[])
-    ]
     const installed=d.agents.filter(x=>x.installed)
-    const agentLines=[
-      paint('Agents ('+installed.length+')',1),
-      ...(installed.length?installed.map(x=>{
-        const req=x.vendor==='backend'?'requires --provider/--model':x.requiresModel?'requires --model':''
-        const effortText=x.effort?'effort: yes':'effort: —'
-        const effort=req?fit(effortText,14):effortText
-        return ('  '+fit(x.tool,11)+fit(x.transports.join('/'),10)+(x.effort?effort:paint(effort,2))+(req?paint(req,2):'')).trimEnd()
-      }):['  '+paint('✗',31)+' none found'])
-    ]
-    const footer=installed.length?['',paint('Login and quota are not checked (no model calls).',2)]:[]
-    return console.log([...envLines,'',...agentLines,...footer].join('\n'))
+    if (d.local!=='ok' || !installed.length || d.mode==='git' && d.git!=='ok') process.exitCode=1
+    if (a.json) return output(d)
+    const env=checks(d)
+    if (d.acp) env.push(['ACP v1',a.tool+' · '+(d.acp.resume??'no resume')])
+    const lines=env.map(([label,detail])=>'  '+(detail==='ok'?'✓':label==='GitHub'||label==='Project'?'·':'!')+' '+fit(label,Math.max(9,label.length+1))+clean(detail))
+    const agents=installed.map(c=>'  '+fit(c.tool,11)+agentStatus(c))
+    if (!agents.length) agents.push('  ✗ Install and sign in to a supported coding agent')
+    return console.log(['Environment',...lines,'','Agents ('+installed.length+')',...agents,
+      '','Unknown = no confirmed login status. Quota is not checked.'].join('\n'))
   }
   if (cmd==='discover') {
     if (!a.models) return output(discover())
