@@ -49,11 +49,6 @@ function framed(title:string,inner:Component):Component {
 const faint=(text:string)=>prose(text).split('\n').map(muted).join('\n')
 // Shell variables such as $HOME are not math.
 const markdown=(text:string)=>new Markdown(text,2,0,theme,undefined,{renderLatex:false})
-/** An agent's words: Markdown behind a bullet. */
-const reply=(text:string)=>{
-  const body=markdown(text)
-  return {body,component:marked('●',body)}
-}
 
 export const slashCommands=[
   {name:'agents',description:'Switch agent or open a new chat'},
@@ -204,12 +199,12 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   const log=new Container(), live=new Container(), stream=new Container()
   const waiting=new Container()
   // A turn in progress: what has been said so far, then the steps under way, then one line that shows it is alive.
-  const liveText=reply(''), commentary=new Text('',2,0), liveSteps=new Text('',4,0)
+  const liveText=markdown(''), commentary=new Text('',2,0), liveSteps=new Text('',4,0)
   const loader=new Loader(tui,plain,plain,'',{frames:[muted('•'),'•'],intervalMs:450})
   loader.setPaddingX(0)
   loader.stop()
   let lastText='', queued=0
-  live.addChild(liveText.component)
+  live.addChild(liveText)
   live.addChild(marked(muted('·'),commentary))
   live.addChild(liveSteps)
   // Saved messages end with a spacer. Live output needs the loader's own gap.
@@ -367,7 +362,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
           box.addChild(new Text((block.error?roles.bad:muted)('Local · '+block.shell),2,0))
         } else {
           const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
-            block.markdown?reply(prose(block.body)).component:
+            block.markdown?markdown(prose(block.body)):
             block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
             block.quiet?new Text(faint(block.body),4,0):new Text(prose(block.body),0,0)
           if (block.frame) box.addChild(framed(prose(block.head),said))
@@ -397,7 +392,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       // Markdown.setText invalidates Pi's render cache even for identical text.
       if (lastText!==text) {
         lastText=text
-        liveText.body.setText(prose(text))
+        liveText.setText(prose(text))
       }
       hasProgress=!!progress || steps.length>0
       commentary.setText(prose(progress))

@@ -498,7 +498,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting never reprints r
   assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!,/● one|report for this run|The leader keeps working/)
   const reopened=openScreen('node "'+cli+'" --resume one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>reopened.child.kill())
-  await reopened.see('report for this run')
+  assert.match(await reopened.see('report for this run'),/^  report for this run *$/m)
   reopened.type('草稿\x12')
   const history=await reopened.see('Prompt history')
   assert.match(history,/→ tidy the parser again/)
@@ -623,11 +623,11 @@ test('what the leader did stays in the conversation after its turn, and Ctrl+O u
   r.call('run','check it','--agent','codex','-f','demo')
   const s=openScreen('node "'+cli+'" --resume demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  const folded=await s.see('● all green')
-  assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
+  const folded=await s.see('  all green')
+  assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n  all green/)
   assert.doesNotMatch(folded,/\$ npm test/)
   s.type('\x0f')
-  assert.match(await s.see('$ npm test'),/▾ 2 tool calls · \d+s · Ctrl\+O to collapse\s*\n    ├ \$ git status\s*\n    └ \$ npm test\s*\n\s*\n● all green/)
+  assert.match(await s.see('$ npm test'),/▾ 2 tool calls · \d+s · Ctrl\+O to collapse\s*\n    ├ \$ git status\s*\n    └ \$ npm test\s*\n\s*\n  all green/)
   s.type('\x0f')
   assert.doesNotMatch(await s.see('Ctrl+O to expand'),/\$ npm test/)
   s.type('\x04')
@@ -810,7 +810,7 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
     assert.equal(s.cursor().col,4)
   }
   s.type('\r')
-  const done=await s.see(/● 检查完成/)
+  const done=await s.see(/^  检查完成/m)
   assert.match(done,/❯ 你好/)
   assert.match(done,/← agents · \? shortcuts/)
   assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet/)
@@ -888,7 +888,7 @@ test('your own message stands on a shade of the terminal background, once the te
     }
   }
   await s.see('❯ start')
-  await s.see('● done')
+  await s.see('  done')
   // Until the terminal has said, nothing is drawn in a colour of Fleet's own choosing.
   assert.doesNotMatch(s.raw(),/\x1b\[(?:38|48);/)
   // The shade is a step from the background toward the text, on a dark theme and on a light one.
@@ -901,7 +901,7 @@ test('your own message stands on a shade of the terminal background, once the te
   await shaded('224;224;224')
   // Both the prompt and the message have a surface. Agent replies remain unshaded.
   assert.match(s.raw(),/\x1b\[48;2;224;224;224m[^\n]*Ask Fleet anything/)
-  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m● done/)
+  assert.doesNotMatch(s.raw(),/\x1b\[48;[\d;]+m  done/)
   s.type('\x04')
   assert.equal(await s.exited,0)
 })
