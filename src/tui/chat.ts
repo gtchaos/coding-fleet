@@ -213,10 +213,12 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   live.addChild(marked(muted('·'),commentary))
   live.addChild(liveSteps)
   // Saved messages end with a spacer. Live output needs the loader's own gap.
-  let working=false, hasLive=false, tip=''
+  let working=false, hasProgress=false, tip='', inlineStatus=''
+  // A streaming answer takes the loader's place with the same trailing spacer as a saved reply.
+  live.addChild(panel(()=>inlineStatus?['']:[]))
   const status=panel(width=>{
     if (!working) return []
-    const rows=loader.render(width).slice(hasLive?0:1,2)
+    const rows=loader.render(width).slice(hasProgress?0:1,2)
     if (tip && visibleWidth(tip)<=width) rows.push(tip)
     return [...rows,'']
   })
@@ -256,8 +258,8 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // Only a full transcript needs room for the first progress line and the
   // spinner to come and go without scrolling the last message back and forth.
   stream.addChild(panel(width=>{
-    if (hasLive || asked || !parts.editable() || editor.isShowingAutocomplete()) return []
-    const remaining=tui.terminal.rows-log.render(width).length
+    if (hasProgress || asked || !parts.editable() || editor.isShowingAutocomplete()) return []
+    const remaining=tui.terminal.rows-log.render(width).length-(inlineStatus?live.render(width).length:0)
     return remaining<=0 || remaining<dock.render(width).length+2?['','']:[]
   }))
   const root=new HStack([
@@ -273,6 +275,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   let shown=new Map<string,{block:Block,box:Container}>()
   const expanded=new Set<string>()
   return {root,editor,scroll,expanded,shell,
+    get inlineStatus() {return inlineStatus},
     get queued() {return queued},
     toggleSteps(width:number,active?:string) {
       // At the prompt target the newest turn. When reading back, target the first visible recap.
@@ -396,16 +399,18 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
         lastText=text
         liveText.body.setText(prose(text))
       }
-      hasLive=!!text || !!progress || steps.length>0
+      hasProgress=!!progress || steps.length>0
       commentary.setText(prose(progress))
       liveSteps.setText(steps.length?faint(steps.join('\n')):'')
       tip=shortcut?muted('  └ ')+strong(roles.tip('Tip:'))+muted(' Press ')+roles.ok(shortcut[0])+muted(' to '+shortcut[1]+'.'):''
-      if (now) {
-        const label=prose(now)+(notes.length?' ('+notes.map(prose).join(' · ')+')':'')
+      const label=prose(now)+(notes.length?' ('+notes.map(prose).join(' · ')+')':'')
+      inlineStatus=text && !hasProgress?label:''
+      const showLoader=!!now && !inlineStatus
+      if (showLoader) {
         loader.setMessage(label.split(/(Esc)(?= to interrupt)/).map((part,i)=>i%2?strong(part):muted(part)).join(''))
       }
-      if (!!now===working) return
-      working=!!now
+      if (showLoader===working) return
+      working=showLoader
       if (working) loader.start()
       else loader.stop()
     }}

@@ -237,7 +237,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return [withTail(paint(fit(next && measure(prompt)>room?'◆ Clear draft to answer':prompt,room),'warn'))]
     }
     if (row.attention && locked() && !choice()) return [withTail(paint(fit(row.attention,room),'warn'))]
-    const state=mode()
+    const state=mode() || (quiet?'':talk.inlineStatus)
     const local=quiet?'':talk.shell.running?'Local shell · Ctrl+C interrupt':
       talk.editor.shellMode?(room<42?'Shell · Enter run locally':'Shell · Enter run locally · Ctrl+R history'):''
     const hint=quiet || !dir || local?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
@@ -456,7 +456,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const width=Math.max(1,chatWidth()-10)
       const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
       const details=expanded?hung(steps):steps.map(line=>'▸ '+line)
-      talk.setLive(action,notes,{steps:details,text:live?.text?live.text+'▍':'',progress:live?.progress,shortcut})
+      talk.setLive(action,notes,{steps:details,text:live?.text,progress:live?.progress,shortcut})
     } else talk.setLive()
   }
 

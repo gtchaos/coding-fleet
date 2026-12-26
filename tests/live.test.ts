@@ -382,19 +382,47 @@ test('short replies stay anchored when a small terminal fills and history stays 
   assert.equal(await screen.exited,0)
 })
 
+test('a one-line streamed greeting replaces the loader without moving the editor or footer',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go'), ready=path.join(r.tmp,'ready')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go,ready,'Hello! 👋'))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('hello\r')
+  const queued=await screen.see(/Queued[\s\S]*codex ·/)
+  const cursor=screen.cursor()
+  const row=(frame:string,text:string)=>frame.split('\n').findIndex(line=>line.includes(text))
+  fs.writeFileSync(ready,'')
+  const streaming=await screen.see(/Hello! 👋[\s\S]*Streaming \(/)
+  const during=screen.cursor()
+  fs.writeFileSync(go,'')
+  const done=await screen.see(/^(?![\s\S]*Streaming \()[\s\S]*Hello! 👋/)
+  assert.deepEqual(during,cursor,streaming)
+  assert.deepEqual(screen.cursor(),cursor,done)
+  assert.match(streaming,/Esc to interrupt/)
+  for (const frame of [streaming,done]) {
+    assert.equal(row(frame,'● Hello!'),row(queued,'Queued'))
+    assert.equal(row(frame,'codex ·'),row(queued,'codex ·'))
+  }
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
 test('a long streamed answer settles on the same row and transcript navigation preserves the draft',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t), go=path.join(r.tmp,'go')
-  const answer=Array.from({length:32},(_,i)=>'段落 '+(i+1)).join('\n\n')
+  // Fill the last line exactly. A decoration appended to the Markdown would wrap onto another row.
+  const answer=Array.from({length:32},(_,i)=>'段落 '+(i+1)).join('\n\n')+'x'.repeat(69)
   r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go,'',answer))
   const screen=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:undefined}})
   t.after(()=>screen.child.kill())
   await screen.see('Ask a question')
   screen.type('long\r')
   const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('段落 32'))
-  const streaming=await screen.see('段落 32▍')
+  const streaming=await screen.see(/段落 32x+[\s\S]*Streaming \(/)
   fs.writeFileSync(go,'')
-  const done=await screen.see(/段落 32 *$/m)
+  const done=await screen.see(/^(?![\s\S]*Streaming \()[\s\S]*段落 32x+/)
   assert.equal(row(done),row(streaming))
   const cursor=screen.cursor()
   // With reporting off, alternate-screen terminals can turn wheel motion into history keys.
