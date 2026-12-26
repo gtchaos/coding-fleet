@@ -270,11 +270,7 @@ async function main() {
     if (cmd==='ack') return output(ack(dir,name))
     if (cmd==='gates' && !sub) return output(gates(dir))
     if (sub==='create') return output(openGate(dir,name,a.message,a))
-    if (sub==='resolve') {
-      const result=resolveGate(dir,name,a.message)
-      if (!result.duplicate && read(dir).leader) background(dir,'wake')
-      return output(result)
-    }
+    if (sub==='resolve') return output(resolveGate(dir,name,a.message,()=>background(dir,'wake')))
     if (cmd==='ask') return output(await ask(dir,name,a))
     if (cmd==='reply') return output(reply(dir,name,a.message))
     if (cmd==='send') {

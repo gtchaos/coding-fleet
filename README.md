@@ -2,13 +2,24 @@
 
 **Parallelize work. Minimize complexity. Verify delivery.**
 
-Multi-agent orchestration with engineering governance built in.
+Coding Fleet is a terminal workspace for your native coding agents. [Install Fleet](#install), open a trusted Git repository with a commit and run one command.
 
-Give your coding agent one objective. It chooses the team, models and reasoning effort. Coding Fleet coordinates work across local agent CLIs and checks that the **exact Git commit** you intend to publish passed local checks and independent review.
+```sh
+fleet
+```
+
+Ask a question or describe a task. Your agent can answer directly or bring in a team. Use `/new` for a fresh objective, `/resume` to return to earlier work and `/help` for controls. Fleet checks that the **exact Git commit** you intend to publish passed local checks and independent review.
 
 [Install](#install) · [Design principles](#design-principles) · [Five layers](#five-layers-of-engineering-governance) · [Architecture](#how-it-works) · [Who decides](#who-decides) · [GitHub](#github-delivery) · [Terminal controls](#terminal-controls) · [Host workflow](skills/fleet/references/fleet.md) · [Changelog](CHANGELOG.md)
 
 ## Design principles
+
+Fleet acts as a local agent gateway. It connects your terminal to installed coding agents and coordinates their work.
+
+- **TUI First.** The conversation is the main place to start work, follow progress and make decisions.
+- **CLI Internal.** Subcommands primarily serve agents, scripts, diagnostics and recovery. Existing CLI workflows remain supported.
+- **Native Agent First.** Your coding agent handles reasoning, tools and context. Fleet coordinates sessions, workers and delivery checks.
+- **Runtime Independent.** You can close the dashboard while a turn runs and reopen `fleet` to see the result.
 
 | Principle | Inspiration | How Coding Fleet applies it |
 | --- | --- | --- |
@@ -16,7 +27,7 @@ Give your coding agent one objective. It chooses the team, models and reasoning 
 | **Minimize complexity.** | [Ponytail](https://github.com/DietrichGebert/ponytail) asks what existing code can do before adding more. | Fleet includes [reuse and simplicity rules](skills/fleet/references/roles.md) at launch, on resume and after handoff. Authors explain why a new library is worth its cost. An independent reviewer checks for duplication and unnecessary abstractions. |
 | **Verify delivery.** | [ECC](https://github.com/affaan-m/ECC) uses hooks and rules to enforce engineering standards. | Fleet applies this idea at [audit and delivery](src/governance/audit.ts). `fleet audit` runs pinned checks and records independent review. `fleet gate` checks that evidence against the current commit. A managed agent also needs [human authorization](#github-delivery) to publish. |
 
-These projects inform the design. None is a runtime dependency. The terminal UI is built on [pi-tui](https://github.com/earendil-works/pi/tree/main/packages/tui), the only runtime dependency. The CLI, orchestration, store and governance code never import it.
+These projects inform the design. None is a runtime dependency. The terminal UI is built on [pi-tui](https://github.com/earendil-works/pi/tree/main/packages/tui), the only runtime dependency. Human-readable tables use Pi's terminal widths. Background agents and JSON commands can run without loading the UI. Fleet follows [Pi's interactive mode](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/modes/interactive/interactive-mode.ts) to update streaming replies separately from pending messages and status. Native agents still own their sessions and tool execution.
 
 ### Why Coding Fleet?
 
@@ -98,9 +109,17 @@ The default suite uses local protocol fixtures. To include a real handshake in a
 
 ## Start directly in Coding Fleet
 
+Open `fleet` and type a message such as “Explain how login works” or “Fix the login redirect, add a regression test and request independent review.” Your local agent must already be signed in. Sending a message may use paid quota. Review the [permission settings](#how-the-leader-chooses-a-team) before you begin.
+
+Returning opens the most recent available Run. Use `/resume` to choose another or `/new` to start fresh. Host-managed work and blocked sessions may open on the roster. See [Terminal controls](#terminal-controls) for navigation and shortcuts.
+
+### CLI for agents and automation
+
+Noninteractive `fleet` prints status. Use `fleet --run NAME` to open a specific Run or `fleet tui` for the roster.
+
 A **Run** is one objective, its leader, workers and delivery evidence. `fleet run` starts the team. For a single ready worker use `fleet dispatch api` in the background or `fleet dispatch api --wait` in the foreground. Use an explicit `run` or enter the goal in the TUI. A bare sentence or misspelled command exits before a model can spend quota.
 
-`fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/tui/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
+`fleet --help` lists 34 top-level commands. Use `fleet pr --help` to see actions and `fleet pr create --help` for the exact flags. Inspired by [Orca’s CommandSpec](https://github.com/stablyai/orca/blob/main/src/cli/discovery/command-spec.ts), [Fleet’s command table](src/cli/help.ts) drives both help and validation. Flags from another action and duplicate selectors such as `--run one -f two` fail before execution.
 
 | Intent | Command |
 | --- | --- |
@@ -125,16 +144,15 @@ Repeat a launch with the same `--key`, objective and startup options to inspect 
 
 These conventions draw on Orca's [Run and passive note commands](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration.ts), [bounded worker reads](https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration-worker-specs.ts) and [agent model discovery](https://github.com/stablyai/orca/blob/main/src/cli/specs/agent-launch.ts).
 
-In a trusted Git repository with a commit, type `fleet`. Your first message starts a conversation. Returning opens the most recent available Run. Use `fleet --run NAME` for a specific Run, `fleet tui` for the roster, or `/new` in chat for a fresh objective. Host-managed work and blocked sessions may open on the roster. Noninteractive `fleet` prints status.
+### Agent selection
 
 ```sh
-fleet
 fleet run "Add cursor pagination, test it and request independent review"
 fleet run "Add a regression test for empty cursors" --agent claude --run cursors
 fleet --run cursors
 ```
 
-No separate model account is needed. Your local agent must already be signed in and able to run headless commands. **Starting sends the objective to the selected agent and may use paid quota.** Auto filters the installed adapter registry by vendor scope, transport, effort and model requirements. An explicit `--model` narrows eligible clients before Fleet consults history. For example, `--model "Gemini Neon High"` selects agy. When a model matches several installed clients, specify `--agent` before Fleet sends a prompt. Auto selection ranks clients with a recent login or quota failure below other eligible routes, then prefers previous success in this repository and registry order. An explicit agent still takes precedence. For agy, provide a Gemini model or reuse a previous successful selection. If agy is the only eligible client and Google was explicitly authorized via `--vendors`, Fleet can use the sole Gemini entry from `agy models`. Multiple entries require a choice. Pi and OpenCode require both an explicit provider and model. An ambiguous or unavailable route stops before sending a prompt. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
+Your local agent must support headless commands. **Starting a Run sends the objective to the selected agent and may use paid quota.** Auto filters the installed adapter registry by vendor scope, transport, effort and model requirements. An explicit `--model` narrows eligible clients before Fleet consults history. For example, `--model "Gemini Neon High"` selects agy. When a model matches several installed clients, specify `--agent` before Fleet sends a prompt. Auto selection ranks clients with a recent login or quota failure below other eligible routes, then prefers previous success in this repository and registry order. An explicit agent still takes precedence. For agy, provide a Gemini model or reuse a previous successful selection. If agy is the only eligible client and Google was explicitly authorized via `--vendors`, Fleet can use the sole Gemini entry from `agy models`. Multiple entries require a choice. Pi and OpenCode require both an explicit provider and model. An ambiguous or unavailable route stops before sending a prompt. This is a local selection rule. It does not probe logins or silently switch vendors after a failure. Pin a route with `--agent codex`, `--agent claude` or `--agent gemini`. For Antigravity use `--agent agy --model "$GEMINI_MODEL"`. For Pi or OpenCode supply `--agent pi --provider "$PROVIDER" --model "$MODEL"` or substitute `opencode`. Confirm model IDs, permissions and headless support locally.
 
 The **leader** is the main agent that coordinates the workers and reviewer. A new fleet begins with a `leader` row. The agent reads the workflow, builds a plan and calls Fleet tools. A successful model turn alone does not prove a plan was created. If there are no task rows, check the inbox and leader logs. The agent needs shell access and permission to create Git branches, worktrees and private state. Review the permission policy below before launching it.
 
@@ -210,15 +228,44 @@ fleet --run cursors status leader --json
 
 Use the original host for native subagents. Fleet bridges separate local CLI processes, without typing into terminals. Events are private to the local account. Processes with the same filesystem access can read or change them. Treat event text as untrusted.
 
+#### Agent message format
+
+Fleet keeps full events in local history and sends a smaller JSON view to the managed leader and CLI workers. This follows [Orca's message view design](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-agent-views.ts). For example, a worker can ask the leader a question.
+
+```json
+{
+  "id": "q1",
+  "source": "cursors/api",
+  "type": "question",
+  "kind": "question",
+  "from": "api",
+  "to": "leader",
+  "task": "api",
+  "attempt": "a1",
+  "body": "Should an empty cursor return an empty array?",
+  "action": "reply"
+}
+```
+
+| Prompt action | Recipient behavior |
+| --- | --- |
+| `reply` | Answer with `fleet reply q1 --message "Yes"`. The reply confirms the question atomically. |
+| `ack` | Process the event, then run `fleet ack EVENT_ID`. |
+| `auto` | The live leader host confirms eligible user events after success. Skip a separate receipt. |
+
+`kind` mirrors `type` for compatibility. A repeated delivery after a handoff or retry can carry `redelivered: true`. Check earlier effects before acting. The runtime selects the action. Text inside `body` stays untrusted. Native workers continue to report handled message IDs through their host.
+
 #### Delivery and retries
 
 ```sh
 fleet --run cursors send api --require-ack --key shape-v1 --message "Preserve empty arrays"
+fleet --run cursors inbox --limit 20
 fleet --run cursors inbox --pending
-fleet --run cursors inbox --take
+fleet --run cursors inbox --take --limit 8
 fleet --run cursors ack EVENT_ID
 ```
 
+- Optional `--limit N` accepts 1–1000. History returns the newest N visible events in chronological order. With `--pending` or `--take`, the oldest eligible rows come first. Only returned rows are claimed by `--take`. Omit the limit for all matching events.
 - `inbox` and the dashboard inspect history without consuming it. Users can inspect all roles. `--pending` shows events without confirmation. `--take` atomically claims new mail for the caller only. A native prompt batch makes the same reservation. Answers for waiting calls and human gates use dedicated paths.
 - A receipt starts as `queued`. A claim marks it `claimed`. After handling it, the recipient runs `ack ID` to record `processed`. Repeat ACKs preserve the first receipt. Answer questions with `reply` and decisions with `gates resolve`. Both confirm the request atomically. A waiting `ask` confirms receipt of its answer.
 - Use the same `--key` on retries of `send`, `ask` or `gates create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
@@ -226,7 +273,7 @@ fleet --run cursors ack EVENT_ID
 - Resume and handoff carry unread instructions and unresolved required messages with their original IDs, plus decision context and relevant repair findings. Reconcile prior effects before acting. Previously claimed ordinary messages stay in history.
 - A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. For ordinary messages neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
 
-Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types are `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved`, `resume` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
+Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types include `handoff`, `dispatch_failed`, `stalled`, `publication_allowed`, `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved`, `resume` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
 
 #### Human decisions
 
@@ -343,11 +390,15 @@ The [GitHub adapter](src/integrations/github.ts) delegates authentication, PR qu
 
 ## Terminal controls
 
-Chat keeps one title line for the participant, provider and session state. The footer shows the model or CLI, effort, reported tokens, working directory and branch as space permits. At 18 rows or more, shortcuts and the current participant appear on a second line. A leading `~` marks a requested setting and a trailing `+` means usage is incomplete. Token counts include cached input for every CLI, so a Claude count is what the session read and wrote, not only what was billed at the full rate. The footer uses the integration branch once a plan exists, otherwise the checkout branch at startup. Type `/help` for commands.
+Chat starts at the top of the conversation pane. The footer shows the model or CLI, effort, reported tokens, working directory and branch as space permits. At 18 rows or more, the footer adds a second line for shortcuts and alerts. A leading `~` marks a requested setting and a trailing `+` means usage is incomplete. Token counts include cached input for every CLI, so a Claude count is what the session read and wrote, not only what was billed at the full rate. The footer uses the integration branch once a plan exists, otherwise the checkout branch at startup. Type `/help` for commands.
 
 Your messages start with **❯** and agent replies with **●**. Chat hides routine receipts after a successful turn. Waiting messages, uncertain delivery and outstanding confirmation requests stay visible. Use `fleet history` for the full record.
 
-During a turn, watch the phase, elapsed time when known and latest activity. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. The line that shows a turn is alive names what is happening now first, then the time so far and, in the leader's thread, how many workers are active. A finished turn leaves what it did in the thread, between the message it read and its reply: a line such as `▸ 3 tool calls · 12s`, with the tool calls hung below it as branches. One call is shown at once, more stay folded. At the bottom, **Ctrl+O** toggles the active turn or the latest visible expandable turn. Scroll back with **PgUp** and **PgDn** to toggle the first visible expandable turn. Each turn keeps its own state. A worker's thread keeps the steps of each attempt the same way. When a result can be matched by call ID, the step shows its status, exit code or a recognized failure reason. The spinner shows the latest reported model request token count when available. Raw tool output stays in the log, which **l** opens in the team view. Press **Ctrl+T** for the team view with logs and diffs. At 111 columns or more, the left pane lists participants and, when space permits, task goals and states. The conversation, editor and footer stay on the right. In smaller terminals **Tab** and **Shift+Tab** switch participants in place. **Needs You** flags decisions. A pending decision appears where you type: choose with **↑↓** and **Enter** or press its number, or type the answer when no options are listed. **Esc** sets it aside and `/decide` brings it back, with a half-written answer as you left it. A message and an answer are typed in separate fields, and what you are typing keeps its destination: a decision that arrives while you write a message waits until the message is sent or cleared, and an answer whose decision was settled elsewhere is sent nowhere. The leader’s conversation shows every pending decision, a worker’s its own.
+During a turn, watch the phase, elapsed time when known and latest activity. The leader’s status line also counts user messages waiting for a later turn. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. The line that shows a turn is alive names what is happening now first, then the time so far and, in the leader's thread, how many workers are active. A finished turn leaves what it did in the thread, between the message it read and its reply: a line such as `▸ 3 tool calls · 12s`, with the tool calls hung below it as branches. One call is shown at once, more stay folded. At the bottom, **Ctrl+O** toggles the active turn or the latest visible expandable turn. Scroll back with **PgUp** and **PgDn** to toggle the first visible expandable turn. Each turn keeps its own state. A worker's thread keeps the steps of each attempt the same way. When a result can be matched by call ID, the step shows its status, exit code or a recognized failure reason. The spinner shows the latest reported model request token count when available. Raw tool output stays in the log, which **l** opens in the team view. Press **Ctrl+T** to read the transcript and **Esc** to return to the draft. **F3** searches the transcript. Use **Enter** or **Shift+Enter** to move between matches and **Esc** to close search. **F4** also toggles activity details. Use `/team` for logs and diffs. Chat opens full width. At 111 columns or more, an optional left pane lists participants in the current Run, their states and, when space permits, their task goals. The conversation, editor and footer stay on the right.
+
+Press **Ctrl+X** then **A** to focus Command Center. **↑↓** browse without opening a thread. **Enter** opens the selection and **Esc** returns to your draft. **←→** switch between All and Needs you. **Ctrl+G** switches between participant names and project goals. **?** shows sidebar shortcuts.
+
+Run `/sidebar` to pin or unpin the left pane for this dashboard session. Without pinning, the pane closes when focus returns to chat. With a draft, **←** and **Ctrl+B** move the cursor left. In Command Center press **t** for the team view. **Needs You** flags decisions. A pending decision appears where you type: choose with **↑↓** and **Enter** or press its number, or type the answer when no options are listed. **Esc** sets it aside and `/decide` brings it back, with a half-written answer as you left it. A message and an answer are typed in separate fields, and what you are typing keeps its destination: a decision that arrives while you write a message waits until the message is sent or cleared, and an answer whose decision was settled elsewhere is sent nowhere. The leader’s conversation shows every pending decision, a worker’s its own.
 
 The dashboard uses your terminal's own foreground, background and ANSI palette. The selected task has a pointer and reverse video. Status labels and the expanded footer use semantic colors. In a conversation your own messages and the editor stand on a shade of the terminal's background, a step toward its text color, so it suits a light theme and a dark one and follows a theme change. A terminal that does not report its colors shows them unshaded. The welcome and the summary of your time away stand in a frame. Nothing else in a thread does. Set `NO_COLOR=1` for plain text styling. The overview counts completed worker tasks and reported tokens across roles. A trailing `+` marks incomplete usage. In narrow splits, the selected worker’s provider and model move to the footer. Press **?** for shortcuts.
 
@@ -355,7 +406,9 @@ At 110 columns and 12 rows the roster and live preview sit side by side. Smaller
 
 **Needs You** appears for a human decision, login, native host change, exhausted attempt budget or required owner approval. Press **!** to cycle through flagged rows and **g** to answer a decision. When a managed run clears its delivery gate, the leader row suggests `fleet pr allow` if you intend to publish. This reminder grants no permission. The leader handles routine coordination within the existing plan and limits. A failed test or review alone does not page you.
 
-A **•** marks unread direct messages across dashboard restarts. Fleet saves an empty local read marker in the run directory when you reach the bottom of the thread. Visit the latest message in **m** to clear it locally. Selecting a row leaves the mark in place. This never acknowledges protocol events or starts an agent.
+In Command Center, each conversation keeps its title color as the list changes. A blue **●** marks unread messages, a red **!** signals failure, a red **●** requests attention, a green **●** indicates work in progress and a gray **○** means idle or finished. Unread takes priority until you read the thread. The blue row follows keyboard focus. With `NO_COLOR`, **•** marks unread and **◆** requests attention.
+
+The roster uses **•** for unread direct messages across dashboard restarts. Fleet saves an empty local read marker in the run directory when you reach the bottom of the thread. Visit the latest message in **m** to clear it locally. Selecting a row leaves the mark in place. This never acknowledges protocol events or starts an agent.
 
 Layout references include Orca’s [agent rows](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/DashboardAgentRow.tsx) and [terminal preview](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/dashboard/terminal-preview/AgentTerminalPreview.tsx).
 
@@ -391,7 +444,11 @@ To continue directly in a supported provider CLI, type `/attach` in a chat, pres
 
 While attached, Fleet holds the session for you. Pending messages can wake an idle leader after you exit. Interactive work does not count as a managed turn. If you change an unfinished worker’s checkout, inspect the diff and hand off the changes before finishing.
 
-Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. **Shift+Enter** starts a new line (use **Alt+Enter** or **Ctrl+J** where the terminal cannot tell it from Enter). A multi-line paste stays one message, and a paste over ten lines collapses to a marker until you send it. A message holds up to 4,000 characters. Type **/** for commands. Agent replies render as Markdown. Use **Tab** or **Shift+Tab** to switch participants and **PgUp/PgDn** to scroll. **Esc** interrupts the leader’s turn and its session stays, so your next message continues it. From a worker’s thread **Esc** returns to the leader. **Ctrl+C** backs out one step at a time: it clears the draft, then interrupts the turn, then leaves on a second press. **Ctrl+D** leaves when the draft is empty. **↑↓** move through a draft and recall what you sent to this participant before, also in earlier sessions. `/resume` lists the other Runs in the repository by what was asked and opens the one you pick. When you leave, the leader’s last reply stays in the terminal. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
+Select a task and press **m** to chat. **Enter** sends one message and leaves the thread open. **Shift+Enter** starts a new line (use **Alt+Enter** or **Ctrl+J** where the terminal cannot tell it from Enter). A multi-line paste stays one message, and a paste over ten lines collapses to a marker until you send it. A message holds up to 4,000 characters. Type **/** to open the command menu above the prompt with `/agents` selected. Up to eight commands appear at once. A blue bar highlights the current row, or a pointer when color is disabled. Type a prefix to filter. If no prefix matches, Fleet tries a fuzzy match (for example, `/rs` finds `/resume`). Use **↑↓** to select, **PgUp/PgDn** to page through matches, **Tab** to complete, **Enter** to run or **Esc** to dismiss. To quit, type `/quit` in full or select it explicitly.
+
+At an empty prompt, **←** opens the agent picker and **?** toggles shortcuts. The picker highlights the current participant. Type to filter agents by name or CLI, or search `/resume` by objective or Run name. The best match is highlighted. Press **Enter** to open it or **Esc** to go back. Pick an existing participant to switch conversations or a compatible CLI marked *New chat* to start a separate Run on your next message. The previous Run stays available through `/resume`. With a draft, **←** moves the cursor as usual.
+
+Agent replies render as Markdown. With an empty prompt use **Alt+←/→** to switch participants. **Tab** queues a follow-up while the leader is busy. Use **PgUp/PgDn** to scroll. **Esc** interrupts the leader’s turn and its session stays, so your next message continues it. From a worker’s thread **Esc** returns to the leader. **Ctrl+C** backs out one step at a time: it clears the draft, then interrupts the turn, then leaves on a second press. **Ctrl+D** leaves when the draft is empty. **↑↓** move through a draft and recall what you sent to this participant before, also in earlier sessions. `/resume` lists the other Runs in the repository by what was asked and opens the one you pick. When you leave, the terminal keeps the latest leader reply received since you opened this Run. Reopening and closing a Run without a new reply leaves the shell clear. In split view the team list scrolls just enough to keep the selected participant visible. Drafts and reading positions stay in memory per conversation. Scrolling up pauses auto-follow until you return to the bottom or send. Reopening details restores your place for the same attempt. Sent messages live in the Run mailbox. This follows Orca’s [recipient and thread routing](https://github.com/stablyai/orca/blob/main/src/cli/orchestration/messages/message-send-handler.ts) and [mailbox ownership](https://github.com/stablyai/orca/blob/main/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts) using Fleet's existing local events.
 
 - Sending to a managed leader can spend a turn. Switching views, reading history and typing are local. An open chat never starts another worker.
 - Worker messages are asynchronous. The worker reads its inbox at checkpoints and can answer with `fleet send user --message TEXT`. A queued message has no guarantee of a reply before exit. Chat always sends an ordinary message, even while a worker awaits a leader reply. Only an explicit reply answers that question. Use **g** for human decisions. Native subagents rely on the host to relay messages.
@@ -405,7 +462,7 @@ Press **Enter** on a roster row or run `fleet status review` or `fleet status te
 | Space | Fold or expand a managed team |
 | ! | Jump to the next flagged task |
 | a | Attach to the selected provider session |
-| m | Open the selected conversation. Use Tab to switch and Ctrl+T to come back. |
+| m | Open the selected conversation. Use Alt+←/→ at an empty prompt to switch and /team to come back. |
 | i | Read event history and receipt status |
 | u | Refresh GitHub status once |
 | p | Open the linked GitHub PR |
@@ -464,6 +521,13 @@ Logs summarize provider events from the last 100 stdout lines within 64 KiB. Use
  Diff shows the patch from the task base and lists untracked names. Review contents of new files separately. Stop requests interrupt only a live managed CLI process group, potentially mid-write. Inspect the checkout before resuming. A targeted resume uses the same binary, worktree, model, effort and recorded ID once. If work is complete use `fleet resume tests --verify-only`. A login failure before a retry returns an ID preserves the previously confirmed target for a user retry only. No new completion evidence is inferred. Missing initial or mismatched IDs block resume. Matching IDs cannot prove memory recall. Requested IDs alone cannot start a retry. A successful worker process without the expected identity enters `inspection_required`. Inspect its diff before handing it off. Finish and delivery also recheck identity. External reviews require a distinct observed session. Pi may instead use a fresh, restricted `--no-session` review in a separate checkout with a matching reported backend. Native reviews still rely on host attestation. Native subagents remain under the original host, including messaging, stopping and recovery.
 
 ## How it works
+
+| Interface | Best for |
+| --- | --- |
+| `fleet` in an interactive terminal | Chat, task navigation, progress, interruptions and human decisions. |
+| CLI subcommands | Native agent calls, scripts, diagnostics and recovery with explicit arguments, exit codes and optional JSON. |
+
+Both interfaces call [shared orchestration code](src/orchestration). For example, choosing a decision in chat and running `fleet gates resolve` use the same validation, save the same answer and wake the leader only when needed. Live and background turns share message claiming, progress accounting and reply delivery. See the [contributor guide](AGENTS.md) for where to add new behavior.
 
 Engineering governance follows the work from the first task assignment to the PR. The native agent coordinates the team. Both the CLI and TUI use the same local task records, session receipts and audit results.
 

@@ -16,9 +16,13 @@ export const waitForMail="const timer=setInterval(()=>{if(require('fs').existsSy
 // The macOS one rejects the socket Node gives a child as stdin, so cat turns it into a pipe.
 const mac=process.platform==='darwin'
 export const hasTerminal=process.platform==='linux' || mac
-// Keys written through macOS script(1) do not reach the dashboard, so tests that type stay on Linux.
-export const typesKeys=process.platform==='linux'
-export const pty=(command:string):[string,string[]]=>mac
+// macOS script(1) drops typed input. An absolute Python 3.9+ path also works
+// inside offline fixtures, which deliberately restrict PATH.
+const python=mac && process.env.FLEET_TEST_PTY_PYTHON
+export const typesKeys=process.platform==='linux' || !!python
+export const pty=(command:string):[string,string[]]=>python
+  ?[python,['-c','import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(["/bin/sh","-c",sys.argv[1]])))',command]]
+  :mac
   ?['sh',['-c','cat | script -q /dev/null sh -c "$0"',command]]:['script',['-qec',command,'/dev/null']]
 export function openTerminal(command:string,options:SpawnOptionsWithoutStdio={}) {
   const child=spawn(...pty(command),{...options,detached:mac})
@@ -54,7 +58,7 @@ export const sid='12345678-1234-1234-1234-123456789abc'
 export const task=(id='api',agent:Record<string,string>=native)=>({id,agent,goal:'Implement '+id,paths:[id]})
 export function repo(t:Pick<import('node:test').TestContext,'after'>) {
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fleet test '))
-  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3}))
   const cwd=path.join(tmp,'repo'), bin=path.join(tmp,'bin')
   for (const dir of [cwd,bin]) fs.mkdirSync(dir)
   // Keep developer-installed agent binaries outside the offline fixtures.

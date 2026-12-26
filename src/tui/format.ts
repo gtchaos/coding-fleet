@@ -1,5 +1,6 @@
 import type {Fields} from '../types.ts'
 import {stdout} from 'node:process'
+import {createRequire} from 'node:module'
 
 export function clean(value:unknown) {
   return String(value ?? '—').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, ' ')
@@ -8,29 +9,17 @@ export function clean(value:unknown) {
 export function prose(value:unknown) {
   return String(value ?? '').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').split('\n').map(clean).join('\n')
 }
-// Measure by what the terminal draws as one glyph. An emoji joined by ZWJ or carrying a skin tone
-// is one wide cell pair. A symbol such as ☁ is narrow unless U+FE0F asks for its emoji form.
-const graphemes=new Intl.Segmenter(undefined,{granularity:'grapheme'})
-const wide=/[\p{Emoji_Presentation}\p{Script=Han}\u3000-\u9fff\uac00-\ud7af\uff01-\uff60]/u
-function cellWidth(segment:string) {
-  return wide.test(segment) || segment.includes('\ufe0f') ? 2 : /^[\p{Mark}\p{Cf}]+$/u.test(segment) ? 0 : 1
-}
-/** Terminal column width of the sanitized text. */
-export function measure(value:unknown) {
-  let n=0
-  for (const {segment} of graphemes.segment(clean(value))) n+=cellWidth(segment)
-  return n
-}
-/** The text cut to a number of terminal columns and padded to exactly that many. */
-export function fit(value:unknown, width:number) {
-  let text = '', n = 0
-  for (const {segment} of graphemes.segment(clean(value))) {
-    const size = cellWidth(segment)
-    if (n + size > width) break
-    text += segment
-    n += size
-  }
-  return text + ' '.repeat(width - n)
+// The runtime and JSON commands only need clean(). Load Pi on first display.
+const require=createRequire(import.meta.url)
+let pi:typeof import('@earendil-works/pi-tui')
+const columns=()=>pi??=require('@earendil-works/pi-tui')
+// Use the editor's cell boundaries everywhere. Strip untrusted escapes
+// first and keep CLI output plain even when cutting a wide glyph.
+export const measure=(value:unknown)=>columns().visibleWidth(clean(value))
+export function fit(value:unknown,width:number) {
+  const {sliceByColumn,visibleWidth}=columns()
+  const text=sliceByColumn(clean(value),0,width,true)
+  return text+' '.repeat(Math.max(0,width-visibleWidth(text)))
 }
 /** Lines hung under the line they belong to, as the branches of a tree. */
 export const hung=(lines:string[])=>lines.map((line,i)=>(i<lines.length-1?'├ ':'└ ')+line)

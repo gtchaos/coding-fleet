@@ -1,5 +1,5 @@
 import type {Message} from '../types.ts'
-import type {Role} from './theme.ts'
+import type {Marker} from './theme.ts'
 
 // The dashboard's words for Fleet's internal names. Commands and JSON keep the internal names, which agents and
 // scripts rely on. A name with no entry here is shown with its underscores as spaces.
@@ -13,15 +13,12 @@ const next:Record<string,string>={
 /** What the Run needs next, for the title. */
 export const nextLabel=(action:string)=>next[action]??action.replaceAll('_',' ')
 
-// The mark and colour for a state, the same wherever a participant is listed. Anything else is waiting its turn.
-const marks:[string[],string,Role][]=[
-  [['running','checking','dispatching','queued','native'],'●','accent'],
-  [['done','passed','pass'],'✓','ok'],
-  [['failed','fail','verification_failed','timed_out','dispatch_failed','mismatch','modified','no_output','rejected'],'✗','bad']]
-export function mark(state:string,needsYou:boolean):[string,Role] {
-  if (needsYou) return ['◆','warn']
-  const found=marks.find(([states])=>states.includes(state))
-  return found?[found[1],found[2]]:['○','muted']
+// Unread takes the marker until the thread is opened. The subtitle keeps the state.
+export function mark(state:string,needsYou:boolean,unread:boolean):Marker {
+  if (unread) return 'unread'
+  if (['failed','fail','verification_failed','timed_out','dispatch_failed','mismatch','modified','no_output','rejected','stale'].includes(state)) return 'error'
+  if (needsYou || state==='input_required') return 'attention'
+  return ['running','checking','dispatching','queued','native'].includes(state)?'working':'idle'
 }
 
 // What is worth saying about a message a person sent. One being read or already read needs no remark.

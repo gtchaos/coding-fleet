@@ -7,7 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {repo,sid,cli,typesKeys,openTerminal,openScreen} from './helpers.ts'
 import {openLiveSession} from '../src/agents/live.ts'
 import {observe,route} from '../src/agents/agents.ts'
-import {chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
+import {leaderPrompt,chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
 import {control} from '../src/orchestration/workers.ts'
 import {edit,read} from '../src/store/store.ts'
 import {view} from '../src/store/view.ts'
@@ -30,6 +30,13 @@ test('codex app-server live session stays warm across two turns and streams toke
         send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
         send({method:'turn/started',params:{threadId:${JSON.stringify(sid)},turn:{id,status:'inProgress'}}})
         send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',command:"/bin/zsh -lc 'git status'"}}})
+        if(turn===1){
+          const item={type:'agentMessage',phase:'commentary',id:'progress'}
+          send({method:'item/started',params:{turnId:id,item}})
+          send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:'Checking.'}})
+          send({method:'item/completed',params:{turnId:id,item:{...item,text:'Checking.'}}})
+          send({method:'item/started',params:{turnId:id,item:{type:'agentMessage',phase:'final_answer'}}})
+        }
         if(turn===2){
           send({method:'item/agentMessage/delta',params:{turnId:id,delta:'Checking.'}})
           send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'Checking.'}}})
@@ -46,10 +53,11 @@ test('codex app-server live session stays warm across two turns and streams toke
   t.after(()=>{process.env.PATH=prev})
   const session=await openLiveSession(route({tool:'codex'}),r.cwd,{...r.env,FLEET_ROLE:'leader',FLEET_TURN:'live-tok',FLEET_NAME:'demo'},{auto:true,token:'live-tok'})
   t.after(()=>session.close())
-  const deltas1:string[]=[], tools1:string[]=[]
-  const r1=await session.turn('first',{onDelta:d=>deltas1.push(d),onTool:x=>tools1.push(x)},5000)
+  const deltas1:string[]=[], progress:string[]=[], tools1:string[]=[]
+  const r1=await session.turn('first',{onProgress:p=>progress.push(p),onDelta:d=>deltas1.push(d),onTool:x=>tools1.push(x)},5000)
   assert.equal(r1.ok,true)
   assert.equal(r1.session,sid)
+  assert.deepEqual(progress,['Checking.'])
   assert.deepEqual(deltas1,['Re:',' first'])
   assert.deepEqual(tools1,['$ git status'])
   assert.equal(r1.answer,'Re: first')
@@ -116,6 +124,9 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   `)
   r.call('run','start goal','--agent','codex','-f','demo')
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
+
+  const initial=read(dir)
+  assert.match(leaderPrompt(initial,[initial.mail[0]],''),/"action":"ack"/)
 
   // 1. Live log `{type:'session', sid}` preserves confirmed evidence during observe()/stop().
   const liveLog=path.join(dir,'live-stale.log')
@@ -245,7 +256,7 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
 })
 
 // Holds each turn open until the test creates a file, like a leader that is still thinking.
-const slowCodex=(starts:string,go:string)=>String.raw`
+const slowCodex=(starts:string,go:string,ready='',answer='')=>String.raw`
   const fs=require('fs'), rl=require('readline')
   if(process.argv[2]!=='app-server') process.exit(9)
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
@@ -253,18 +264,29 @@ const slowCodex=(starts:string,go:string)=>String.raw`
   setTimeout(()=>process.exit(8),30000) // A failed test leaves nothing behind.
   rl.createInterface({input:process.stdin}).on('line',line=>{
     const msg=JSON.parse(line)
-    if(msg.method==='initialize') return send({id:msg.id,result:{}})
+    if(msg.method==='initialize') {
+      const ready=${JSON.stringify(ready)}
+      const initialize=()=>send({id:msg.id,result:{}})
+      if(!ready) return initialize()
+      const timer=setInterval(()=>{if(fs.existsSync(ready)){clearInterval(timer);initialize()}},25)
+      return
+    }
     if(msg.method==='thread/start'||msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
+    fs.appendFileSync(${JSON.stringify(starts)}+'.prompts',JSON.stringify(msg.params.input[0].text)+'\n')
     const id='turn-'+(++n)
     fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
-    send({method:'item/agentMessage/delta',params:{turnId:id,delta:'working on it'}})
+    const answer=${JSON.stringify(answer)}
+    const item={type:'agentMessage',phase:answer?'final_answer':'commentary',id:'progress'}
+    send({method:'item/started',params:{turnId:id,item}})
+    send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:answer||'working on it'}})
+    if(!answer) send({method:'item/completed',params:{turnId:id,item:{...item,text:'working on it'}}})
     const timer=setInterval(()=>{
       if(!fs.existsSync(${JSON.stringify(go)})) return
       clearInterval(timer)
-      send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'finished '+id}}})
+      send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:answer||'finished '+id}}})
       send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
     },50)
   })`
@@ -276,6 +298,147 @@ async function until(check:()=>unknown,ms=15000) {
 }
 const running=(pid:number)=>{try {process.kill(pid,0);return true} catch {return false}}
 
+test('a cold start keeps the first message above progress on the same row through completion',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), ready=path.join(r.tmp,'ready'), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go,ready))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('hello\r')
+  const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ hello'))
+  const queued=await screen.see('❯ hello')
+  assert.doesNotMatch(queued,/You · waiting|1 queued/)
+  assert.ok(row(queued)>=0)
+  fs.writeFileSync(ready,'')
+  const running=await screen.see('working on it')
+  assert.equal(row(running),row(queued))
+  assert.ok(running.indexOf('❯ hello')<running.indexOf('working on it'))
+  fs.writeFileSync(go,'')
+  assert.equal(row(await screen.see('● finished turn-1')),row(queued))
+  fs.rmSync(go)
+  screen.type('second question\r')
+  const warmRow=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ second question'))
+  const sent=await screen.see('❯ second question')
+  assert.ok(warmRow(sent)>row(sent))
+  assert.doesNotMatch(sent,/You · waiting|1 queued/)
+  assert.equal(warmRow(await screen.see('working on it')),warmRow(sent))
+  fs.writeFileSync(go,'')
+  assert.equal(warmRow(await screen.see('● finished turn-2')),warmRow(sent))
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
+test('short replies stay anchored when a small terminal fills and history stays put during completion',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  for (let i=1;i<=5;i++) {
+    const message='hello'+i
+    const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ '+message))
+    screen.type(message+'\r')
+    const sent=row(await screen.see('❯ '+message))
+    assert.ok(sent>=0)
+    assert.equal(row(await screen.see('working on it')),sent)
+    if (i===5) {
+      screen.type('\x1b[5~')
+      const history=await screen.see('❯ hello3')
+      fs.writeFileSync(go,'')
+      const settled=await screen.see('● finished turn-4')
+      assert.deepEqual(settled.split('\n').slice(0,10),history.split('\n').slice(0,10))
+      screen.type('\x1b[6~')
+    } else fs.writeFileSync(go,'')
+    assert.equal(row(await screen.see('● finished turn-'+i)),sent)
+    fs.rmSync(go)
+  }
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
+test('a long streamed answer settles on the same row and transcript navigation preserves the draft',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  const answer=Array.from({length:32},(_,i)=>'段落 '+(i+1)).join('\n\n')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go,'',answer))
+  const screen=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:undefined}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('long\r')
+  const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('段落 32'))
+  const streaming=await screen.see('段落 32▍')
+  fs.writeFileSync(go,'')
+  const done=await screen.see(/段落 32 *$/m)
+  assert.equal(row(done),row(streaming))
+  screen.type('草稿\x14')
+  await screen.see('Transcript · PgUp')
+  screen.type('\x1bOR')
+  await screen.see('Find in transcript')
+  screen.type('段落 12')
+  await screen.see('1/1')
+  screen.type('?')
+  await screen.see('No matches')
+  screen.type('\x7f')
+  await screen.see('1/1')
+  screen.type('\x1b')
+  assert.match(await screen.see(/^(?![\s\S]*1\/1)[\s\S]*Transcript · PgUp/),/段落 12/)
+  screen.type('\x1b[1;5H')
+  await screen.see('❯ long')
+  screen.type('\x1b[1;5F')
+  await screen.see('段落 32')
+  screen.type('\x1b')
+  await screen.see('❯ 草稿')
+  screen.type('\x15\x04')
+  assert.equal(await screen.exited,0)
+})
+
+test('a busy follow-up stays separate from the reply and preserves the next draft',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('hello\r')
+  const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ hello'))
+  const first=await screen.see('working on it')
+  assert.ok(row(first)>=0)
+  screen.type('follow up\t')
+  const queued=await screen.see('You · waiting')
+  assert.equal(row(queued),row(first))
+  assert.match(queued,/working on it[\s\S]*You · waiting · follow up/)
+  assert.doesNotMatch(queued,/❯ follow up/)
+  screen.type('草稿')
+  await screen.see('草稿')
+  fs.writeFileSync(go,'')
+  const done=await screen.see('● finished turn-2')
+  assert.match(done,/❯ hello[\s\S]*finished turn-1[\s\S]*❯ follow up[\s\S]*finished turn-2[\s\S]*草稿/)
+  assert.equal(done.match(/follow up/g)?.length,1)
+  assert.doesNotMatch(done,/You · waiting/)
+  assert.equal(row(done),row(first))
+  screen.type('\x15\x04')
+  assert.equal(await screen.exited,0)
+})
+
+test('live commentary gives way to one reply in the same chat',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t), go=path.join(r.tmp,'go')
+  r.stub('codex',slowCodex(path.join(r.tmp,'starts'),go))
+  const screen=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('check it\r')
+  assert.match(await screen.see('working on it'),/· working on it/)
+  fs.writeFileSync(go,'')
+  const reply=await screen.see('finished turn-1')
+  assert.doesNotMatch(reply,/working on it/)
+  assert.equal(reply.match(/finished turn-1/g)?.length,1)
+  screen.type('\x04')
+  assert.equal(await screen.exited,0)
+})
+
 test('closing the dashboard leaves the leader working through its turn and the messages after it',
   {skip:!typesKeys,timeout:45000},async t=>{
   const r=repo(t), starts=path.join(r.tmp,'starts'), go=path.join(r.tmp,'go')
@@ -285,7 +448,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   t.after(()=>first.child.kill())
   await first.see('Ask a question')
   first.type('build it\r')
-  await first.see('working on it')
+  assert.match(await first.see('working on it'),/· working on it/)
   first.type('\x04')
   assert.equal(await first.exited,0)
   assert.match(first.raw(),/The leader keeps working/)
@@ -300,6 +463,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   second.type('then this\r')
   // A message nobody has read yet waits below the turn in progress. A chat with no plan is not a demand.
   const busy=await second.see('You · waiting')
+  assert.match(busy,/1 queued/)
   assert.ok(busy.indexOf('Working (')<busy.indexOf('then this'),busy)
   assert.doesNotMatch(busy,/no plan yet/)
   second.type('\x04')
@@ -312,6 +476,15 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.equal(s.leader.runs[0].id,id)
   assert.deepEqual(s.leader.runs.map((run:{state:string})=>run.state),['passed','passed'])
   assert.deepEqual(s.mail!.filter(m=>m.from==='leader').map(m=>m.body),['finished turn-1','finished turn-2'])
+  const prompts=fs.readFileSync(starts+'.prompts','utf8').trim().split('\n')
+  assert.equal(prompts.length,2)
+  for (const line of prompts) {
+    const prompt=JSON.parse(line)
+    assert.match(prompt,/Fleet automatically confirms user events without required=true/)
+    assert.match(prompt,/one direct answer without a preamble/)
+    assert.match(prompt,/"action":"auto"/)
+  }
+  assert.deepEqual(s.mail.filter(m=>m.from==='user').map(m=>m.ack?.by),['leader','leader'])
   // One process ran both turns, and nothing stays behind.
   assert.equal(new Set(fs.readFileSync(starts,'utf8').trim().split('\n')).size,1)
   await until(()=>!running(owner) && !running(pid))
@@ -368,7 +541,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   // The conversation stays on screen with its editor. Nothing asks the person to act.
   const stopped=await s.see('Interrupted · send a message to continue')
   assert.match(stopped,/❯ build it/)
-  assert.doesNotMatch(stopped,/Needs You|m chat/)
+  assert.doesNotMatch(stopped,/Needs You|m chat|working on it/)
   await until(()=>read(dir).leader.state==='blocked')
   assert.deepEqual([read(dir).leader.userStopped,read(dir).leader.runs[0].state],[true,'interrupted'])
   // Esc with nothing running does nothing, and the next message continues the same session.

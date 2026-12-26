@@ -1,8 +1,9 @@
 import type {Fields,Fleet,Route} from '../types.ts'
-import {Input,ProcessTerminal,TuiAltScreen,visibleWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
+import {getKeybindings,wrapTextWithAnsi,Input,ProcessTerminal,TuiAltScreen,truncateToWidth,decodePrintableKey,isKeyRelease,parseKey,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,slashCommands,tint,type Block,type Choice,type Conversation} from './chat.ts'
 import {adopt,paint,type Role} from './theme.ts'
 import {clean,hung,measure,prLink,prSummary} from './format.ts'
+import {capabilities,vendorList} from '../agents/agents.ts'
 import {attach} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
@@ -18,7 +19,8 @@ import {resolveGate} from '../orchestration/protocol.ts'
 import {configure} from '../orchestration/notify.ts'
 import {away,channel,outcome,recap,lasted,thread,transcript,unreadMail,markRead} from './thread.ts'
 import {lastSeen,watch} from '../store/presence.ts'
-import {mark,nextLabel} from './words.ts'
+import {Sidebar,sideWidth} from './sidebar.ts'
+import {nextLabel} from './words.ts'
 import {inProgress} from '../store/rules.ts'
 import {location,read} from '../store/store.ts'
 import {summaries,view} from '../store/view.ts'
@@ -30,7 +32,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function windowStart(first:number,height:number,count:number) {
     return Math.max(0,Math.min(Math.max(first,index-height+1),index,count-height))
   }
-  let chatTop=0
+  const side=new Sidebar()
+  let chord=false
   let refreshing=false
   let liveLeader:LeaderConnection|undefined
   let draftAgent:Route|undefined=dir?undefined:choose(repo,options)
@@ -47,7 +50,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   const attention=(t:Fields):string|undefined=>t.attention
   // While a dashboard has the run open, nobody needs a notification about it.
   let leave=()=>{}, absent:Block|undefined
+  const lastReply=(state:Fleet)=>state.mail?.findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')
+  let initialReply:string|undefined
   function present(returning=false) {
+    initialReply=dir?lastReply(snapshot)?.id:undefined
     leave()
     leave=()=>{}
     absent=undefined
@@ -57,8 +63,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   present(true)
   function openChat(next:number) {
-    // A thread left behind stops animating.
-    conversations.get(chat)?.setLive()
     index=next
     chat=channel(data.tasks[index])
   }
@@ -66,8 +70,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     liveLeader?.detach()
     liveLeader=undefined
     if (cmd==='tui' && dir && snapshot.leader) {
-      // Stream deltas redraw purely in-memory (draw), while turn start/end reloads disk state (refresh).
-      liveLeader=connectLeader(dir,()=>draw(),()=>refresh())
+      // Like Pi's message_update, a delta only touches the active reply.
+      // Turn boundaries arrive separately and refresh the durable transcript.
+      liveLeader=connectLeader(dir,()=>{
+        const row=data.tasks[index]
+        if (!activeChat || row?.task!=='leader' || attaching) return
+        syncLive(row,activeChat)
+        tui.requestRender()
+      },refresh)
     }
   }
   const readOnly=(row:Fields)=>row.task==='leader' ? !!leaderBlockReason(row) :
@@ -82,22 +92,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
-    'Tab         Next participant · Shift+Tab previous','Ctrl+T      Team · Ctrl+O expand activity','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
+    '/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
+    '←           Switch agents with an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
   const teamHelp=[
     'Team','Space       Fold / expand managed team','↑↓ or j k   Select a task or scroll','PgUp PgDn   Move a page · Home / End jump','Enter       Results and session','l / d       Logs / diff',
     'i           Inbox · • new direct message','!           Next task needing you','Esc         Back','q           Quit · agents keep working',
     ...(cmd==='tui'?['g           Decide · type the option or its number','a           Attach native interactive CLI session','r / s       Resume / stop with confirmation',
       'p / u       Open / refresh PR','m           Chat with the selected participant']:[])
   ]
-  function wrap(line:string,width:number) {
-    const parts=[]
-    while (line) {
-      const part=fit(line,width).trimEnd()||Array.from(line)[0]
-      parts.push(part)
-      line=line.slice(part.length)
-    }
-    return parts.length?parts:['']
-  }
+  const keys=getKeybindings()
+  keys.setUserBindings({...keys.getUserBindings(),'tui.altScreen.search':['f3',...keys.getKeys('tui.altScreen.search')]})
   const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:false})
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
@@ -135,18 +139,21 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     return fit(line,width)
   }
-  function chatTitle(w:number) {
-    const row=data.tasks[index], pending=data.tasks.filter(attention)
-    const action=pending.length?'! Needs You '+pending.length:''
-    const label=w>=88 && dir?'CODING FLEET  /  '+data.fleet:'Fleet'
-    const participant=data.tasks.length>1?row.task+'  '+row.vendor:row.vendor
-    const lines=[paint(compact(w,[label,participant,action,mode(),project]),pending.length?'warn':'strong')]
-    if (data.pr && rowCount()>=9) lines.push(prLink(data.pr,fit(prSummary(data.pr),w).trimEnd()))
-    return lines
-  }
   // The line under the prompt starts where the prompt's text does.
+  let shortcutsOpen=false, sidebarPinned=false, reading=false
+  const sidebarMin=111
+  function toggleSidebar() {
+    if (stdout.columns<sidebarMin) {notice='Sidebar needs '+sidebarMin+' columns · ← agents';return}
+    side.blur()
+    sidebarPinned=!sidebarPinned
+  }
   const footer=(width:number)=>status(Math.max(1,width-2)).map(line=>'  '+line)
   function status(w:number) {
+    if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
+    if (chord) return [paint('A focus Command Center · Esc cancel','strong'),'']
+    if (shortcutsOpen) return ['Ctrl+X A focus Command Center','/sidebar toggle Command Center','← agents · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+      '↑↓ history · PgUp/PgDn scroll · Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
+      .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
     const row=data.tasks[index]
     const usage=row.reportedTokens==null?'':row.reportedTokens.toLocaleString()+(row.partial?'+':'')+' tokens'
@@ -158,10 +165,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (row.attention && locked() && !choice()) return [paint(fit(row.attention,w),'warn')]
     const model=[row.model==='?'?row.tool:row.model,row.effort==='?'?'':row.effort].filter(Boolean).join(' ')
-    const shortcuts=data.tasks.length>1?'Tab switch · Ctrl+T team · /help':'/help for shortcuts'
-    if (rowCount()<18) return [paint(compact(w,[model,usage,ref,data.tasks.length>1?'Tab switch':'/help']),'muted')]
+    const state=mode()
+    const participant=row.task!=='leader'?row.task+'  '+row.vendor:''
+    const pending=data.tasks.filter(attention).length
+    const alert=pending?'! Needs You '+pending:''
+    if (rowCount()<18) return [paint(compact(w,[state,participant,model,alert,'← agents','? shortcuts',usage,ref,'/help']),'muted')]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
-    const fields:[string,Role][]=[[model,'warn'],[usage,'muted'],[path,'ok'],[ref,'accent']]
+    const subject=participant || (dir && row.goal?clean(row.goal).trim():'')
+    const fields:[string,Role][]=[[model,'warn'],[path,'ok'],[ref,'accent'],[usage,'muted']]
     let line='',used=0
     for (const [value,role] of fields) {
       if (!value) continue
@@ -170,56 +181,29 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       line+=(line?paint(' · ','muted'):'')+paint(clean(value),role)
       used+=size
     }
-    return [line,paint(compact(w,[shortcuts,dir?row.task+' · '+data.fleet:'Enter send']),'muted')]
+    if (subject && used+7<=w) line+=paint(' · ','muted')+paint(truncateToWidth(subject,w-used-3,'…'),'accent')
+    if (side.focused) return [paint(fit([model,path,ref,subject].filter(Boolean).join(' · '),w),'muted'),'']
+    if (chat && thisChat().field.isShowingAutocomplete()) return [line,'']
+    const right=alert || (data.pr?truncateToWidth(clean(prSummary(data.pr)),Math.max(0,w-37),'…'):'')
+    const room=right && measure(right)+35<w?w-measure(right)-2:w
+    const hints=compact(room,[state,room===w?alert:'','← for agents · ? for shortcuts'])
+    const tail=room<w?'  '+(alert?paint(alert,'warn'):prLink(data.pr,right)):''
+    const keys=hints.split(/(←|\?|Ctrl\+T|Tab)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
+    return [line,keys+tail]
   }
   // Chat
   const changed=()=>chat!==channel(data.tasks[index])
   const locked=()=>changed() || (!!dir && readOnly(data.tasks[index]))
   function mode() {
     const row=data.tasks[index]
-    return !dir?'New chat':changed()?'Target changed · Esc to reopen':
+    return !dir?'':changed()?'Target changed · Esc to reopen':
       readOnly(row)?(row.task==='leader' && leaderBlockReason(row) || 'Read only'):
-      row.task!=='leader'?row.state+' · Async':liveLeader?.stream.streaming?'Streaming':
-      row.state==='stale'?'Interrupted · Enter message to continue':
-      row.state==='blocked'?'Paused · Enter message to continue':data.tasks.length===1?'Leader only':'Live session'
+      row.task!=='leader'?'':row.state==='stale'?'Interrupted · Enter message to continue':
+      row.state==='blocked'?'Paused · Enter message to continue':''
   }
-  const sideWidth=29
   function sideLines() {
-    const w=sideWidth-3, tree=data.tasks[0]?.task==='leader', rows=Math.max(1,rowCount()-chatTitle(80).length)
-    chatTop=windowStart(chatTop,Math.max(1,rows-1),data.tasks.length)
-    // With room to spare, each participant at work elsewhere shows its latest step. The open chat shows its own.
-    const busy=data.tasks.filter((t,i)=>i!==index && t.state==='running')
-    const steps=dir && data.tasks.length+busy.length<rows?new Map(busy.map(t=>[t.task,liveActivity(snapshot,t.task,1)[0]])):new Map<string,string>()
-    const title=data.tasks.length>1?'TEAM (Tab switch)':'TEAM'
-    const lines=[paint(fit(title,w),'strong'),...data.tasks.slice(chatTop,chatTop+rows-1).flatMap((t,n)=>{
-      const i=chatTop+n, step=steps.get(t.task)
-      const badge=(attention(t)?'!':' ')+(unread.has(t.task)?'•':' ')
-      const dot=paint(...mark(t.state,!!attention(t)))
-      const branch=!tree?'':i===0?' ':i===data.tasks.length-1?'└':'├'
-      const name=fit(t.task,Math.max(4,w-(tree?6:5)))
-      const label=i===index?paint(name.trimEnd(),'selected')+name.slice(name.trimEnd().length):name
-      const row=(i===index?'›':' ')+badge+branch+dot+' '+label
-      return step?[row,paint(fit('     '+step,w),'muted')]:[row]
-    })]
-    // The participant list gets priority. Fill spare rows with task goals and current states.
-    const tasks=data.tasks.filter(t=>t.task!=='leader' && t.task!=='review')
-    const room=rows-lines.length-2
-    if (room>=2) {
-      const done=tasks.filter(t=>t.state==='done' || t.state==='passed').length
-      lines.push('',paint(fit(tasks.length?'TASKS  '+done+'/'+tasks.length:'TASKS',w),'strong'))
-      if (!tasks.length) lines.push(paint('No tasks yet','muted'))
-      const count=Math.floor(room/2)
-      const first=Math.max(0,tasks.indexOf(data.tasks[index])-count+1)
-      for (const task of tasks.slice(first,first+count)) {
-        const state=fit(nextLabel(task.state),w-8).trimEnd(), name=fit(task.task,Math.max(1,w-measure(state)-3))
-        lines.push(paint(...mark(task.state,!!attention(task)))+' '+name+' '+paint(state,'muted'))
-        lines.push(paint('  '+fit(task.goal??'',w-2),'muted'))
-      }
-    }
-    return Array.from({length:rows},(_,i)=>{
-      const line=lines[i]??''
-      return line+' '.repeat(Math.max(0,w-visibleWidth(line)))+paint(' │ ','muted')
-    })
+    return side.render(data.tasks,index,rowCount(),data.fleet,directory,branch,unread,
+      task=>dir?liveActivity(snapshot,task,1)[0]:undefined)
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
   // Without an editor there is nothing else to do in the thread, so a decision cannot be set aside there.
@@ -240,8 +224,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return waiting.find(d=>d.id===talk?.asked?.id)??(!locked() && talk?.editor.getText()?undefined:waiting[0])
   }
   function decide({id,from}:Decision,chosen:string) {
-    const result=resolveGate(dir,id,chosen)
-    if (!result.duplicate && snapshot.leader) nudge()
+    resolveGate(dir,id,chosen,nudge)
     notice='Decision recorded for '+from
     refresh()
   }
@@ -254,9 +237,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       hint:open.options.length?'↑↓ choose · Enter confirm · Esc later':'Type your answer · Enter sends it · Esc later',
       pick:guard((answer:string)=>{if (!command(answer)) decide(open,answer)})})
   }
-  const parts={sideWidth,splitAt:111,
-    title:panel(chatTitle),side:panel(sideLines),hint:panel(footer),
-    editable:()=>!locked(),submit}
+  const parts={sideWidth,get splitAt(){return sidebarPinned || side.focused?sidebarMin:Infinity},
+    side:panel(sideLines),hint:panel(footer),
+    editable:()=>!reading && !locked(),submit}
   function thisChat() {
     let found=conversations.get(chat)
     if (!found) {
@@ -276,10 +259,18 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const runs=(row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task))?.runs??[]
     const expanded=thisChat().expanded
     const mail=transcript(snapshot.mail??[],row.task,runs,run=>{
-      if (working(row) && run===runs.at(-1)) return ''
+      if (run.state==='running' && run===runs.at(-1)) return ''
       const work=record(run)
       return {body:recap(work,expanded.has(run.id)),foldable:work.calls.length>1}
     })
+    // The host can be connecting before it claims the first message. Only a
+    // previous turn in flight should push queued input below the live reply.
+    if (row.task==='leader' && runs.at(-1)?.state!=='running') {
+      for (const block of mail) if (block.late) {
+        block.late=false
+        if (['queued','idle'].includes(row.state)) block.head=''
+      }
+    }
     // A worker's thread opens with what it was asked to do, so it is never an empty screen.
     if (row.task!=='leader' && row.goal)
       mail.unshift({id:'goal',head:'Task',body:clean(row.goal)+(row.paths?.length?'\nPaths · '+row.paths.join(', '):'')})
@@ -296,33 +287,28 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     return mail.length?mail:[{id:'empty',head:'',body:'No messages yet.'}]
   }
   /** Whether a participant's latest run is still taking steps. */
-  const working=(row:Fields)=>!!dir && (row.state==='running' || row.task==='leader' && !!liveLeader?.stream.streaming)
+  function liveFor(row:Fields) {
+    if (row.task!=='leader' || row.userStopped) return
+    const live=liveLeader?.stream
+    // The persisted reply can arrive before the host's final stream update.
+    if (live?.runId) {
+      const run=snapshot.leader?.runs.at(-1)
+      if (run?.id!==live.runId || run.state!=='running') return
+    }
+    return live
+  }
+  const working=(row:Fields)=>!!dir && (row.state==='running' || !!liveFor(row)?.streaming)
+  let activeChat:Conversation|undefined, renderedRow:Fields|undefined
   function syncChat() {
     const row=data.tasks[index], talk=thisChat()
-    if (!changed()) talk.sync(blocks(row))
+    // A new view gives each participant a new row. Editing and navigating
+    // within the same view need no mail sort or reads of finished tool logs.
+    if (!changed() && (talk!==activeChat || row!==renderedRow)) {
+      talk.sync(blocks(row))
+      renderedRow=row
+    }
     talk.ask(choice())
-    const live=row.task==='leader'?liveLeader?.stream:undefined
-    if (live?.streaming || dir && ['running','queued','checking'].includes(row.state)) {
-      const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
-      const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??owner?.runs.at(-1)?.startedAt)
-      const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
-      const run=owner?.runs.at(-1)
-      const current=row.state==='running' && run?activity(run,!!live?.streaming):undefined
-      const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
-      const expanded=!!run && talk.expanded.has(run.id)
-      const usage=current?.tokens===undefined?'':'last '+current.tokens.toLocaleString('en-US')+' tokens'
-      const phase=live?.streaming?live.phase:row.state
-      const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
-      // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
-      const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
-      const notes=[start?lasted(seconds*1000):'',usage,others?others+(others>1?' workers':' worker')+' active':'',
-        row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
-        tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
-      // A step folded to one line leaves room for the margin and for the branch it hangs on.
-      const width=Math.max(1,chatWidth()-6)
-      const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
-      talk.setLive(action,notes,expanded?hung(steps):steps.map(line=>'▸ '+line),live?.text?live.text+'▍':'')
-    } else talk.setLive()
+    syncLive(row,talk)
     const marker=unread.get(row.task)
     if (!changed() && talk.scroll.isFollowingEnd && marker) {
       try {
@@ -331,6 +317,33 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       } catch { notice='Could not save read marker' }
     }
     return talk
+  }
+  function syncLive(row:Fields,talk:Conversation) {
+    const live=liveFor(row)
+    if (!row.userStopped && (live?.streaming || dir && ['running','queued','checking'].includes(row.state))) {
+      const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
+      const run=owner?.runs.at(-1)
+      const start=live?.streaming?live.startedAt:Date.parse(owner?.checking?.startedAt??(run?.state==='running'?run.startedAt:''))
+      const seconds=start?Math.max(0,Math.floor((Date.now()-start)/1000)):0
+      const current=row.state==='running' && run?activity(run,!!live?.streaming):undefined
+      const tools=current?.lines.length?current.lines:live?.streaming?live.tools:[]
+      const expanded=!!run && talk.expanded.has(run.id)
+      const usage=current?.tokens===undefined?'':'last '+current.tokens.toLocaleString('en-US')+' tokens'
+      const phase=live?.streaming?live.phase:row.state
+      const action=phase && !['running','thinking'].includes(phase)?phase[0].toUpperCase()+phase.slice(1):'Working'
+      // In the leader's thread the line also counts the workers at it, since their own threads are elsewhere.
+      const others=row.task==='leader'?data.tasks.filter(t=>t.type && t.state==='running').length:0
+      const pending=talk.queued
+      const notes=[start?lasted(seconds*1000):'',usage,pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
+        row.task==='leader' && leaderBusy()?'Esc to interrupt':'',
+        tools.length>1?'Ctrl+O '+(expanded?'collapse':'+'+(tools.length-1)):''].filter(Boolean)
+      // A step folded to one line leaves room for the margin and for the branch it hangs on.
+      const width=Math.max(1,chatWidth()-6)
+      const steps=expanded?tools:tools.slice(-1).map(line=>fit(line,width).trimEnd())
+      const details=expanded?hung(steps):steps.map(line=>'▸ '+line)
+      if (live?.progress) details.unshift('· '+fit(clean(live.progress),width).trimEnd())
+      talk.setLive(action,notes,details,live?.text?live.text+'▍':'')
+    } else talk.setLive()
   }
 
   // Roster and detail pages
@@ -342,7 +355,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const rule=()=>paint('─'.repeat(w),'muted')
     const h=Math.max(1,rows-screen.length-(page?1:spacious?6:4))
     if (page) {
-      const content=page.split('\n').flatMap(line=>wrap(line,w))
+      const content=page.split('\n').flatMap(line=>wrapTextWithAnsi(clean(line),w))
       shown=h
       offset = Math.min(Math.max(0,offset), Math.max(0,content.length-h))
       screen.push(...content.slice(offset,offset+h).map(line=>patch?tint(fit(line,w)):fit(line,w)))
@@ -370,7 +383,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       const activity=split?liveActivity(snapshot,row.task,row.state==='running'?6:3):[]
       const detail=[row.task+' · '+row.state,...(hint?[hint]:[]),...result,row.goal,...activity]
       if (row.commit) detail.push('Commit · '+row.commit)
-      const preview=split?detail.flatMap(line=>wrap(clean(line),w-left-3)):[]
+      const preview=split?detail.flatMap(line=>wrapTextWithAnsi(clean(line),w-left-3)):[]
       const side=(i:number)=>split?paint(' │ ','muted')+fit(preview[i]??'',w-left-3):''
       screen.push(paint(' '.repeat(prefix)+header,'strong')+side(0))
       for(let i=0;i<h;i++) {
@@ -404,9 +417,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   })}
   let focused:Component|undefined
   function draw() {
+    if (stdout.columns<sidebarMin) side.blur()
     const talk=chat?syncChat():undefined
+    if (activeChat!==talk) {
+      activeChat?.setLive()
+      activeChat=talk
+    }
     tui.setLayoutRoot(talk?.root??board)
-    const target=talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
+    const target=side.focused || reading?lockedChat:talk?(talk.input??(locked()?lockedChat:talk.editor)):input?.field??board
     if (target!==focused) tui.setFocus(focused=target)
     tui.requestRender()
   }
@@ -471,10 +489,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     liveLeader?.detach()
     leave()
     tui.stop({preserveScreen:true})
-    // Leave the conversation's last word in the terminal, so closing the dashboard does not take the answer with it.
-    const said=dir?(snapshot.mail??[]).findLast(m=>m.from==='leader' && m.to==='user' && m.kind==='message')?.body:undefined
-    if (said) {
-      const lines=said.split('\n').map(clean)
+    // Reopening a thread should not copy the same reply into the terminal on every exit.
+    // A reply can reach disk between the last redraw and Ctrl+D.
+    let reply=dir?lastReply(snapshot):undefined
+    if (dir) try {reply=lastReply(read(dir))} catch { /* keep the last visible reply */ }
+    if (reply?.body && reply.id!==initialReply) {
+      const lines=reply.body.split('\n').map(clean)
       stdout.write(paint('● '+data.fleet,'strong')+'\n'+lines.slice(0,12).join('\n')+(lines.length>12?'\n… fleet --run '+data.fleet+' shows the rest':'')+'\n\n')
     }
     if (working) stdout.write('The leader keeps working. Run fleet to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
@@ -526,7 +546,35 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     scheduleRefresh()
     return refresh()
   }
-  function resetComposer() {
+  function switchAgent() {
+    const items=data.tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
+      description:i===index?'Current chat':nextLabel(t.state)}))
+    // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
+    const allowed=vendorList(options.vendors)
+    const routes=new Map<string,Route>()
+    for (const c of capabilities()) {
+      if (!c.installed || c.tool===data.tasks[0]?.tool || c.requiresModel || options.model || options.provider ||
+        allowed.length && !allowed.includes(c.vendor) || options.transport && !c.transports.includes(options.transport) ||
+        options.effort && !c.effort) continue
+      const key='new:'+c.tool
+      routes.set(key,choose(repo,{...options,agent:c.tool}))
+      items.push({value:key,label:c.tool,description:'New chat · '+c.vendor})
+    }
+    menu={id:'agents',title:'Switch agent',items,current:items[index]?.value,search:'Search agents',hint:'↑↓ select · Enter open · Esc cancel',
+      pick:guard((value:string)=>{
+        menu=undefined
+        const agent=routes.get(value)
+        if (agent) {
+          if ([...conversations.values()].some(c=>c.editor.getText())) throw Error('Send or clear drafts before starting a new chat')
+          resetComposer(agent)
+        } else {
+          const next=data.tasks.findIndex(t=>'chat:'+t.task===value)
+          if (next<0) throw Error('Agent no longer available')
+          openChat(next)
+        }
+      })}
+  }
+  function resetComposer(agent?:Route) {
     liveLeader?.detach()
     liveLeader=undefined
     conversations.clear()
@@ -535,7 +583,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     dir=''
     present()
     options={...options,publish:undefined,key:undefined}
-    draftAgent=choose(repo,options)
+    draftAgent=agent??choose(repo,options)
     snapshot=emptyRun(draftAgent)
     data=emptyView(draftAgent)
     index=0
@@ -573,7 +621,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (arg) return false
     const run:Record<string,()=>void>={
-      quit,exit:quit,q:quit,team:leaveChat,
+      quit,exit:quit,q:quit,team:leaveChat,agents:switchAgent,sidebar:toggleSidebar,
       decide() {
         if (!decisions().length) throw Error('No pending decisions')
         later.clear()
@@ -583,7 +631,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         const {home,list}=location(repo)
         const runs=summaries(home,list).filter(r=>r.state!=='unavailable' && r.fleet!==data.fleet)
         if (!runs.length) throw Error('No other runs in this repository')
-        menu={id:'resume',title:'Open a run',hint:'↑↓ choose · Enter open · Esc cancel',
+        menu={id:'resume',title:'Open a run',search:'Search runs',hint:'↑↓ choose · Enter open · Esc cancel',
           items:runs.map(r=>({value:r.fleet,label:clean(r.objective??r.fleet),
             description:[nextLabel(r.state),r.tasks?r.done+'/'+r.tasks+' done':'',r.fleet].filter(Boolean).join(' · ')})),
           pick:guard((name:string)=>openRun(location(repo,name).dir!))}
@@ -618,7 +666,6 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   function leaveChat() {
     if (!dir) throw Error('No team yet. Send a message to start.')
-    conversations.get(chat)?.setLive()
     chat=''
     refresh()
   }
@@ -647,14 +694,25 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw:string):boolean {
     const talk=thisChat(), {scroll}=talk, k=parseKey(raw)
-    if (k==='ctrl+o') {
+    if (reading) {
+      if (k==='escape' || k==='ctrl+t' || k==='ctrl+c') reading=false
+      else if (k==='up' || k==='down') scroll.scrollBy(k==='up'?-1:1)
+      return true
+    }
+    if (shortcutsOpen) {
+      shortcutsOpen=false
+      if (raw==='?' || k==='escape') return true
+    } else if (raw==='?' && !talk.asked && !talk.field.getText()) {shortcutsOpen=true;return true}
+    if (k==='ctrl+o' || k==='f4') {
       const row=data.tasks[index]
       const owner=row.task==='leader'?snapshot.leader:snapshot.tasks.find(t=>t.id===row.task)
       talk.toggleSteps(chatWidth(),working(row)?owner?.runs.at(-1)?.id:undefined)
+      renderedRow=undefined
       return true
     }
-    if (k==='ctrl+t') {leaveChat();return true}
-    if (talk.field.isShowingAutocomplete()) return false
+    if (k==='ctrl+t' && !talk.asked) {reading=true;return true}
+    if (!talk.choices && talk.field.isShowingAutocomplete()) return false
+    if (k==='left' && !talk.asked && !talk.field.getText()) {switchAgent();return true}
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
     // A choice on screen takes Escape to close it or set aside what is pending, and a digit to pick. Its list takes the rest.
     const open=choice()
@@ -667,9 +725,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return true
     }
     if (open && thisChat().choices) {
-      const picked=/^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
+      if (k==='tab' || k==='shift+tab') return true
+      const picked=!talk.filtering && /^[1-9]$/.test(raw)?open.items[Number(raw)-1]:undefined
       if (picked) {open.pick(picked.value);return true}
-      if (k!=='tab' && k!=='shift+tab' && k!=='escape') return false
+      if (k!=='escape') return false
     }
     // Escape stops or steps back, and never opens another screen: it interrupts the leader's turn, reopens a thread
     // whose participant changed, and returns from a worker to the leader.
@@ -682,9 +741,14 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       return true
     }
     if (k==='ctrl+d' && !talk.field.getText()) {quit();return true}
-    if (k==='tab' || k==='shift+tab') {
+    if (k==='tab' && !talk.asked && !locked() && leaderBusy() && data.tasks[index].task==='leader' && talk.editor.getText().trim()) {
+      talk.editor.handleInput('\r')
+      return true
+    }
+    if ((k==='alt+left' || k==='alt+right') && !talk.asked && !talk.field.getText()) {
+      if (data.tasks.length<2) return true
       folded=false
-      openChat((index+(k==='tab'?1:-1)+data.tasks.length)%data.tasks.length)
+      openChat((index+(k==='alt+right'?1:-1)+data.tasks.length)%data.tasks.length)
       return true
     }
     // Up and Down belong to the editor: they move through a draft and recall what was sent before.
@@ -708,12 +772,33 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
   }
   tui.addInputListener(raw=>{
-    if (isKeyRelease(raw)) return
+    if (isKeyRelease(raw) || tui.hasOverlay()) return
     if (attaching) return {consume:true}
     const again=leaving
     leaving=false
     notice=''
-    if (parseKey(raw)==='ctrl+c') {
+    const key=parseKey(raw)
+    if (chat && !reading && (chord || key==='ctrl+x' || raw==='\x18a')) {
+      const focus=raw==='a' || raw==='A' || raw==='\x18a'
+      chord=!chord && !focus
+      if (focus) {
+        if (stdout.columns<sidebarMin) notice='Sidebar needs '+sidebarMin+' columns · ← agents'
+        else if (side.focused) side.blur()
+        else {shortcutsOpen=false;side.focus(data.tasks[index])}
+      }
+      draw()
+      if (chord || focus || key==='escape') return {consume:true}
+    }
+    if (chat && side.focused) {
+      guard(()=>{
+        if (key==='t') {side.blur();leaveChat()}
+        else if (key==='ctrl+c') side.blur()
+        else side.key(raw==='?'?'?':key??'',data.tasks,openChat)
+      })()
+      return {consume:true}
+    }
+    if (!reading && key==='ctrl+c') {
+      if (chat && menu) {menu=undefined;draw();return {consume:true}}
       guard(()=>cancel(again))()
       return {consume:true}
     }
@@ -725,7 +810,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function boardKey(k:string,ch:string) {
     const row=data.tasks[index]
     if (k==='q' || k==='ctrl+d') return quit()
-    if (!confirm && !page && cmd==='tui' && (k==='escape' || k==='ctrl+t')) return openChat(index)
+    if (!confirm && !page && cmd==='tui' && k==='escape') return openChat(index)
     if (!confirm && !page && cmd==='tui' && k==='u' && !refreshing) {
       refreshing=true
       notice='Refreshing PR'

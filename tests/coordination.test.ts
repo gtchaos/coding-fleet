@@ -48,6 +48,7 @@ test('claimed mandatory mail survives resume with its ID and cannot be ignored',
     "const fs=require('fs')",
     "if(!process.argv.includes('resume'))fs.writeFileSync('api','done')",
     "else {const m=JSON.parse(process.argv.at(-1).split('Messages: ')[1].split('\\n')[0])[0]",
+    "if(m.action!=='ack'||!m.redelivered||!m.required||m.previousTurns||m.key)process.exit(7)",
     "require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'ack',m.id])}"
   ].join('\n'))
   r.init({tasks:[task('api',codex)]})

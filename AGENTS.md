@@ -1,0 +1,57 @@
+# Coding Fleet contributor guide
+
+Coding Fleet is a terminal workspace for native coding agents. Treat Fleet as a local agent gateway that connects sessions, coordinates work and verifies delivery. Keep the common path simple enough for someone who only knows `fleet`.
+
+## Product and architecture principles
+
+- **TUI First.** Design everyday workflows around conversation, slash commands and discoverable shortcuts in `src/tui`. A simple question should get one direct reply. Keep routine receipts quiet, show progress separately and surface decisions, failures and uncertain delivery. Reuse the existing Run for history and recovery even when no team is needed.
+- **CLI Internal.** Treat subcommands primarily as a protocol for agents, automation, diagnostics and recovery. Prefer exposing an existing runtime action in the TUI over adding a parallel user workflow. Preserve existing commands, flags, exit codes and machine-readable output. Any deprecation needs an explicit migration plan.
+- **Native Agent First.** Let the selected agent own reasoning, tool selection and execution, context management and model retries. Keep adapters in `src/agents` focused on process and session control, protocol translation, permission requests and usage events.
+- **Runtime Independent.** Keep rendering and input in the TUI. Put turn ownership, message delivery, wake-ups, recovery and state transitions in `src/orchestration` and `src/store`. Share lifecycle rules across live and background execution while keeping transport differences explicit. Closing the dashboard must preserve active work. Interrupting it is a separate user action.
+
+## Where a change belongs
+
+| Owner | Responsibility |
+| --- | --- |
+| TUI (`src/tui`) | Translate keystrokes and slash commands into actions. Render snapshots and events. Keep drafts, selection and scrolling local. |
+| CLI (`bin/fleet.ts`, `src/cli`) | Parse flags, validate command syntax and format text, JSON and exit codes for callers. |
+| Shared runtime (`src/orchestration`, `src/store`) | Own business validation, state transitions, persistence, retries, wake-up policy and message delivery. |
+| Governance (`src/governance`, `src/orchestration/delivery.ts`) | Enforce authorization and evidence requirements regardless of entry point. |
+
+For a new action, find the existing runtime operation first. Put any missing business rule there once. Give each entry point only the input and output it needs. Avoid parsing another interface's display text or adding a second implementation for a shortcut.
+
+For example, `resolveGate` decides whether a committed decision needs a wake-up. The caller supplies how to reach the leader. Likewise, live and background execution share `beginLeaderTurn` and `finishLeaderTurn`. Keep transport-specific session startup and streaming outside those functions. Test the rule once and check each entry point's wiring.
+
+## Chat implementation
+
+Reuse pi-tui for editing, selection, layout, cell widths, scrolling and search. Check the matching version of Pi's interactive mode before introducing a new chat control. Update the active reply in place on streaming events. Reconcile saved messages and tool history on state changes and explicit detail toggles. Keep the native session as the sole owner of each agent turn. Fleet owns participant routing, draft isolation, queued delivery and approvals.
+
+## Chat shortcuts
+
+Start in full-width chat. Match Codex CLI's keyboard help for shared actions and keep Fleet-specific operations discoverable through slash commands. At an empty prompt, ← opens the agent picker and Alt+←/→ switches participants. Preserve cursor movement when editing. Keep Tab completion ahead of queueing a follow-up. Test the bindings in a terminal with a draft and with an empty prompt.
+
+## Command Center colors
+
+Keep three independent visual cues, following the [Codex CLI thread colors](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/thread_color.rs) and [row rendering](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/app/agent_center/rows.rs#L470-L529).
+
+- **Titles identify conversations.** Choose a stable theme-aware accent from the Run and participant IDs. Keep it across renames, reordering, filters, retries and status changes. Palette collisions are fine.
+- **One marker communicates state.** Unread takes priority (blue ●), then errors (red !), human attention (red ●), active work (green ●) and idle or finished work (gray ○). Keep the state text or current activity visible when space permits. Browsing must preserve unread markers.
+- **Background shows focus.** Use a full-width blue highlight with dark text for keyboard selection and a subtle surface for the open thread when focus returns to chat. Preserve the marker and the › pointer. Use distinct symbols under `NO_COLOR` and verify light and dark themes.
+
+## Agent communication
+
+Use Orca's [agent-facing message views](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-agent-views.ts) and [mailbox handlers](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-inbox-handlers.ts) as design references. Preserve Fleet's local protocol and existing callers.
+
+- Keep delivery policy and agent-facing fields in [protocol.ts](src/orchestration/protocol.ts). Keep history inspectable. Give agents only the fields needed for the event. Preserve native brief IDs and their explicit acknowledgment flow.
+- Derive identity, routing, receipt actions and outcomes from runtime state. Keep sender content separate. A message cannot authorize publication or satisfy a delivery gate.
+- Use passive notes for progress, messages for instructions, correlated questions and replies for answers, and gates for human decisions. Preserve identity on retries. Test duplicates, interrupted turns, stale attempts and re-delivery before changing these semantics.
+
+## Engineering safeguards
+
+Keep delivery checks in `src/governance` and `src/orchestration/delivery.ts`. Verify the exact commit, audit evidence and publication authorization on every Fleet publication path. A successful agent response or a UI confirmation alone cannot establish that checks passed.
+
+Prefer deleting duplicate logic and reusing existing modules before adding abstractions or dependencies. Consult [Orca](https://github.com/stablyai/orca) for interaction and runtime design and adapt useful patterns to the terminal.
+
+## Verification
+
+Run `npm run typecheck` and relevant `node --test tests/<name>.test.ts` tests for code changes. For lifecycle changes, cover live and background turns, dashboard disconnect, interruption and recovery. For TUI changes, check keyboard behavior in a pseudo-terminal and report skipped tests. For chat changes, reuse Pi TUI components and check intermediate frames during startup, streaming, queued follow-ups and completion. Verify message order, stable positions when content fits, and draft retention. On macOS, run the keyboard tests with Python 3.9+ via `FLEET_TEST_PTY_PYTHON="$(command -v python3)" node --test tests/live.test.ts tests/terminal.test.ts`. Use the offline fixtures by default. See [Development](README.md#development) for the full suite and optional paid smoke tests.

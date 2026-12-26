@@ -22,7 +22,7 @@ export const commands:Record<string,CommandSpec>={
   logs:spec('Read worker output','TASK','follow tail stderr raw'),
   diff:spec('Patch and untracked names','TASK'),
   send:spec('Send a message or passive note','TO','message note require-ack key'),
-  inbox:spec('Inspect or claim events','','take pending'),
+  inbox:spec('Inspect or claim events','','take pending limit'),
   stop:spec('Stop one managed attempt, or settle one whose process has exited','TASK',target),
   resume:spec('Continue a worker or leader. May consume model quota.','TASK|leader',target+' once verify-only timeout'),
   handoff:spec('Transfer scoped progress','TASK|review|leader',route+' summary reason native-stopped reviewer once '+target),
@@ -75,6 +75,7 @@ const examples:Record<string,string[]>={
     'No model calls or leader wake. No retries of checks or audits. Other tasks continue.'],
   resume:['After a controller crash, use fleet recover first. Check identity and changes before continuing.',
     'fleet resume leader --once','fleet resume api','fleet resume api --session ID --verify-only','fleet resume api --once   Grant one extra attempt as a human'],
+  inbox:['fleet inbox --limit 20    Newest history','fleet inbox --take --limit 8    Claim oldest eligible messages first'],
   logs:['fleet logs api --follow','fleet logs api --tail 20 --stderr','Default 100 lines within 64 KiB. --raw skips event summaries.'],
   doctor:['fleet doctor --agent claude','fleet doctor --agent agy --transport acp'],
   notify:['fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN','fleet notify slack https://hooks.slack.com/services/T000/B000/TOKEN','fleet notify events decision,done'],
@@ -86,7 +87,7 @@ const examples:Record<string,string[]>={
 }
 export const bool=new Set('design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(' '))
 export const many=new Set(['option','protect','ack'])
-const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',
+const labels:Record<string,string>={agent:'TOOL',timeout:'SECONDS',session:'ID',attempt:'ID',tail:'LINES',limit:'COUNT',
   transport:'acp|cli',permissions:'auto|ask',publish:'draft|ready',message:'TEXT',note:'TEXT',summary:'TEXT',reason:'TEXT',option:'LABEL',plan:'FILE',vendors:'LIST'}
 // Like Orca's --body-file: text comes from a file, so no shell quoting can change it.
 export const fileText=new Set(['message','note','summary','reason','body'])

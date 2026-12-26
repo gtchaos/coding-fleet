@@ -1,17 +1,19 @@
-import type {Fields,Message,Run} from '../types.ts'
+import type {Fields,Run} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {instructions} from '../governance/brief.ts'
 import {edit,read} from '../store/store.ts'
-import {asked,mayTurn} from '../store/rules.ts'
+import {mayTurn} from '../store/rules.ts'
 import {attached,identified,stalled} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
-import {background,cleanEnv,leaderPrompt} from './leader.ts'
-import {confirm,post,report,reserve,settle,waiting,noteStalled} from './protocol.ts'
+import {background,cleanEnv,checkTurnBudget,beginLeaderTurn,finishLeaderTurn} from './leader.ts'
+import {settle,waiting,noteStalled} from './protocol.ts'
 
 export interface LiveStreamState {
   streaming:boolean
+  runId?:string
+  progress?:string
   phase:string
   startedAt:number
   text:string
@@ -43,6 +45,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
   }
   const setStreaming=(active:boolean,phase='')=>{
     stream.streaming=active
+    stream.runId=active?activeRunId:''
+    stream.progress=''
     stream.phase=phase
     stream.startedAt=active?Date.now():0
     clearInterval(tickTimer)
@@ -116,7 +120,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         const pending=waiting(snap)
         if (!pending.length) return
         if (!mayTurn(c,pending)) {
-          edit(dir,s=>{s.leader.state='blocked';s.leader.error='Turn budget exhausted'})
+          // A human message may have arrived since the snapshot. Retry with fresh state.
+          if (edit(dir,s=>s.leader?.state===c.state && !attached(s.leader) && checkTurnBudget(s.leader,waiting(s)))) continue
           onState()
           return
         }
@@ -137,10 +142,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           const leader=s.leader
           if (!leader || leader.state==='running' || leader.state==='blocked' || attached(leader)) return
           const due=waiting(s)
-          if (!due.length) return
-          if (!mayTurn(leader,due)) {leader.state='blocked';leader.error='Turn budget exhausted';return}
+          if (!due.length || !checkTurnBudget(leader,due)) return
           const batch=due.slice(0,8)
-          const prev=leader.runs.at(-1)
           const old=latestSession(leader)
           const sid=live.sessionId??old??null
           const run:Run={
@@ -150,18 +153,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             evidence:sid?(old?'confirmed':'observed'):'unknown',
             startedAt:new Date().toISOString(),state:'running',log:path.join(dir,randomUUID()+'.log')
           }
-          reserve(batch,run.id)
-          run.asked=asked(batch) || undefined
-          leader.state='running'
-          delete leader.preflight
-          delete leader.error
-          delete leader.gate
-          const taken=leader.runs.findLastIndex((r:Run)=>r.briefed && r.state==='passed' && r.session===run.session)
-          const briefed=!!(prev?.state==='passed' && taken>=0 && leader.runs.length-taken<=10 && prev.session===run.session)
-          run.briefed=!briefed || undefined
-          run.mark=leader.actions??0
-          leader.runs.push(run)
-          return {run,timeout:(leader.timeout??900)*1000,input:leaderPrompt(s,batch,rules,briefed)}
+          return {run,timeout:(leader.timeout??900)*1000,input:beginLeaderTurn(s,run,batch,rules)}
         })
         if (!claimed) {setStreaming(false);onState();return}
         const {run,timeout,input}=claimed
@@ -191,7 +183,12 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
             onPhase(phase) {
               if (!stream.text) {stream.phase=phase;notifyStream(true)}
             },
+            onProgress(text) {
+              stream.progress=text.slice(0,512)
+              notifyStream(false)
+            },
             onDelta(chunk) {
+              stream.progress=''
               stream.phase='streaming'
               stream.text+=chunk
               notifyStream(false)
@@ -220,31 +217,7 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         if (result.error) run.error=result.error
         if (result.answer) run.answer=result.answer.slice(-8000)
         if (!result.ok && live.closed) dropSession()
-        edit(dir,s=>{
-          const current=s.leader
-          if (!current || current.runs.at(-1)?.id!==run.id) return
-          if (current.userStopped) {
-            run.state='interrupted'
-            run.success=false
-            run.error='user_stopped'
-          }
-          run.progressed=run.state==='passed' && (current.actions??0)>(run.mark??0)
-          delete run.mark
-          delete run.live
-          Object.assign(current.runs.at(-1)!,run)
-          if (run.state==='passed') {
-            for (const m of s.mail??[]) if (m.turn===run.id && !m.ack && m.from==='user' && !m.required) confirm(m,'leader')
-          }
-          settle(s,run)
-          current.state=run.state==='passed' && !current.userStopped?'idle':'blocked'
-          current.error=current.userStopped?'user_stopped':run.error
-          if (run.state==='passed' && !mayTurn(current,waiting(s))) {
-            current.state='blocked'
-            current.error='Turn budget exhausted'
-          }
-          if (run.answer && run.evidence!=='mismatch')
-            post(s,'leader','user',report(run.answer).trim().slice(0,4000)||'(empty)',undefined,'message',{},true)
-        })
+        edit(dir,s=>finishLeaderTurn(s,run))
         setStreaming(false)
         stream.text=''; stream.tools=[]
         onState()
