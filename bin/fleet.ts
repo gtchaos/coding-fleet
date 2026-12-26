@@ -20,7 +20,7 @@ import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orch
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
 import {followPR,pausePR} from '../src/orchestration/follow-pr.ts'
 import {delivery} from '../src/orchestration/delivery.ts'
-import {prLink,prSummary,clean,fit} from '../src/tui/format.ts'
+import {prLink,prSummary,clean,fit,format,roster} from '../src/tui/format.ts'
 import {audit,gate,amend} from '../src/governance/audit.ts'
 
 import {outcome} from '../src/tui/thread.ts'
@@ -30,39 +30,6 @@ import {recent,follow,progressSteps} from '../src/orchestration/logs.ts'
 import {configure,listen} from '../src/orchestration/notify.ts'
 
 listen()
-
-function format(data:unknown) {
-  if (typeof data === 'string') return data.split('\n').map(clean).join('\n')
-  if (Array.isArray(data)) return data.map(clean).join('\n')
-  return Object.entries(data??{}).map(([k,v]) =>
-    k.padEnd(16) + clean(v && typeof v==='object' ? JSON.stringify(v) : v)).join('\n')
-}
-function roster(view:Fields, width:number, style?:(key:string,value:string,row:Fields)=>string) {
-  const fields:[string,number][]=[['task',16],['vendor',14],['state',18],['tokens',16],['left',7],['model',20]]
-  const notes=view.tasks.some((t:Fields)=>t.note)
-  if (notes && !style) fields.push(['note',24])
-  fields.push(['effort',8],['session',36])
-  if (notes && style) fields.push(['note',24])
-  if (style && width<67) {
-    fields.splice(0,fields.length,['task',Math.max(8,Math.min(30,width-(width>=41?31:28)))],['state',16],['tokens',10])
-    if (width>=41) fields.unshift(['icon',2])
-  }
-  let remaining=width
-  const visible=fields.filter(([,w])=>{remaining-=w+1;return remaining>=-1})
-  const padding=style?' '.repeat(width-Math.max(0,visible.reduce((n,[,size])=>n+size+1,-1))):''
-  const line = (row?:Fields) => {
-    const cells=visible.map(([key, size]) =>{
-      if (key==='icon') return fit(row?.vendor.split(' ')[0]??'',size)
-      const value=row?row[key]:key.toUpperCase()
-      const cell=style && key==='task' && value.length>size?value.slice(0,size-1)+'…':fit(value,size)
-      return row && style ? style(key,cell,row) : cell
-    }).join(' ')
-    return style ? cells+padding : cells.trimEnd()
-  }
-  const title=`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`
-  return [Number.isFinite(width)?fit(title,width).trimEnd():title,
-          line(), ...view.tasks.map((r:Fields) => line(r))]
-}
 
 function overview(rows:ReturnType<typeof summaries>) {
   return ['RUN               STATE                TASKS    TOKENS       PR       TITLE / OBJECTIVE',
@@ -221,7 +188,7 @@ async function main() {
     const {dir,duplicate}=start(repo,a,name)
     if (!a.json && stdin.isTTY && stdout.isTTY) {
       const {dashboard}=await import('../src/tui/dashboard.ts')
-      return dashboard(dir,repo,'tui',roster,format,fit,a,true)
+      return dashboard({dir,repo,cmd:'tui',options:a,startInChat:true})
     }
     if (!duplicate) return runLeader(dir)
     const data=view(dir)
@@ -237,7 +204,7 @@ async function main() {
   // Bare interactive startup is a blank composer. Only the explicit roster infers a Run.
   if (cmd==='tui' && !a.fleet && (chatFirst || !list.length)) {
     const {dashboard}=await import('../src/tui/dashboard.ts')
-    return dashboard('',repo,'tui',roster,format,fit,a,true)
+    return dashboard({dir:'',repo,cmd:'tui',options:a,startInChat:true})
   }
   if (cmd==='tui' && !a.fleet && list.length>1) {
     const latest=summaries(home,list).find(r=>r.state!=='unavailable')
@@ -311,7 +278,7 @@ async function main() {
       need(tty,'Fork requires an interactive terminal')
       const fork=newFork(read(dir),name??'leader')
       const {dashboard}=await import('../src/tui/dashboard.ts')
-      return dashboard(dir,repo,'tui',roster,format,fit,a,true,fork)
+      return dashboard({dir,repo,cmd:'tui',options:a,startInChat:true,reconnect:fork})
     }
     if (cmd==='attach') {
       const target=name??'leader', state=read(dir)
@@ -323,7 +290,7 @@ async function main() {
       }
       if (tty && mode==='reconnect') {
         const {dashboard}=await import('../src/tui/dashboard.ts')
-        return dashboard(dir,repo,'tui',roster,format,fit,a,true,{target,attempt})
+        return dashboard({dir,repo,cmd:'tui',options:a,startInChat:true,reconnect:{target,attempt}})
       }
       attach(dir,target,attempt)
       return
@@ -345,7 +312,7 @@ async function main() {
 
   const {dashboard}=await import('../src/tui/dashboard.ts')
   // A Run with a leader opens on its conversation, whatever state the leader is in. The thread says what stopped it.
-  dashboard(dir,repo,a.watch?'watch':cmd,roster,format,fit,a,chatFirst && !!read(dir).leader)
+  dashboard({dir,repo,cmd:a.watch?'watch':cmd,options:a,startInChat:chatFirst && !!read(dir).leader})
 }
 
 main().then(()=>{

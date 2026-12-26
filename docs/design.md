@@ -10,7 +10,7 @@ Fleet connects the coding agents already on your machine. Each agent manages its
 
 | Part | Responsibility |
 | --- | --- |
-| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing and layout. |
+| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) connects views to the [Run monitor](../src/orchestration/run-monitor.ts). |
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
 | [Shared runtime](../src/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
 | [Agent adapters](../src/agents) | Start or resume native agents and translate requests and progress updates. |
@@ -31,7 +31,7 @@ Worktrees separate edits. They still share the machine, credentials and Git hist
 
 Fleet keeps task records, messages and session IDs under `fleet-node/` in Git's common directory. Managed agents can continue after the dashboard closes.
 
-A [terminal host](../src/orchestration/terminal-host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
+A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 
 A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
 
@@ -49,4 +49,10 @@ External programs can bypass this lock. Before resuming, Fleet checks known CLI 
 
 Imagine the reviewer approved commit **A**. A worker then changes the retry logic, creating **B**. The tests and review covered **A**. The last edit still needs checking.
 
-Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. Protected changes also require human sign-off. A change in a retained worker checkout or a task file on the checked-out integration branch invalidates the audit at the gate. Before [publishing](../src/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
+Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. Protected changes also require an approval record. A change in a retained worker checkout or a task file on the checked-out integration branch invalidates the audit at the gate. Before [publishing](../src/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
+
+## What does Fleet trust?
+
+Use trusted agents and repositories. Fleet checks `FLEET_ROLE` to prevent accidental approval by an agent. A process with the same OS account can change its environment or local records. The terminal socket also trusts that account. Its directory is private to the user and clients do not authenticate separately.
+
+Keep publishing credentials out of untrusted sessions. Enforce independent approvals and required checks on the remote repository when those controls must hold against local processes.

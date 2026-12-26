@@ -52,3 +52,36 @@ export function prLink(pr:Fields,label=pr.url) {
     return clean(label)
   return '\x1b]8;;'+pr.url+'\x1b\\'+clean(label)+'\x1b]8;;\x1b\\'
 }
+
+export function format(data:unknown) {
+  if (typeof data === 'string') return data.split('\n').map(clean).join('\n')
+  if (Array.isArray(data)) return data.map(clean).join('\n')
+  return Object.entries(data??{}).map(([k,v]) =>
+    k.padEnd(16) + clean(v && typeof v==='object' ? JSON.stringify(v) : v)).join('\n')
+}
+export function roster(view:Fields, width:number, style?:(key:string,value:string,row:Fields)=>string) {
+  const fields:[string,number][]=[['task',16],['vendor',14],['state',18],['tokens',16],['left',7],['model',20]]
+  const notes=view.tasks.some((t:Fields)=>t.note)
+  if (notes && !style) fields.push(['note',24])
+  fields.push(['effort',8],['session',36])
+  if (notes && style) fields.push(['note',24])
+  if (style && width<67) {
+    fields.splice(0,fields.length,['task',Math.max(8,Math.min(30,width-(width>=41?31:28)))],['state',16],['tokens',10])
+    if (width>=41) fields.unshift(['icon',2])
+  }
+  let remaining=width
+  const visible=fields.filter(([,w])=>{remaining-=w+1;return remaining>=-1})
+  const padding=style?' '.repeat(width-Math.max(0,visible.reduce((n,[,size])=>n+size+1,-1))):''
+  const line = (row?:Fields) => {
+    const cells=visible.map(([key, size]) =>{
+      if (key==='icon') return fit(row?.vendor.split(' ')[0]??'',size)
+      const value=row?row[key]:key.toUpperCase()
+      const cell=style && key==='task' && measure(value)>size?fit(columns().truncateToWidth(clean(value),size,'…'),size):fit(value,size)
+      return row && style ? style(key,cell,row) : cell
+    }).join(' ')
+    return style ? cells+padding : cells.trimEnd()
+  }
+  const title=`CODING FLEET  ${view.fleet}   ${view.head.slice(0,8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`
+  return [Number.isFinite(width)?fit(title,width).trimEnd():title,
+          line(), ...view.tasks.map((r:Fields) => line(r))]
+}

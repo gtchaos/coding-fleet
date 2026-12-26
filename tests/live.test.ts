@@ -5,6 +5,7 @@ import path from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {repo,sid,cli,typesKeys,openTerminal,openScreen} from './helpers.ts'
+import {version} from '../src/paths.ts'
 import {openLiveSession} from '../src/agents/live.ts'
 import {observe,route} from '../src/agents/agents.ts'
 import {leaderPrompt,chatSendLeader,leaderBlockReason,send,wake} from '../src/orchestration/leader.ts'
@@ -18,6 +19,7 @@ test('codex app-server live session stays warm across two turns and streams toke
   const r=repo(t)
   const starts=path.join(r.tmp,'starts')
   r.stub('codex',String.raw`
+    require('fs').writeFileSync(2,Buffer.alloc(1024*1024)) // A noisy CLI must not block the protocol.
     const fs=require('fs'), rl=require('readline')
     fs.appendFileSync(${JSON.stringify(starts)},String(process.pid)+'\n')
     if(process.argv[2]!=='app-server') process.exit(9)
@@ -25,7 +27,10 @@ test('codex app-server live session stays warm across two turns and streams toke
     let turn=0
     rl.createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
-      if(msg.method==='initialize') return send({id:msg.id,result:{userAgent:'codex-test'}})
+      if(msg.method==='initialize') {
+        if(msg.params.clientInfo.version!==${JSON.stringify(version())}) process.exit(10)
+        return send({id:msg.id,result:{userAgent:'codex-test'}})
+      }
       if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start'){
         const id='turn-'+(++turn), text=msg.params.input[0].text
@@ -79,6 +84,7 @@ test('claude stream-json live session stays warm across two turns and streams pa
   const r=repo(t)
   const starts=path.join(r.tmp,'starts')
   r.stub('claude',String.raw`
+    require('fs').writeFileSync(2,Buffer.alloc(1024*1024)) // A noisy CLI must not block the protocol.
     const fs=require('fs'), rl=require('readline')
     fs.appendFileSync(${JSON.stringify(starts)},String(process.pid)+'\n')
     if(!process.argv.includes('--include-partial-messages')||!process.argv.includes('stream-json')) process.exit(9)
@@ -128,6 +134,7 @@ test('live ACP sends image blocks only when the agent advertises image prompts',
   const r=repo(t), image=path.join(r.tmp,'image.png')
   fs.writeFileSync(image,Buffer.from(png,'base64'))
   r.stub('agy',`
+    require('fs').writeFileSync(2,Buffer.alloc(1024*1024)) // A noisy CLI must not block the protocol.
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method,params}=JSON.parse(line)
       const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))

@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Keep what a turn did in the conversation after it ends. The tool calls of each finished turn stand between the message it read and its reply, under a line such as `3 steps · 12s`, folded until **Ctrl+O** unfolds them as branches. A worker's thread keeps the steps of each attempt. They used to disappear when the turn ended.
-- Say what is happening now first on the line that shows a turn is alive, with the rest after it in a quieter tone, and count the active workers there in the leader's thread. Steps under way hang below the reply as branches.
-- Read a turn's log whole and only once. Steps used to come from its last 64 KB, so a long turn lost its early ones.
-- Set your own messages on a shade of the terminal's background in a conversation, as Claude Code and pi do. The shade is mixed from the colors the terminal reports, so it suits a light theme and a dark one and follows a theme change. A terminal that reports none shows the messages unshaded.
-- Frame the welcome, which now names the version, and the summary of your time away.
-- Start the line under the prompt where the prompt's text starts, and set a pending decision apart with a rule.
-- Name the dashboard's colors by what they mean, in one place (`src/tui/theme.ts`).
+- Start with a blank chat. Use `/resume` or `fleet --resume ID` to return, and `/rename` to label a Run.
+- Press **←** at an empty prompt to find agents. Send a task with `@name`, switch to a native terminal, reconnect to a running pane or fork a supported session in a separate worktree.
+- Browse agents and models, open native sign-in, paste images and search prompt history with **Ctrl+R**. Run local commands with `!` without sending their output to the model.
+- Inspect completed turns with **Ctrl+O**. Keep parallel and repeated tool calls, results and usage visible after a turn.
+- Follow a PR through up to three repair rounds and receive delivery notifications. Automatic merge requires explicit authorization and passing checks.
+- Keep the board responsive during Git polling. Remember each task’s scroll position. Select a pending decision by number and press **Enter** to confirm.
+- Prevent noisy live agents from blocking on stderr. Run the offline suite on pushes to main as well as affected tests on pull requests.
 
 ## v0.3.1 — 2026-12-25
 

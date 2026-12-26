@@ -28,6 +28,6 @@ fleet --version
 fleet doctor
 ```
 
-Open a trusted Git repository and run `fleet --permissions ask` to review permission requests. Bare `fleet` defaults to automatic permissions.
+Open a trusted Git repository and run `fleet --permissions ask` to limit automatic approval. Some agents decline requests without a prompt. Bare `fleet` defaults to automatic permissions.
 
 [Commands and shortcuts](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#chat-commands) · [Notification channels](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#notifications) · [PR follow-up](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#open-a-pull-request)

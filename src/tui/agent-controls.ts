@@ -4,6 +4,7 @@ import {discover,capabilities,vendorList} from '../agents/agents.ts'
 import {authStatus} from '../agents/auth.ts'
 import {doctor,nativeModels} from '../agents/doctor.ts'
 import {choose} from '../orchestration/leader.ts'
+import {nextLabel} from './words.ts'
 import type {Choice} from './chat.ts'
 
 type Show=(choice:Choice)=>void
@@ -11,7 +12,7 @@ type Action='login'|'logout'
 const hint='↑↓ choose · Enter select · Esc cancel'
 
 // Only probe on demand. Keep the selected row and any search text while results arrive.
-export function statuses(repo:string,draw:()=>void) {
+function statuses(repo:string,draw:()=>void) {
   const states=new Map<string,string>()
   return (tool:string,provider='')=>{
     if (!Object.hasOwn(adapters,tool)) return 'Unknown'
@@ -24,6 +25,49 @@ export function statuses(repo:string,draw:()=>void) {
       void authStatus(repo,id,provider).then(result=>{states.set(key,result);draw()})
     }
     return states.get(key)!
+  }
+}
+
+interface AgentPicker {
+  repo:string
+  options:Fields
+  tasks:Fields[]
+  index:number
+  tools:ReturnType<typeof capabilities>
+  participant:(task:string)=>Route|undefined
+  draw:()=>void
+  model:(tool:string)=>void
+  start:(agent:Route)=>void
+  open:(task:string)=>void
+}
+
+export function agentPicker({repo,options,tasks,index,tools,participant,draw,model,start,open}:AgentPicker):Choice {
+  const status=statuses(repo,draw)
+  const items=tasks.map((t,i)=>({value:'chat:'+t.task,label:t.task+' · '+t.tool,
+    get description(){return (i===index?'Current chat':nextLabel(t.state))+' · '+status(t.tool,participant(t.task)?.provider)}}))
+  // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
+  const routes=new Map<string,Route>()
+  for (const c of tools) {
+    if (c.tool===tasks[0]?.tool) continue
+    if (c.requiresModel || options.model || options.provider ||
+      options.transport && !c.transports.includes(options.transport) ||
+      options.effort && !c.effort) {
+      items.push({value:'model:'+c.tool,label:c.tool,get description(){return '/model · '+status(c.tool)}})
+      continue
+    }
+    const key='new:'+c.tool
+    routes.set(key,choose(repo,{...options,agent:c.tool}))
+    items.push({value:key,label:c.tool,get description(){return 'New chat · '+c.vendor+' · '+status(c.tool)}})
+  }
+  return {
+    id:'agents',title:'Switch agent',items,current:items[index]?.value,search:'Search agents',
+    hint:'↑↓ select · Enter open · Esc cancel',
+    pick(value) {
+      if (value.startsWith('model:')) return model(value.slice(6))
+      const route=routes.get(value)
+      if (route) start(route)
+      else open(value.slice('chat:'.length))
+    }
   }
 }
 

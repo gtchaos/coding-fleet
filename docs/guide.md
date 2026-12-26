@@ -23,7 +23,9 @@ A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. T
 
 ### Permissions
 
-**Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` for more control. Each CLI still has its own rules.
+**Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` to limit automatic approval. Live Codex declines approval requests and live ACP cancels them. Other transports may prompt or stop. See [trust boundaries](design.md#what-does-fleet-trust).
+
+The offline suite exercises adapters with stand-in CLIs. Treat Kimi, Qwen and Cursor support via ACP as experimental. Check a new CLI version with a small task before unattended use.
 
 ## Chat commands
 
@@ -46,7 +48,7 @@ Type `/` in Fleet to browse commands. Use **↑↓** to choose and **Enter** to 
 | --- | --- |
 | `/sidebar` | Pin or unpin the Command Center. |
 | `/team` | Select a task. Press **l** for logs, **d** for changes or **i** for the inbox. |
-| `/decide` | Reopen a pending question you set aside. |
+| `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
 | `/notify` | Show the active channel, settings source and [events](#notifications). |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
