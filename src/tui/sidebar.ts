@@ -135,7 +135,7 @@ export class Sidebar {
           const state=t.interactive?'interactive':t.userStopped?'stopped':t.state==='running'?'working':nextLabel(t.state) || 'unknown'
           const model=t.model!=='?'?t.model:''
           const role=t.task==='leader'?'Leader':t.task==='review'?'Review':t.type==='verify'?'Verify':'Worker'
-          const detail=this.byAgent?[state,t.task,busy||model]:[state,t.tool,model||role]
+          const detail=this.byAgent?[state,t.goal && t.task,busy||model]:[state,t.task!=='@'+t.tool && t.tool,model||role]
           const text=busy && !this.byAgent?busy:detail.filter(Boolean).join(' · ')
           const second='    '+clip(text[0].toUpperCase()+text.slice(1),width-4)
           return selected?shade(second):muted(second)

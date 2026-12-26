@@ -250,7 +250,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       row.state==='blocked'?'Paused · Enter message to continue':''
   }
   function sidebarRows():Fields[] {
-    return [...data.tasks,...localPanes().map(task=>({task,tool:task.slice(1),model:'Native CLI',interactive:true,state:'ready'}))]
+    // The empty leader's onboarding hint is not an assignment.
+    const participants=dir?data.tasks:[{...data.tasks[0],goal:undefined}]
+    return [...participants,...localPanes().map(task=>({task,tool:task.slice(1),model:'Native CLI',interactive:true,state:'ready'}))]
   }
   const sidebarIndex=(rows:Fields[])=>native.startsWith('@')?rows.findIndex(t=>t.task===native):index
   function sideLines() {
