@@ -1,11 +1,11 @@
 import {requirePlan} from '../store/workspace.ts'
-import type {Run,AcpOptions,Task,Fields,Audit,Fleet} from '../types.ts'
+import type {Run,Launched,AcpOptions,Task,Fields,Audit,CheckRecord,Isolated,Fleet} from '../types.ts'
 import {designInput,instructions,nativeBrief,reviewGoals} from './brief.ts'
 import {isDeepStrictEqual} from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {safeWorkspace,git,gitResult,commit,ancestor,inside,need,text,json,verify,pinnedChecks,historyProtected} from './git.ts'
+import {safeWorkspace,git,gitResult,commit,ancestor,inside,need,text,json,verify,pinnedChecks,historyProtected,claimed,done} from './git.ts'
 import {designExhausted,needsDesign,runLimit,strikes,independent,integrated,repairsLeft} from '../store/rules.ts'
 import {edit,read} from '../store/store.ts'
 import {planTasks} from '../store/plan.ts'
@@ -18,7 +18,8 @@ function inspect(s:Fleet,head:string) {
     'Worker session identity unconfirmed')
   need(s.tasks.every(t=>integrated(s,t,head)),'Integrate every task commit before review')
   need(Object.keys(pinnedChecks(s.root,s.base,s.checks)).length===Object.keys(s.checks).length,'Missing required checks')
-  for (const t of s.tasks) {
+  const tasks=s.tasks.map(done)
+  for (const t of tasks) {
     if (t.type==='verify') need(t.commit===t.base && t.verification?.commit===t.base && validChecks(s,t.verification),'Missing verification evidence')
     else historyProtected(s.root,t.base,t.commit,t.paths)
   }
@@ -27,7 +28,7 @@ function inspect(s:Fleet,head:string) {
   const scopes=writeScopes(s.tasks)
   need(report.tracked_diff_check_passed && (scopes.length?report.changed_paths.length:head===s.base) &&
     report.changed_paths.every(p=>scopes.some(root=>inside(p,root))),'Require a clean scoped integration diff')
-  const protectedChange=historyProtected(s.root,s.base,head,scopes) || report.protected_paths.length || s.tasks.some(t=>t.type!=='verify' && (t.protected.length ||
+  const protectedChange=historyProtected(s.root,s.base,head,scopes) || report.protected_paths.length || tasks.some(t=>t.type!=='verify' && (t.protected.length ||
     !t.changed.some((p:string)=>report.changed_paths.includes(p))))
   if (s.cross) need(independent(s.tasks,s.reviewer),'Missing independent vendor')
   return !!protectedChange
@@ -38,7 +39,7 @@ function intact(dir:string,head:string) {
   return v.head===head && !v.code && !v.changed_paths.length &&
     gitResult(dir,['symbolic-ref','-q','HEAD']).status===1
 }
-async function isolated(s:Fleet,record:Fields,head:string,fn:(cwd:string)=>Promise<void>) {
+async function isolated(s:Fleet,record:Isolated,head:string,fn:(cwd:string)=>Promise<void>) {
   safeWorkspace(s)
   const dir=path.join(s.workspace,randomUUID())
   record.worktree=dir
@@ -59,7 +60,7 @@ function verdict(reply:string):Fields {
   const fenced=reply.trim().match(/^```(?:json)?[ \t]*\n([\s\S]*?)\n```$/i)
   try {return JSON.parse(fenced?fenced[1]:reply)} catch {throw Error('The reviewer did not reply with the JSON it was asked for')}
 }
-function validate(s:Fleet,a:Audit,review:Fields) {
+function validate(s:Fleet,a:Audit,review:Fields|undefined) {
   const authors=s.tasks.flatMap(t=>t.runs.map(r=>r.session)).filter(Boolean)
   need(review?.commit===a.commit && ['pass','fail'].includes(review.verdict) &&
     text(review.coverage) && Array.isArray(review.findings) && review.findings.every(text),'Malformed or stale review')
@@ -91,7 +92,7 @@ function validate(s:Fleet,a:Audit,review:Fields) {
   need(review.verdict==='pass' && !review.findings.length,'Unresolved findings')
 }
 
-export async function runChecks(dir:string,s:Fleet,a:Audit,launch:(argv:string[],cwd:string,log:string)=>Promise<Fields>) {
+export async function runChecks(dir:string,s:Fleet,a:CheckRecord,launch:(argv:string[],cwd:string,log:string)=>Promise<Fields>) {
   await isolated(s,a,a.commit,async cwd=>{
     for (const [name,argv] of Object.entries(s.checks)) {
       // A later cleanup command must not conceal changes to the code under test.
@@ -104,7 +105,7 @@ export async function runChecks(dir:string,s:Fleet,a:Audit,launch:(argv:string[]
   })
 }
 
-function validChecks(s:Fleet,a:Audit) {
+function validChecks(s:Fleet,a:CheckRecord|undefined) {
   return a?.state==='pass' && a.checks.length===Object.keys(s.checks).length &&
     Object.entries(s.checks).every(([name,argv],i)=>a.checks[i].name===name &&
       a.checks[i].state==='passed' && a.checks[i].code===0 && JSON.stringify(a.checks[i].argv)===JSON.stringify(argv))
@@ -162,7 +163,7 @@ export async function audit(dir:string,options:Fields) {
       validate(s,a,review)
     } else {
       need(!options.review,'External review must run live')
-      const run:Run=a.run={...invocation(s.reviewer,undefined,true),id:randomUUID(),log:path.join(dir,randomUUID()+'.log')}
+      const run:Launched=a.run={...invocation(s.reviewer,undefined,true),id:randomUUID(),log:path.join(dir,randomUUID()+'.log')}
       await isolated(s,run,a.commit,async cwd=>{
         const patch=path.join(cwd,'.review-'+randomUUID())
         const diff=a.plan?JSON.stringify(a.plan):git(s.root,'diff','--no-ext-diff','--no-textconv','--no-color',s.base,a.commit,'--')
@@ -194,8 +195,9 @@ export async function audit(dir:string,options:Fields) {
 // Interactive or external changes can leave the integration SHA unchanged.
 // Recheck the retained checkouts before trusting evidence for that SHA.
 function checkCheckouts(s:Fleet,head:string) {
-  for (const t of s.tasks) {
-    if (t.cleaned) continue
+  for (const unchecked of s.tasks) {
+    if (unchecked.cleaned) continue
+    const t=claimed(done(unchecked))
     const current=verify(t.worktree,t.commit)
     need(current.head===t.commit && !current.code && !current.changed_paths.length &&
       git(t.worktree,'symbolic-ref','--short','HEAD').trim()===t.branch,
@@ -259,7 +261,7 @@ export function amend(dir:string,command:string,options:Fields) {
     const scopes=writeScopes(completed)
     const prior=completed.map(t=>t.id)
     if (retry) {
-      need(failed.every(t=>!t.checking && !t.gate && !t.rejected && ancestor(s.root,t.base,head) && strikes(t)<runLimit(t)) &&
+      need(failed.every(t=>!t.checking && !t.gate && !t.rejected && !!t.base && ancestor(s.root,t.base,head) && strikes(t)<runLimit(t)) &&
         s.tasks.every(t=>prior.includes(t.id) || failed.includes(t) || t.state==='pending'),
         'Settle active work before verification repair')
       need(added.some(t=>t.type==='implement'),'Repair needs an implementation task')
@@ -277,7 +279,7 @@ export function amend(dir:string,command:string,options:Fields) {
     }
     need(added.length+s.tasks.length<=100,'Task limit reached')
     for (const t of failed) {
-      ;(t.retained??=[]).push(t.worktree)
+      ;(t.retained??=[]).push(claimed(t).worktree)
       ;(t.failedChecks??=[]).push({...t.verification,reason:options.reason})
       delete t.worktree
       delete t.transfer

@@ -1,4 +1,4 @@
-import type {Task,Fleet,Checks} from '../types.ts'
+import type {Task,Claimed,Done,Fleet,Checks} from '../types.ts'
 import {promisify} from 'node:util'
 import {execFile,spawnSync} from 'node:child_process'
 import fs from 'node:fs'
@@ -137,8 +137,18 @@ export function verify(repo:string, base:string, ref?:string, extra:string[]=[])
     required_checks:(rules.required_checks??[]).map((name:string)=>({name,status:'not_run'}))}
 }
 
-export function snapshot(task:Task) {
-  const dir = task.worktree
+/** A task has a checkout from the moment it is claimed. Work that needs one says so here, once. */
+export function claimed<T extends Task>(t:T):T & Claimed {
+  need(t.worktree && t.branch && t.base,'No checkout for '+t.id+'. Claim the task first')
+  return t as T & Claimed
+}
+/** A finished task records the commit it ended with and what that commit changed. */
+export function done(t:Task):Done {
+  need(t.state==='done' && t.base && t.commit && t.changed && t.protected,'Unfinished task: '+t.id)
+  return t as Done
+}
+export function snapshot(unchecked:Task) {
+  const task=claimed(unchecked), dir=task.worktree
   need(!fs.lstatSync(dir).isSymbolicLink() && git(dir,'symbolic-ref','--short','HEAD').trim()===task.branch,
     'Unexpected task worktree or branch')
   const report=verify(dir,task.base)

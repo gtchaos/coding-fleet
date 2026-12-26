@@ -44,7 +44,7 @@ export function duplicate(s:Fleet,from:string,key:string|undefined,to:string,kin
 export const report=(value:string)=>value.replace(/\r\n?/g,'\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g,' ')
 
 /** CLI messages stay one line. The chat composer and agent reports may span several. */
-export function post(s:Fleet,from:string,to:string,body:string,attempt?:string,kind='message',fields:Fields={},multiline=false) {
+export function post(s:Fleet,from:string,to:string,body:string,attempt?:string,kind='message',fields:Partial<Message>={},multiline=false) {
   need(text(multiline?body.replace(/[\t\n]/g,' '):body) && body.length<=4000,
     'Message must be '+(multiline?'':'one line (')+'1–4000 characters'+(multiline?'':')'))
   const target=s.tasks.find(t=>[from,to].includes(t.id))?.id
@@ -187,7 +187,7 @@ export function resolveGate(dir:string,id:string,body:string,wake:()=>void) {
   const result=edit(dir,s=>{
     need(actor(s)==='user','Human decision required')
     const q=s.mail?.find(m=>m.id===id && m.kind==='decision_gate')
-    need(q,'Unknown decision')
+    need(q?.task,'Unknown decision')
     const t:Fields=q.task==='leader'?s.leader:task(s,q.task)
     need(t,'Unknown decision')
     if (q.ack) {
@@ -198,7 +198,7 @@ export function resolveGate(dir:string,id:string,body:string,wake:()=>void) {
     need(t.gate===id,'Stale decision')
     if (q.permission) need(t.state==='running' && !t.userStopped && t.runs.at(-1)?.id===q.attempt && !exited(t.runs.at(-1)),
       'Expired permission. The process has exited. Run fleet recover '+q.task)
-    need(!q.options.length || q.options.includes(body),'Choose a listed decision option')
+    need(!q.options?.length || q.options.includes(body),'Choose a listed decision option')
     delete t.gate
     if (q.approval) {
       if (body==='reject') t.rejected=q.id
@@ -244,8 +244,8 @@ export function transferMail(s:Fleet,t:Task) {
 export function guidance(s:Fleet,t:Task) {
   const decisions=(s.mail??[]).filter(m=>m.to===t.id && m.kind==='decision_resolved' && !m.permission)
     .map(m=>({question:m.question,answer:m.body}))
-  const prior=t.transfer && t.runs.find(r=>r.id===t.transfer.from)
-  const previous=prior && {vendor:prior.agent.vendor,failure:prior.failure,changed:prior.changed}
+  const from=t.transfer?.from, prior=t.transfer && t.runs.find(r=>r.id===from)
+  const previous=prior && {vendor:prior.agent?.vendor,failure:prior.failure,changed:prior.changed}
   return {type:t.type,design:s.design,suggestedSkills:t.skills?.length?t.skills:undefined,previous,findings:t.findings,decisions:decisions.length?decisions:undefined}
 }
 

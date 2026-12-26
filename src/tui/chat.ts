@@ -6,7 +6,7 @@ import {imageMarker,readPaste} from './clipboard.ts'
 import type {DraftImage} from '../store/images.ts'
 import {clean,prose} from './format.ts'
 import {fleetBadge,roles,surface,subdued,selectedCommand} from './theme.ts'
-import {channels} from '../orchestration/channels.ts'
+import {slashCommands} from './commands.ts'
 
 const plain=(text:string)=>text, {strong,muted,accent,warn}=roles
 /** One line of a patch in the colours a terminal diff uses. */
@@ -73,27 +73,6 @@ function framed(title:string,inner:Component):Component {
 const faint=(text:string)=>prose(text).split('\n').map(muted).join('\n')
 // Shell variables such as $HOME are not math.
 const markdown=(text:string)=>new Markdown(text,2,0,theme,undefined,{renderLatex:false})
-
-export const slashCommands=[
-  {name:'agents',description:'Switch agent or open a new chat'},
-  {name:'new',description:'Start a new objective',argumentHint:'[goal]'},
-  {name:'attach',description:'Reconnect, observe or resume a session'},
-  {name:'sidebar',description:'Pin or unpin the team sidebar'},
-  {name:'team',description:'Tasks, logs, diffs and decisions'},
-  {name:'decide',description:'Answer a decision you set aside'},
-  {name:'resume',description:'Open another run in this repository'},
-  {name:'notify',description:'Show or choose how Fleet notifies you',argumentHint:'['+Object.keys(channels).join('|')+'|events LIST|test]'},
-  {name:'help',description:'Show commands'},
-  {name:'rename',description:'Rename this thread',argumentHint:'[name]'},
-  {name:'login',description:'Sign in using the native CLI',argumentHint:'[agent]'},
-  {name:'logout',description:'Sign out using the native CLI',argumentHint:'[agent]'},
-  {name:'model',description:'Choose a leader, model and reasoning effort for a new chat'},
-  {name:'usage',description:'Reported tokens by participant in this run'},
-  {name:'doctor',description:'Check local tools, sign-in and workspace access'},
-  {name:'ps',description:'View a background terminal or local command'},
-  {name:'stop',description:'Choose a terminal or local command to stop'},
-  {name:'quit',description:'Leave the dashboard'},
-  {name:'fork',argumentHint:'[task]',description:'Branch a conversation in a separate worktree at HEAD'}]
 
 /** A component whose lines are computed on every frame. */
 export function panel(lines:(width:number)=>string[]):Component {

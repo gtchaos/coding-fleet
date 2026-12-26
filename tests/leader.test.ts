@@ -771,7 +771,7 @@ test('the leader hears once about checks that died, without anyone running a com
   ].join('\n'))
   r.call('run','start','--agent','claude','-f','demo')
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
-  edit(dir,s=>{s.tasks[0].checking={id:'lost',owner:99999999,startedAt:new Date().toISOString(),checks:[]}})
+  edit(dir,s=>{s.tasks[0].checking={id:'lost',commit:s.base,owner:99999999,startedAt:new Date().toISOString(),checks:[]}})
   r.call('-f','demo','wake')
   await until(()=>state(r).leader.runs.length===2 && state(r).leader.state!=='running')
   r.call('-f','demo','wake')

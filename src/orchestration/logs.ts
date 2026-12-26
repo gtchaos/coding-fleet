@@ -212,7 +212,7 @@ const latest=(s:Fleet,name:string):Run|undefined=>
 export const liveActivity=(s:Fleet,name:string,limit=8)=>trail(latest(s,name)).steps.slice(-limit).map(display)
 /** What a run did: every tool it called, oldest first, and how long that took once the run is over. */
 export function record(run:Run):{calls:string[],ms?:number} {
-  const {steps,ended}=trail(run), began=Date.parse(run.startedAt)
+  const {steps,ended}=trail(run), began=Date.parse(run.startedAt??'')
   return {calls:steps.filter(step=>step.tool).map(display),ms:ended!==undefined && began?Math.max(0,ended-began):undefined}
 }
 
