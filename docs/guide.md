@@ -18,11 +18,11 @@ fleet --permissions ask
 | At the Fleet prompt | Action |
 | --- | --- |
 | `/agents` | Switch chats or pick an installed agent. |
-| `/login`, `/logout` | Choose Codex, Claude or Pi. You can also type `/login claude`. For Pi, choose the provider too. |
+| `/login`, `/logout` | Choose Codex, Claude, agy or Pi. You can also type `/login claude`. For Pi, choose the provider too. |
 | `/model` | Choose Auto or select the leader, model and supported reasoning effort for a new chat. Existing runs keep their settings. |
 | `/usage`, `/doctor` | See reported tokens for this run or check local tools, credentials and workspace access. |
 
-Enter credentials only in the native CLI. Fleet never asks for a key. Other agents and older Pi versions use their own login screens. Model suggestions do not guarantee access. An unknown status means Fleet could not verify it.
+Already signed in outside Fleet? Use `/agents` to check. `/login agy` reuses a confirmed login. Enter credentials only in the native CLI. Fleet never asks for a key. Other agents and older Pi versions use their own login screens. Model suggestions do not guarantee access. An unknown status means Fleet could not verify it.
 
 If a task needs sign-in, use `/login` and check the account in the native CLI. Resume only the matching task. Fleet checks the saved attempt and session. If no safe match is available, leave it paused and [inspect recovery options](../skills/fleet/references/fleet.md#recover-and-resume).
 
