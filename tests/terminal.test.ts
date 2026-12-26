@@ -344,6 +344,45 @@ test('a pending decision is answered in the conversation, by choice or in words'
   assert.deepEqual(answers.map((m:{to:string,body:string})=>[m.to,m.body]),[['api','object'],['web','sqlite for now']])
 })
 
+test('what is being typed keeps its destination when a decision arrives or is settled elsewhere',
+  {skip:!typesKeys,timeout:40000},async t=>{
+  const r=repo(t)
+  r.init({tasks:[task('api'),task('web')]})
+  const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  t.after(()=>s.child.kill())
+  const sent=()=>r.call('history').mail.filter((m:{from:string,kind:string})=>m.from==='user' && m.kind!=='decision_gate')
+    .map((m:{kind:string,to:string,body:string})=>[m.kind,m.to,m.body])
+  await s.see('m chat')
+  s.type('m')
+  await s.see('❯')
+  s.type('draft for worker')
+  await s.see('draft for worker')
+  // A decision that arrives while a message is being written waits. Enter still sends the message to the worker.
+  const first=r.call('gates','create','api','--message','Which database?')
+  const waiting=await s.see('api needs your decision · send or clear your message to answer')
+  assert.doesNotMatch(waiting,/Type your answer/)
+  s.type('\r')
+  // With the message gone the decision opens, in a field of its own.
+  assert.match(await s.see('Type your answer'),/Which database\?/)
+  assert.deepEqual(sent(),[['message','api','draft for worker']])
+  // Set aside half answered, it comes back as it was left. The message box in between is empty.
+  s.type('postg')
+  await s.see('postg')
+  s.type('\x1b')
+  assert.doesNotMatch(await s.see('Decision pending · /decide'),/postg/)
+  await new Promise(resolve=>setTimeout(resolve,200))
+  s.type('/decide\r')
+  assert.match(await s.see('Type your answer'),/postg/)
+  // Settled from another terminal, the half-written answer goes nowhere: not to the decision and not to the worker.
+  r.call('gates','resolve',first.id,'--message','sqlite')
+  await s.see('This is no longer waiting for an answer')
+  s.type('res\r')
+  await s.see(/^(?![\s\S]*no longer waiting)[\s\S]*❯/)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  assert.deepEqual(sent(),[['message','api','draft for worker'],['decision_resolved','api','sqlite']])
+})
+
 test('/resume opens another run, Up recalls what was sent there, and quitting leaves the last reply',
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
