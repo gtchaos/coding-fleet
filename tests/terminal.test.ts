@@ -1446,6 +1446,7 @@ test('installed @tools open native panes without a Run and reuse their original 
   for (const tool of ['codex','claude','pi']) r.stub(tool,`
     if (process.argv.length!==2 || !process.stdin.isTTY) process.exit(42)
     process.stdin.setRawMode(true)
+    process.stdout.write('earlier output\\r\\n'+'line\\r\\n'.repeat(30))
     process.stdout.write('${tool} native '+process.pid+'\\r\\n')
     process.stdin.on('data',b=>{
       if (b[0]===4) process.exit(0)
@@ -1464,6 +1465,11 @@ test('installed @tools open native panes without a Run and reuse their original 
   assert.ok(pid)
   assert.match(screen,/Command Center/)
   assert.match(screen,/Ready 2[\s\S]*@codex[\s\S]*Interactive · Native CLI/)
+  assert.doesNotMatch(screen,/earlier output/)
+  s.type('\x1b[<64;55;5M'.repeat(15))
+  await s.see('earlier output')
+  s.type('\x1b[<65;55;5M'.repeat(15))
+  await s.see('codex native '+pid)
   s.type('\x18a\x07')
   const grouped=await s.see('codex 2')
   assert.match(grouped,/○ leader[\s\S]*› ○ @codex[\s\S]*Interactive · Native CLI/)

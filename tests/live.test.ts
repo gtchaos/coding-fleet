@@ -397,6 +397,26 @@ test('a long streamed answer settles on the same row and transcript navigation p
   const done=await screen.see(/段落 32 *$/m)
   assert.equal(row(done),row(streaming))
   const cursor=screen.cursor()
+  // With reporting off, alternate-screen terminals can turn wheel motion into history keys.
+  assert.ok(screen.raw().includes('\x1b[?1000h') && screen.raw().includes('\x1b[?1006h'))
+  const wheelUp='\x1b[<64;10;3M', wheelDown='\x1b[<65;10;3M'
+  screen.type(wheelUp.repeat(80))
+  assert.match(await screen.see('❯ long'),/Ask Fleet anything/)
+  screen.type(wheelDown.repeat(80))
+  await screen.see('段落 32')
+  screen.type('中文草稿')
+  await screen.see('❯ 中文草稿')
+  const draft=screen.cursor()
+  // Trackpad bursts over the editor itself must also scroll only the transcript.
+  screen.type(('\x1b[<64;4;'+(draft.row+1)+'M').repeat(80))
+  assert.match(await screen.see('❯ long'),/❯ 中文草稿/)
+  screen.type(wheelDown.repeat(80))
+  assert.match(await screen.see('段落 32'),/❯ 中文草稿/)
+  assert.deepEqual(screen.cursor(),draft)
+  screen.type('\x15\x1b[A')
+  await screen.see('❯ long')
+  screen.type('\x1b[B')
+  await screen.see('Ask Fleet anything')
   screen.type('/')
   assert.match(await screen.see('› /agents'),/› \/agents[\s\S]*❯ \//)
   assert.equal(screen.cursor().row,cursor.row)
@@ -422,6 +442,7 @@ test('a long streamed answer settles on the same row and transcript navigation p
   await screen.see('❯ 草稿')
   screen.type('\x15\x04')
   assert.equal(await screen.exited,0)
+  assert.ok(screen.raw().includes('\x1b[?1006l') && screen.raw().includes('\x1b[?1000l'))
 })
 
 test('local shell Tab and Ctrl+C leave a live leader turn and its mailbox alone',

@@ -445,7 +445,7 @@ Selecting a Claude worker with a confirmed session after its managed turn can op
 | **Ctrl+X** then **A** | Focus Command Center, select another agent with **↑↓** and **Enter** |
 | **Ctrl+X** then **J** | Toggle the Claude terminal and the Fleet thread for this worker |
 | **Ctrl+X** then **F** | Return to the leader or the team overview |
-| **PgUp** / **PgDn** | Scroll normal terminal history when available |
+| Wheel, trackpad or **PgUp** / **PgDn** | Scroll normal terminal history when available |
 
 This experimental pane uses node-pty and xterm/headless. No tmux or daemon is required. The Fleet thread shows managed messages and activity. Private terminal keystrokes and output stay in the native pane. Use your terminal's text selection and paste controls. Image paste and terminal-specific key protocols may vary.
 
@@ -509,7 +509,7 @@ Select a task and press **m** to chat. **Enter** sends one message and leaves th
 
 At an empty prompt, **←** focuses Command Center and **?** toggles shortcuts. Use `/agents` for the searchable agent picker. The picker highlights the current participant. Type to filter agents by name or CLI, or search `/resume` by objective or Run name. The best match is highlighted. Press **Enter** to open it or **Esc** to go back. Pick an existing participant to switch conversations or a compatible CLI marked *New chat* to start a separate Run on your next message. The previous Run stays available through `/resume`. With a draft, **←** moves the cursor as usual.
 
-The prompt follows the conversation until it fills the terminal, then stays at the bottom as messages scroll. On larger screens, a tip below the activity line shows shortcuts for the current task.
+The prompt follows the conversation until it fills the terminal, then stays at the bottom as messages scroll. In terminals with mouse reporting, the wheel or trackpad scrolls the conversation even over the prompt. On larger screens, a tip below the activity line shows shortcuts for the current task.
 
 Press **Ctrl+R** to search prompts you sent to this participant in the current Run. Type to filter the list, then press **Ctrl+R** again or **↑↓** to move between matches. **Enter** puts the full prompt back in the editor for changes. **Esc** returns to your draft.
 

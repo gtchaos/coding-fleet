@@ -143,7 +143,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   ]
   const keys=getKeybindings()
   keys.setUserBindings({...keys.getUserBindings(),'tui.altScreen.search':['f3',...keys.getKeys('tui.altScreen.search')]})
-  const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:false})
+  // In the alternate screen, disabling mouse reporting turns wheel gestures into ↑↓ on
+  // some terminals. Let Pi route wheel events to the ScrollView and keep ↑↓ for history.
+  const tui=new TuiAltScreen(new ProcessTerminal(),true,undefined,{mouse:true,wheelScrollLines:'auto'})
   const rowCount=()=>Math.max(1,stdout.rows)
   function titleLines(w:number,rows:number,spacious:boolean) {
     const title='CODING FLEET  /  '+data.fleet
@@ -527,15 +529,21 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const row=data.tasks[index]
     notice=row.task==='leader' && leaderBlockReason(row) || 'Read only · Esc back to the leader'
   })}
+  const terminalPane=panel(width=>{
+    const screen=pane()
+    if (!screen) return []
+    const keys=native.startsWith('@')?(chord?'A agents · F Fleet':'^X F Fleet · ^X A agents'):
+      chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
+    return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+screen.task,'muted')]
+  })
+  terminalPane.handleMouse=event=>{
+    if (event.type!=='wheel' || !event.wheelDelta) return
+    pane()?.scroll(event.wheelDelta)
+    return {handled:true,render:false}
+  }
   const terminalLayout=new HStack([
     {component:parts.side,basis:sideWidth,shrink:0,visible:v=>v.width>=parts.splitAt},
-    {component:panel(width=>{
-      const screen=pane()
-      if (!screen) return []
-      const keys=native.startsWith('@')?(chord?'A agents · F Fleet':'^X F Fleet · ^X A agents'):
-        chord?'A agents · J chat · F Fleet':'^X F Fleet · ^X A agents · ^X J chat'
-      return [...screen.render(width,rowCount()-1,!side.focused),paint(' '+keys+' · Interactive @'+screen.task,'muted')]
-    }),basis:0,grow:1}
+    {component:terminalPane,basis:0,grow:1}
   ])
   let focused:Component|undefined
   function draw() {
