@@ -4,7 +4,7 @@
 
 Coding Fleet is a terminal workspace for coding agents. Ask one agent a question or let it split a task across Codex, Claude Code and other local agents. Fleet gives each worker a Git worktree and checks the exact commit you want to publish.
 
-[Install](#install) · [Architecture](#how-it-works) · [User guide](docs/guide.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Guide](docs/guide.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
 
 ![Fleet Command Center showing Claude and Codex fixing checkout in parallel while the user sends a follow-up to the backend worker](docs/images/workspace.svg)
 
@@ -21,7 +21,7 @@ Coding Fleet is a terminal workspace for coding agents. Ask one agent a question
 
 ## Install
 
-On macOS or Linux, you'll need Node.js 24+, Git 2.38+, curl, tar and one signed-in [coding agent](docs/guide.md#agent-adapters-and-acp). Run these commands in a trusted Git repository with at least one commit.
+On macOS or Linux, you'll need Node.js 24+, Git 2.38+, curl, tar and one signed-in [coding agent](#components). Run these commands in a trusted Git repository with at least one commit.
 
 ```sh
 curl -fsSL https://github.com/gtchaos/coding-fleet/releases/latest/download/install.sh | sh
@@ -31,13 +31,13 @@ fleet
 
 The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). To try the interface shown above, [run from source](#development).
 
-**Before sending a task**, review [permissions](docs/guide.md#how-the-leader-chooses-a-team). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Start with `fleet --permissions ask` for more control.
+**Before sending a task**, review [permissions](docs/guide.md#permissions). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Start with `fleet --permissions ask` for more control.
 
 ## How it works
 
 ![The TUI and CLI share a local runtime that coordinates native agents. Checks, independent review and authorization govern publication of the integrated commit.](docs/images/architecture.svg)
 
-Your agent owns reasoning, tools and context. Fleet tracks assignments, messages and Git changes. If a worker adds a fix after review, the commit changes. Fleet [blocks publication](docs/guide.md#github-delivery) until checks and independent review cover the new commit.
+[Follow a checkout bug from two parallel fixes to one reviewed commit](docs/design.md#one-checkout-bug-two-workers).
 
 ## Components
 
@@ -50,11 +50,11 @@ Your agent owns reasoning, tools and context. Fleet tracks assignments, messages
 
 ## Development
 
-To run the latest code from `main` without replacing your installed version, start in a source checkout.
+From a checkout of `main`, try the latest code without replacing your installed version.
 
 ```sh
 npm ci --ignore-scripts
 ./bin/fleet.ts
 ```
 
-[Tests and setup](docs/guide.md#development) · [Contributor guide](AGENTS.md) · [Apache 2.0](LICENSE)
+[Tests and setup](docs/development.md) · [Contributor guide](AGENTS.md) · [Apache 2.0](LICENSE)

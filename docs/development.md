@@ -1,0 +1,26 @@
+# Developing Coding Fleet
+
+[Design](design.md) · [Contributor guide](../AGENTS.md) · [User guide](guide.md)
+
+Follow the [source setup](../README.md#development) first.
+
+## Test locally
+
+Run `npm run typecheck` and [choose tests for the change](../AGENTS.md#choose-tests-by-impact). For example, use `node --test tests/live.test.ts` for live session behavior. Run `npm test` for the full offline suite.
+
+Tests use temporary Git repositories and simulated agents. On macOS, enable keyboard tests with `export FLEET_TEST_PTY_PYTHON="$(command -v python3)"` using Python 3.9 or later.
+
+## Optional live smoke test
+
+**These commands use your signed-in account and may incur charges.** Choose one. The [smoke test](../scripts/smoke.ts) uses a temporary repository and up to two turns to verify that a session can recall a random identifier.
+
+```sh
+node scripts/smoke.ts --live --agent claude
+node scripts/smoke.ts --live --agent agy --model "$GEMINI_MODEL" --transport acp
+```
+
+For Antigravity, set `GEMINI_MODEL` to a model reported by `fleet discover --models --agent agy --transport acp`.
+
+## Release
+
+Merging to `main` leaves the stable release unchanged. To ship a tested commit, update the version in both package files and the [release notes](release.md). Run **Actions → Publish Fleet → Run workflow** on `main` with the matching tag, such as `v0.3.1`. Alternatively, push that commit to the matching `publish/v0.3.1` branch. Use only one trigger.
