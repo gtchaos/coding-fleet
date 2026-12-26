@@ -40,7 +40,13 @@ Type `@` to see teammates and installed tools. Use **↑↓** to choose and **En
 | `@claude` | Open Claude Code in a native terminal. Press **Ctrl+X** then **F** to return to Fleet. |
 | `@claude Investigate checkout` | Give Claude a managed task. This can start a new Run. |
 
-An existing teammate takes priority over a tool with the same name. Switching panes leaves the native CLI running. Exit it before quitting Fleet. Native panes last only for the current dashboard session.
+An existing teammate takes priority over a tool with the same name.
+
+### Return to a native terminal
+
+A standalone CLI like `@claude` keeps running when you quit Fleet. Reopen Fleet in the same checkout on the same machine, then type `@claude` again or select it with **←** or `/ps`. Only one Fleet window can control it at a time.
+
+Use `/stop` or exit the CLI to end it. An attached worker still needs to be released before quitting.
 
 ## Find your way around
 

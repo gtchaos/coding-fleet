@@ -16,7 +16,7 @@ Coding Fleet is a terminal workspace for coding agents. Ask one agent a question
 | --- | --- |
 | Press **←** at an empty prompt | See who's working, which tasks are blocked and who needs you. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
-| `@claude` | Open Claude Code. Press **Ctrl+X** then **F** to leave the pane running. |
+| `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
 | `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
 
 ## Install

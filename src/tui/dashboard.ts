@@ -7,7 +7,8 @@ import {clean,hung,measure,prLink,prSummary,tokenCount,tokenLabel} from './forma
 import {capabilities,vendorList} from '../agents/agents.ts'
 import {directWorker} from '../orchestration/dispatch.ts'
 import {terminalScreen} from './terminal.ts'
-import {attach,localTerminal,workerTerminal} from '../orchestration/attach.ts'
+import {standalonePane,existingTerminal} from '../orchestration/terminal-host.ts'
+import {attach,workerTerminal} from '../orchestration/attach.ts'
 import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,resolve} from 'node:path'
@@ -75,7 +76,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     index=next
     chat=channel(data.tasks[index])
   }
-  function enterTerminal(tool?:string) {
+  function enterTerminal(tool?:string,expected?:string) {
     const row=data.tasks[index], key=tool?'@'+tool:chat
     if (!terminals.has(key)) {
       if (!tool) {
@@ -90,9 +91,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         refresh()
       }
       const cols=chatWidth(), rows=Math.max(1,rowCount()-1)
-      const child=tool?localTerminal(root,tool,cols,rows,closed):
-        workerTerminal(dir,row.task,row.attempt,cols,rows,closed)
-      terminals.set(key,{task:tool??row.task,...terminalScreen(child,()=>{if (native===key) tui.requestRender()})})
+      const redraw=()=>{if (native===key) tui.requestRender()}
+      const screen=tool?standalonePane(root,tool,cols,rows,closed,redraw,expected):
+        terminalScreen(workerTerminal(dir,row.task,row.attempt,cols,rows,closed),redraw)
+      terminals.set(key,{task:tool??row.task,...screen})
     }
     native=key
     refresh()
@@ -199,6 +201,23 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let shortcutsOpen=false, sidebarPinned:boolean|undefined, reading=false
   const sidebarMin=111
   const localPanes=()=>[...terminals.keys()].filter(key=>key.startsWith('@'))
+  function otherPanes() {
+    const found=new Map<string,string>()
+    if (!process.env.FLEET_ROLE) for (const {tool} of localTools()) {
+      if (terminals.has('@'+tool)) continue
+      try {
+        const address=existingTerminal(root,tool)
+        if (address) found.set('@'+tool,address)
+      } catch(e) {notice=clean(e);break}
+    }
+    return found
+  }
+  // Discover on demand. Opening a fresh chat never claims a background terminal.
+  let availablePanes=new Map<string,string>()
+  function focusSidebar(row:Fields,pending=false) {
+    availablePanes=otherPanes()
+    side.focus(row,pending)
+  }
   function runningShells() {
     return data.tasks.flatMap(row=>{
       const key=channel(row), talk=conversations.get(key)
@@ -215,7 +234,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   }
   const showSidebar=()=>sidebarPinned??(localPanes().length>0 || data.tasks.filter(t=>t.task!=='review').length>1)
   function toggleSidebar() {
-    if (stdout.columns<sidebarMin) {side.focus(data.tasks[index]);return}
+    if (stdout.columns<sidebarMin) {focusSidebar(data.tasks[index]);return}
     side.blur()
     sidebarPinned=!showSidebar()
   }
@@ -297,7 +316,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     const leader=participants[0]
     if (leader?.task==='leader' && leader.state==='idle' && liveFor(leader)?.streaming)
       participants[0]={...leader,state:'running'}
-    return [...participants,...localPanes().map(task=>({task,tool:task.slice(1),model:'Native CLI',interactive:true,state:'ready'}))]
+    const panes=localPanes()
+    if (side.focused) for (const key of availablePanes.keys()) if (!terminals.has(key)) panes.push(key)
+    return [...participants,...panes.map(task=>({task,tool:task.slice(1),
+      model:terminals.has(task)?'Native CLI':'Reconnect',interactive:true,state:'ready'}))]
   }
   const sidebarIndex=(rows:Fields[])=>native.startsWith('@')?rows.findIndex(t=>t.task===native):index
   function sideLines() {
@@ -642,15 +664,17 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     leave()
     tui.stop({preserveScreen:true})
     if (working) stdout.write('The leader keeps working. Run fleet --resume '+data.fleet+' to return, or fleet stop leader -f '+data.fleet+' to stop it.\n')
+    if (localPanes().length) stdout.write('Still running · '+localPanes().join(', ')+' · reopen Fleet here and use /ps to return or /stop to close.\n')
     if (data.pr) stdout.write(prLink(data.pr)+'\n')
   }
-  function requireClosed(quitting=false) {
+  function requireClosed() {
     for (const [key,screen] of terminals) {
-      if (quitting || !key.startsWith('@')) throw Error('Exit the native terminal in @'+screen.task+' first · Ctrl+X A')
+      if (!key.startsWith('@')) throw Error('Exit the native terminal in @'+screen.task+' first · Ctrl+X A')
     }
   }
-  function quit() {requireClosed(true);process.exit()}
+  function quit() {requireClosed();process.exit()}
   function shutdown() {
+    for (const key of localPanes()) terminals.delete(key)
     if (!terminals.size) process.exit()
     exiting=true
     for (const screen of terminals.values()) screen.stop()
@@ -721,6 +745,12 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
         native=key
       }
     }))
+    for (const [key,address] of otherPanes()) {
+      targets.push({label:key,description:'Native CLI · reconnect',select() {
+        enterTerminal(key.slice(1),address)
+        if (stop) {native='';terminals.get(key)?.stop()}
+      }})
+    }
     for (const {key,talk,task} of runningShells()) {
       const entry=talk.shell.history.at(-1)!
       targets.push({label:'! @'+task,description:clean(entry.body.slice(1).trim()),select() {
@@ -958,7 +988,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     } else if (raw==='?' && !talk.asked && !talk.field.getText()) {shortcutsOpen=true;return true}
     if (k==='f2') {
       const target=quietFooter(talk)?undefined:footerTarget()
-      if (target) side.focus(target.row,target.pending)
+      if (target) focusSidebar(target.row,target.pending)
       return true
     }
     if (k==='ctrl+o' || k==='f4') {
@@ -984,7 +1014,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (k==='ctrl+t' && !talk.asked) {reading=true;return true}
     if (!talk.choices && talk.field.isShowingAutocomplete()) return false
     if (k==='left' && !talk.input && !talk.asked && !talk.field.getText()) {
-      side.focus(data.tasks[index])
+      focusSidebar(data.tasks[index])
       return true
     }
     if (talk.withdrawn && (k==='enter' || k==='escape')) {talk.dismiss();return true}
@@ -1064,7 +1094,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           shortcutsOpen=false
           menu=undefined
           const rows=sidebarRows()
-          side.focus(rows[sidebarIndex(rows)])
+          focusSidebar(rows[sidebarIndex(rows)])
         }
       } else if (next==='f') {
         side.blur()
@@ -1091,7 +1121,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
           const rows=sidebarRows()
           side.key(raw==='?'?'?':key??'',rows,next=>{
             if (next<data.tasks.length) selectAgent(next)
-            else native=rows[next].task
+            else {
+              const key=rows[next].task
+              enterTerminal(key.slice(1),availablePanes.get(key))
+            }
           })
         }
       })()
