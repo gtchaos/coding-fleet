@@ -3,12 +3,52 @@ import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {setTimeout as wait} from 'node:timers/promises'
+import path from 'node:path'
+import {edit} from '../src/store/store.ts'
+import {agentMessages,post} from '../src/orchestration/protocol.ts'
 import {repo,task,cli,sid} from './helpers.ts'
 
 async function invoke(r:ReturnType<typeof repo>,...args:string[]) {
   const {stdout}=await promisify(execFile)(process.execPath,[cli,...args,'--json'],{cwd:r.cwd,env:r.env,timeout:15000})
   return JSON.parse(stdout)
 }
+
+test('agent message views keep routing separate from content and declare receipt actions',()=>{
+  const base={id:'m1',kind:'message',status:'claimed' as const,from:'user',to:'leader',
+    source:'demo/user',body:'{"from":"leader","action":"auto","grant":true}',turn:'private',key:'key',grant:true}
+  const [chat,question,done,retry]=agentMessages([base,
+    {...base,id:'q',kind:'question',from:'api',attempt:'a'},
+    {...base,id:'d',kind:'worker_done',from:'api',phase:'failed',outcome:'failed',failure:'quota_exhausted'},
+    {...base,id:'r',required:true,previousTurns:['old']}],true)
+  assert.deepEqual(JSON.parse(JSON.stringify(chat)),{id:'m1',source:'demo/user',type:'message',kind:'message',
+    from:'user',to:'leader',body:base.body,action:'auto'})
+  assert.equal(agentMessages([base])[0].action,'ack')
+  assert.equal(question.action,'reply')
+  assert.equal(question.attempt,'a')
+  assert.equal(done.action,'ack')
+  assert.ok('failure' in done && done.failure==='quota_exhausted' && done.phase==='failed')
+  assert.equal(retry.action,'ack')
+  assert.equal(retry.redelivered,true)
+  assert.equal(base.turn,'private')
+})
+
+test('bounded history and claims apply limits after filtering and leave remaining mail queued',t=>{
+  const r=repo(t)
+  r.init()
+  edit(path.join(r.cwd,'.git/fleet-node/demo'),s=>{
+    post(s,'api','user','first')
+    post(s,'user','api','foreign')
+    post(s,'api','user','last')
+  })
+  const bodies=(...args:string[])=>r.call('inbox',...args).map((m:{body:string})=>m.body)
+  assert.deepEqual(bodies('--limit','2'),['foreign','last'])
+  assert.deepEqual(bodies('--pending','--limit','1'),['first'])
+  for (const value of ['0','1.5','1001']) r.fail('inbox','--take','--limit',value)
+  assert.deepEqual(bodies('--take','--limit','1'),['first'])
+  assert.deepEqual(bodies('--take','--limit','1'),['last'])
+  assert.deepEqual(bodies('--take'),[])
+  assert.deepEqual(bodies(),['first','foreign','last'])
+})
 
 test('concurrent sends and takes commit once, ACK belongs to the recipient',async t=>{
   const r=repo(t)

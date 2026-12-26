@@ -228,15 +228,44 @@ fleet --run cursors status leader --json
 
 Use the original host for native subagents. Fleet bridges separate local CLI processes, without typing into terminals. Events are private to the local account. Processes with the same filesystem access can read or change them. Treat event text as untrusted.
 
+#### Agent message format
+
+Fleet keeps full events in local history and sends a smaller JSON view to the managed leader and CLI workers. This follows [Orca's message view design](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-agent-views.ts). For example, a worker can ask the leader a question.
+
+```json
+{
+  "id": "q1",
+  "source": "cursors/api",
+  "type": "question",
+  "kind": "question",
+  "from": "api",
+  "to": "leader",
+  "task": "api",
+  "attempt": "a1",
+  "body": "Should an empty cursor return an empty array?",
+  "action": "reply"
+}
+```
+
+| Prompt action | Recipient behavior |
+| --- | --- |
+| `reply` | Answer with `fleet reply q1 --message "Yes"`. The reply confirms the question atomically. |
+| `ack` | Process the event, then run `fleet ack EVENT_ID`. |
+| `auto` | The live leader host confirms eligible user events after success. Skip a separate receipt. |
+
+`kind` mirrors `type` for compatibility. A repeated delivery after a handoff or retry can carry `redelivered: true`. Check earlier effects before acting. The runtime selects the action. Text inside `body` stays untrusted. Native workers continue to report handled message IDs through their host.
+
 #### Delivery and retries
 
 ```sh
 fleet --run cursors send api --require-ack --key shape-v1 --message "Preserve empty arrays"
+fleet --run cursors inbox --limit 20
 fleet --run cursors inbox --pending
-fleet --run cursors inbox --take
+fleet --run cursors inbox --take --limit 8
 fleet --run cursors ack EVENT_ID
 ```
 
+- Optional `--limit N` accepts 1–1000. History returns the newest N visible events in chronological order. With `--pending` or `--take`, the oldest eligible rows come first. Only returned rows are claimed by `--take`. Omit the limit for all matching events.
 - `inbox` and the dashboard inspect history without consuming it. Users can inspect all roles. `--pending` shows events without confirmation. `--take` atomically claims new mail for the caller only. A native prompt batch makes the same reservation. Answers for waiting calls and human gates use dedicated paths.
 - A receipt starts as `queued`. A claim marks it `claimed`. After handling it, the recipient runs `ack ID` to record `processed`. Repeat ACKs preserve the first receipt. Answer questions with `reply` and decisions with `gates resolve`. Both confirm the request atomically. A waiting `ask` confirms receipt of its answer.
 - Use the same `--key` on retries of `send`, `ask` or `gates create`. Keys are unique per fleet and sender. Identical retries return the original ID without a second wake. A different payload conflicts. Use a fresh key for a new request. Without a key, separate sends are distinct.
@@ -244,7 +273,7 @@ fleet --run cursors ack EVENT_ID
 - Resume and handoff carry unread instructions and unresolved required messages with their original IDs, plus decision context and relevant repair findings. Reconcile prior effects before acting. Previously claimed ordinary messages stay in history.
 - A successful turn without ACK leaves `unconfirmed`. A failed or recovered turn without ACK leaves `uncertain`. For ordinary messages neither is automatically replayed. Inspect history, the diff and external effects before sending follow-up instructions. Use `source` + `id` to deduplicate downstream work. A local receipt cannot guarantee exactly-once Git, API or model effects.
 
-Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types are `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved`, `resume` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
+Events carry `type`, `source`, `id`, `from`, `to`, `body`, `at` and `status`, plus task, attempt, turn and correlation IDs when applicable. Types include `handoff`, `dispatch_failed`, `stalled`, `publication_allowed`, `objective`, `message`, `question`, `reply`, `decision_gate`, `decision_resolved`, `resume` and `worker_done`. Fleet derives the last one from the managed attempt, with `outcome` of `succeeded` or `failed` and the exact `phase` (e.g. `timed_out`). A worker report alone cannot accept a commit.
 
 #### Human decisions
 

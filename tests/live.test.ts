@@ -126,7 +126,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
 
   const initial=read(dir)
-  assert.match(leaderPrompt(initial,[],''),/After processing each event use fleet ack ID/)
+  assert.match(leaderPrompt(initial,[initial.mail[0]],''),/"action":"ack"/)
 
   // 1. Live log `{type:'session', sid}` preserves confirmed evidence during observe()/stop().
   const liveLog=path.join(dir,'live-stale.log')
@@ -351,7 +351,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
     const prompt=JSON.parse(line)
     assert.match(prompt,/Fleet automatically confirms user events without required=true/)
     assert.match(prompt,/one direct answer without a preamble/)
-    assert.doesNotMatch(prompt,/After processing each event use fleet ack ID/)
+    assert.match(prompt,/"action":"auto"/)
   }
   assert.deepEqual(s.mail.filter(m=>m.from==='user').map(m=>m.ack?.by),['leader','leader'])
   // One process ran both turns, and nothing stays behind.

@@ -65,6 +65,27 @@ export function noteStalled(s:Fleet) {
   }
 }
 
+// Match the live host's receipt policy when telling an agent how to handle mail.
+export const autoReceipt=(m:Message)=>m.from==='user' && !m.required
+
+/** Project durable events into agent input. Never merge sender text into routing fields. */
+export function agentMessages(batch:Message[],live=false) {
+  return batch.map(m=>{
+    const {id,source,kind,from,to,task,attempt,body,required,reply}=m
+    const action=kind==='question'?'reply':live && autoReceipt(m)?'auto':'ack'
+    const event={id,source,type:kind,kind,from,to,task,attempt,body,action,reply,
+      required:required || undefined,redelivered:m.previousTurns?.length?true:undefined}
+    switch (kind) {
+      case 'worker_done':
+      case 'dispatch_failed': return {...event,outcome:m.outcome,phase:m.phase,failure:m.failure}
+      case 'decision_resolved': return {...event,gateId:m.gateId,question:m.question}
+      case 'handoff': return {...event,goal:m.goal,summary:m.summary,reason:m.reason,fromVendor:m.fromVendor,toVendor:m.toVendor}
+      case 'publication_allowed': return {...event,grant:m.grant}
+      default: return event
+    }
+  })
+}
+
 /** What the leader has yet to take up, oldest first. */
 export const waiting=(s:Fleet)=>(s.mail??[]).filter(m=>m.to==='leader' && !m.turn && !m.ack)
 
@@ -101,13 +122,19 @@ function visible(m:Message,who:string) {
   return m.turn ? m.turn===process.env.FLEET_TURN : !m.attempt || m.attempt===process.env.FLEET_TURN
 }
 
-export function inbox(dir:string,{take,pending}:Fields={}) {
+export function inbox(dir:string,{take,pending,limit}:Fields={}) {
+  if (limit!==undefined) {
+    need(/^[1-9]\d{0,3}$/.test(limit) && Number(limit)<=1000,'Limit must be 1–1000')
+    limit=Number(limit)
+  }
   function select(s:Fleet) {
     const who=actor(s)
     const rows=(s.mail??[]).filter(m=>(who==='user'&&!take || visible(m,who)) &&
       (!pending || !m.ack && m.status!=='cancelled') && (!take || (m.status==='queued' && !['decision_gate','reply','decision_resolved'].includes(m.kind))))
-    if (take) reserve(rows,process.env.FLEET_TURN||'user')
-    return rows
+    // History shows the newest entries. A claim must never skip older work.
+    const selected=limit===undefined?rows:take || pending?rows.slice(0,limit):rows.slice(-limit)
+    if (take) reserve(selected,process.env.FLEET_TURN||'user')
+    return selected
   }
   return take?edit(dir,select):select(read(dir))
 }

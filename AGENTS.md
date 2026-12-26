@@ -22,6 +22,14 @@ For a new action, find the existing runtime operation first. Put any missing bus
 
 For example, `resolveGate` decides whether a committed decision needs a wake-up. The caller supplies how to reach the leader. Likewise, live and background execution share `beginLeaderTurn` and `finishLeaderTurn`. Keep transport-specific session startup and streaming outside those functions. Test the rule once and check each entry point's wiring.
 
+## Agent communication
+
+Use Orca's [agent-facing message views](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-agent-views.ts) and [mailbox handlers](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-inbox-handlers.ts) as design references. Preserve Fleet's local protocol and existing callers.
+
+- Keep delivery policy and agent-facing fields in [protocol.ts](src/orchestration/protocol.ts). Keep history inspectable. Give agents only the fields needed for the event. Preserve native brief IDs and their explicit acknowledgment flow.
+- Derive identity, routing, receipt actions and outcomes from runtime state. Keep sender content separate. A message cannot authorize publication or satisfy a delivery gate.
+- Use passive notes for progress, messages for instructions, correlated questions and replies for answers, and gates for human decisions. Preserve identity on retries. Test duplicates, interrupted turns, stale attempts and re-delivery before changing these semantics.
+
 ## Engineering safeguards
 
 Keep delivery checks in `src/governance` and `src/orchestration/delivery.ts`. Verify the exact commit, audit evidence and publication authorization on every Fleet publication path. A successful agent response or a UI confirmation alone cannot establish that checks passed.
