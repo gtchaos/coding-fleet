@@ -3,7 +3,7 @@ import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import type {Fields,Fleet,Run,Tool} from '../types.ts'
 import {adapters} from '../agents/adapters.ts'
-import {toolLabel,extractTokens} from '../agents/live.ts'
+import {toolLabel} from '../agents/live.ts'
 import {need} from '../governance/git.ts'
 import {read,task} from '../store/store.ts'
 import {clean} from '../tui/format.ts'
@@ -42,18 +42,71 @@ function summary(code:unknown,failed:boolean,output:unknown) {
   const reason=/permission denied|operation not permitted|command not found|no such file or directory|timed out|connection refused|module not found|syntax error|assertionerror|cancelled/i.exec(text)?.[0]
   return [exit || 'failed',reason].filter(Boolean).join(' · ')
 }
-// Usage snapshots describe the latest model request, not the session total in the footer.
+export interface TokenUsage {
+  scope:'session'|'turn'|'last'
+  total:number
+  input?:number
+  output?:number
+  read?:number
+  write?:number
+  hit?:number
+  window?:number
+  used?:number
+}
+const count=(n:unknown):n is number=>Number.isSafeInteger(n) && Number(n)>=0
+// Pi and Claude report cache separately. Codex includes cache reads in input.
+function snapshot(u:Fields|undefined,scope:TokenUsage['scope']):TokenUsage|undefined {
+  if (!u) return
+  const input=u.inputTokens??u.input_tokens??u.input, output=u.outputTokens??u.output_tokens??u.output
+  const cached=u.cachedInputTokens??u.cached_input_tokens
+  const read=cached??u.cacheRead??u.cache_read_input_tokens??0, write=u.cacheWrite??u.cache_creation_input_tokens??0
+  const total=u.totalTokens??u.total_tokens??u.total
+  if (![input,output,read,write].every(count) || cached!=null && read>input)
+    return count(total)?{scope,total}:undefined
+  const fresh=cached==null?input:input-read
+  const prompt=fresh+read+write
+  if (!count(prompt+output)) return
+  return {scope,total:count(total)?total:prompt+output,input:fresh,output,read,write,
+    hit:scope==='last' && prompt && (read || write)?100*read/prompt:undefined}
+}
+// Replace cumulative snapshots. Only Pi message_end reports a separate usage per model call.
 function usage(history:History,e:Fields) {
   if (e.method==='thread/tokenUsage/updated') {
-    history.tokens=extractTokens(e.params?.tokenUsage?.last??e.params?.usage)
+    const reported=e.params?.tokenUsage
+    const last=snapshot(reported?.last??e.params?.usage,'last')
+    const total=snapshot(reported?.total,'session')
+    history.tokens=last?.total
+    const stats=total??last
+    if (stats) history.stats={...stats,hit:last?.hit,used:last?.total,
+      window:count(reported?.modelContextWindow)?reported.modelContextWindow:undefined}
+    return
+  }
+  if (e.type==='turn.completed' || e.type==='result') {
+    const turn=snapshot(e.usage,'turn')
+    if (turn) history.stats={...turn,hit:history.stats?.hit}
+    return
+  }
+  if (e.type==='message_end' && e.message?.role==='assistant') {
+    const last=snapshot(e.message.usage,'last')
+    if (!last) return
+    history.tokens=last.total
+    const prev=history.stats
+    const turn:TokenUsage={...last,scope:'turn'}
+    if (prev?.scope==='turn') {
+      turn.total+=prev.total
+      for (const key of ['input','output','read','write'] as const)
+        turn[key]=prev[key]===undefined || last[key]===undefined?undefined:prev[key]+last[key]
+    }
+    history.stats=turn
     return
   }
   const event=e.type==='stream_event'?e.event:e
   const start=event?.type==='message_start' || event?.type==='assistant'
   const u=start?event.message?.usage:event?.type==='message_delta'?event.usage:undefined
-  if (!u) return
+  if (!u || start && u.input_tokens===undefined) return
   const current=history.usage={...(start?{}:history.usage),...u}
-  history.tokens=extractTokens({...current,input_tokens:(current.input_tokens??0)+(current.cache_creation_input_tokens??0)+(current.cache_read_input_tokens??0)})
+  history.stats=snapshot(current,'last')
+  history.tokens=history.stats?.total
 }
 interface History extends Trail {usage?:Fields,ids:Map<string,number>,legacy:number[]}
 function add(history:History,line:string,run:Run) {
@@ -109,7 +162,7 @@ function add(history:History,line:string,run:Run) {
 // What each log has shown so far. Reading goes on from where it stopped, so a log is read once however long it is
 // and however often it is asked about, and a finished turn keeps every step it took. A log read after its run
 // ended has nothing more coming: it is not opened again, and its last write is when the run's work ended.
-interface Trail {steps:Step[],ended?:number,tokens?:number}
+interface Trail {steps:Step[],ended?:number,tokens?:number,stats?:TokenUsage}
 const followed=new Map<string,History & {offset:number,rest:Buffer}>()
 const none:Trail={steps:[]}
 function trail(run:Run|undefined):Trail {
@@ -147,9 +200,10 @@ function trail(run:Run|undefined):Trail {
   } catch { return none }
 }
 export function activity(run:Run,toolsOnly=false) {
-  const {steps,tokens}=trail(run)
-  return {lines:(toolsOnly?steps.filter(step=>step.tool):steps).map(display),tokens}
+  const {steps,tokens,stats}=trail(run)
+  return {lines:(toolsOnly?steps.filter(step=>step.tool):steps).map(display),tokens,stats}
 }
+export const recordedUsage=(run?:Run)=>trail(run).stats
 export const progressSteps=(run:Run):readonly Step[]=>trail(run).steps
 const display=(step:Step)=>step.line+(step.result?'  · '+step.result:'')
 const latest=(s:Fleet,name:string):Run|undefined=>

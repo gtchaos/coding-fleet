@@ -1,4 +1,5 @@
 import type {Fields} from '../types.ts'
+import type {TokenUsage} from '../orchestration/logs.ts'
 import {stdout} from 'node:process'
 import {createRequire} from 'node:module'
 
@@ -16,6 +17,25 @@ const columns=()=>pi??=require('@earendil-works/pi-tui')
 // Use the editor's cell boundaries everywhere. Strip untrusted escapes
 // first and keep CLI output plain even when cutting a wide glyph.
 export const measure=(value:unknown)=>columns().visibleWidth(clean(value))
+// Match Pi's precision for compact counts. Keep exact numbers in CLI reports.
+export function tokenCount(n:number) {
+  if (n<1000) return String(n)
+  const scale=n<1_000_000?1000:1_000_000
+  return (n/scale).toFixed(n<10*scale?1:0)+(scale===1000?'k':'M')
+}
+export function tokenLabel(stats:TokenUsage,width:number) {
+  const {scope,input,output,read,write,hit,used,window,total}=stats
+  const prefix=scope==='session'?'':scope+' '
+  const compact=prefix+tokenCount(total)+' tokens'
+  if (input===undefined || output===undefined) return compact
+  let label=prefix+'↑'+tokenCount(input)+' ↓'+tokenCount(output)
+  if (measure(label)>width) return compact
+  for (const field of [read?'R'+tokenCount(read):'',write?'W'+tokenCount(write):'',
+    hit!==undefined?'CH'+hit.toFixed(1)+'%':'',window && used!==undefined?(100*used/window).toFixed(1)+'%/'+tokenCount(window):'']) {
+    if (field && measure(label+' '+field)<=width) label+=' '+field
+  }
+  return label
+}
 export function fit(value:unknown,width:number) {
   const {sliceByColumn,visibleWidth}=columns()
   const text=sliceByColumn(clean(value),0,width,true)
