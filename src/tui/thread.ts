@@ -87,7 +87,7 @@ export function outcome(s:Fleet,name:string,head:string,compact=false):string[] 
 }
 
 export function channel(row:Fields) {
-  return JSON.stringify([row.task,row.tool,row.vendor,row.task==='leader'?row.transferId:row.attempt])
+  return JSON.stringify([row.task,row.tool,row.vendor,row.task==='leader'?row.transferId:row.dispatchId??row.attempt])
 }
 
 // Local read positions are independent of protocol ACKs and the run's state lock.

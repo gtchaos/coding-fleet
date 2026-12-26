@@ -15,7 +15,7 @@ test('real terminal renders, navigates and restores cursor without launching wor
   const r=repo(t)
   r.init({tasks:[task(),task('manager')]})
   r.call('gates','create','manager','--message','Select shape','--option','array','--option','object')
-  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const s=openScreen('node "'+cli+'" --resume demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
   await s.see('Needs You 1')
   s.type('!')
@@ -68,7 +68,13 @@ test('read-only CLI lists fleets, requires explicit selection and escapes termin
   assert.equal(r.call('status','-f','demo').fleet,'demo')
   assert.equal(r.invoke('status','--watch').status,2)
   assert.equal(r.invoke('status','-f','demo').status,0)
-  assert.match(r.invoke('--help').stdout,/resume/)
+  const usage=r.invoke('--help').stdout
+  assert.match(usage,/fleet --resume ID/)
+  assert.doesNotMatch(usage,/--run NAME/)
+  assert.match(r.invoke('--run','demo').stderr,/Use fleet --resume ID/)
+  assert.match(r.invoke('-f','demo').stderr,/Use fleet --resume ID/)
+  assert.match(r.fail('status','--resume','demo').message,/Unsupported --resume/)
+  assert.match(r.invoke('--resume','demo','--resume','second').stderr,/Duplicate --resume/)
 })
 
 test('status fits the terminal and keeps tokens visible at 80 columns',
@@ -112,7 +118,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   const screen=openScreen('node "'+cli+'" tui',120,20,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>screen.child.kill())
   const steps:[string|RegExp,string][]=[
-    ['running','mfirst\x18a\x1b[B\r'],['manager  🟢','unused\x18a\x1b[B\r'],['Read only','\x1b[1;3C'],
+    ['running','m/sidebar\rfirst\x18a\x1b[B\r'],['manager  🟢','unused\x18a\x1b[B\r'],['Read only','\x1b[1;3C'],
     [/^❯ first\s*$/m,'\r\x1b'],['•','m'],['answer first','\x1b'],['m chat','msecond\r'],
     ['answer second','\x1b'],['m chat','q']
   ]
@@ -240,7 +246,7 @@ test('a blocked leader is flagged under Needs You',{skip:!hasTerminal,timeout:15
   r.stub('claude','process.exit(1)')
   r.fail('run','do work','--agent','claude','-f','demo')
   assert.equal(r.call('history').leader.state,'blocked')
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --resume demo',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out=''
@@ -291,7 +297,7 @@ test('a decision takes the number of an option and a long roster pages without l
   const names=Array.from({length:30},(_,i)=>'t'+String(i+1).padStart(2,'0'))
   r.init({tasks:names.map(name=>task(name))})
   r.call('gates','create','t01','--message','Select shape','--option','array','--option','object')
-  const s=openScreen('node "'+cli+'"',120,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',120,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const steps:[string|RegExp,string][]=[
     [/\b1\/31.*q quit/,'\x1b[F'],[/› .*review[\s\S]*31\/31/,'\x1b[5~'],[/\b2\d\/31\b/,'\x1b[H'],
@@ -321,15 +327,19 @@ test('a pending decision is answered in the conversation, by choice or in words'
   const state=JSON.parse(fs.readFileSync(file,'utf8'))
   state.leader={id:'leader',agent:{tool:'codex',vendor:'openai'},state:'idle',goal:'Coordinate',runs:[]}
   fs.writeFileSync(file,JSON.stringify(state))
-  const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   // The choices stand where the editor was. Nothing sends the person to another screen.
   const asked=await s.see('api needs your decision')
   assert.match(asked,/Select shape[\s\S]*→ 1\. array[\s\S]*2\. object[\s\S]*Esc later/)
-  assert.doesNotMatch(asked,/❯/)
+  assert.doesNotMatch(asked,/❯|F2 to view|for shortcuts/)
   // Set aside, the editor is back and the footer says how to return.
   s.type('\x1b')
-  assert.match(await s.see('Decision pending · /decide'),/❯/)
+  assert.match(await s.see('Decision pending · /decide'),/❯[\s\S]*Needs You 2 · F2 to view/)
+  s.type('\x1b[12~')
+  assert.match(await s.see('esc back · ↑↓ move'),/Needs you 2[\s\S]*Select shape[\s\S]*Which database/)
+  s.type('\x1b')
+  await s.see('Decision pending · /decide')
   await new Promise(resolve=>setTimeout(resolve,200))
   s.type('/decide\r')
   await s.see('→ 1. array')
@@ -350,7 +360,7 @@ test('what is being typed keeps its destination when a decision arrives or is se
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
   r.init({tasks:[task('api'),task('web')]})
-  const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const sent=()=>r.call('history').mail.filter((m:{from:string,kind:string})=>m.from==='user' && m.kind!=='decision_gate')
     .map((m:{kind:string,to:string,body:string})=>[m.kind,m.to,m.body])
@@ -385,6 +395,71 @@ test('what is being typed keeps its destination when a decision arrives or is se
   assert.deepEqual(sent(),[['message','api','draft for worker'],['decision_resolved','api','sqlite']])
 })
 
+test('bare fleet starts fresh even with a saved run and creates nothing until the first message',
+  {skip:!typesKeys,timeout:30000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    if(process.argv[2]==='app-server') process.exit(1)
+    console.log(JSON.stringify({type:'thread.started',thread_id:require('crypto').randomUUID()}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'answer recorded'}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  r.call('run','original message','--agent','codex','-f','saved','--publish','ready')
+  const prior=r.call('history')
+  const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  const blank=await s.see('Ask a question')
+  assert.doesNotMatch(blank,/original message|answer recorded|publication enabled/)
+  s.type('\x12')
+  await s.see('No prompts yet in this chat')
+  assert.equal(r.call('list').length,1)
+  s.type('new question\r')
+  assert.doesNotMatch(await s.see('answer recorded'),/original message/)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const runs=r.call('list')
+  assert.equal(runs.length,2)
+  const name=runs.find((run:{fleet:string})=>run.fleet!=='saved').fleet
+  assert.match(name,/^run-[a-f0-9]{8}$/)
+  const next=r.call('history','-f',name)
+  assert.equal(next.leader.runs.length,1)
+  assert.notEqual(next.leader.runs[0].session,prior.leader.runs[0].session)
+  assert.ok(!next.autoPublish)
+  assert.deepEqual(next.mail.filter((m:any)=>m.from==='user').map((m:any)=>m.body),['new question'])
+  const restored=openScreen('node "'+cli+'" --resume '+name,100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>restored.child.kill())
+  assert.match(await restored.see('answer recorded'),/new question/)
+  restored.type('\x04')
+  assert.equal(await restored.exited,0)
+  assert.deepEqual(r.call('history','-f',name),next)
+  assert.deepEqual(r.call('history','-f','saved'),prior)
+})
+
+test('--resume rejects an unknown ID instead of opening the only run or starting a new one',
+  {skip:!typesKeys,timeout:15000},async t=>{
+  const r=repo(t)
+  r.init({name:'run-233d95c3'})
+  const s=openScreen('node "'+cli+'" --resume 233d95c4',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+  t.after(()=>s.child.kill())
+  await s.see('Unknown Run')
+  assert.equal(await s.exited,2)
+  assert.deepEqual(r.call('list').map((row:{fleet:string})=>row.fleet),['run-233d95c3'])
+})
+
+test('--resume prefers an exact custom name over a generated short ID',
+  {skip:!typesKeys,timeout:15000},async t=>{
+  const r=repo(t)
+  r.init({name:'run-233d95c3',tasks:[task('generated')]})
+  r.init({name:'233d95c3',tasks:[task('custom')]})
+  for (const [name,worker] of [['233d95c3','custom'],['run-233d95c3','generated']]) {
+    const s=openScreen('node "'+cli+'" --resume '+name,120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm'}})
+    t.after(()=>s.child.kill())
+    assert.ok((await s.see('q quit')).includes(worker))
+    s.type('q')
+    assert.equal(await s.exited,0)
+  }
+})
+
 test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new replies',
   {skip:!typesKeys,timeout:40000},async t=>{
   const r=repo(t)
@@ -398,10 +473,12 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   r.call('run','speed up login','--agent','codex','-f','two')
   const s=openScreen('node "'+cli+'"',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  await s.see('❯ speed up login')
+  const blank=await s.see('Ask a question')
+  assert.doesNotMatch(blank,/speed up login|tidy the parser|report for this run/)
+  assert.equal(r.call('list').length,2)
   s.type('/resume\r')
   // Runs are listed by what was asked, not by their generated names.
-  assert.match(await s.see('Open a run'),/→ 1\. tidy the parser\s+.*one/)
+  assert.match(await s.see('Open a run'),/→ 1\. speed up login\s+.*two[\s\S]*2\. tidy the parser\s+.*one/)
   s.type('tdy prsr')
   await s.see('→ tidy the parser')
   s.type('\r')
@@ -418,7 +495,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting leaves only new 
   s.type('\x04')
   assert.equal(await s.exited,0)
   assert.match(s.raw().split('\x1b[?1049l').at(-1)!,/● one\r?\nreport for this run/)
-  const reopened=openScreen('node "'+cli+'" --run one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const reopened=openScreen('node "'+cli+'" --resume one',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>reopened.child.kill())
   await reopened.see('report for this run')
   reopened.type('草稿\x12')
@@ -543,7 +620,7 @@ test('what the leader did stays in the conversation after its turn, and Ctrl+O u
     "console.log(JSON.stringify({type:'turn.completed'}))"
   ].join('\n'))
   r.call('run','check it','--agent','codex','-f','demo')
-  const s=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
+  const s=openScreen('node "'+cli+'" --resume demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
   const folded=await s.see('● all green')
   assert.match(folded,/❯ check it\s*\n\s*\n    ▸ 2 tool calls · \d+s · Ctrl\+O to expand\s*\n\s*\n● all green/)
@@ -581,13 +658,16 @@ test('the side column shows what a worker is doing while another chat is open',
   t.after(()=>s.child.kill())
   await s.see('running')
   // Open the other participant's chat. The worker's step appears under its name on the left.
-  s.type('jm/sidebar\r')
+  s.type('jm')
   const shown=await s.see(/^.{0,26}\$ npm test/m)
   assert.match(shown,/api\s+│/)
+  assert.match(shown,/Working 1[\s\S]*Ready 1[\s\S]*Inactive 1/)
   assert.match(shown,/Command Center[\s\S]*Implement api/)
   s.type('\x1b[D')
-  await s.see('→ 2. manager')
-  s.type('1')
+  const focused=await s.see('esc back · ↑↓ move')
+  assert.match(focused,/› ○ manager/)
+  assert.doesNotMatch(focused,/Switch agent/)
+  s.type('\x1b[A\r')
   await s.see('api  🟢')
   assert.match(await s.see('Ask Fleet anything'),/Implement api/)
   s.type('\x04')
@@ -605,7 +685,7 @@ test('split chat keeps the selected participant visible across both ends of a lo
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='',i=0
   const expected=[/q quit/,/›[^\r\n│]*review\s+│/,/›[^\r\n│]*t1\s+│/,/›[^\r\n│]*review\s+│/]
-  const keys=['m/sidebar\r\x1b[1;3D','\x1b[1;3C','\x1b[1;3D','\x04']
+  const keys=['m\x1b[1;3D','\x1b[1;3C','\x1b[1;3D','\x04']
   await new Promise<void>((resolve,reject)=>{
     child.stdout.on('data',c=>{
       out+=c
@@ -668,7 +748,7 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
     console.log(JSON.stringify({type:'turn.completed'}))
   `)
   r.call('run','start','--agent','codex','-f','demo')
-  const s=openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const s=openScreen('node "'+cli+'" --resume demo',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   t.after(()=>s.child.kill())
   await s.see('❯ start')
   s.type('unsent')
@@ -713,7 +793,8 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   const start=await s.see('Ask a question')
   assert.match(start,/❯ +Ask Fleet anything/)
   assert.doesNotMatch(start,/^─+$/m)
-  assert.match(start,/codex · ← agents · \? shortcuts · integration · \/help/)
+  assert.match(start,/codex · integration/)
+  assert.doesNotMatch(start,/agents ·|shortcuts|\/help|F2/)
   // What Fleet itself says stands in a frame, apart from the conversation.
   assert.match(start,/╭─ Coding Fleet v[\d.]+ ─+╮ *\n[^\n]*│ Ask a question/)
   assert.doesNotMatch(start,/Ctrl\+O|no plan yet/)
@@ -730,6 +811,7 @@ for (const width of [60,120]) test('solo chat fits '+width+' columns and keeps t
   s.type('\r')
   const done=await s.see(/● 检查完成/)
   assert.match(done,/❯ 你好/)
+  assert.match(done,/← agents · \? shortcuts/)
   assert.doesNotMatch(done,/not confirmed|You ✓|no plan yet/)
   s.type('/quit\r')
   assert.equal(await s.exited,0)
@@ -757,7 +839,15 @@ for (const width of [60,120]) test('active tools toggle with the draft intact at
   else assert.match(folded,/Working .*\n +└ Tip: .*\n *\n *\n❯ 草稿/)
   assert.doesNotMatch(folded,/Command Center/)
   assert.match(folded,/Working \(\d+s · last 1,234 tokens/)
-  assert.match(folded,/← for agents · \? for shortcuts/)
+  assert.doesNotMatch(folded,/for agents|for shortcuts|Tab to queue/)
+  const activity=folded.split('\n').find(line=>line.includes('1 active · F2 to view'))!
+  assert.equal(activity.trimEnd().length,width)
+  s.type('\x1bOQ')
+  const preview=await s.see('esc back · ↑↓ move')
+  assert.match(preview,/Working 1[\s\S]*› . api[\s\S]*\$ npm test/)
+  assert.doesNotMatch(preview,/F2 to view/)
+  s.type('\x1b')
+  await s.see('❯ 草稿')
   assert.match(folded,/\$ npm test/)
   assert.doesNotMatch(folded,/\$ git status/)
   s.type('\x1bOS')
@@ -781,7 +871,7 @@ test('your own message stands on a shade of the terminal background, once the te
     "console.log(JSON.stringify({type:'turn.completed'}))"
   ].join('\n'))
   r.call('run','start','--agent','codex','-f','demo')
-  const s=openScreen('node "'+cli+'"',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
+  const s=openScreen('node "'+cli+'" --resume demo',80,16,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
   t.after(()=>s.child.kill())
   // A terminal answers every request for its attributes, and that answer ends its report of colours.
   let answered=0
@@ -904,13 +994,13 @@ test('Ctrl+O targets the newest turn, a scrolled recap or live work independentl
   assert.deepEqual([...talk.expanded],['c','live'])
 })
 
-test('slash preselects a command and Left opens agents only at an empty prompt',{skip:!typesKeys,timeout:35000},async t=>{
+test('slash preselects a command and Left focuses Command Center only at an empty prompt',{skip:!typesKeys,timeout:35000},async t=>{
   const r=repo(t)
   for (const tool of ['codex','claude']) r.stub(tool,'process.exit(1)')
   const s=openScreen('node "'+cli+'" --agent codex',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm',NO_COLOR:'1'}})
   t.after(()=>s.child.kill())
-  await s.see('← for agents · ? for shortcuts')
-  assert.doesNotMatch(s.text(),/Command Center|F2/)
+  await s.see('Ask Fleet anything')
+  assert.doesNotMatch(s.text(),/Command Center|F2|for agents|for shortcuts/)
   s.type('/sidebar\r')
   await s.see('Command Center')
   s.type('/sidebar\r')
@@ -919,7 +1009,7 @@ test('slash preselects a command and Left opens agents only at an empty prompt',
   s.type('?')
   assert.match(await s.see('Ctrl+D quit · ? close'),/Ctrl\+R search prompts/)
   s.type('?')
-  await s.see('← for agents')
+  await s.see(/^(?![\s\S]*Ctrl\+D quit)[\s\S]*Ask Fleet anything/)
   const before=s.cursor()
   s.type('/')
   const popup=await s.see('› /agents')
@@ -940,9 +1030,9 @@ test('slash preselects a command and Left opens agents only at an empty prompt',
   s.type('\r')
   await s.see('Switch agent')
   await s.see('New chat · anthropic')
-  s.type('cld9')
+  s.type('cl9\x1b[Dd')
   await s.see('No matches')
-  s.type('\r\x7f')
+  s.type('\r\x1b[C\x7f')
   await s.see('→ claude')
   s.type('\r')
   await s.see('claude · ')
@@ -951,9 +1041,11 @@ test('slash preselects a command and Left opens agents only at an empty prompt',
   s.type('\x03')
   await s.see('Ask Fleet anything')
   s.type('\x1b[D')
-  await s.see('Switch agent')
+  const focused=await s.see('esc back · ↑↓ move')
+  assert.match(focused,/Command Center/)
+  assert.doesNotMatch(focused,/Switch agent/)
   s.type('\x1b')
-  await s.see('Ask Fleet anything')
+  assert.doesNotMatch(await s.see(/^❯ +Ask Fleet anything/m),/Command Center/)
   s.type('/rs')
   await s.see('› /resume')
   s.type('\t')
@@ -970,7 +1062,9 @@ test('Command Center owns navigation until Enter or Esc and preserves the chat d
   const s=openScreen('node "'+cli+'" tui',130,21,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',COLORTERM:'truecolor'}})
   t.after(()=>s.child.kill())
   await s.see('q quit')
-  s.type('m草稿')
+  s.type('m')
+  await s.see('Command Center')
+  s.type('/sidebar\r草稿')
   const start=await s.see('❯ 草稿')
   assert.doesNotMatch(start,/Command Center|F2/)
   const lines=start.split('\n')
@@ -978,7 +1072,7 @@ test('Command Center owns navigation until Enter or Esc and preserves the chat d
   assert.doesNotMatch(start,/CODING FLEET/)
   const draft=lines.findIndex(line=>line.includes('❯ 草稿'))
   assert.match(lines[draft+2],/native · .*integration · api/)
-  assert.match(lines[draft+3],/← for agents/)
+  assert.doesNotMatch(lines[draft+3],/← for agents|for shortcuts/)
   const cursor=s.cursor()
   s.type('\x18')
   await s.see('A focus Command Center')
@@ -1006,6 +1100,67 @@ test('Command Center owns navigation until Enter or Esc and preserves the chat d
   assert.equal(await s.exited,0)
 })
 
+test('sidebar counts filtered groups, keeps focus across updates and opens the original task',async ()=>{
+  const {Sidebar,sideWidth}=await import('../src/tui/sidebar.ts')
+  const {visibleWidth}=await import('@earendil-works/pi-tui')
+  const side=new Sidebar()
+  const rows=['done','running','ready','checking','done','dispatching','failed','queued','done','idle'].map((state,i)=>({
+    task:'task'+i,goal:'检查连接池 '+i,tool:i===2?'claude':'codex',state,attention:i===1 || i===6
+  }))
+  let opened=-1
+  const press=(...keys:string[])=>keys.forEach(k=>side.key(k,rows,i=>{opened=i}))
+  const draw=(height=40)=>{
+    const lines=side.render(rows,2,height,'demo','~/repo','main',new Map(),()=>undefined)
+    assert.equal(lines.length,height)
+    assert.ok(lines.every(line=>visibleWidth(line)===sideWidth))
+    return lines.join('\n').replace(/\x1b\[[0-9;]*m/g,'')
+  }
+  side.focus(rows[1])
+  assert.match(draw(),/All 10.*Needs you 2[\s\S]*Working 4[\s\S]*Ready 2[\s\S]*Inactive 4/)
+  assert.equal(draw().match(/Show more \(1\)/g)?.length,2)
+  press('down','down','down','enter')
+  assert.match(draw(),/› . task7[\s\S]*Show less[\s\S]*Show more \(1\)/)
+  assert.equal(opened,-1)
+  press('down','enter')
+  assert.equal(draw().match(/Show more \(1\)/g)?.length,2)
+  press('right')
+  assert.match(draw(),/Working 1[\s\S]*Inactive 1/)
+  assert.doesNotMatch(draw(),/Ready|Show more/)
+  press('left','ctrl+g')
+  assert.match(draw(),/codex 9[\s\S]*› . 检查连接池 1[\s\S]*Show more \(6\)[\s\S]*claude 1/)
+  rows[1].state='done'
+  assert.match(draw(),/› . 检查连接池 1.*\n +Done · task1/)
+  press('ctrl+g')
+  assert.match(draw(),/Inactive 5[\s\S]*› . task1/)
+  assert.match(draw(8),/› . task1/)
+  press('enter')
+  assert.equal(opened,1)
+  // A direct switch beyond the preview makes the task visible with its group count.
+  side.focus(rows[8])
+  assert.match(draw(8),/Inactive 5 ↑[\s\S]*› . task8/)
+  side.reset()
+  assert.equal(draw().match(/Show more \(2\)/g)?.length,1)
+})
+
+test('Command Center expands a group in place and switches to the revealed task',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.init({tasks:Array.from({length:6},(_,i)=>task('t'+(i+1)))})
+  const s=openScreen('node "'+cli+'" tui',130,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m')
+  assert.match(await s.see('Show more (3)'),/Ready 6/)
+  s.type('\x1b[D'+'\x1b[B'.repeat(3)+'\r')
+  assert.match(await s.see('› ○ t4'),/Show less/)
+  s.type('\x07')
+  assert.match(await s.see('› ○ Implement t4'),/native 7/)
+  s.type('\r')
+  await s.see('t4  🟢')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+})
+
 test('sidebar separates stable identity, unread state and keyboard focus across themes',async t=>{
   const {Sidebar,sideWidth}=await import('../src/tui/sidebar.ts')
   const {adopt,identityTitle,statusMark}=await import('../src/tui/theme.ts')
@@ -1027,7 +1182,7 @@ test('sidebar separates stable identity, unread state and keyboard focus across 
   assert.equal(row().match(/●/g)?.length,1)
   assert.equal(visibleWidth(row()),sideWidth)
   side.focus(rows[0])
-  side.key('down',rows,()=>assert.fail())
+  side.key('up',rows,()=>assert.fail())
   assert.ok(row().includes(statusMark('unread',true)) && !row().includes(dark))
   assert.equal(visibleWidth(row()),sideWidth)
   assert.ok(unread.has('api'))
@@ -1046,4 +1201,261 @@ test('sidebar separates stable identity, unread state and keyboard focus across 
   assert.doesNotMatch(draw().join(''),/\x1b/)
   assert.deepEqual([statusMark('unread',true),statusMark('attention',false),statusMark('error',false),
     statusMark('working',false),statusMark('idle',false)],['•','◆','!','●','○'])
+})
+
+test('leading @ routes only to the chosen task and dispatches an eligible assignment once',
+  {skip:!typesKeys,timeout:45000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    const fs=require('fs')
+    fs.writeFileSync('api',process.argv.at(-1))
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  r.init({tasks:[task('web'),task('api',{tool:'codex'}),{...task('blocked',{tool:'codex'}),after:['web']}]})
+  const s=openScreen('node "'+cli+'" tui',85,22,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m')
+  await s.see('Ask Fleet anything')
+  s.type('@')
+  await s.see('› @web')
+  s.type('ap\t')
+  await s.see('❯ @api')
+  s.type('检查连接池\r')
+  await s.see('@api · dispatching')
+  s.type('@missing secret\r')
+  assert.match(await s.see('Unknown agent @missing'),/❯ @missing secret/)
+  s.type('\x15@blocked wait\r')
+  assert.match(await s.see('Dependencies not integrated'),/❯ @blocked wait/)
+  s.type('\x15@review approve\r')
+  assert.match(await s.see('read only'),/❯ @review approve/)
+  s.type('\x15@web email a@b.com\r')
+  await s.see('@web · queued')
+  s.type('draft\x18a')
+  await s.see('Command Center')
+  s.type('\x1b')
+  await s.see('❯ draft')
+  s.type('\x15\x1b[D')
+  const focused=await s.see('esc back · ↑↓ move')
+  assert.doesNotMatch(focused,/Switch agent|Ask Fleet anything/)
+  // The dispatched worker moves from Working to Inactive when the stub exits.
+  await s.see('Inactive 3')
+  s.type('\x1b[B')
+  await s.see(/› . api/)
+  s.type('\r')
+  await s.see('Implement api')
+  await s.see('检查连接池')
+  await s.see('Read only')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const state=r.call('history')
+  assert.deepEqual(state.mail.filter((m:any)=>m.from==='user').map((m:any)=>[m.to,m.body]),
+    [['api','检查连接池'],['web','email a@b.com']])
+  assert.equal(state.tasks[1].runs.length,1)
+  assert.match(fs.readFileSync(path.join(state.tasks[1].worktree,'api'),'utf8'),/检查连接池/)
+  assert.equal(state.tasks[2].runs.length,0)
+})
+
+test('a Claude pane keeps its PTY and draft across chat, focus and worker switches',
+  {skip:!typesKeys,timeout:35000},async t=>{
+  const r=repo(t)
+  r.stub('claude',String.raw`
+    const fs=require('fs')
+    const sid=process.argv[process.argv.indexOf('--session-id')+1]
+    if (process.argv[2]!=='--resume') {
+      fs.writeFileSync('api','managed')
+      console.log(JSON.stringify({type:'result',subtype:'success',session_id:sid,result:'finished'}))
+      return
+    }
+    process.stdin.setRawMode(true)
+    const out=s=>process.stdout.write(s)
+    out('\x1b[2J\x1b[H\x1b[?2004h\x1b[32mClaude 中文\x1b[0m '+process.pid+' '+process.argv[3]+'\r\n')
+    out('\x1b]52;c;Zm9yYmlkZGVu\x07')
+    process.stdin.on('data',b=>{
+      const data=b.toString()
+      if(data==='\x04'){fs.writeFileSync('api','edited interactively');process.exit(0)}
+      if(data==='\x03')return out('native interrupt')
+      if(data==='\x1b[D')return out('native left')
+      out(data.replace('\x1b[200~','<paste>').replace('\x1b[201~','</paste>'))
+    })
+  `)
+  const host={tool:'native',provider:'anthropic'}
+  r.init({tasks:[task('web',host),task('api',{tool:'claude'})],reviewer:host})
+  r.call('dispatch','api','--wait')
+  const attempt=r.call('history').tasks[1].runs[0]
+  const s=openScreen('node "'+cli+'" tui',132,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m主场草稿\x18a\x1b[B\r')
+  const active=await s.see('Claude 中文')
+  const pid=active.match(/Claude 中文 (\d+)/)?.[1]
+  assert.ok(pid)
+  assert.match(active,/Command Center/)
+  assert.ok(active.includes(attempt.session))
+  assert.doesNotMatch(s.raw(),/Zm9yYmlkZGVu/)
+  assert.match(r.fail('attach','api').message,/already attached/)
+  assert.match(r.fail('finish','api').message,/already attached/)
+  assert.match(r.fail('send','api','--message','another instruction').message,/already attached/)
+  s.type('你好\x1b[200~粘贴中文\x1b[201~')
+  await s.see('你好<paste>粘贴中文</paste>')
+  s.type('\x18j')
+  await s.see('Ctrl+X J terminal')
+  s.type('\x18j')
+  await s.see('Claude 中文 '+pid)
+  s.type('\x18a\x1b[A\r')
+  await s.see('❯ 主场草稿')
+  s.type('\x15@api\r')
+  assert.match(await s.see('Claude 中文 '+pid),/你好<paste>/)
+  s.type('\x03')
+  await s.see('native interrupt')
+  s.type('\x1b[D')
+  await s.see('native left')
+  s.type('\x18f')
+  await s.see('q quit')
+  s.type('q')
+  await s.see('Exit the native terminal in @api first')
+  s.type('m\x18j')
+  await s.see('Claude 中文 '+pid)
+  s.type('\x04')
+  await s.see('native terminal closed')
+  const worker=r.call('history').tasks[1]
+  assert.equal(worker.attachment,undefined)
+  assert.equal(worker.state,'inspection_required')
+  assert.equal(worker.runs.length,1)
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+})
+
+test('the worker viewport scrolls, clips colors and wide text, and resizes the native PTY',
+  {skip:!hasTerminal,timeout:10000},async t=>{
+  const {terminalScreen}=await import('../src/tui/terminal.ts')
+  const {CURSOR_MARKER,visibleWidth}=await import('@earendil-works/pi-tui')
+  const pty=(await import('@lydell/node-pty')).default
+  const child=pty.spawn(process.execPath,['-e',String.raw`
+    process.stdin.setRawMode(true)
+    process.stdin.resume()
+    process.stdout.on('resize',()=>process.stdout.write('\r\nresized '+process.stdout.columns+'x'+process.stdout.rows))
+    for(let i=1;i<=16;i++) process.stdout.write('row '+i+'\r\n')
+    process.stdout.write('\x1b[38;2;50;128;255m中文\x1b[0m')
+  `],{cols:60,rows:8})
+  let ready:()=>void
+  const screen=terminalScreen(child,()=>ready?.())
+  t.after(()=>screen.stop())
+  async function frame(cols:number,rows:number,match:string) {
+    for (;;) {
+      const lines=screen.render(cols,rows,true)
+      if (lines.some(line=>line.includes(match))) return lines
+      await new Promise<void>(resolve=>{ready=resolve})
+    }
+  }
+  const lines=await frame(60,8,'中文')
+  assert.match(lines.at(-1)!,/\x1b\[38;2;50;128;255m中文/)
+  assert.ok(lines.at(-1)!.includes(CURSOR_MARKER))
+  assert.ok(!screen.render(60,8,false).join('').includes(CURSOR_MARKER))
+  screen.input('\x1b[5~')
+  assert.ok(!screen.render(60,8,true).join('').includes('中文'))
+  screen.input('\x1b[6~')
+  assert.ok(screen.render(60,8,true).join('').includes('中文'))
+  const resized=await frame(42,10,'resized 42x10')
+  assert.equal(resized.length,10)
+  assert.ok(resized.every(line=>visibleWidth(line)<=42))
+})
+
+test('installed @tools open native panes without a Run and reuse their original process',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  for (const tool of ['codex','claude','pi']) r.stub(tool,`
+    if (process.argv.length!==2 || !process.stdin.isTTY) process.exit(42)
+    process.stdin.setRawMode(true)
+    process.stdout.write('${tool} native '+process.pid+'\\r\\n')
+    process.stdin.on('data',b=>{
+      if (b[0]===4) process.exit(0)
+      process.stdout.write(b)
+    })`)
+  const s=openScreen('node "'+cli+'" --agent codex',130,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask a question')
+  s.type('@')
+  const menu=await s.see('@codex')
+  assert.match(menu,/@claude/)
+  assert.match(menu,/@pi/)
+  s.type('codex\r')
+  const screen=await s.see('codex native')
+  const pid=screen.match(/codex native (\d+)/)?.[1]
+  assert.ok(pid)
+  assert.match(screen,/Command Center/)
+  assert.match(screen,/Ready 2[\s\S]*@codex[\s\S]*Interactive · Native CLI/)
+  s.type('\x18a\x07')
+  const grouped=await s.see('codex 2')
+  assert.match(grouped,/○ leader[\s\S]*› ○ @codex[\s\S]*Interactive · Native CLI/)
+  assert.doesNotMatch(grouped,/Enter a message to start|Interactive · @codex/)
+  s.type('\x07\x1b')
+  await s.see('focus Command Center')
+  s.type('中文草稿\x18f')
+  await s.see('Ask Fleet anything')
+  s.type('@claude\r')
+  await s.see('claude native')
+  s.type('\x18a\x1b[A\r')
+  assert.match(await s.see('codex native '+pid),/中文草稿/)
+  s.type('\x18f')
+  await s.see('Ask Fleet anything')
+  s.type('@codex\r')
+  await s.see('codex native '+pid)
+  s.type('\x04')
+  await s.see('@codex · native terminal closed')
+  s.type('@claude\r')
+  await s.see('claude native')
+  s.type('\x04')
+  await s.see('@claude · native terminal closed')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  assert.deepEqual(r.call('list'),[])
+})
+
+test('@tool with a message uses the named managed leader once and continues the same Run',
+  {skip:!typesKeys,timeout:35000},async t=>{
+  const r=repo(t)
+  r.stub('claude','process.exit(1)')
+  r.stub('codex',`
+    if(process.argv[2]!=='exec') process.exit(1)
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:process.argv.includes('resume')?'continued':'first result'}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `)
+  const s=openScreen('node "'+cli+'" --agent claude',100,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('Ask a question')
+  s.type('@cod\t')
+  await s.see('❯ @codex')
+  s.type('检查代码\r')
+  await s.see('first result')
+  s.type('@codex 再检查\r')
+  await s.see('continued')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  const state=r.call('history')
+  assert.equal(state.leader.agent.tool,'codex')
+  assert.equal(state.leader.runs.length,2)
+  assert.deepEqual(state.mail.filter((m:any)=>m.from==='user').map((m:any)=>m.body),['检查代码','再检查'])
+})
+
+test('a team ID takes precedence over an installed CLI and vendor restrictions apply to local panes',
+  {skip:!typesKeys,timeout:20000},async t=>{
+  const r=repo(t)
+  for (const tool of ['claude','codex']) r.stub(tool,"require('fs').writeFileSync('unexpected','launched')")
+  r.init({tasks:[task('web'),task('codex')]},'--vendors','openai')
+  const s=openScreen('node "'+cli+'" tui',120,23,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m@claude\r')
+  await s.see('@claude is outside the allowed vendors')
+  s.type('\x15@codex check this\r')
+  await s.see('@codex · queued')
+  s.type('@codex\r')
+  await s.see('❯ check this')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+  assert.equal(fs.existsSync(path.join(r.cwd,'unexpected')),false)
+  assert.equal(r.call('history').mail.at(-1).to,'codex')
 })

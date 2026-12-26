@@ -201,7 +201,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   }
 })
 
-test('bare fleet opens a user-stopped leader directly in editable chat and continues on Enter',
+test('fleet --resume opens a user-stopped leader directly in editable chat and continues on Enter',
   {skip:!typesKeys,timeout:25000},async t=>{
   const r=repo(t)
   r.stub('codex',String.raw`
@@ -229,7 +229,7 @@ test('bare fleet opens a user-stopped leader directly in editable chat and conti
   const dir=path.join(r.cwd,'.git/fleet-node/demo')
   edit(dir,s=>{s.leader.state='blocked';s.leader.userStopped=true;s.leader.error='user_stopped'})
 
-  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'"',
+  const child=openTerminal('stty rows 24 cols 120; node "'+cli+'" --resume demo',
     {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color',NO_COLOR:'1'}})
   t.after(()=>{if(child.exitCode===null) child.kill()})
   let out='', step=0
@@ -315,16 +315,19 @@ test('a cold start keeps the first message above progress on the same row throug
   assert.doesNotMatch(queued,/Tip:/)
   fs.writeFileSync(ready,'')
   const running=await screen.see('working on it')
+  assert.match(running,/1 active · F2 to view/)
   assert.equal(row(running),row(queued))
   assert.equal(row(running,'working on it'),row(queued,'Queued'))
   assert.equal(row(running,'Working ('),row(running,'working on it')+2,running)
   assert.equal(row(running,'Ask Fleet anything'),row(running,'Working (')+3,running)
   fs.writeFileSync(go,'')
   const done=await screen.see('● finished turn-1')
+  assert.doesNotMatch(done,/F2 to view/)
+  assert.match(done,/← for agents · \? for shortcuts/)
   assert.equal(row(done),row(queued))
   assert.equal(row(done,'Ask Fleet anything'),row(done,'● finished turn-1')+3,done)
   fs.rmSync(go)
-  screen.type('second question\r')
+  screen.type('@leader second question\r')
   const warmRow=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ second question'))
   const sent=await screen.see('❯ second question')
   assert.ok(warmRow(sent)>row(sent))
@@ -432,7 +435,15 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   const row=(frame:string)=>frame.split('\n').findIndex(line=>line.includes('❯ hello'))
   const first=await screen.see('working on it')
   assert.ok(row(first)>=0)
-  screen.type('follow up\t')
+  screen.type('/')
+  assert.doesNotMatch(await screen.see('› /agents'),/F2 to view|Tab to queue|for shortcuts/)
+  screen.type('\x1bOQ')
+  screen.type('\x03')
+  assert.doesNotMatch(await screen.see('1 active · F2 to view'),/Command Center|Tab to queue/)
+  screen.type('follow up')
+  const draft=await screen.see('Tab to queue')
+  assert.doesNotMatch(draft,/for agents|for shortcuts/)
+  screen.type('\t')
   const queued=await screen.see('You · waiting')
   assert.equal(row(queued),row(first))
   assert.match(queued,/working on it[\s\S]*You · waiting · follow up/)
@@ -443,7 +454,7 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   const done=await screen.see('● finished turn-2')
   assert.match(done,/❯ hello[\s\S]*finished turn-1[\s\S]*❯ follow up[\s\S]*finished turn-2[\s\S]*草稿/)
   assert.equal(done.match(/follow up/g)?.length,1)
-  assert.doesNotMatch(done,/You · waiting/)
+  assert.doesNotMatch(done,/You · waiting|Tab to queue|F2 to view/)
   assert.equal(row(done),row(first))
   screen.type('\x15\x04')
   assert.equal(await screen.exited,0)
@@ -470,7 +481,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   {skip:!typesKeys,timeout:45000},async t=>{
   const r=repo(t), starts=path.join(r.tmp,'starts'), go=path.join(r.tmp,'go')
   r.stub('codex',slowCodex(starts,go))
-  const open=()=>openScreen('node "'+cli+'"',120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  const open=(args='')=>openScreen('node "'+cli+'"'+args,120,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
   const first=open()
   t.after(()=>first.child.kill())
   await first.see('Ask a question')
@@ -483,9 +494,17 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const {owner,pid,id}=read(dir).leader.runs[0]
   assert.equal(read(dir).leader.state,'running')
 
-  // A second dashboard watches the same turn and must not open the session again.
+  // A new dashboard must not claim the running turn until the user resumes it.
+  assert.ok(first.raw().includes('fleet --resume '+name+' to return'))
   const second=open()
   t.after(()=>second.child.kill())
+  const blank=await second.see('Ask a question')
+  assert.doesNotMatch(blank,/build it|working on it|Working \(/)
+  assert.equal(r.call('list').length,1)
+  assert.equal(read(dir).leader.runs[0].owner,owner)
+  second.type('/resume\r')
+  await second.see('Open a run')
+  second.type('\r')
   await second.see('Working (')
   second.type('then this\r')
   // A message nobody has read yet waits below the turn in progress. A chat with no plan is not a demand.
@@ -518,7 +537,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
 
   // The second message was sent before the first reply. Each reply still follows what it answers.
   fs.writeFileSync(path.join(dir,'seen'),new Date(Date.now()-2*3600000-5000).toISOString())
-  const third=open()
+  const third=open(' --resume '+name.slice(4))
   t.after(()=>third.child.kill())
   const done=await third.see('finished turn-2')
   const order=['build it','finished turn-1','then this','finished turn-2'].map(text=>done.indexOf(text))
@@ -530,6 +549,8 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.match(done,/Nothing is running\. Your move\./)
   third.type('\x04')
   assert.equal(await third.exited,0)
+  assert.equal(read(dir).leader.runs.length,2)
+  assert.equal(fs.readFileSync(starts+'.prompts','utf8').trim().split('\n').length,2)
 })
 
 test('fleet stop leader ends a turn with no dashboard open and the leader stays stopped',

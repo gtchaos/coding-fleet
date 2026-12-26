@@ -1,14 +1,27 @@
 /** Reserve the assignment before returning a PID. Only the owning child can settle startup. */
-import type {Fields} from '../types.ts'
+import {isDeepStrictEqual} from 'node:util'
+import type {Fields,Task} from '../types.ts'
 import {randomUUID} from 'node:crypto'
 import {need} from '../governance/git.ts'
 import {runLimit,strikes} from '../store/rules.ts'
 import {edit,task} from '../store/store.ts'
-import {background} from './leader.ts'
+import {background,send} from './leader.ts'
 import {failedDispatch,post} from './protocol.ts'
 import {available,ready,launch,reserveWorktree} from './workers.ts'
 
-export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean,once?:boolean) {
+/** An explicit @task can start ready work, but must never retry a stopped run
+ * or create a parallel session. Active workers consume mail at checkpoints. */
+export function directWorker(dir:string,expected:Task,body:string,timeout:number) {
+  if (expected.agent.tool!=='native' && ['claimed','pending','dispatch_failed'].includes(expected.state)) {
+    dispatch(dir,expected.id,timeout,false,false,{body,expected})
+    return 'dispatching'
+  }
+  const attempt=['claimed','dispatching','dispatch_failed'].includes(expected.state)?null:expected.runs.at(-1)?.id??null
+  send(dir,expected.id,body,{expected:attempt,multiline:true})
+  return 'queued'
+}
+
+export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boolean,once?:boolean,instruction?:{body:string,expected:Task}) {
   return edit(dir,s=>{
     available(s)
     const t=ready(s,name)
@@ -18,6 +31,15 @@ export function dispatch(dir:string,name:string,timeout:number,verifyOnly?:boole
       t.runLimit=strikes(t)+1
     }
     need(!verifyOnly || t.transfer || t.type==='verify','Verification requires a recorded attempt')
+    // Save a manually addressed instruction in the same transaction as startup.
+    // Never leave a message for a replacement assignment or a rejected launch.
+    if (instruction) {
+      const {expected,body}=instruction
+      need(!process.env.FLEET_ROLE && expected.id===name && expected.state===t.state &&
+        isDeepStrictEqual(expected.agent,t.agent) && expected.runs.at(-1)?.id===t.runs.at(-1)?.id &&
+        expected.transfer?.from===t.transfer?.from,'Task assignment changed. Reopen the conversation.')
+      post(s,'user',name,body,undefined,'message',{},true)
+    }
     // One command starts ready external work. Reserve only after every check above has passed.
     if (t.state==='pending') reserveWorktree(s,t)
     const id=randomUUID()

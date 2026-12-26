@@ -62,7 +62,7 @@ jobs:
       - name: Check version and build portable release
         run: |
           test "$TAG" = "v$(node -p 'require("./package.json").version')"
-          sh scripts/release.sh
+          sh scripts/release.sh --portable
           (cd dist && sha256sum -c SHA256SUMS)
       - name: Publish once with all assets
         run: |

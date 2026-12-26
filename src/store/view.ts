@@ -1,7 +1,7 @@
 import type {Run,Fields,Task,Fleet} from '../types.ts'
 import path from 'node:path'
 import {commit,need} from '../governance/git.ts'
-import {observe,originalHost,recovery,stalled} from '../agents/agents.ts'
+import {attached,observe,originalHost,recovery,stalled} from '../agents/agents.ts'
 import {read,optionalRun} from './store.ts'
 import {designExhausted,needsDesign,integrated,blockers,turnLimit,idleTurns,runLimit,strikes,slots,budgetExhausted} from './rules.ts'
 
@@ -41,7 +41,7 @@ function row(t:Pick<Task,"agent"|"id"|"goal"|"runs"> & Fields):Fields {
     note:current.note,userStopped:t.userStopped,budgetExhausted:exhausted,
     failure:current.failure,resumable:!exhausted && recovery(current).canResume &&
       (t.preflight===current.id && !!current.id || ['failed','timed_out','interrupted','no_output'].includes(current.state??"")),
-    attempt:current.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
+    interactive:attached(t)||undefined,attempt:current.id,dispatchId:t.dispatch?.id,attempts:t.runs.length,worktree:t.worktree,paths:t.paths,after:t.after,
     commit:t.commit,error:stale?'Process exited. Run fleet recover '+t.id+(t.checking?'':' or fleet stop '+t.id):t.dispatchError??verification(t)?.error??current.error}
 }
 // Derive progress from persisted facts. Never schedule a model call here.

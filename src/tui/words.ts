@@ -1,3 +1,4 @@
+import {inProgress} from '../store/rules.ts'
 import type {Message} from '../types.ts'
 import type {Marker} from './theme.ts'
 
@@ -13,12 +14,14 @@ const next:Record<string,string>={
 /** What the Run needs next, for the title. */
 export const nextLabel=(action:string)=>next[action]??action.replaceAll('_',' ')
 
+export const working=(state:string)=>inProgress(state) || state==='native' || state==='design_running'
+
 // Unread takes the marker until the thread is opened. The subtitle keeps the state.
 export function mark(state:string,needsYou:boolean,unread:boolean):Marker {
   if (unread) return 'unread'
   if (['failed','fail','verification_failed','timed_out','dispatch_failed','mismatch','modified','no_output','rejected','stale'].includes(state)) return 'error'
   if (needsYou || state==='input_required') return 'attention'
-  return ['running','checking','dispatching','queued','native'].includes(state)?'working':'idle'
+  return working(state)?'working':'idle'
 }
 
 // What is worth saying about a message a person sent. One being read or already read needs no remark.

@@ -58,7 +58,7 @@ For a claimed external task run `fleet dispatch tests --wait` through an asynchr
 
 ### Show task progress
 
-After dispatch, every meaningful progress update, status request and final summary, show the full private table in the user's language. Include pending, finished, leader and review rows. Use separate Task, Vendor with icon, Model, Effort, Session ID / host reference, Tokens and State columns. Give the actual assignment and repository. Keep requested settings distinct from observations. Show full safe IDs and label host paths as host-only. Use ? for missing values and preserve partial labels. Never infer usage, effort or billing. Include `fleet --run NAME` for interactive inspection. Do not poll agents to update progress.
+After dispatch, every meaningful progress update, status request and final summary, show the full private table in the user's language. Include pending, finished, leader and review rows. Use separate Task, Vendor with icon, Model, Effort, Session ID / host reference, Tokens and State columns. Give the actual assignment and repository. Keep requested settings distinct from observations. Show full safe IDs and label host paths as host-only. Use ? for missing values and preserve partial labels. Never infer usage, effort or billing. Include `fleet --resume NAME` for interactive inspection. Do not poll agents to update progress.
 
 ### Resume first
 
