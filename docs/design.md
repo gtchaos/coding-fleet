@@ -1,0 +1,42 @@
+# How Coding Fleet works
+
+[Overview](../README.md) · [User guide](guide.md) · [Developer setup](development.md)
+
+Fleet connects the coding agents already on your machine. Each agent manages its own model, tools and conversation. Fleet coordinates their work and checks what they plan to publish.
+
+![Fleet's terminal and CLI share a runtime that coordinates native agents and checks the integrated commit before publication.](images/architecture.svg)
+
+## Who does what?
+
+| Part | Responsibility |
+| --- | --- |
+| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing and layout. |
+| [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
+| [Shared runtime](../src/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
+| [Agent adapters](../src/agents) | Start or resume native agents and translate requests and progress updates. |
+
+Both interfaces use the same rules. For example, answering a question in chat and answering it from a script record the same decision. Only the first valid answer counts.
+
+## One checkout bug, two workers
+
+Suppose clicking **Pay** twice creates two orders. If you ask why, the leader can simply explain. If you ask for a fix, it can split the work.
+
+1. **Plan.** The leader assigns the API and button to different workers. Fleet checks which files each can change. Tasks that write the same files need an explicit order.
+2. **Work in parallel.** Each worker gets a separate Git checkout, called a **worktree**. The API worker handles repeated payment requests while the UI worker disables the button.
+3. **Integrate.** The leader brings the changes together. A test that needs both fixes waits until both commits are integrated.
+
+Worktrees separate edits. They still share the machine, credentials and Git history. Use trusted repositories and [appropriate permissions](guide.md#permissions).
+
+## What survives when you leave?
+
+Fleet keeps task records, messages and session IDs under `fleet-node/` in Git's common directory. Managed agents can continue after the dashboard closes. A standalone native terminal belongs to the dashboard and ends with it.
+
+A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
+
+To continue a stopped task, Fleet checks the native session ID. If it cannot confirm the session, it pauses for inspection. A handoff copies the changes allowed for that task to a new worktree and keeps the original checkout intact.
+
+## Why check the commit again?
+
+Imagine the reviewer approved commit **A**. A worker then changes the retry logic, creating **B**. The tests and review covered **A**. The last edit still needs checking.
+
+Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. Protected changes also require human sign-off. Before [publishing](../src/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
