@@ -1,6 +1,7 @@
 import {isDeepStrictEqual} from 'node:util'
 import {Box,CombinedAutocompleteProvider,Container,Editor,fuzzyFilter,HStack,Input,Loader,Markdown,ScrollView,SelectList,Spacer,Text,TruncatedText,VStack,
   parseKey,truncateToWidth,visibleWidth,type Component,type MarkdownTheme,type SelectItem,type TUI} from '@earendil-works/pi-tui'
+import {LocalShell} from './shell.ts'
 import {clean,prose} from './format.ts'
 import {roles,surface,subdued,selectedCommand} from './theme.ts'
 import {channels} from '../orchestration/channels.ts'
@@ -75,7 +76,7 @@ export function panel(lines:(width:number)=>string[]):Component {
 /** A late block is a message nobody has read yet. It is shown below the live reply.
  *  A framed block is Fleet's own notice, with its head as the title. A quiet block records work done, and stays
  *  in the background. */
-export interface Block {id:string,head:string,body:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string,error?:boolean}
+export interface Block {id:string,head:string,body:string,shell?:string,markdown?:boolean,mine?:boolean,late?:boolean,frame?:boolean,quiet?:boolean,foldableRun?:string,error?:boolean}
 /** Something to settle, shown where the person types. With no items the answer is typed, in a field of its own:
  * a message being written and an answer being written never share a draft. */
 export interface Choice {id:string,title:string,detail?:string,search?:string,current?:string,items:SelectItem[],hint:string,pick:(value:string)=>void}
@@ -140,10 +141,17 @@ class Composer extends Editor {
       selectedText:line=>(this.confirmQuit?'  ':'› ')+line.slice(2)
     },{maxPrimaryColumnWidth:15})
   }
+  // Decision answers share the editor but never interpret a leading bang.
+  get shellMode() {return !!this.agents && this.getText().trimStart().startsWith('!')}
   private menu() {return this.commands && this.getCursor().col===this.getText().length?this.commands:undefined}
   override get capturesViewportInput() {return !!this.menu() || super.capturesViewportInput}
   override isShowingAutocomplete() {return !!this.menu() || super.isShowingAutocomplete()}
   override handleInput(raw:string) {
+    // A large paste can hide a command behind Pi's paste marker. Reveal it before execution.
+    if (this.agents && parseKey(raw)==='enter' && !this.shellMode) {
+      const expanded=this.getExpandedText()
+      if (expanded.trimStart().startsWith('!')) {this.setText(expanded);return}
+    }
     const menu=this.menu()
     if (menu) {
       const k=parseKey(raw)
@@ -168,7 +176,8 @@ class Composer extends Editor {
   }
   override render(width:number) {
     const lines=super.render(width)
-    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=(this.focused?strong('❯ '):muted('› '))+lines[1].slice(2)
+    const prompt=this.shellMode?warn(strong('$ ')):strong('❯ ')
+    if (width>=5 && lines[1]?.startsWith('  ')) lines[1]=(this.focused?prompt:muted('› '))+lines[1].slice(2)
     // Leave pi-tui's real and simulated cursors in place. Only replace trailing padding.
     if (this.focused && !this.getText() && width>=12) {
       const hint=truncateToWidth(this.placeholder,width-4,'…')
@@ -221,14 +230,14 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
     const files=new CombinedAutocompleteProvider([],cwd)
     // Only a leading recipient is Fleet syntax. Leave inline @files and paths to Pi.
     field.setAutocompleteProvider(agents?{
-      getSuggestions:(lines,line,col,options)=>line===0 && /^@[a-z0-9-]*$/i.test(lines[0].slice(0,col))?
+      getSuggestions:(lines,line,col,options)=>field.shellMode || line===0 && /^@[a-z0-9-]*$/i.test(lines[0].slice(0,col))?
         Promise.resolve(null):files.getSuggestions(lines,line,col,options),
       applyCompletion:files.applyCompletion.bind(files),
       shouldTriggerFileCompletion:files.shouldTriggerFileCompletion.bind(files)
     }:files)
     return field
   }
-  const editor=composer(parts.agents)
+  const editor=composer(parts.agents), shell=new LocalShell()
   // A choice waits where the person types: it takes the editor's place until it is settled or set aside.
   const asking=new Container(), heading=new Text('',0,0), hint=new Text('',2,0), edge=panel(w=>[warn(rule(w))])
   let asked:Choice|undefined, choices:SelectList|SearchPicker|undefined, answer:Composer|undefined, withdrawn=false
@@ -263,7 +272,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
   // Keep a finished message's component, so a refresh neither parses nor wraps it again.
   let shown=new Map<string,{block:Block,box:Container}>()
   const expanded=new Set<string>()
-  return {root,editor,scroll,expanded,
+  return {root,editor,scroll,expanded,shell,
     get queued() {return queued},
     toggleSteps(width:number,active?:string) {
       // At the prompt target the newest turn. When reading back, target the first visible recap.
@@ -340,7 +349,7 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
       const next=new Map<string,{block:Block,box:Container}>()
       const pending:Block[]=[]
       log.clear()
-      for (const block of blocks) {
+      for (const block of shell.merge(blocks)) {
         if (block.late) {pending.push(block);continue}
         const old=shown.get(block.id)
         if (old && isDeepStrictEqual(old.block,block)) {
@@ -349,14 +358,20 @@ export function conversation(tui:TUI,cwd:string,parts:Parts) {
           continue
         }
         const box=new Container()
-        const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
-          block.markdown?reply(prose(block.body)).component:
-          block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
-          block.quiet?new Text(faint(block.body),4,0):new Text(prose(block.body),0,0)
-        if (block.frame) box.addChild(framed(prose(block.head),said))
-        else {
-          if (block.head) box.addChild(new Text(muted(prose(block.head)),0,0))
-          box.addChild(said)
+        if (block.shell) {
+          box.addChild(new Text(warn(prose(block.head)),0,0))
+          if (block.body) box.addChild(new Text(block.body,2,0))
+          box.addChild(new Text((block.error?roles.bad:muted)('Local · '+block.shell),2,0))
+        } else {
+          const said=block.error?marked(roles.bad('■'),new Text(roles.bad(prose(block.body)),2,0)):
+            block.markdown?reply(prose(block.body)).component:
+            block.mine?band(marked(strong('❯'),new Text(prose(block.body),2,0))):
+            block.quiet?new Text(faint(block.body),4,0):new Text(prose(block.body),0,0)
+          if (block.frame) box.addChild(framed(prose(block.head),said))
+          else {
+            if (block.head) box.addChild(new Text(muted(prose(block.head)),0,0))
+            box.addChild(said)
+          }
         }
         box.addChild(new Spacer(1))
         next.set(block.id,{block,box})

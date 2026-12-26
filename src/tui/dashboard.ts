@@ -134,6 +134,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   // Each view's keys. Help shows the view it was opened from first.
   const chatHelp=cmd==='tui'?['Chat','Enter       Send · Shift+Enter or Ctrl+J new line · / commands','Esc         Interrupt the leader · back to the leader from a worker',
     'Ctrl+C      Clear the draft, interrupt, then press again to quit','Ctrl+D      Quit · agents keep working',
+    '!command    Run locally · Ctrl+C interrupt · Ctrl+R history',
     'F2          View Needs You or active agents when shown','/sidebar    Toggle Command Center','Ctrl+X A    Focus Command Center · Esc returns to chat',
     'Ctrl+X J    Claude worker terminal / chat · Ctrl+X F Fleet',
     '@agent      Open a teammate or installed CLI · add a message to assign work','←           Focus Command Center at an empty prompt','Alt+←/→     Switch agents with an empty prompt','Tab         Queue a message during a turn','Ctrl+R      Search prompt history','Ctrl+T      Transcript · F3 find · F4 activity · /team team view','PgUp PgDn   Scroll · ↑↓ recall what you sent before']:[]
@@ -192,7 +193,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (active.length) return {row:active[0],pending:false,label:active.length+' active'}
   }
   function canQueue(talk:Conversation) {
-    return !talk.asked && !locked() && data.tasks[index].task==='leader' && leaderBusy() && !!talk.editor.getText().trim()
+    return !talk.asked && !talk.editor.shellMode && !locked() && data.tasks[index].task==='leader' && leaderBusy() && !!talk.editor.getText().trim()
   }
   // The line under the prompt starts where the prompt's text does.
   let shortcutsOpen=false, sidebarPinned:boolean|undefined, reading=false
@@ -208,7 +209,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function status(w:number) {
     if (reading) return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
     if (chord) return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel','strong'),'']
-    if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
+    if (shortcutsOpen) return ['@agent open chat or CLI · @agent message assign work','Ctrl+X A focus Command Center · /sidebar toggle','Ctrl+X J Claude terminal / chat · Ctrl+X F Fleet','← focus Command Center · Alt+←/→ switch at empty prompt','!command run locally · Ctrl+C interrupt','Tab queue while busy · / commands · /team team view','Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll','F2 view Needs You or active agents when shown','Shift+Enter newline','Ctrl+C clear · Ctrl+D quit · ? close']
       .map(line=>paint(fit(line,w),'muted'))
     if (notice) return [paint(fit(notice,w),'warn')]
@@ -238,8 +239,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     }
     if (row.attention && locked() && !choice()) return [withTail(paint(fit(row.attention,room),'warn'))]
     const state=mode()
-    const hint=quiet || !dir?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
-    if (small) return [withTail(paint(compact(room,[state,participant,model,hint,usage,ref]),'muted'))]
+    const local=quiet?'':talk.shell.running?'Local shell · Ctrl+C interrupt':
+      talk.editor.shellMode?(room<42?'Shell · Enter run locally':'Shell · Enter run locally · Ctrl+R history'):''
+    const hint=quiet || !dir || local?'':canQueue(talk)?'Tab to queue':talk.field.getText()?'':small?'← agents · ? shortcuts':'← for agents · ? for shortcuts'
+    if (small) return [withTail(paint(compact(room,[local,state,participant,model,hint,usage,ref]),'muted'))]
     const path=measure([model,usage,directory,ref].filter(Boolean).join(' · '))<=w?directory:project
     const subject=participant || (dir && row.goal?clean(row.goal).trim():'')
     const fields:[string,Role][]=[[model,'warn'],[path,'ok'],[ref,'accent'],[usage,'muted']]
@@ -254,7 +257,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     if (subject && used+7<=w) line+=paint(' · ','muted')+paint(truncateToWidth(subject,w-used-3,'…'),'accent')
     if (side.focused) return [paint(fit([model,path,ref,subject].filter(Boolean).join(' · '),w),'muted'),'']
     if (quiet) return [line,'']
-    const keys=compact(room,[state,hint]).split(/(←|\?|Tab)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
+    const keys=compact(room,[local,state,hint]).split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter)/).map((part,i)=>paint(part,i%2?'strong':'muted')).join('')
     return [line,withTail(keys)]
   }
   // Chat
@@ -326,15 +329,18 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       })))
     },
     editable:()=>!reading && !locked(),submit}
-  // Search and arrow recall draw from the same participant's saved user messages.
-  function prompts() {
+  // Merge only for local recall. No shell output or command goes into the mailbox.
+  function prompts(talk:Conversation) {
     const to=data.tasks[index]?.task
-    return (snapshot.mail??[]).filter(m=>m.from==='user' && m.to===to && ['objective','message'].includes(m.kind)).map(m=>m.body)
+    const messages=(snapshot.mail??[]).filter(m=>m.from==='user' && m.to===to && ['objective','message'].includes(m.kind))
+    return [...messages,...talk.shell.history].sort((a,b)=>String(a.at).localeCompare(String(b.at))).map(m=>m.body)
   }
   function searchPrompts(talk:Conversation) {
-    const items=[...new Set(prompts().reverse())].map(value=>({value,label:clean(value)}))
-    if (!items.length) {notice='No prompts yet in this chat';return}
-    menu={id:'history',title:'Prompt history',search:'Search prompts',items,
+    const shell=talk.editor.shellMode
+    const history=shell?talk.shell.history.map(e=>e.body):prompts(talk)
+    const items=[...new Set(history.reverse())].map(value=>({value,label:clean(value)}))
+    if (!items.length) {notice=shell?'No local commands yet':'No prompts yet in this chat';return}
+    menu={id:'history',title:shell?'Shell history':'Prompt history',search:shell?'Search commands':'Search prompts',items,
       hint:'Ctrl+R next · ↑↓ select · Enter edit · Esc cancel',
       pick:guard((value:string)=>{
         menu=undefined
@@ -345,7 +351,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     let found=conversations.get(chat)
     if (!found) {
       conversations.set(chat,found=conversation(tui,repo,parts))
-      for (const prompt of prompts()) found.editor.addToHistory(prompt)
+      for (const prompt of prompts(found)) found.editor.addToHistory(prompt)
     }
     return found
   }
@@ -441,7 +447,8 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       if (rowCount()>=20 && chatWidth()>=68 && !live?.text && !reading && !talk.asked && !side.focused &&
           !talk.field.isShowingAutocomplete() && !locked()) {
         if (tools.length>1) shortcut=['Ctrl+O',expanded?'collapse tool details':'expand tool details']
-        else if (seconds>=8 && canInterrupt) shortcut=['Ctrl+R','search previous prompts']
+        else if (seconds>=8 && canInterrupt && !talk.shell.running && !talk.editor.shellMode)
+          shortcut=talk.shell.history.length || talk.editor.getText()?['Ctrl+R','search previous prompts']:['!','run a local command, e.g. !ls']
       }
       const notes=[start?lasted(seconds*1000):'',usage,pending?pending+' queued':'',others?others+(others>1?' workers':' worker')+' active':'',
         canInterrupt?'Esc to interrupt':'',
@@ -603,6 +610,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   bindLive()
   scheduleRefresh()
   function restore() {
+    for (const talk of conversations.values()) talk.shell.stop(true)
     clearTimeout(timer)
     const working=!!dir && (liveLeader?.stream.streaming || data.tasks[0]?.task==='leader' && data.tasks[0].state==='running')
     liveLeader?.detach()
@@ -658,14 +666,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function startNewRun(goal:string,agent:Route|undefined,fresh=false) {
     requireClosed()
     const opts=fresh?{...options,fleet:undefined,publish:undefined,key:undefined}:{...options,fleet:undefined}
-    return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent))
+    const draft=!dir && !fresh?conversations.get(chat):undefined
+    return openRun(bootstrap(repo,{...opts,multiline:true},goal,agent),draft)
   }
   /** Put another Run on screen, on its leader's conversation. */
-  function openRun(next:string) {
+  function openRun(next:string,draft?:Conversation) {
     requireClosed()
     menu=undefined
     later.clear()
     side.reset()
+    for (const talk of conversations.values()) if (talk!==draft) talk.shell.stop(true)
     conversations.clear()
     positions.clear()
     folded=false
@@ -674,6 +684,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     data=view(dir,undefined,snapshot)
     index=0
     chat=channel(data.tasks[0])
+    if (draft) conversations.set(chat,draft)
     present(true)
     bindLive()
     scheduleRefresh()
@@ -714,6 +725,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     liveLeader?.detach()
     liveLeader=undefined
     side.reset()
+    for (const talk of conversations.values()) talk.shell.stop(true)
     conversations.clear()
     positions.clear()
     folded=false
@@ -731,7 +743,16 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   function submit(text:string) {
     // The editor clears itself first. Put the text back when it could not be sent.
     try {
-      if (text) sendChat(text)
+      if (text.startsWith('!')) {
+        const talk=thisChat()
+        talk.shell.run(text,repo,()=>{
+          if (conversations.get(chat)!==talk || attaching) return
+          renderedRow=undefined
+          draw()
+        })
+        renderedRow=undefined
+        talk.scroll.scrollToEnd()
+      } else if (text) sendChat(text)
       if (text && chat && !recipient.test(text)) thisChat().editor.addToHistory(text)
     } catch(e) {
       if (!(e instanceof Error)) throw e
@@ -888,6 +909,10 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
       else if (!talk.asked && !locked()) searchPrompts(talk)
       return true
     }
+    if (!talk.asked && talk.editor.shellMode) {
+      if (k==='tab') return true
+      if (k==='escape') {talk.editor.setText('');return true}
+    }
     if (k==='ctrl+t' && !talk.asked) {reading=true;return true}
     if (!talk.choices && talk.field.isShowingAutocomplete()) return false
     if (k==='left' && !talk.input && !talk.asked && !talk.field.getText()) {
@@ -944,7 +969,9 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
   let leaving=false
   function cancel(again:boolean) {
     const field=chat?thisChat().field:undefined
-    if (field?.getText()) field.setText('')
+    const talk=conversations.get(chat)
+    if (talk?.shell.running && !talk.asked) talk.shell.stop()
+    else if (field?.getText()) field.setText('')
     else if (chat && data.tasks[index].task==='leader' && !changed() && leaderBusy()) stop(data.tasks[index])
     else if (again) quit()
     else {

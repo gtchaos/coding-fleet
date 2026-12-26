@@ -410,6 +410,16 @@ Your messages start with **❯** and agent replies with **●**. Chat hides rout
 
 During a turn, watch the phase, elapsed time when known and latest activity. The leader’s status line also counts user messages waiting for a later turn. Press **Ctrl+O** to expand or collapse recent steps without leaving your draft, and **Esc** to interrupt the leader. The line that shows a turn is alive names what is happening now first, then the time so far and, in the leader's thread, how many workers are active. A finished turn leaves what it did in the thread, between the message it read and its reply: a line such as `▸ 3 tool calls · 12s`, with the tool calls hung below it as branches. One call is shown at once, more stay folded. At the bottom, **Ctrl+O** toggles the active turn or the latest visible expandable turn. Scroll back with **PgUp** and **PgDn** to toggle the first visible expandable turn. Each turn keeps its own state. A worker's thread keeps the steps of each attempt the same way. When a result can be matched by call ID, the step shows its status, exit code or a recognized failure reason. The spinner shows the latest reported model request token count when available. Raw tool output stays in the log, which **l** opens in the team view. Press **Ctrl+T** to read the transcript and **Esc** to return to the draft. **F3** searches the transcript. Use **Enter** or **Shift+Enter** to move between matches and **Esc** to close search. **F4** also toggles activity details. Use `/team` for logs and diffs. Solo chat opens full width. With multiple participants excluding review, Command Center stays visible at 111 columns or more. On narrower screens it opens on demand.
 
+### Run a local shell command
+
+Type `!ls` or `!git status` at an editable Fleet prompt. The prompt changes to a yellow **$**. Press **Enter** to run the command, or **Esc** to discard it. Each command runs in a new noninteractive shell in Fleet's project directory, including when you are chatting with a worker. A command can modify local files. Use it only for commands you trust.
+
+Fleet streams stdout and stderr into the conversation and shows the exit status. **Ctrl+C** interrupts the local command and leaves the leader running. **Tab** never queues a shell command. Large outputs show only the last 200 lines within a 32 KiB text buffer.
+
+**↑↓** recall recent inputs. **Ctrl+R** searches prompts and local commands. Type **!** then **Ctrl+R** to search only local commands. Selecting a match puts it back in the editor for review.
+
+Local commands do not create a Run or call an agent. Fleet keeps the last 100 commands and their displayed output in memory per chat. It never adds them to the agent's context or saved Run. Opening another Run, starting a new chat or exiting Fleet clears this local history and stops any remaining local commands. Native CLI panes and decision answers keep their own input behavior.
+
 ### Address a teammate or launch a local CLI
 
 At an editable Fleet prompt, type @ to list team members and installed CLIs allowed for this Run. Use **↑↓** to select, **Tab** to complete or **Enter** to open. An exact team member name takes priority over an installed CLI.
