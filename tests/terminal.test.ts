@@ -3,7 +3,7 @@ import {once} from 'node:events'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawn,execFileSync} from 'node:child_process'
+import {execFileSync} from 'node:child_process'
 import {repo,cli,task,sid,pty,openTerminal,openScreen,hasTerminal,typesKeys,until} from './helpers.ts'
 import {outcome,recap,transcript,unreadMail} from '../src/tui/thread.ts'
 import {publicationHint} from '../src/store/view.ts'
@@ -1273,9 +1273,9 @@ test('sidebar counts filtered groups, keeps focus across updates and opens the o
     task:'task'+i,goal:'检查连接池 '+i,tool:i===2?'claude':'codex',state,attention:i===1 || i===6
   }))
   let opened=-1
-  const press=(...keys:string[])=>keys.forEach(k=>side.key(k,rows,i=>{opened=i}))
+  const press=(...keys:string[])=>keys.forEach(k=>{side.key(k,rows,i=>{opened=i})})
   const draw=(height=40)=>{
-    const lines=side.render(rows,2,height,'demo','~/repo','main',new Map(),()=>undefined)
+    const lines=side.render(rows,2,height,'demo','~/repo',new Map(),()=>undefined)
     assert.equal(lines.length,height)
     assert.ok(lines.every(line=>visibleWidth(line)===sideWidth))
     return lines.join('\n').replace(/\x1b\[[0-9;]*m/g,'')
@@ -1336,7 +1336,7 @@ test('sidebar separates stable identity, unread state and keyboard focus across 
   delete process.env.NO_COLOR
   const side=new Sidebar(), unread=new Map([['api','id']])
   const rows=[{task:'leader',state:'idle'},{task:'api',state:'running',goal:'检查接口'},{task:'manager',state:'failed'}]
-  const draw=()=>side.render(rows,0,16,'demo','~/repo','main',unread,()=>undefined)
+  const draw=()=>side.render(rows,0,16,'demo','~/repo',unread,()=>undefined)
   const row=()=>draw().find(line=>line.includes('api'))!
   const title=()=>identityTitle('demo','api','api')
   const gray=(n:number)=>({r:n,g:n,b:n})

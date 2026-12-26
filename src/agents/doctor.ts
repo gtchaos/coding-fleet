@@ -1,4 +1,4 @@
-import type {Route,Fields,Tool} from '../types.ts'
+import type {Route,Fields,Tool,Adapter} from '../types.ts'
 import {spawnSync,execFile} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,6 +49,23 @@ export function checkStart(repo:string,agent:Route,auto=true) {
   }
 }
 
+/** The installed CLI's version, where its adapter knows how to ask. Never a prompt, never a model call. */
+export async function cliVersion(repo:string,tool:Tool):Promise<string|undefined> {
+  const args=adapters[tool].version, binary=discover()[tool]
+  if (!binary || !args) return
+  return new Promise(resolve=>{
+    execFile(binary,args,{cwd:repo,timeout:3500,killSignal:'SIGKILL',maxBuffer:32768,encoding:'utf8'},
+      (error,stdout)=>resolve(error?undefined:/\b\d+\.\d+\.\d+(?:[-+][\w.]+)?\b/.exec(stdout)?.[0])).stdin?.end()
+  })
+}
+
+/** How far real CLIs have exercised an adapter, and whether the installed one is the one that was checked. */
+export function support(checked:Adapter['checked'],version?:string) {
+  if (!checked) return 'Stand-in tests only · try a small task first'
+  const level=checked.level==='session'?'Session':'Protocol'
+  return level+' checked on '+checked.version+(version && version!==checked.version?' · try a small task first':'')
+}
+
 export async function doctor(repo:string,tool?:string) {
   const ws=workspace(repo), {root,home}=ws
   const tools=discover()
@@ -77,9 +94,9 @@ export async function doctor(repo:string,tool?:string) {
     Promise.all(capabilities(tools).filter(c=>!tool || c.tool===tool).map(async c=>{
       if (!c.installed) return c
       const id=c.tool as Tool
-      const authorization=adapters[id].auth?.provider?'Per provider':await authStatus(root,id)
+      const [authorization,version]=await Promise.all([adapters[id].auth?.provider?'Per provider':authStatus(root,id),cliVersion(root,id)])
       const next=authorization==='Signed out'||authorization==='Not ready'?'/login '+id:undefined
-      return {...c,authorization,next}
+      return {...c,authorization,next,version,support:support(c.checked,version)}
     }))])
   return {root,tools,mode,local,pty,codex,github,git,agents}
 }
@@ -95,7 +112,8 @@ export function checks(d:Diagnosis) {
 }
 export function agentStatus(agent:Diagnosis['agents'][number]) {
   if (!agent.installed) return 'Not installed'
-  return [agent.authorization,'next' in agent?agent.next:undefined].filter(Boolean).join(' · ')
+  if (!('support' in agent)) return agent.authorization
+  return [agent.version,agent.authorization,agent.next,agent.support].filter(Boolean).join(' · ')
 }
 
 export async function probeAcp({tools,root}:Pick<Diagnosis,'tools'|'root'>,tool:string,catalog=false) {

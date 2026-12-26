@@ -117,7 +117,7 @@ export function capabilities(found=discover()) {
   return Object.entries(adapters).map(([tool,a])=>({
     tool,installed:!!found[tool],vendor:a.vendor??'backend',requiresModel:!!a.modelPattern || !a.vendor,authorization:'unknown',
     transports:[...(a.launch?['cli']:[]),...(a.acp?['acp']:[])],effort:!!a.effort,resume:a.resume,
-    interactiveResume:!!a.session,fork:!!a.session?.fork
+    interactiveResume:!!a.session,fork:!!a.session?.fork,checked:a.checked
   }))
 }
 

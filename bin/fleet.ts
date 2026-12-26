@@ -16,7 +16,7 @@ import {claim,bind,launch,control,diff,handoff,finish,cleanup} from '../src/orch
 import {doctor,checks,agentStatus,probeAcp,catalogs,type Diagnosis} from '../src/agents/doctor.ts'
 import {attach,attachMode,attachTarget,newFork} from '../src/orchestration/attach.ts'
 import {discover,vendorList} from '../src/agents/agents.ts'
-import {bootstrap,start,choose,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
+import {start,background,wake,send,ask,reply} from '../src/orchestration/leader.ts'
 import {progressNote,inbox,ack,openGate,gates,resolveGate} from '../src/orchestration/protocol.ts'
 import {followPR,pausePR} from '../src/orchestration/follow-pr.ts'
 import {delivery} from '../src/orchestration/delivery.ts'
@@ -80,6 +80,12 @@ async function main() {
     execFileSync('sh',['install.sh','--update'],{cwd:fileURLToPath(new URL('../',import.meta.url)),stdio:'inherit'})
     return
   }
+  if (cmd==='skills') {
+    need(!process.env.FLEET_ROLE,'Only a user can change which agents load the Fleet skill')
+    need(sub,'Use fleet skills link or fleet skills remove')
+    execFileSync('sh',['install.sh','--skills',sub],{cwd:fileURLToPath(new URL('../',import.meta.url)),stdio:'inherit'})
+    return
+  }
   // The user's own settings. They apply to every repository, so no repository is needed.
   if (cmd==='notify') return console.log(await configure([sub,name].filter((word):word is string=>!!word)))
   const repo=a.repo??'.'
@@ -96,7 +102,8 @@ async function main() {
     const agents=installed.map(c=>'  '+fit(c.tool,11)+agentStatus(c))
     if (!agents.length) agents.push('  ✗ Install and sign in to a supported coding agent')
     return console.log(['Environment',...lines,'','Agents ('+installed.length+')',...agents,
-      '','Unknown = no confirmed login status. Quota is not checked.'].join('\n'))
+      '','Unknown = no confirmed login status. Quota is not checked.',
+      'Checked = the newest real CLI Fleet was tried with. Stand-in tests used no real CLI.'].join('\n'))
   }
   if (cmd==='discover') {
     if (!a.models) return output(discover())
@@ -299,7 +306,7 @@ main().then(()=>{
   if (acted && process.env.FLEET_ROLE==='leader' && !process.exitCode && leaderWork(acted.cmd,acted.sub,acted.name))
     edit(acted.dir,s=>{
       const last=s.leader?.runs.at(-1)
-      if (s.leader?.state==='running' && !!process.env.FLEET_TURN && (last?.id===process.env.FLEET_TURN || last?.live===process.env.FLEET_TURN))
+      if (s.leader?.state==='running' && process.env.FLEET_TURN && (last?.id===process.env.FLEET_TURN || last?.live===process.env.FLEET_TURN))
         s.leader.actions=(s.leader.actions??0)+1
     })
 }).catch(e=>{

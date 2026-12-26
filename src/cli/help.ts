@@ -48,6 +48,9 @@ export const commands:Record<string,CommandSpec>={
     events:spec('Choose what is announced: decision, blocked, done, waiting, delivery','LIST'),
     test:spec('Send a test notification')}),
   update:spec('Install the latest stable GitHub Release'),
+  skills:spec('Choose whether installed agents load the Fleet skill','','',{
+    link:spec('Link the skill into each installed agent and keep it linked on update'),
+    remove:spec('Remove the links and leave them out on update')}),
   history:spec('Private evidence and audit history'),
   ack:spec('Confirm event processing','ID'),
   ask:spec('Wait for a decision','TEXT','human approval option key timeout'),
@@ -102,13 +105,13 @@ const groups:[string,string[]][]=[
   ['Worker',['dispatch','logs','diff','stop','resume','handoff','recover','claim','brief','bind','finish','cleanup','repair']],
   ['Message and decision',['send','inbox','ack','ask','reply','gates','wake']],
   ['Review and delivery',['verify','audit','gate','approve','pr']],
-  ['Setup',['init','discover','doctor','notify']]
+  ['Setup',['init','discover','doctor','notify','skills']]
 ]
-const unscoped=new Set(['list','doctor','discover','update','verify','notify','tui'])
+const unscoped=new Set(['list','doctor','discover','update','skills','verify','notify','tui'])
 const globals=['repo','run','json','help','version']
 function supported(name:string,key:string) {
   if (key==='help'||key==='version') return true
-  if (name==='update') return false
+  if (name==='update' || name==='skills') return false
   if (key==='run') return !!name && !unscoped.has(name)
   return key!=='json'||(name!=='tui' && name!=='fork')
 }

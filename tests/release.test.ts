@@ -90,6 +90,34 @@ test('fresh installer protects command, checkout and host skill conflicts',t=>{
   assert.match(f.install().stderr,/Existing installation/)
 })
 
+test('agent skill links are announced, can be declined at install and removed later, and the choice outlives updates',t=>{
+  const f=fixture(t)
+  f.build('0.2.0')
+  assert.match(f.install({...f.env,FLEET_SKILLS:'maybe'}).stderr,/FLEET_SKILLS must be link or skip/)
+  const fresh=f.install({...f.env,FLEET_SKILLS:'skip'})
+  assert.equal(fresh.status,0,fresh.stderr)
+  assert.match(fresh.stdout,/Agent skill not linked\. Add it with fleet skills link\./)
+  const linked=()=>!!fs.lstatSync(f.skill,{throwIfNoEntry:false})
+  assert.equal(linked(),false)
+  assert.match(f.run('update').stdout,/Already current/)
+  assert.equal(linked(),false)
+  // Asking for the links says which agents got one and how to undo it.
+  const skills=(action:string)=>spawnSync(f.bin,['skills',action],{cwd:f.home,env:f.env,encoding:'utf8'})
+  assert.match(skills('link').stdout,/Fleet skill linked for agy\. Remove it with fleet skills remove\./)
+  assert.ok(fs.existsSync(path.join(f.skill,'SKILL.md')))
+  assert.match(skills('remove').stdout,/Fleet skill removed for agy\./)
+  assert.equal(linked(),false)
+  f.build('0.2.1')
+  assert.equal(f.run('update').status,0)
+  assert.equal(linked(),false)
+  // Files a person put there are not Fleet's to remove, and an agent cannot change the choice.
+  fs.mkdirSync(f.skill,{recursive:true})
+  assert.match(skills('remove').stdout,/No Fleet skill links found\./)
+  assert.ok(fs.statSync(f.skill).isDirectory())
+  assert.match(spawnSync(f.bin,['skills','link'],{cwd:f.home,env:{...f.env,FLEET_ROLE:'leader'},encoding:'utf8'}).stderr,/Only a user/)
+  assert.match(spawnSync(f.bin,['skills'],{cwd:f.home,env:f.env,encoding:'utf8'}).stderr,/Use fleet skills link or fleet skills remove/)
+})
+
 test('recover a dead installer, preserve orphan and refuse a live lock',t=>{
   const f=fixture(t)
   f.build('0.2.0')

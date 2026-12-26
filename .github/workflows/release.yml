@@ -32,6 +32,7 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - run: npm run lint
       - name: Node regression and end-to-end tests
         run: node --test tests/*.test.ts
 

@@ -32,6 +32,11 @@ export interface Adapter {
     args:(action:'login'|'logout',provider:string)=>string[]
   }
   openLive?:import('./agents/stream.ts').OpenLive
+  /** Arguments that print the CLI's version and nothing else. Declare them once the real CLI is seen to honour them. */
+  version?:string[]
+  /** The newest real CLI this adapter was checked against, and how far: a session that recalled an earlier turn,
+   *  or only the opening of its protocol. Without it, only stand-in CLIs have exercised the adapter. */
+  checked?:{version:string,level:'session'|'handshake'}
   vendor?:string
   resume:string
   // Interactive CLI capabilities are distinct from managed (including ACP) resume.

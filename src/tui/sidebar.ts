@@ -94,7 +94,7 @@ export class Sidebar {
     const next=k==='home'?0:k==='end'?list.length-1:k==='up'?at-1:k==='down'?at+1:at
     this.cursor=list[Math.max(0,Math.min(next,list.length-1))].key
   }
-  render(rows:Fields[],current:number,height:number,run:string,path:string,branch:string,unread:Map<string,string>,activity:(task:string)=>string|undefined) {
+  render(rows:Fields[],current:number,height:number,run:string,path:string,unread:Map<string,string>,activity:(task:string)=>string|undefined) {
     const focused=this.focused
     const active=focused?this.cursor:rows[current]?.task
     const list=this.list(rows,active)

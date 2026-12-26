@@ -2,7 +2,7 @@ import type {DraftImage} from '../store/images.ts'
 import type {AuthState,Fields,Fleet,Route,Tool} from '../types.ts'
 import {getKeybindings,Input,ProcessTerminal,TuiAltScreen,decodePrintableKey,isKeyRelease,parseKey,truncateToWidth,type Component,type TerminalColors} from '@earendil-works/pi-tui'
 import {conversation,panel,type Block,type Choice,type Conversation} from './chat.ts'
-import {adopt,paint} from './theme.ts'
+import {adopt} from './theme.ts'
 import {clean,prLink} from './format.ts'
 import {alive,capabilities,vendorList} from '../agents/agents.ts'
 import {authStatus,authenticate} from '../agents/auth.ts'
@@ -212,7 +212,7 @@ export function dashboard({dir,repo,cmd,options,startInChat,reconnect}:Dashboard
   const sidebarIndex=(rows:Fields[])=>panes.active.startsWith('@')?rows.findIndex(t=>t.task===panes.active):index
   function sideLines() {
     const rows=sidebarRows()
-    return side.render(rows,sidebarIndex(rows),rowCount(),data.fleet,directory,branch,unread,
+    return side.render(rows,sidebarIndex(rows),rowCount(),data.fleet,directory,unread,
       task=>dir?liveActivity(snapshot,task,1)[0]:undefined)
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.

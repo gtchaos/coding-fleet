@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
-import {setTimeout as wait} from 'node:timers/promises'
 import {repo,cli,task,native,sid,waitForMail,until} from './helpers.ts'
 
 const emit="process.on('beforeExit',()=>console.log(JSON.stringify({type:'turn.completed'})));console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}));"

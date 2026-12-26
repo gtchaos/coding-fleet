@@ -20,6 +20,8 @@ fleet doctor
 fleet
 ```
 
+The installer links the [Fleet skill](skills/fleet/SKILL.md) into each installed agent's own folder and names the agents it linked. Install with `FLEET_SKILLS=skip` to leave them untouched, or run `fleet skills remove` later.
+
 The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). To try the interface shown above, [run from source](#development).
 
 **Before sending a task**, review [permissions](docs/guide.md#permissions). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Use trusted code and agents. See [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
