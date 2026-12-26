@@ -44,7 +44,8 @@ export function fit(value:unknown,width:number) {
 /** Lines hung under the line they belong to, as the branches of a tree. */
 export const hung=(lines:string[])=>lines.map((line,i)=>(i<lines.length-1?'├ ':'└ ')+line)
 export function prSummary(pr:Fields) {
-  return 'PR #'+pr.number+' '+pr.state+(pr.draft?' DRAFT':'')+(pr.stale?' STALE':'')+' · Review '+pr.review+' · CI '+pr.ci+' · '+pr.updated
+  return 'PR #'+pr.number+' '+pr.state+(pr.draft?' DRAFT':'')+(pr.stale?' STALE':'')+' · Review '+pr.review+' · CI '+pr.ci+
+    (pr.follow?' · '+pr.follow.phase+' · repairs '+pr.follow.rounds.length+'/3':'')+' · '+pr.updated
 }
 export function prLink(pr:Fields,label=pr.url) {
   if (!stdout.isTTY || process.env.TERM==='dumb' || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(pr.url))

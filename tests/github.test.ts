@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
-import {repo,cli,sid,openTerminal,typesKeys} from './helpers.ts'
+import {repo,cli,sid,openTerminal,typesKeys,task} from './helpers.ts'
+import {reviewAction} from '../src/orchestration/follow-pr.ts'
 import {checks} from '../src/integrations/github.ts'
 
 const url='https://github.com/Acme/Example/pull/42'
@@ -30,6 +31,15 @@ function fixture(t:Pick<import('node:test').TestContext,'after'>) {
     "fs.appendFileSync(process.env.CALLS,JSON.stringify(a)+'\\n')",
     "const print=x=>console.log(JSON.stringify(x)), get=k=>a[a.indexOf(k)+1]",
     "const p=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):null",
+    "if(p&&process.env.TRACK_PUSH&&a[1]==='view'){",
+    "p.headRefOid=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+p.headRefName],{encoding:'utf8'}).split('\\t')[0]",
+    "fs.writeFileSync(file,JSON.stringify(p))}",
+    "if(a[1]==='graphql')return print({data:{repository:{pullRequest:{...p,...JSON.parse(process.env.REVIEW_DATA||'{}')}}}})",
+    "if(get('--method')==='PUT'){",
+    "if(!a.includes('sha='+p.headRefOid)||!a.includes('merge_method=squash'))process.exit(1)",
+    "fs.writeFileSync(file,JSON.stringify({...p,state:'MERGED'}))",
+    "if(process.env.LOSTMERGE)process.exit(1);return print({merged:true})}",
+    "if(get('--method')==='POST')return print({ok:true})",
     "if(a[0]==='repo')print({defaultBranchRef:{name:'main'}})",
     "else if(a[0]==='api') console.log(process.env.BASE)",
     "else if(get('--repo')!=='github.com/acme/example')process.exit(9)",
@@ -290,4 +300,137 @@ test('edits outside Fleet revoke the audit before a push even when the integrati
   fs.writeFileSync(path.join(r.cwd,'api'),'another edit')
   assert.match(r.fail('pr','create').message,/Integration checkout changed/)
   assert.equal(fs.existsSync(r.env.CALLS!),false)
+})
+
+const page=(...nodes:object[])=>({nodes,pageInfo:{hasNextPage:false}})
+function reviewed(oid:string,ci='SUCCESS') {
+  return {author:{login:'author'},assignees:page({login:'owner'}),reviewDecision:'APPROVED',
+    latestOpinionatedReviews:page({state:'APPROVED',commit:{oid},author:{login:'peer'}}),
+    reviewRequests:{totalCount:0},reviewThreads:page(),mergeStateStatus:'CLEAN',
+    commits:page({commit:{oid,statusCheckRollup:{state:ci}}})}
+}
+
+test('merge needs current independent approval, complete discussions and positive checks',()=>{
+  const p={headRefOid:'new',isDraft:false,...reviewed('new')}
+  const decide=(patch:object)=>reviewAction({...p,...patch},'new')
+  assert.equal(decide({}),'merge')
+  assert.equal(decide({latestOpinionatedReviews:reviewed('old').latestOpinionatedReviews}),'review')
+  assert.equal(decide({author:{login:'peer'}}),'review')
+  assert.equal(decide({reviewRequests:{totalCount:1}}),'review')
+  assert.equal(decide({mergeStateStatus:'BLOCKED'}),'blocked')
+  assert.equal(decide({isDraft:true}),'blocked')
+  for (const ci of ['PENDING','EXPECTED','']) assert.equal(decide(reviewed('new',ci)),'checks')
+  assert.equal(decide(reviewed('new','FAILURE')),'repair')
+  for (const oid of ['old','new']) {
+    const action=oid==='new'?'repair':'unresolved'
+    assert.equal(decide({latestOpinionatedReviews:page({state:'CHANGES_REQUESTED',commit:{oid}})}),action)
+    assert.equal(decide({reviewThreads:page({isResolved:false,comments:page({originalCommit:{oid}})})}),action)
+  }
+  assert.throws(()=>decide({reviewThreads:{nodes:[],pageInfo:{hasNextPage:true}}}),/Incomplete/)
+  assert.throws(()=>decide({headRefOid:'unexpected'}),/head changed/)
+})
+
+function automated(r:ReturnType<typeof fixture>,rounds?:string[]) {
+  managed(r)
+  const dir=path.join(r.cwd,'.git/fleet-node/demo'),file=path.join(dir,'state.json')
+  const read=()=>JSON.parse(fs.readFileSync(file,'utf8'))
+  const s=read()
+  s.autoPublish='merge'
+  if (rounds) s.follow={...s.pr,audit:s.gated,startRepairs:0,rounds,phase:'review'}
+  fs.writeFileSync(file,JSON.stringify(s))
+  const mod=new URL('../src/orchestration/follow-pr.ts',import.meta.url).href
+  const poll=()=>execFileSync(process.execPath,['--input-type=module','-e',
+    'import {pollPR} from '+JSON.stringify(mod)+'; pollPR(process.argv[1])',dir],
+    {env:r.env,cwd:r.cwd,stdio:'pipe',timeout:15000})
+  return {read,poll}
+}
+
+test('opt-in publication starts a monitor, reconciles a lost merge reply and mentions the owner once',async t=>{
+  const r=fixture(t)
+  r.audit()
+  const {read,poll}=automated(r)
+  r.env.REVIEW_DATA=JSON.stringify(reviewed(r.head))
+  r.env.LOSTMERGE='1'
+  r.fail('pr','create','--draft')
+  r.call('pr','create')
+  for(let i=0;i<180 && read().follow.phase!=='failed' && !read().follow.notification;i++)
+    await new Promise(resolve=>setTimeout(resolve,100))
+  const f=read().follow
+  assert.equal(f.phase,'merged',JSON.stringify(f))
+  assert.equal(f.notification,'sent')
+  assert.equal(read().pr.ci,'passed')
+  poll()
+  const writes=r.calls().filter(a=>a.includes('--method'))
+  assert.equal(writes.length,2)
+  assert.ok(writes[0].includes('sha='+r.head))
+  assert.ok(writes[1].includes('POST') && writes[1].at(-1).includes('@owner'))
+})
+
+test('third repair wakes once per head and never merges with outstanding feedback',async t=>{
+  const r=fixture(t)
+  r.audit()
+  r.call('pr','create')
+  const {poll,read}=automated(r,['one','two'])
+  r.patch(reviewed(r.head,'FAILURE'))
+  poll()
+  for(let i=0;i<180 && (read().leader.runs.length<2 || read().leader.state==='running');i++)
+    await new Promise(resolve=>setTimeout(resolve,100))
+  poll()
+  assert.equal(read().leader.runs.length,2)
+  assert.equal(read().follow.phase,'repairing')
+  assert.equal(read().pr.ci,'failed')
+  assert.deepEqual(read().follow.rounds,['one','two',r.head])
+  assert.equal(read().mail.filter((m:{kind:string})=>m.kind==='pr_feedback').length,1)
+  assert.ok(!r.calls().some(a=>a.includes('--method')))
+  // A new gate publishes on the same branch. Approval on the old commit cannot authorize the fix.
+  r.env.TRACK_PUSH='1'
+  r.call('repair','--plan',r.file({tasks:[{...task('fix'),paths:['api']}]}),'--reason','boundary','--commit',r.head)
+  const {worktree,brief}=r.call('claim','fix')
+  r.call('bind','fix','--brief',brief.id,'--session','fix-session')
+  fs.writeFileSync(path.join(worktree,'api'),'fixed\n')
+  r.commit(worktree)
+  const next=r.integrate('fix','--session','fix-session')
+  r.call('audit','--review',r.review(next))
+  r.call('gate')
+  poll()
+  assert.equal(read().follow.head,next)
+  assert.equal(r.git(r.bare,'rev-parse','integration'),next)
+  r.patch({...reviewed(next),latestOpinionatedReviews:reviewed(r.head).latestOpinionatedReviews})
+  poll()
+  assert.equal(read().follow.phase,'review')
+  r.patch(reviewed(next))
+  poll()
+  assert.equal(read().follow.phase,'merged')
+  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+})
+
+test('a fourth repair is refused and the author is notified once when no assignee exists',t=>{
+  const r=fixture(t)
+  r.audit()
+  r.call('pr','create')
+  const {poll,read}=automated(r,['one','two','three'])
+  r.patch({...reviewed(r.head,'FAILURE'),assignees:page()})
+  poll()
+  poll()
+  assert.equal(read().follow.phase,'exhausted')
+  const writes=r.calls().filter(a=>a.includes('--method'))
+  assert.equal(writes.length,1)
+  assert.ok(writes[0].includes('POST') && writes[0].at(-1).includes('@author'))
+  r.fail('pr','follow','--retry')
+})
+
+test('follow-up rejects a replaced PR head and invalidated local evidence, and respects pause',t=>{
+  const r=fixture(t)
+  r.audit()
+  r.call('pr','create')
+  const {poll,read}=automated(r,[])
+  r.patch({...reviewed(r.head),headRefOid:r.base})
+  assert.throws(poll,/identity changed/)
+  r.patch({headRefOid:r.head})
+  fs.writeFileSync(path.join(r.cwd,'api'),'changed')
+  assert.throws(poll,/checkout changed/)
+  r.call('pr','pause')
+  poll()
+  assert.equal(read().follow.phase,'paused')
+  assert.ok(!r.calls().some(a=>a.includes('--method')))
 })

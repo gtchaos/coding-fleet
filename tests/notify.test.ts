@@ -126,6 +126,9 @@ test('a finished task is announced, and the user chooses which events are',t=>{
   const failed=structuredClone(before)
   post(failed,'api','leader','failed exit 1',undefined,'worker_done',{outcome:'failed'})
   assert.equal(news(before,failed)!.title,'demo: api failed')
+  const delivered={...before,follow:{url:'https://github.com/org/repo/pull/1',phase:'exhausted',rounds:['a','b','c']}}
+  assert.equal(news(before,delivered)!.title,'demo · PR exhausted')
+  assert.equal(news(delivered,delivered),undefined)
   // With that event switched off, work that continues is not news.
   assert.equal(news(before,after,['decision','blocked','waiting']),undefined)
 })
@@ -154,7 +157,7 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   const file=path.join(r.tmp,'.coding-fleet/settings.json')
   assert.equal(fs.statSync(file).mode&0o777,0o600)
   assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{notify:{channel:'feishu',target:url}})
-  assert.match(await configure([]),/^Notifications: feishu http:\/\/127\.0\.0\.1:\d+\/…1234 \(saved\) · events: decision, blocked, done, waiting$/)
+  assert.match(await configure([]),/^Notifications: feishu http:\/\/127\.0\.0\.1:\d+\/…1234 \(saved\) · events: decision, blocked, done, waiting, delivery$/)
 
   edit(dir,s=>{s.tasks[1].state='running';post(s,'api','leader','passed api is in',undefined,'worker_done',{outcome:'succeeded'})})
   await until(()=>got.length===2)

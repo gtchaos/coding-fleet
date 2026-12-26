@@ -79,6 +79,7 @@ export interface Task extends Fields {
   paths:string[]
   after:string[]
   contracts:string[]
+  skills?:string[]
   runs:Run[]
 }
 export interface ImageFile {index:number,path:string,mimeType:string}

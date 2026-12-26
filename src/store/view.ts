@@ -67,7 +67,7 @@ export function progress(s:Fleet,head=s.ref?commit(s.root,s.ref):s.base) {
   if (audit?.state==='fail' && audit.run?.failure==='login_required') login.push('review')
   const pr=s.pr
   const delivery=pr?.state==='MERGED'?'merged':pr?.state==='CLOSED'?'pr_closed':
-    pr?.review==='CHANGES_REQUESTED'?'changes_requested':pr?.ci==='failed'?'ci_failed':
+    s.follow?'pr_'+s.follow.phase:pr?.review==='CHANGES_REQUESTED'?'changes_requested':pr?.ci==='failed'?'ci_failed':
     pr?.ci==='pending'?'ci_pending':pr?.draft?'draft':pr?.review==='APPROVED'?'approved':'awaiting_review'
   const nextAction=stopped.length?'user_stopped':exhausted.length?'budget_exhausted':login.length?'login_required':!s.ref?'planning_required':
     needsDesign(s)?(audit?.state==='running'?'reviewing_design':'design_review_required'):ready.length?'dispatch_required':s.tasks.some(t=>t.state==='verification_failed' && !t.checking)?'repair_required':inspect.length?'inspect_required':
@@ -146,7 +146,7 @@ export function view(dir:string,selected?:string,s=read(dir)) {
   }
   const tasks=rows.filter(r=>!selected||selected===r.task)
   need(tasks.length,'Unknown task')
-  const pr=s.pr && {...s.pr,stale:s.pr.head!==head}
+  const pr=s.pr && {...s.pr,stale:s.pr.head!==head,follow:s.follow}
   return {fleet:s.name,head,pr,progress:summary,slots:slots(s),audit:status,tasks}
 }
 
