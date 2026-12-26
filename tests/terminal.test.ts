@@ -657,6 +657,7 @@ test('the side column shows what a worker is doing while another chat is open',
   s.type('jm')
   const shown=await s.see(/^.{0,26}\$ npm test/m)
   assert.match(shown,/api\s+│/)
+  assert.match(shown,/Working 1[\s\S]*Ready 1[\s\S]*Inactive 1/)
   assert.match(shown,/Command Center[\s\S]*Implement api/)
   s.type('\x1b[D')
   const focused=await s.see('esc back · ↑↓ move')
@@ -1085,6 +1086,67 @@ test('Command Center owns navigation until Enter or Esc and preserves the chat d
   assert.equal(await s.exited,0)
 })
 
+test('sidebar counts filtered groups, keeps focus across updates and opens the original task',async ()=>{
+  const {Sidebar,sideWidth}=await import('../src/tui/sidebar.ts')
+  const {visibleWidth}=await import('@earendil-works/pi-tui')
+  const side=new Sidebar()
+  const rows=['done','running','ready','checking','done','dispatching','failed','queued','done','idle'].map((state,i)=>({
+    task:'task'+i,goal:'检查连接池 '+i,tool:i===2?'claude':'codex',state,attention:i===1 || i===6
+  }))
+  let opened=-1
+  const press=(...keys:string[])=>keys.forEach(k=>side.key(k,rows,i=>{opened=i}))
+  const draw=(height=40)=>{
+    const lines=side.render(rows,2,height,'demo','~/repo','main',new Map(),()=>undefined)
+    assert.equal(lines.length,height)
+    assert.ok(lines.every(line=>visibleWidth(line)===sideWidth))
+    return lines.join('\n').replace(/\x1b\[[0-9;]*m/g,'')
+  }
+  side.focus(rows[1])
+  assert.match(draw(),/All 10.*Needs you 2[\s\S]*Working 4[\s\S]*Ready 2[\s\S]*Inactive 4/)
+  assert.equal(draw().match(/Show more \(1\)/g)?.length,2)
+  press('down','down','down','enter')
+  assert.match(draw(),/› . task7[\s\S]*Show less[\s\S]*Show more \(1\)/)
+  assert.equal(opened,-1)
+  press('down','enter')
+  assert.equal(draw().match(/Show more \(1\)/g)?.length,2)
+  press('right')
+  assert.match(draw(),/Working 1[\s\S]*Inactive 1/)
+  assert.doesNotMatch(draw(),/Ready|Show more/)
+  press('left','ctrl+g')
+  assert.match(draw(),/codex 9[\s\S]*› . 检查连接池 1[\s\S]*Show more \(6\)[\s\S]*claude 1/)
+  rows[1].state='done'
+  assert.match(draw(),/› . 检查连接池 1.*\n +Done · task1/)
+  press('ctrl+g')
+  assert.match(draw(),/Inactive 5[\s\S]*› . task1/)
+  assert.match(draw(8),/› . task1/)
+  press('enter')
+  assert.equal(opened,1)
+  // A direct switch beyond the preview makes the task visible with its group count.
+  side.focus(rows[8])
+  assert.match(draw(8),/Inactive 5 ↑[\s\S]*› . task8/)
+  side.reset()
+  assert.equal(draw().match(/Show more \(2\)/g)?.length,1)
+})
+
+test('Command Center expands a group in place and switches to the revealed task',
+  {skip:!typesKeys,timeout:25000},async t=>{
+  const r=repo(t)
+  r.init({tasks:Array.from({length:6},(_,i)=>task('t'+(i+1)))})
+  const s=openScreen('node "'+cli+'" tui',130,24,{cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
+  t.after(()=>s.child.kill())
+  await s.see('q quit')
+  s.type('m')
+  assert.match(await s.see('Show more (3)'),/Ready 6/)
+  s.type('\x1b[D'+'\x1b[B'.repeat(3)+'\r')
+  assert.match(await s.see('› ○ t4'),/Show less/)
+  s.type('\x07')
+  assert.match(await s.see('› ○ Implement t4'),/native 7/)
+  s.type('\r')
+  await s.see('t4  🟢')
+  s.type('\x04')
+  assert.equal(await s.exited,0)
+})
+
 test('sidebar separates stable identity, unread state and keyboard focus across themes',async t=>{
   const {Sidebar,sideWidth}=await import('../src/tui/sidebar.ts')
   const {adopt,identityTitle,statusMark}=await import('../src/tui/theme.ts')
@@ -1106,7 +1168,7 @@ test('sidebar separates stable identity, unread state and keyboard focus across 
   assert.equal(row().match(/●/g)?.length,1)
   assert.equal(visibleWidth(row()),sideWidth)
   side.focus(rows[0])
-  side.key('down',rows,()=>assert.fail())
+  side.key('up',rows,()=>assert.fail())
   assert.ok(row().includes(statusMark('unread',true)) && !row().includes(dark))
   assert.equal(visibleWidth(row()),sideWidth)
   assert.ok(unread.has('api'))
@@ -1163,7 +1225,11 @@ test('leading @ routes only to the chosen task and dispatches an eligible assign
   s.type('\x15\x1b[D')
   const focused=await s.see('esc back · ↑↓ move')
   assert.doesNotMatch(focused,/Switch agent|Ask Fleet anything/)
-  s.type('\x1b[B\r')
+  // The dispatched worker moves from Working to Inactive when the stub exits.
+  await s.see('Inactive 3')
+  s.type('\x1b[B')
+  await s.see(/› . api/)
+  s.type('\r')
   await s.see('Implement api')
   await s.see('检查连接池')
   await s.see('Read only')
@@ -1305,6 +1371,7 @@ test('installed @tools open native panes without a Run and reuse their original 
   const pid=screen.match(/codex native (\d+)/)?.[1]
   assert.ok(pid)
   assert.match(screen,/Command Center/)
+  assert.match(screen,/Ready 2[\s\S]*@codex[\s\S]*Interactive · codex/)
   s.type('中文草稿\x18f')
   await s.see('Ask Fleet anything')
   s.type('@claude\r')

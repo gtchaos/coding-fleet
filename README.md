@@ -439,7 +439,11 @@ Switching views keeps native processes alive. Exit standalone CLIs before quitti
 
 ### Command Center
 
-At an empty Fleet prompt, press **←** to open and focus Command Center on the current participant. With a draft or inside an embedded terminal, press **Ctrl+X** then **A** instead. **↑↓** browse without opening a thread. **Enter** opens the selection and **Esc** returns to your draft. **←→** switch between All and Needs you. **Ctrl+G** switches between participant names and project goals. **?** shows sidebar shortcuts.
+At an empty Fleet prompt, press **←** to open and focus Command Center on the current participant. With a draft or inside an embedded terminal, press **Ctrl+X** then **A** instead. **↑↓** browse without opening a thread. **Enter** opens the selection and **Esc** returns to your draft. **←→** switch between All and Needs you. **?** shows sidebar shortcuts.
+
+By default, **Working**, **Ready** and **Inactive** group the current Run’s participants by status. Press **Ctrl+G** in the sidebar to group by agent CLI instead. Each agent lists task goals with the participant name and state underneath, active work first. Completed tasks remain available. Standalone terminals appear as **Interactive** under **Ready** because Fleet does not infer activity from terminal output.
+
+Counts include every matching entry, even when collapsed. Each group previews three entries. Select **Show more (N)** and press **Enter** to reveal the remaining N entries, or **Show less** to collapse that group. Switching directly to a hidden task reveals it automatically.
 
 Run `/sidebar` to pin or unpin the left pane for this dashboard session. When hidden, the pane closes when focus returns to chat. With a draft, **←** and **Ctrl+B** move the cursor left. In Command Center press **t** for the team view. **Needs You** flags decisions. A pending decision appears where you type: choose with **↑↓** and **Enter** or press its number, or type the answer when no options are listed. **Esc** sets it aside and `/decide` brings it back, with a half-written answer as you left it. A message and an answer are typed in separate fields, and what you are typing keeps its destination: a decision that arrives while you write a message waits until the message is sent or cleared, and an answer whose decision was settled elsewhere is sent nowhere. The leader’s conversation shows every pending decision, a worker’s its own.
 

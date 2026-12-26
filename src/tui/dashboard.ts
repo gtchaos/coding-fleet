@@ -640,6 +640,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     requireClosed()
     menu=undefined
     later.clear()
+    side.reset()
     conversations.clear()
     positions.clear()
     folded=false
@@ -687,6 +688,7 @@ export function dashboard(dir:string,repo:string,cmd:string,roster:(view:Fields,
     requireClosed()
     liveLeader?.detach()
     liveLeader=undefined
+    side.reset()
     conversations.clear()
     positions.clear()
     folded=false
