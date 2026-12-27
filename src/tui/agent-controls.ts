@@ -58,11 +58,18 @@ export function agentPicker({
   open,
 }: AgentPicker): Choice {
   const status = statuses(repo, draw)
+  const tiers = new Map(tools.map((tool) => [tool.tool, tool.tier]))
   const items = tasks.map((t, i) => ({
     value: 'chat:' + t.task,
     label: t.task + ' · ' + t.tool,
     get description() {
-      return (i === index ? 'Current chat' : nextLabel(t.state)) + ' · ' + status(t.tool, participant(t.task)?.provider)
+      return [
+        i === index ? 'Current chat' : nextLabel(t.state),
+        status(t.tool, participant(t.task)?.provider),
+        tiers.get(t.tool),
+      ]
+        .filter(Boolean)
+        .join(' · ')
     },
   }))
   // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
@@ -80,7 +87,7 @@ export function agentPicker({
         value: 'model:' + c.tool,
         label: c.tool,
         get description() {
-          return '/model · ' + status(c.tool)
+          return '/model · ' + status(c.tool) + ' · ' + c.tier
         },
       })
       continue
@@ -91,7 +98,7 @@ export function agentPicker({
       value: key,
       label: c.tool,
       get description() {
-        return 'New chat · ' + c.vendor + ' · ' + status(c.tool)
+        return 'New chat · ' + c.vendor + ' · ' + status(c.tool) + ' · ' + c.tier
       },
     })
   }

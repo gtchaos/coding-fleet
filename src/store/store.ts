@@ -12,7 +12,10 @@ export const id = (value: unknown) => {
   return value
 }
 export function location(repo: string, name?: string) {
-  const ws = workspace(repo)
+  return savedRuns(workspace(repo), name)
+}
+
+export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return

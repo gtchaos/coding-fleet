@@ -293,9 +293,10 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       const key = channel(row) + ':' + (row.task === 'review' ? snapshot.audits.at(-1)?.id : row.attempt)
       show([...outcome(snapshot, row.task, data.head), format(row)].join('\n'), key)
     },
-    output(patch: boolean) {
+    output(patch: boolean, returnToChat?: number) {
       const { dir, data, index } = state()
       show(format((patch ? diff : recent)(dir, data.tasks[index].task)) || '(empty)', undefined, patch)
+      resume = returnToChat
     },
   }
 }

@@ -627,7 +627,9 @@ test('a pending decision is answered in the conversation, by choice or in words'
   s.type('\x1b')
   await s.see('Decision pending · /decide')
   await new Promise((resolve) => setTimeout(resolve, 200))
-  s.type('/decide\r')
+  s.type('/')
+  await s.see('› /decide')
+  s.type('\r')
   await s.see('→ 1. array')
   s.type('2')
   await s.see('→ 2. object')
@@ -732,6 +734,15 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   await s.see('No prompts yet in this chat')
   assert.equal(r.call('list').length, 1)
   s.type('new question\r')
+  const prompt = await s.see('Agent permissions for new chats')
+  assert.match(prompt, /Ask me[\s\S]*Auto/)
+  assert.equal(r.call('list').length, 1)
+  s.type('2\x1b')
+  await s.see('❯ new question')
+  assert.equal(r.call('list').length, 1)
+  s.type('\r')
+  await s.see('Enter save and send')
+  s.type('\r')
   assert.doesNotMatch(await s.see('answer recorded'), /original message/)
   s.type('\x04')
   assert.equal(await s.exited, 0)
@@ -743,6 +754,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   const next = r.call('history', '-f', name)
   assert.equal(next.leader.runs.length, 1)
   assert.notEqual(next.leader.runs[0].session, prior.leader.runs[0].session)
+  assert.equal(next.permissions, 'ask')
   assert.ok(!next.autoPublish)
   assert.deepEqual(
     next.mail.filter((m: any) => m.from === 'user').map((m: any) => m.body),
@@ -754,10 +766,78 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   })
   t.after(() => restored.child.kill())
   assert.match(await restored.see('answer recorded'), /new question/)
+  restored.type('/clear\r')
+  await restored.see('Ask a question')
+  restored.type('/rs')
+  await restored.see('› /resume')
+  restored.type('\x03/new third question\r')
+  await restored.see('answer recorded')
   restored.type('\x04')
   assert.equal(await restored.exited, 0)
+  const third = r.call('list').find((r: { fleet: string }) => r.fleet !== name && r.fleet !== 'saved')
+  assert.equal(r.call('history', '-f', third.fleet).permissions, 'ask')
   assert.deepEqual(r.call('history', '-f', name), next)
   assert.deepEqual(r.call('history', '-f', 'saved'), prior)
+})
+
+test('first chat preserves notification settings and a startup override leaves the saved choice alone', {
+  skip: !typesKeys,
+  timeout: 25000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `
+    if (process.argv[2] === 'app-server') process.exit(1)
+    console.log(JSON.stringify({type:'thread.started',thread_id:require('crypto').randomUUID()}))
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'received once'}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `,
+  )
+  const home = path.join(r.tmp, '.coding-fleet')
+  const file = path.join(home, 'settings.json')
+  fs.mkdirSync(home)
+  const notify = { channel: 'off' }
+  fs.writeFileSync(file, JSON.stringify({ notify, chatPermissions: 'invalid' }))
+  const open = (flags = '') => {
+    const s = openScreen('node "' + cli + '" ' + flags, 60, 16, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+    t.after(() => s.child.kill())
+    return s
+  }
+  const first = open()
+  await first.see('Ask Fleet anything')
+  first.type('/new first question\r')
+  await first.see('Agent permissions for new chats')
+  first.type('\x1b')
+  await first.see('/new first question')
+  first.type('\r')
+  await first.see('Enter save and send')
+  // A settings file changed under the picker. Do not erase it or send the pending draft.
+  fs.writeFileSync(file, '{"notify":')
+  first.type('\r')
+  assert.match(await first.see('Cannot read ~/.coding-fleet'), /\/new first question/)
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"notify":')
+  assert.deepEqual(r.call('list'), [])
+  fs.writeFileSync(file, JSON.stringify({ notify }))
+  first.type('\r')
+  await first.see('Enter save and send')
+  first.type('\x1b[B\r')
+  await first.see('received once')
+  first.type('\x04')
+  assert.equal(await first.exited, 0)
+  const initial = r.call('history')
+  assert.equal(initial.permissions, 'auto')
+  assert.equal(initial.leader.goal, 'first question')
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { notify, chatPermissions: 'auto' })
+  const second = open('--permissions ask')
+  await second.see('Ask Fleet anything')
+  second.type('second question\r')
+  await second.see('received once')
+  second.type('\x04')
+  assert.equal(await second.exited, 0)
+  const next = r.call('list').find((run: { fleet: string }) => run.fleet !== initial.name)
+  assert.equal(r.call('history', '-f', next.fleet).permissions, 'ask')
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { notify, chatPermissions: 'auto' })
 })
 
 test('--resume rejects an unknown ID instead of opening the only run or starting a new one', {
@@ -1214,7 +1294,10 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
     console.log(JSON.stringify({type:'turn.completed'}))
   `,
   )
-  const s = openScreen('node "' + cli + '"', 120, 30, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const s = openScreen('node "' + cli + '" --permissions auto', 120, 30, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
   s.type('\x1b[200~第一行\rsecond line\r/quit\x1b[201~')
@@ -1314,7 +1397,7 @@ for (const width of [60, 120])
         "console.log(JSON.stringify({type:'turn.completed'}))",
       ].join('\n'),
     )
-    const s = openScreen('node "' + cli + '"', width, 16, {
+    const s = openScreen('node "' + cli + '" --permissions auto', width, 16, {
       cwd: r.cwd,
       env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
     })
@@ -1664,7 +1747,7 @@ test('local shell streams into chat, recalls commands and never sends them to th
     ].join('\n'),
   )
   fs.writeFileSync(path.join(r.cwd, 'local.txt'), 'LOCAL_OUTPUT_只在本地\n')
-  const s = openScreen('node "' + cli + '" --agent codex', 110, 28, {
+  const s = openScreen('node "' + cli + '" --permissions auto --agent codex', 110, 28, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color', SHELL: '/bin/sh' },
   })
@@ -1766,9 +1849,9 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   assert.match(popup, /❯ \/[\s\S]*› \/agents +Switch agent[\s\S]*\/notify +Show or choose/)
   assert.equal(s.cursor().row, before.row)
   assert.equal(s.cursor().col, before.col + 1)
-  assert.doesNotMatch(popup, /Enter run|for shortcuts/)
+  assert.doesNotMatch(popup, /Enter run|for shortcuts|\/(attach|diff|team|decide|resume|rename|usage|ps|stop|fork)\b/)
   s.type('\x1b[6~')
-  await s.see('› /help')
+  await s.see('› /doctor')
   s.type('\x1b[5~')
   await s.see('› /agents')
   assert.equal(s.cursor().row, before.row)
@@ -1779,7 +1862,7 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   await s.see('› /agents')
   s.type('\r')
   await s.see('Switch agent')
-  await s.see('New chat · anthropic')
+  await s.see(/New chat · anthropic.*Preview/)
   s.type('cl9\x1b[Dd')
   await s.see('No matches')
   s.type('\r\x1b[C\x7f')
@@ -1796,13 +1879,60 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   assert.doesNotMatch(focused, /Switch agent/)
   s.type('\x1b[C')
   assert.doesNotMatch(await s.see(/^❯ +Ask Fleet anything/m), /Command Center/)
-  s.type('/rs')
-  await s.see('› /resume')
+  s.type('/mdl')
+  await s.see('› /model')
   s.type('\t')
-  await s.see('❯ /resume')
+  await s.see('❯ /model')
+  s.type('\x03/team\r')
+  await s.see('No team yet')
   s.type('\x03\x04')
   assert.equal(await s.exited, 0)
   assert.equal(r.call('list').length, 0)
+})
+
+test('slash completion survives unreadable history and skips broken Runs', {
+  skip: !typesKeys,
+  timeout: 15000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub('codex', 'process.exit(1)')
+  const s = openScreen('node "' + cli + '"', 90, 20, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+  t.after(() => s.child.kill())
+  await s.see('Ask Fleet anything')
+  const history = path.join(r.cwd, '.git/fleet-node')
+  fs.mkdirSync(path.join(history, 'broken'), { recursive: true })
+  fs.writeFileSync(path.join(history, 'broken/state.json'), '{')
+  s.type('/')
+  assert.doesNotMatch(await s.see('› /agents'), /\/resume/)
+  s.type('\x03')
+  await s.see('Ask Fleet anything')
+  fs.renameSync(history, history + '.saved')
+  fs.writeFileSync(history, 'not a directory')
+  s.type('/qui')
+  await s.see('Leave the dashboard')
+  s.type('t\r')
+  assert.equal(await s.exited, 0)
+})
+
+test('worker /diff opens the board patch and Esc returns directly to the worker chat', {
+  skip: !typesKeys,
+  timeout: 20000,
+}, async (t) => {
+  const r = repo(t)
+  r.init()
+  const { worktree } = r.call('claim', 'api')
+  fs.writeFileSync(path.join(worktree, 'api'), 'pending edit')
+  const s = openScreen('node "' + cli + '" tui', 80, 18, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+  t.after(() => s.child.kill())
+  await s.see('q quit')
+  s.type('m/di')
+  await s.see('› /diff')
+  s.type('\r')
+  assert.match(await s.see('Untracked files'), /api/)
+  s.type('\x1b')
+  await s.see('Message @api')
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
 })
 
 test('Command Center returns to the original draft on Right or Esc and opens a preview on Enter', {
@@ -2479,6 +2609,8 @@ test('@tool with a message uses the named managed leader once and continues the 
   s.type('@cod\t')
   await s.see('❯ @codex')
   s.type('检查代码\r')
+  await s.see('Agent permissions for new chats')
+  s.type('\x1b[B\r')
   await s.see('first result')
   s.type('@codex 再检查\r')
   await s.see('continued')
@@ -2574,7 +2706,10 @@ test('/fork uses Codex native worktree mode and never resumes the source on fail
     process.exit(1)
   `,
   )
-  const s = openScreen('node "' + cli + '" --agent codex', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+  const s = openScreen('node "' + cli + '" --permissions auto --agent codex', 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm' },
+  })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
   s.type('/fork\r')
@@ -2582,7 +2717,9 @@ test('/fork uses Codex native worktree mode and never resumes the source on fail
   s.type('\x15hello\r')
   await s.see('Original result')
   const before = r.call('history')
-  s.type('/fork\r')
+  s.type('/for')
+  await s.see('› /fork')
+  s.type('\r')
   await s.see('native terminal closed · exit 1')
   assert.equal(fs.readFileSync(path.join(r.cwd, 'observed'), 'utf8'), 'fork ' + sid + ' --worktree\n')
   assert.deepEqual(r.call('history'), before)

@@ -728,10 +728,14 @@ export function cleanup(dir: string, name: string, a: Fields = {}) {
     }
   })
 }
+export function canDiff(t?: Task): t is Task & { worktree: string; base: string } {
+  return !!(t?.worktree && t.base && !t.cleaned)
+}
+
 export function diff(dir: string, name: string) {
   const s = read(dir)
   const t = task(s, name)
-  need(t.worktree && t.base && !t.cleaned, 'No active worktree')
+  need(canDiff(t), 'No active worktree')
   const other = git(t.worktree, 'ls-files', '--others', '--exclude-standard')
   return (
     git(t.worktree, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', t.base, '--') +

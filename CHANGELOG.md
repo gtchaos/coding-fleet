@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check installed agents and local storage when opening a blank chat. Before the first send, choose **Ask me** or **Auto** for new chats across projects. Explicit `--permissions` flags and saved Runs keep their own settings.
+- Show relevant commands in the `/` menu and put pending decisions first. Open a worker’s changes with `/diff`, start fresh with `/clear`, and see adapter support tiers in `/agents`.
+
 - Command Center and `fleet status` only suggest authorizing a PR when the repository has a GitHub.com `origin`. Local runs can finish without asking for publication.
 
 - A leader that Fleet launched no longer repeats the task table in every reply. Command Center and `fleet status` already show it, and in a real run the seven-column table wrapped to four characters a cell in the chat pane.

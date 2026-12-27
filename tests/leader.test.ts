@@ -177,7 +177,7 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
     'codex',
     "if(!prompt.includes('reply directly') || process.env.FLEET_ROLE!=='leader')process.exit(12);emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)",
   )
-  const child = openTerminal('stty rows 26 cols 124; node "' + cli + '"', {
+  const child = openTerminal('stty rows 26 cols 124; node "' + cli + '" --permissions auto', {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color' },
   })
@@ -1106,6 +1106,9 @@ test('interactive run starts in chat and a new objective drops publication permi
   await s.see('Ask Fleet anything')
   await until(() => state(r).leader.state === 'idle')
   s.type('/new second\r')
+  await s.see('Agent permissions for new chats')
+  assert.equal(r.call('list').length, 1)
+  s.type('\r')
   await s.see('❯ second')
   const name = fs.readdirSync(path.join(r.cwd, '.git/fleet-node')).find((n) => n.startsWith('run-'))!
   // Leaving interrupts a turn, so let the new leader finish first.
@@ -1113,6 +1116,7 @@ test('interactive run starts in chat and a new objective drops publication permi
   s.type('/quit\r')
   assert.equal(await s.exited, 0)
   assert.equal(state(r).autoPublish, 'ready')
+  assert.equal(state(r, name).permissions, 'ask')
   assert.equal(state(r, name).autoPublish, undefined)
 })
 
@@ -1259,10 +1263,15 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
     r.call('dispatch', 'api', '--wait', '-f', name)
     await until(() => state(r, name).leader.runs.length === 2 && state(r, name).leader.state === 'idle')
   }
-  const s = openScreen('node "' + cli + '" run first --agent claude -f demo --publish ready', 120, 24, {
-    cwd: r.cwd,
-    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
-  })
+  const s = openScreen(
+    'node "' + cli + '" run first --permissions auto --agent claude -f demo --publish ready',
+    120,
+    24,
+    {
+      cwd: r.cwd,
+      env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+    },
+  )
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
   await dispatch('demo')

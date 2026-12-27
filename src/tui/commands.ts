@@ -13,10 +13,11 @@ interface Spec {
 }
 const specs = {
   agents: { description: 'Switch agent or open a new chat' },
-  new: { description: 'Start a new objective', argumentHint: '[goal]' },
+  new: { description: 'Start a new objective', argumentHint: '[goal]', aliases: ['clear'] },
   attach: { description: 'Reconnect, observe or resume a session' },
   sidebar: { description: 'Pin or unpin the team sidebar' },
   team: { description: 'Tasks, logs, diffs and decisions' },
+  diff: { description: 'View changes in this worker’s worktree' },
   decide: { description: 'Answer a decision you set aside' },
   resume: { description: 'Open another run in this repository' },
   notify: {

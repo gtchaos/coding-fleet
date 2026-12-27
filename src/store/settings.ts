@@ -5,20 +5,35 @@ import path from 'node:path'
 // What one user chose for all their repositories. It lives in the home directory and never in a repository,
 // because it can hold secrets such as a webhook address.
 export interface Settings {
+  chatPermissions?: 'ask' | 'auto'
   notify?: { channel: string; target?: string; events?: string[] }
 }
 const file = () => path.join(os.homedir(), '.coding-fleet', 'settings.json')
 
-export function settings(): Settings {
+function readSettings(): Settings {
   try {
     const value = JSON.parse(fs.readFileSync(file(), 'utf8'))
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+  }
+  throw Error('Cannot read ~/.coding-fleet/settings.json. Check the file before saving settings.')
+}
+
+export function settings(): Settings {
+  try {
+    return readSettings()
   } catch {
     return {}
   }
 }
+export function chatPermissions() {
+  const mode = settings().chatPermissions
+  return mode === 'ask' || mode === 'auto' ? mode : undefined
+}
+
 export function update(change: (current: Settings) => void) {
-  const next = settings(),
+  const next = readSettings(),
     tmp = file() + '.' + process.pid + '.tmp'
   change(next)
   fs.mkdirSync(path.dirname(file()), { recursive: true, mode: 0o700 })

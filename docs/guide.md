@@ -7,9 +7,10 @@
 [Install Fleet](../README.md#install) and open any trusted folder. You can check your setup and open native agents without Git. Sign in to a coding agent to chat.
 
 ```sh
-fleet doctor
-fleet --permissions ask
+fleet
 ```
+
+Fleet checks for installed agents and access to its local storage at startup. Use `/doctor` for deeper checks, including sign-in and terminal support.
 
 Try a question first.
 
@@ -25,11 +26,16 @@ A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. T
 
 ### Permissions
 
-**Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` to decide yourself. A request from the leader then appears in Fleet as a pending decision with **Allow once** and **Reject**, in chat and in `fleet gates`. The leader's turn waits for your answer and its time limit stops meanwhile. This works for live Codex, Claude Code and ACP sessions. Fleet answers the leader's own plain Fleet commands itself. Codex wraps its commands in a shell, so it asks about each one. A background turn that cannot ask refuses instead. See [trust boundaries](design.md#what-does-fleet-trust).
+Before sending your first message in a new chat, Fleet asks you to choose how to handle agent permission requests. Use **↑↓** and **Enter** to save and send. **Esc** returns to your draft without starting a Run. Agents can edit files, run commands and spend quota.
+
+- **Ask me** is selected first. The leader's permission requests appear as decisions in chat and in `fleet gates`. Choose **Allow once** or **Reject**. The turn timer pauses while you decide. Live Codex, Claude Code and ACP support this flow. Fleet handles the leader’s own plain Fleet commands automatically. Codex wraps commands in a shell, so it asks about each one. A background turn that cannot ask refuses the request.
+- **Auto** allows agents to act without waiting for your approval. Managed Codex has full access and headless Claude bypasses permission prompts. Use this only with trusted agents and code. [Trust boundaries](design.md#what-does-fleet-trust)
+
+Fleet remembers `chatPermissions` in `~/.coding-fleet/settings.json` for new chats across projects. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. To choose again, remove the `chatPermissions` field from your settings. Existing Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
 
 ### Agent support
 
-Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `fleet doctor`, `/doctor` and `/model` show the tier of each installed agent, with the CLI version it was checked on.
+Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `/agents` shows support tiers. `fleet doctor`, `/doctor` and `/model` also show the CLI version each adapter was checked on.
 
 | Tier | What was checked with the real CLI | Agents today |
 | --- | --- | --- |
@@ -41,11 +47,11 @@ Try a small task first whenever doctor suggests it: on an Experimental agent, or
 
 ## Chat commands
 
-Type `/` in Fleet to browse commands. Use **↑↓** to choose and **Enter** to confirm. In a shell, use the [CLI reference](#cli-reference).
+Type `/` to browse available actions. Pending decisions appear first. Use `/help` for the full list. Use **↑↓** to choose and **Enter** to confirm. In a shell, use the [CLI reference](#cli-reference).
 
 | Conversation | What it does |
 | --- | --- |
-| `/new` or `/new Fix checkout retries` | Open a blank chat or start a new goal immediately. |
+| `/new` or `/new Fix checkout retries` | Open a blank chat or start a new goal. `/clear` also starts fresh and keeps the previous Run available in `/resume`. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/resume` | Search this repository’s saved Runs by title, goal or ID. |
 | `/agents` | Switch conversations or choose an installed agent. |
@@ -59,6 +65,7 @@ Type `/` in Fleet to browse commands. Use **↑↓** to choose and **Enter** to 
 | Team and terminals | What it does |
 | --- | --- |
 | `/sidebar` | Pin or unpin the Command Center. |
+| `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
 | `/team` | Select a task. Press **l** for logs, **d** for changes or **i** for the inbox. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
 | `/notify` | Show the active channel, settings source and [events](#notifications). |
