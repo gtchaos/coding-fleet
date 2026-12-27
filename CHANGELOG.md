@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- `fleet pr create` now separates the channel (`--notify=feishu`) from recipients (`--mention=Ada,Lin`, `--mention=all` or `--mention=none`). Omit `--mention` for the configured default. The former combined flag has been removed.
+- Select the alert destination with `fleet notify --channel=feishu URL` or `/notify --channel=feishu URL`. Existing settings and positional commands still work.
+- Ask the leader to request review or merge of an open PR in Feishu, Slack, Telegram, DingTalk or WeCom. Local desktop and saved script reminders are also supported.
+- `fleet pr create` no longer sends notifications. Replace the old `--notify` or `--notify-feishu` option with a separate `fleet pr notify --channel=feishu --mention=Ada` after publication.
 
 ## v0.4.1 — 2026-12-27
 

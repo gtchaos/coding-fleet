@@ -115,31 +115,31 @@ Fleet defaults to desktop alerts for all five events. **Automatic alerts are qui
 Use `/notify` inside Fleet or `fleet notify` in a shell. They share one channel and event list across repositories. For example, to hear about decisions, blockers and PR outcomes in Slack, set `SLACK_WEBHOOK_URL` in your shell and run these commands.
 
 ```sh
-fleet notify slack "$SLACK_WEBHOOK_URL"
+fleet notify --channel=slack "$SLACK_WEBHOOK_URL"
 fleet notify events decision,blocked,delivery
 fleet notify
 ```
 
-Setting a channel replaces the previous destination and sends a test. Check the service’s reply and confirm the message arrived. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
+Both `fleet notify` and `/notify` accept `--channel=NAME`. The previous positional form still works. Setting a channel replaces the previous destination and sends a test. Check the service’s reply and confirm the message arrived. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
 
 ### Channels
 
 Choose one destination. In the shell examples, set the variable to the full URL from your bot settings. Inside Fleet, paste the URL directly, without quotes or shell variables. For example, replace `TOKEN` in this Feishu command.
 
 ```text
-/notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN
+/notify --channel=feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN
 /notify events decision,done
 ```
 
 | Destination | Shell example |
 | --- | --- |
-| Desktop on macOS or Linux (requires `notify-send` on Linux) | `fleet notify desktop` |
-| Feishu / Lark (飞书) bot webhook | `fleet notify feishu "$FEISHU_WEBHOOK_URL"` |
-| DingTalk (钉钉) robot webhook | `fleet notify dingtalk "$DINGTALK_WEBHOOK_URL"` |
-| WeCom (企业微信) group robot webhook | `fleet notify wecom "$WECOM_WEBHOOK_URL"` |
-| Slack incoming webhook | `fleet notify slack "$SLACK_WEBHOOK_URL"` |
-| Telegram Bot API | `fleet notify telegram "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage?chat_id=${CHAT_ID}"` |
-| Custom integration | `fleet notify command '/absolute/path/to/notify.sh'` |
+| Desktop on macOS or Linux (requires `notify-send` on Linux) | `fleet notify --channel=desktop` |
+| Feishu / Lark (飞书) bot webhook | `fleet notify --channel=feishu "$FEISHU_WEBHOOK_URL"` |
+| DingTalk (钉钉) robot webhook | `fleet notify --channel=dingtalk "$DINGTALK_WEBHOOK_URL"` |
+| WeCom (企业微信) group robot webhook | `fleet notify --channel=wecom "$WECOM_WEBHOOK_URL"` |
+| Slack incoming webhook | `fleet notify --channel=slack "$SLACK_WEBHOOK_URL"` |
+| Telegram Bot API | `fleet notify --channel=telegram "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage?chat_id=${CHAT_ID}"` |
+| Custom integration | `fleet notify --channel=command '/absolute/path/to/notify.sh'` |
 | Disable alerts | `fleet notify off` |
 
 The four webhook channels POST the service’s text JSON format. If your bot requires a keyword, use `Fleet`. Telegram uses `sendMessage` and requires `chat_id`. For a signed request or a different payload, use a trusted script. Fleet runs it with `sh -c` and supplies `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO`.
@@ -184,7 +184,37 @@ Each developer tests its own change in its own worktree. Delivery does not rely 
 
 With an authenticated GitHub CLI and a dedicated branch on the target repository's `origin`, run `fleet pr create --draft` to push the verified commit and open a draft PR. Use `fleet pr checks` to inspect CI. You decide when to merge.
 
-To request review on a newly created PR, [configure the Feishu bot](../README.md#feishu-pr-review-requests) and run `fleet pr create --notify=feishu --mention=Ada,Lin`. The only supported PR notification channel is `feishu`. Omit `--mention` to use the local default, or specify `all` or `none`.
+### Existing PR requests
+
+`fleet pr create` only publishes. Ask the leader “提 PR 后，用飞书请老王帮忙 Review” or “Ask Ada in Slack to merge #42 if ready”. Fleet shows the channel, recipients, request and verified link. Select **Send** within 90 seconds. Cancellation, timeout or a changed PR head stops the send.
+
+In a Run, explicit shell commands **send immediately**. Omit the PR for the Run’s linked PR, or supply a number or URL from the same repository. The default request is review. Merge requests require a non-draft PR.
+
+```sh
+fleet pr notify --channel=feishu --mention=老王 --request=merge
+fleet pr notify 42 --channel=slack --mention=Ada,Lin
+```
+
+Set the group endpoint and member aliases in your environment before launching Fleet. These apply across repositories and are separate from [Run alerts](#notifications). Use only trusted agents and child processes. Never paste secrets into chat or commit them.
+
+```sh
+export FLEET_FEISHU_WEBHOOK="$FEISHU_WEBHOOK_URL"
+export FLEET_FEISHU_MEMBERS='{"老王":"ou_example"}'
+```
+
+| Channel | Environment variable prefix | Endpoint | Member value |
+| --- | --- | --- | --- |
+| `feishu` | `FLEET_FEISHU_` | Feishu or Lark group bot | Open ID starting with `ou_` |
+| `slack` | `FLEET_SLACK_` | Slack incoming webhook | Member ID such as `U123ABC` |
+| `telegram` | `FLEET_TELEGRAM_` | Telegram Bot API `sendMessage?chat_id=ID` | Username without `@` |
+| `dingtalk` | `FLEET_DINGTALK_` | Group robot URL with `access_token` | User ID |
+| `wecom` | `FLEET_WECOM_` | WeCom group robot URL with `key` | User ID |
+
+Append `WEBHOOK` and `MEMBERS` to the prefix. For group requests, use named aliases only. Unknown names cancel the request. The bot posts to the group. A successful response does not confirm that anyone read the message. Check the `notification` result before sending again. Fleet never retries automatically or changes GitHub review or merge status.
+
+For a local reminder omit `--mention`. Use `--channel=desktop` or `--channel=command` for a trusted script previously saved through `fleet notify --channel=command COMMAND`.
+
+### Automatic follow-up
 
 For unattended follow-up, start a managed Run with `fleet run "Fix login" --publish merge`. Fleet checks its ready PR every minute for up to 24 hours. Failed CI or new findings trigger up to three repair rounds.
 
@@ -258,6 +288,7 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | `fleet repair --plan fixes.json --commit SHA --reason "Timeout failure"` | Add repair tasks within the original scope and approved routes. |
 | `fleet pr` | Inspect the associated PR and its head. |
 | `fleet pr allow --draft` | Authorize the managed leader to publish once for this audit, target and draft mode. |
+| `fleet pr notify 42 --channel=feishu --mention=Ada` | Request [review or merge](#existing-pr-requests). Add `--request=merge` to ask Ada to merge. |
 | `fleet pr create --draft` | Push the verified commit and open or update a draft PR. Omit `--draft` to create a ready PR. |
 | `fleet pr open` | Open the PR in your browser. |
 | `fleet pr checks` | Show the latest GitHub checks. |

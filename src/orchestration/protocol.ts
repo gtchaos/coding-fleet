@@ -428,10 +428,40 @@ export async function permission(
       .replace(/[\x00-\x1f\x7f]/g, ' ')
       .trim()
       .slice(0, 3000) || 'tool call'
+  const answer = await askPermission(dir, name, attempt, { title, labels, signal, pause })
+  return answer === undefined ? undefined : offered[labels.indexOf(answer)]?.optionId
+}
+
+// This path always asks a person, including when native tool use is set to auto.
+export async function askPermission(
+  dir: string,
+  name: string,
+  attempt: string,
+  {
+    title,
+    labels,
+    signal,
+    pause,
+    key,
+  }: {
+    title: string
+    labels: string[]
+    signal: AbortSignal
+    pause?: () => void
+    key?: string
+  },
+) {
+  if (signal.aborted) return
   const gate = edit(dir, (s) => {
     const t: Fields = name === 'leader' ? s.leader : task(s, name)
     if (t?.state !== 'running' || t.runs.at(-1)?.id !== attempt || t.gate || t.userStopped) return
+    if (key)
+      need(
+        !s.mail?.some((m) => m.key === key && m.attempt === attempt && m.permission),
+        'Already requested this turn. Do not retry.',
+      )
     const m = post(s, name, 'user', 'Permission requested: ' + title, attempt, 'decision_gate', {
+      key,
       task: name,
       options: labels,
       permission: true,
@@ -440,7 +470,7 @@ export async function permission(
     return m.id
   })
   if (!gate) return
-  pause()
+  pause?.()
   const watcher = fs.watch(dir)
   let answered = false
   try {
@@ -450,7 +480,7 @@ export async function permission(
           const answer = read(dir).mail.find((m) => m.reply === gate && m.kind === 'decision_resolved')
           if (answer) {
             answered = true
-            resolve(offered[labels.indexOf(answer.body)]?.optionId)
+            resolve(answer.body)
           }
         } catch {
           /* A later change retries. */

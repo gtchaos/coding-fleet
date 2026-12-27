@@ -40,25 +40,15 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 | `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 
-## Feishu PR review requests
+## PR review requests
 
-Add a custom bot to the review group with the group administrator’s permission. Check that the bot can post and that group policy permits any requested @all. A successful webhook response cannot confirm who received a mention.
-
-Set the webhook in your local environment before launching Fleet. It applies across repositories. Keep it out of chat, command arguments and version control. Only use it with trusted agents and child processes that inherit the environment.
+Ask the leader “请在飞书上让老王再 Review 一下这个 PR” or “Ask Ada in Slack to merge #42 if ready.” Check the recipients and PR link before choosing **Send**.
 
 ```sh
-export FLEET_FEISHU_WEBHOOK="$FEISHU_WEBHOOK_URL"
-export FLEET_FEISHU_MEMBERS='{"Ada":"ou_example1","Lin":"ou_example2"}'
-export FLEET_FEISHU_DEFAULT_MENTION=none
+fleet pr notify --channel=feishu --mention=老王 --request=merge
 ```
 
-Use the bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/…`. The optional JSON map associates aliases with group members’ Feishu open IDs. The optional default is `none` or `all` and falls back to no mentions when unset.
-
-Ask the leader “After creating the PR, request review in Feishu and mention Ada and Lin.” For an authorized publication on `main`, use `fleet pr create --notify=feishu --mention=Ada,Lin`. Check `fleet pr create --help` for the flags in your installed version.
-
-Use `--mention=all` for everyone or `--mention=none` for no mentions. Omit `--mention` to use the configured default. An unknown name cancels the notification.
-
-This is separate from `/notify` alerts. Only an explicit request on a confirmed new PR sends the submitted title and verified link. The usual gate and publication authorization still apply. Reuse, repairs and uncertain creation skip the message. Check the separate Feishu outcome (`feishu` in JSON). Failure or uncertain delivery leaves the PR intact. Fleet never retries the notification.
+`fleet pr create` only publishes. A separate request can reach Feishu, Slack, Telegram, DingTalk or WeCom. GitHub approval and merge stay with your colleague. [Set up PR notifications](docs/guide.md#existing-pr-requests)
 
 ## How it works
 

@@ -15,7 +15,7 @@ const reviewQuery = `query($owner:String!,$name:String!,$number:Int!){
 }`
 
 const fields =
-  'number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,reviewDecision,statusCheckRollup'
+  'number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,reviewDecision,statusCheckRollup'
 const slug = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
 
 export function githubStatus(root: string) {

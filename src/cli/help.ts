@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import { parseArgs } from 'node:util'
 import { need } from '../governance/git.ts'
 import type { Fields } from '../types.ts'
-import { channels } from '../orchestration/channels.ts'
+import { channels, channelName } from '../orchestration/channels.ts'
 
 // Like Orca's CommandSpec, one path owns both flag validation and help.
 type CommandSpec = { summary: string; arg: string; flags: string[]; children?: Record<string, CommandSpec> }
@@ -41,7 +41,8 @@ export const commands: Record<string, CommandSpec> = {
   ),
   pr: spec('Inspect the pull request', '', '', {
     allow: spec('Authorize publication once', '', 'base draft'),
-    create: spec('Publish the audited commit', '', 'base draft title body notify mention'),
+    create: spec('Publish the audited commit', '', 'base draft title body'),
+    notify: spec('Ask colleagues to review or merge an open PR', '[NUMBER|URL]', 'channel mention request'),
     open: spec('Open the PR in a browser'),
     checks: spec('Show GitHub checks'),
     fix: spec('Request local PR repair', '', 'retry'),
@@ -122,13 +123,13 @@ const examples: Record<string, string[]> = {
     'Default 100 lines within 64 KiB. --raw skips event summaries.',
   ],
   doctor: ['fleet doctor --agent claude', 'fleet doctor --agent agy --transport acp'],
-  'pr create': [
-    'fleet pr create --notify=feishu   Use the configured mention default (none unless set)',
-    'fleet pr create --notify=feishu --mention=Ada,Lin',
+  'pr notify': [
+    'fleet pr notify --channel=feishu --mention=Ada,Lin   Request review of the current Run’s PR',
+    'fleet pr notify 42 --channel=feishu --mention=Ada --request=merge   Ask Ada to merge. Fleet never merges here.',
   ],
   notify: [
-    'fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN',
-    'fleet notify slack https://hooks.slack.com/services/T000/B000/TOKEN',
+    'fleet notify --channel=feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN',
+    'fleet notify --channel=slack https://hooks.slack.com/services/T000/B000/TOKEN',
     'fleet notify events decision,done',
   ],
   discover: ['fleet discover --models --agent pi'],
@@ -154,8 +155,11 @@ const labels: Record<string, string> = {
   attempt: 'ID',
   tail: 'LINES',
   limit: 'COUNT',
-  notify: 'feishu',
-  mention: 'default|none|all|ALIAS[,ALIAS...]',
+  channel: Object.keys(channels)
+    .filter((k) => k !== 'off')
+    .join('|'),
+  mention: 'ALIAS[,ALIAS...]',
+  request: 'review|merge',
   transport: 'acp|cli',
   permissions: 'auto|ask',
   publish: 'draft|ready|merge',
@@ -245,7 +249,9 @@ export function help(name?: string, sub?: string) {
       'Use fleet COMMAND --help for options and examples.',
     ].join('\n')
   const c = lookup(name, sub)
-  const path = [name, sub].filter(Boolean).join(' ')
+  const action = (key: string) =>
+    name === 'notify' && Object.hasOwn(channels, key) && key !== 'off' ? '--channel=' + key : key
+  const path = [name, sub && action(sub)].filter(Boolean).join(' ')
   return [
     ('fleet ' + path + ' ' + c.arg).trim(),
     c.summary,
@@ -258,7 +264,9 @@ export function help(name?: string, sub?: string) {
           (bool.has(k) ? '' : ' ' + (labels[k] ?? k.toUpperCase())) +
           (fileText.has(k) ? '   or --' + k + '-file PATH' : ''),
       ),
-    ...Object.entries(c.children ?? {}).map(([k, v]) => '  fleet ' + name + ' ' + k + ' ' + v.arg + '  ' + v.summary),
+    ...Object.entries(c.children ?? {}).map(
+      ([k, v]) => '  fleet ' + name + ' ' + action(k) + ' ' + v.arg + '  ' + v.summary,
+    ),
     ...(examples[path] ?? []),
     common,
   ].join('\n')
@@ -274,6 +282,11 @@ export function parseCommand(tty: boolean) {
       need(t.value !== '' || t.name === 'body', 'Empty --' + t.name)
     }
   if (a.version) need(!positionals.length && seen.size === 1, 'Use fleet --version alone')
+  // A channel flag selects the same action as the original positional form.
+  if (positionals[0] === 'notify' && seen.delete('channel')) {
+    need(!['test', 'events', 'off'].includes(positionals[1]), 'Use --channel separately from test, events or off')
+    positionals.splice(1, 0, channelName(a.channel))
+  }
   const [cmd = a.resume || (tty && !a.json) ? 'tui' : 'status', second, third] = positionals
   need(!a.run || (positionals.length && cmd !== 'tui'), 'Use fleet --resume ID to open a saved Run')
   need(
@@ -300,8 +313,8 @@ export function parseCommand(tty: boolean) {
       delete a[k]
     }
   if (!a.help && !a.version) {
-    need(a.notify === undefined || a.notify === 'feishu', 'Supported PR notification channel: --notify=feishu')
-    need(a.mention === undefined || a.notify, 'Use --mention with --notify=feishu')
+    if (cmd === 'pr' && sub === 'notify')
+      need(a.channel && a.channel !== 'off' && Object.hasOwn(channels, a.channel), 'Use --channel=' + labels.channel)
     const count = positionals.length - (positionals.length ? 1 : 0) - (sub ? 1 : 0)
     need(count === (c.arg ? 1 : 0) || (!count && c.arg.startsWith('[')), 'Use fleet ' + cmd + ' --help')
   }

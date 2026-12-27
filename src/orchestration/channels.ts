@@ -16,16 +16,18 @@ interface Channel {
   /** What the channel needs to know, as shown in help. Absent when it needs nothing. */
   needs?: string
   accepts?: (target: string) => boolean
+  payload?: (text: string, url: URL, ids?: string[]) => unknown
   /** The program to run. The text travels as arguments or variables and is never part of a command line. */
   deliver: (notice: Notice, target: string) => Delivery | undefined
 }
 export const address = (target: string) => /^https?:\/\/\S+$/.test(target)
 /** A chat service's bot address: the notice becomes the JSON body that service expects. The body can use what
  *  the address carries, and `accepts` can ask more of the address than being one. */
-const webhook = (summary: string, body: (text: string, url: URL) => unknown, accepts = address): Channel => ({
+const webhook = (summary: string, body: NonNullable<Channel['payload']>, accepts = address): Channel => ({
   summary,
   needs: 'URL',
   accepts,
+  payload: body,
   deliver: (notice, target) => ({
     command: process.execPath,
     args: [fileURLToPath(new URL('./webhook.ts', import.meta.url))],
@@ -59,8 +61,15 @@ export const channels: Record<string, Channel> = {
         : { command: 'notify-send', args: ['--', title, body] },
   },
   feishu: webhook('A Feishu or Lark bot webhook', (text) => ({ msg_type: 'text', content: { text } })),
-  dingtalk: webhook('A DingTalk robot webhook', (text) => ({ msgtype: 'text', text: { content: text } })),
-  wecom: webhook('A WeCom (WeChat Work) group robot webhook', (text) => ({ msgtype: 'text', text: { content: text } })),
+  dingtalk: webhook('A DingTalk robot webhook', (text, _, ids) => ({
+    msgtype: 'text',
+    text: { content: text },
+    ...(ids && { at: { atUserIds: ids, isAtAll: false } }),
+  })),
+  wecom: webhook('A WeCom (WeChat Work) group robot webhook', (text, _, ids) => ({
+    msgtype: 'text',
+    text: { content: text, ...(ids && { mentioned_list: ids }) },
+  })),
   slack: webhook('A Slack incoming webhook', (text) => ({ text })),
   // A Telegram bot has no webhook of its own. Its sendMessage method takes the chat to write to.
   telegram: webhook(
@@ -74,4 +83,9 @@ export const channels: Record<string, Channel> = {
     deliver: (_, target) => ({ command: 'sh', args: ['-c', target] }),
   },
   off: { summary: 'Nothing is sent', deliver: () => undefined },
+}
+
+export function channelName(value?: string) {
+  if (!value || !Object.hasOwn(channels, value)) throw Error('Channels: ' + Object.keys(channels).join(', '))
+  return value
 }
