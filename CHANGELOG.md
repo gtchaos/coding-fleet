@@ -6,6 +6,7 @@
 
 v0.4.0 was prepared and never published. This release holds its changes too.
 
+- Request a review in a Feishu group for a newly created PR. Ask the leader, or pass `--notify-feishu default|none|all|ALIAS[,ALIAS...]` to `fleet pr create`. Only a confirmed new PR sends the message, once, and its outcome is reported apart from the publication (`feishu` in JSON). The webhook and member IDs come from `FLEET_FEISHU_WEBHOOK`, `FLEET_FEISHU_MEMBERS` and `FLEET_FEISHU_DEFAULT_MENTION`.
 - Format the code with Biome. `npm run format` applies the style, and `npm run lint` and the release workflow check it. No behaviour changes.
 - Refuse a live ACP session that loads as another one than Fleet asked for, as live Codex and Claude sessions already are. The requested ID used to hide the one the agent named.
 - Keep a stop the user asked for when Fleet died before recording it. The attempt's stop marker now counts wherever a worker or leader attempt is settled, so no agent starts the task again.
