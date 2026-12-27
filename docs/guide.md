@@ -194,6 +194,22 @@ Each developer tests its own change in its own worktree. Delivery does not rely 
 
 With an authenticated GitHub CLI and a dedicated branch on the target repository's `origin`, run `fleet pr create --draft` to push the verified commit and open a draft PR. Use `fleet pr checks` to inspect CI. You decide when to merge.
 
+### Delivery report
+
+`fleet report` says what the branch commit rests on. Open the **review** conversation in Fleet to read the same report there.
+
+```text
+| Commit | `e47288415c01…` on `fix/paytwice` |
+| Status | Ready · gate passed for this commit |
+| Checks | tests passed |
+| Review | pass by codex (openai) |
+| Developers | api: claude (anthropic) `04cf6378`, button: claude (anthropic) `ddffa046` |
+| Independence | Reviewer is from another vendor than the developers |
+| Publication | Not authorized · fleet pr allow |
+```
+
+**Status** is the one thing still in the way, or where the commit has got to once nothing is. The evidence belongs to the commit that was audited. After another commit the report reads **Evidence is stale** and names both commits. `fleet pr create` opens the PR with this report unless you pass `--body`, and records on whose authority it was published. The report reads what the audit and the gate saved. Only `fleet gate` decides whether a commit may be published.
+
 ### Existing PR requests
 
 `fleet pr create` only publishes. Ask the leader “提 PR 后，用飞书请老王帮忙 Review” or “Ask Ada in Slack to merge #42 if ready”. Fleet shows the channel, recipients, request and verified link. Select **Send** within 90 seconds. Cancellation, timeout or a changed PR head stops the send.
@@ -295,6 +311,7 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | `fleet audit` | Run required checks and independent review. Use `--design` for a plan review before work starts. |
 | `fleet approve --commit SHA --reason "Approval record"` | Record actual human sign-off for a protected commit after a passing audit. |
 | `fleet gate` | Check whether the current commit has the required evidence. |
+| `fleet report` | Show the [delivery report](#delivery-report) for the branch commit as Markdown. Add `--json` for the fields. |
 | `fleet repair --plan fixes.json --commit SHA --reason "Timeout failure"` | Add repair tasks within the original scope and approved routes. |
 | `fleet pr` | Inspect the associated PR and its head. |
 | `fleet pr allow --draft` | Authorize the managed leader to publish once for this audit, target and draft mode. |

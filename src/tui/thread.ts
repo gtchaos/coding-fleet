@@ -2,6 +2,7 @@ import type { Fields, Fleet, Message, Run } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { verification } from '../store/view.ts'
+import { deliveryReport, reportLines } from '../store/report.ts'
 import { busy, quiet } from '../store/rules.ts'
 import { clean, hung } from './format.ts'
 import type { Block } from './chat.ts'
@@ -92,6 +93,9 @@ export function transcript(
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.
 export function outcome(s: Fleet, name: string, head: string, compact = false): string[] {
   const audit = s.audits.at(-1)
+  // The full view of a code review is the delivery report. A design review has no commit to deliver yet.
+  if (name === 'review' && !compact && audit && !audit.plan && s.ref)
+    return reportLines(deliveryReport(s, head)).map(clean)
   const t = s.tasks.find((t) => t.id === name)
   const record = name === 'review' ? audit : t && verification(t)
   const lines: string[] = []

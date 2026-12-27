@@ -85,7 +85,7 @@ After dispatch, every meaningful progress update, status request and final summa
 
 Run `fleet audit` for live external review. At most two external launches per SHA across reviewers. On structured quota exhaustion switch to a pinned alternative within budget or pause. Never grant `--once` yourself. The reviewer needs an isolated, read-only environment, especially for agy, Pi, MCP and OpenCode. The host must enforce permissions. For native-only teams, obtain an independent review of the exact integrated SHA from a separate session. Run `fleet brief review` and forward its complete prompt to that reviewer. Supply `fleet audit --review FILE` with a JSON object containing brief (the returned ID), session, commit, verdict (`pass` or `fail`), findings (open issue strings), coverage (one line), simplicity (one-line strings for reuse, dependencies and complexity) and optional numeric tokens. Never self-attest.
 
-Inspect `fleet history` privately. A failed audit replaces prior evidence. After actual human approval only, use `fleet approve --commit SHA --reason RECORD` when required. Run `fleet gate`. Stop if it does not pass. A passing gate covers this SHA only.
+Read `fleet report` for the commit's checks, review, authorization and what still blocks it, and summarize delivery from it. Inspect `fleet history` privately only when you need more. A failed audit replaces prior evidence. After actual human approval only, use `fleet approve --commit SHA --reason RECORD` when required. Run `fleet gate`. Stop if it does not pass. A passing gate covers this SHA only.
 
 ## 5. Publish only when requested
 

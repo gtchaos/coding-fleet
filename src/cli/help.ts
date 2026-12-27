@@ -69,6 +69,7 @@ export const commands: Record<string, CommandSpec> = {
     remove: spec('Remove the links and leave them out on update'),
   }),
   history: spec('Private evidence and audit history'),
+  report: spec('What the branch commit rests on: checks, review, authorization and what still blocks it'),
   ack: spec('Confirm event processing', 'ID'),
   ask: spec('Wait for a decision', 'TEXT', 'human approval option key timeout'),
   reply: spec('Answer a question', 'ID', 'message'),
@@ -196,7 +197,7 @@ const groups: [string, string[]][] = [
     ],
   ],
   ['Message and decision', ['send', 'inbox', 'ack', 'ask', 'reply', 'gates', 'wake']],
-  ['Review and delivery', ['verify', 'audit', 'gate', 'approve', 'pr']],
+  ['Review and delivery', ['verify', 'audit', 'gate', 'report', 'approve', 'pr']],
   ['Setup', ['init', 'discover', 'doctor', 'notify', 'skills']],
 ]
 const unscoped = new Set(['list', 'doctor', 'discover', 'update', 'skills', 'verify', 'notify', 'tui'])

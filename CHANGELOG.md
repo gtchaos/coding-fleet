@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a delivery report for the branch commit: the checks that ran, who reviewed it and with what verdict, who developed each task, whether the reviewer is from another vendor, how publication was authorized and what still blocks it. `fleet report` prints it as Markdown, `fleet status review` and the review conversation show it, and `fleet pr create` opens the PR with it unless you pass `--body`. Evidence recorded for an earlier commit is marked stale.
+
 - Give each agent a support tier from how far a real CLI has exercised its adapter: **Supported**, **Preview** or **Experimental**. `fleet doctor`, `/doctor` and `/model` show it, and `fleet doctor --json` reports `tier`. Codex and Claude Code are Preview today and every other agent is Experimental.
 
 ## v0.5.0 — 2026-12-27
