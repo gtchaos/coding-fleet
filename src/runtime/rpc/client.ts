@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { need } from '../../governance/git.ts'
 import { endpoint } from './endpoint.ts'
-import { requestTimeout, requestLimit, type RuntimeRequest, type RuntimeResult } from './protocol.ts'
+import { requestTimeout, requestLimit, type HostRequest, type RuntimeRequest, type RuntimeResult } from './protocol.ts'
 
 function connect(path: string) {
   return new Promise<Socket>((resolve, reject) => {
@@ -64,7 +64,7 @@ export class UncertainDelivery extends Error {
     super('Fleet runtime disconnected. Check fleet inbox or history before retrying.')
   }
 }
-export async function callRuntime(request: RuntimeRequest): Promise<RuntimeResult> {
+export async function callRuntime(request: RuntimeRequest | HostRequest): Promise<RuntimeResult> {
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
@@ -73,7 +73,7 @@ export async function callRuntime(request: RuntimeRequest): Promise<RuntimeResul
   const response = await new Promise<string>((resolve, reject) => {
     let text = ''
     socket.setEncoding('utf8')
-    socket.setTimeout(requestTimeout(request.method), () => socket.destroy(uncertain))
+    socket.setTimeout(requestTimeout(request), () => socket.destroy(uncertain))
     socket.on('data', (chunk) => {
       text += chunk
     })

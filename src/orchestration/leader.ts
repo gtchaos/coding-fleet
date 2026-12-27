@@ -9,7 +9,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { leaderResult } from '../runtime/rpc/protocol.ts'
+import { callHost } from '../runtime/jobs/actions.ts'
 import { commit, need, text, git } from '../governance/git.ts'
 import {
   promptEvents,
@@ -23,9 +24,6 @@ import {
   post,
   confirm,
   duplicate,
-  inbox,
-  openGate,
-  ack,
   report,
   reserve,
   settle,
@@ -57,7 +55,7 @@ import {
 } from '../agents/agents.ts'
 
 import { claiming, SessionBusy } from './session.ts'
-import { cli, references } from '../paths.ts'
+import { references } from '../paths.ts'
 const workflow = fileURLToPath(new URL('fleet.md', references))
 
 export function runCatalog({ runDir, list }: ReturnType<typeof location>) {
@@ -235,18 +233,6 @@ export function createRun(
   return dir
 }
 
-export function background(dir: string, cmd: string, ...args: string[]) {
-  const s = read(dir)
-  const child = spawn(process.execPath, [cli, '--repo', s.root, '-f', s.name, cmd, ...args], {
-    detached: true,
-    stdio: 'ignore',
-    env: cleanEnv(),
-    cwd: s.root,
-  })
-  child.unref()
-  return child.pid
-}
-
 function latestIdentifiedRun(c: Fields): Run | undefined {
   for (let i = c.runs.length - 1; i >= 0; i--) {
     const r = c.runs[i]
@@ -415,43 +401,6 @@ export function send(
     },
     replyId,
   )
-}
-
-// The asking command waits for a reply, without keeping a model turn open in Fleet.
-export async function ask(dir: string, body: string, { timeout: seconds, human, key, option, approval }: Fields) {
-  need(process.env.FLEET_ROLE && process.env.FLEET_ROLE !== 'leader', 'Only workers can ask')
-  const question = human
-    ? openGate(dir, process.env.FLEET_ROLE, body, { key, option, approval })
-    : send(dir, 'leader', body, { asking: true, key })
-  const watcher = fs.watch(dir)
-  let timer
-  try {
-    if (!human && !question.duplicate) background(dir, 'wake')
-    return await new Promise((resolve, reject) => {
-      const check = () => {
-        try {
-          const [reply] = inbox(dir, { replyTo: question.id })
-          if (reply && question.approval && reply.body === 'reject') {
-            if (!reply.ack) ack(dir, reply.id)
-            return reject(Error('Human approval rejected. Stop work.'))
-          }
-          if (reply) resolve(reply.ack ? reply : ack(dir, reply.id))
-        } catch (e) {
-          if (!(e instanceof Error)) throw e
-          reject(e)
-        }
-      }
-      const poll = setInterval(check, 1000)
-      watcher.once('close', () => clearInterval(poll))
-      watcher.on('change', check)
-      watcher.on('error', reject)
-      timer = setTimeout(() => reject(Error('Question timed out. Inspect fleet inbox.')), seconds * 1000)
-      check()
-    })
-  } finally {
-    clearTimeout(timer)
-    watcher.close()
-  }
 }
 
 export function reply(dir: string, question: string, body: string) {
@@ -834,7 +783,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
     } finally {
       turn.writer?.release()
     }
-    edit(dir, (state) => finishLeaderTurn(state, run))
+    await callHost({ method: 'finishLeader', dir, pid: process.pid, run: leaderResult(run) })
     replacement = undefined
     resume = undefined
   }

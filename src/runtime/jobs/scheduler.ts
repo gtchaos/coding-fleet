@@ -1,0 +1,99 @@
+import { fork } from 'node:child_process'
+import { turnEnv } from '../../agents/stream.ts'
+import { attached, stalled } from '../../agents/agents.ts'
+import { need, text } from '../../governance/git.ts'
+import { loadRun } from '../../store/db/runs/run-store.ts'
+import { task } from '../../store/store.ts'
+import type { BackgroundJob } from '../rpc/protocol.ts'
+import type { Fields } from '../../types.ts'
+import { UncertainDelivery } from '../rpc/client.ts'
+function admit(dir: string, job: BackgroundJob) {
+  const { state: s } = loadRun(dir, job.kind === 'wake' ? { recipient: 'leader', queued: true, limit: 1 } : 'none')
+  switch (job.kind) {
+    case 'worker':
+      need(text(job.worker.name), 'Missing worker name')
+      break
+    case 'wake':
+      if (!s.leader || ['running', 'blocked'].includes(s.leader.state) || attached(s.leader)) return false
+      if (!s.mail.length && !s.tasks.some(stalled)) return false
+      break
+    case 'resume': {
+      need(text(job.name) && job.name !== 'review' && text(job.attempt), 'Missing resume target')
+      const target = job.name === 'leader' ? s.leader : task(s, job.name)
+      need(target && target.runs.at(-1)?.id === job.attempt, 'Attempt changed. Refresh first')
+      need(
+        !target.checking && !target.dispatch && target.state !== 'running',
+        'Wait for the active turn to finish or recover it first',
+      )
+      break
+    }
+    case 'follow':
+      need(s.autoPublish === 'merge' && s.follow && s.pr?.url === s.follow.url, 'No authorized PR to follow')
+      break
+    case 'view':
+    case 'open':
+      need(s.pr, 'No associated PR')
+      break
+    default:
+      throw Error('Unknown background action')
+  }
+  return s.root
+}
+
+// Coalesce only automatic wakes. A wake arriving after the host's last scan
+// must cause one more check, even if its process has not exited yet.
+const waking = new Map<string, { pid: number; next?: NodeJS.ProcessEnv }>()
+
+export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.ProcessEnv): Promise<{ value: Fields }> {
+  const root = admit(dir, job)
+  if (!root) return { value: { skipped: true } }
+  const pending = job.kind === 'wake' && waking.get(dir)
+  if (pending) {
+    pending.next = env
+    return { value: { pid: pending.pid, coalesced: true } }
+  }
+  for (const key of turnEnv) delete env[key]
+  env.HOME = process.env.HOME
+  const worker = job.kind === 'worker'
+  const entry = worker ? '../../orchestration/worker-host.ts' : './host.ts'
+  const host = fork(new URL(entry, import.meta.url), [], {
+    cwd: root,
+    env,
+    execArgv: [],
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  })
+  if (job.kind === 'wake' && host.pid) {
+    // We disconnect IPC as soon as submission succeeds. Track process exit
+    // independently of the channel's close event.
+    const active = { pid: host.pid, next: undefined as NodeJS.ProcessEnv | undefined }
+    waking.set(dir, active)
+    host.once('exit', () => {
+      waking.delete(dir)
+      if (active.next) void scheduleJob(dir, { kind: 'wake' }, active.next).catch(() => {})
+    })
+  }
+  const wait = job.kind !== 'wake' && job.kind !== 'follow'
+  try {
+    const value = await new Promise<Fields>((resolve, reject) => {
+      const lost = () => reject(new UncertainDelivery())
+      host.once('error', lost)
+      if (wait) {
+        host.once('disconnect', lost)
+        host.once('message', (reply: Fields) => {
+          if (reply.uncertain) lost()
+          else if (reply.error) reject(Error(reply.error))
+          else resolve(reply)
+        })
+      }
+      host.send(worker ? { ...job.worker, dir } : { dir, job }, (err) => {
+        if (err) lost()
+        else if (!wait) resolve({ pid: host.pid })
+      })
+    })
+    return { value }
+  } finally {
+    if (host.connected) host.disconnect()
+    host.unref()
+  }
+}

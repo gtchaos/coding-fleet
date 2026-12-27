@@ -63,11 +63,11 @@ async function main() {
 
   if (isMailboxMethod(cmd)) {
     const { mailboxCommand } = await import('../src/cli/mailbox.ts')
-    return mailboxCommand(cmd, name, a)
+    return mailboxCommand(cmd, name, a, sub)
   }
   if (
     panel ||
-    ['run', 'resume', 'wake', 'dispatch', 'handoff', 'audit', 'ask', 'attach', 'fork'].includes(cmd) ||
+    ['run', 'resume', 'wake', 'dispatch', 'handoff', 'audit', 'attach', 'fork'].includes(cmd) ||
     !process.argv.slice(2).length
   ) {
     const { attachRuntime } = await import('../src/runtime/rpc/client.ts')

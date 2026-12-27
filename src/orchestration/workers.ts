@@ -1,3 +1,4 @@
+import { callHost } from '../runtime/jobs/actions.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../store/workspace.ts'
 import type { Fields, Route, Phase, Run, Launched, Task, Fleet } from '../types.ts'
@@ -433,13 +434,22 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
   } finally {
     writer?.release()
   }
+  const settled = await callHost({ method: 'finishWorker', dir, pid: process.pid, name, attempt: run.id, result })
+  return settled.value as Run
+}
+
+export function finishWorker(dir: string, name: string, attempt: string, pid: number, result: Fields) {
   return edit(dir, (s) => {
     const current = task(s, name)
-    const receipt = selected(current, { attempt: run.id })
-    Object.assign(receipt, result)
+    const receipt = selected(current, { attempt })
+    const running = receipt.state === 'running' && current.state === 'running'
+    need(receipt.owner === pid && running && attempt, 'Worker changed')
+    need(['passed', 'failed', 'timed_out', 'interrupted'].includes(result.state), 'Invalid worker outcome')
+    receipt.code = result.code
+    receipt.error = result.error
     const report = collect(current, receipt, result.state, s)
     // A stop is a local receipt, never a completion for this or a later wake.
-    if (current.userStopped) return { ...receipt, userStopped: true }
+    if (current.userStopped) return { value: { ...receipt, userStopped: true } }
     post(
       s,
       name,
@@ -450,7 +460,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
       { outcome: receipt.state === 'passed' ? 'succeeded' : 'failed', phase: receipt.state, failure: receipt.failure },
       true,
     )
-    return receipt
+    return { value: receipt, wake: s.leader ? dir : undefined }
   })
 }
 

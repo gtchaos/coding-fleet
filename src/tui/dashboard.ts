@@ -25,18 +25,17 @@ import { accountStatus, authenticate } from '../agents/auth.ts'
 import { authPicker, confirmAction, diagnostics, modelPicker, agentPicker } from './agent-controls.ts'
 import { terminalPanes } from './panes.ts'
 import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
-import { spawn } from 'node:child_process'
+import { background, runJob } from '../runtime/jobs/client.ts'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { workspace, workspaceHead } from '../store/workspace.ts'
 import { git } from '../governance/git.ts'
 import { historyBlocks, updateLive, welcome } from './conversation-view.ts'
-import { cli } from '../paths.ts'
 import { stdin, stdout } from 'node:process'
 import type { TokenUsage } from '../agents/usage.ts'
 import { liveActivity } from '../orchestration/logs.ts'
 import { canDiff } from '../orchestration/workers.ts'
-import { choose, background, chatReadOnly as readOnly, leaderBlockReason } from '../orchestration/leader.ts'
+import { choose, chatReadOnly as readOnly, leaderBlockReason } from '../orchestration/leader.ts'
 import { configure, type Destination } from '../orchestration/notify.ts'
 import { notificationPicker } from './notify.ts'
 import { away, channel, unreadMail, markRead } from './thread.ts'
@@ -178,7 +177,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     paused: () => board.reading || !!confirm || !!input || attaching,
   })
   function bindLive() {
-    monitor.open(dir, cmd === 'tui' && !!snapshot.leader && !deferLeader, data.tasks)
+    monitor.open(dir, snapshot.root, cmd === 'tui' && !!snapshot.leader && !deferLeader, data.tasks)
   }
   let index = 0,
     notice = '',
@@ -402,13 +401,15 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       waiting.find((d) => d.id === talk?.asked?.id) ?? (!locked() && talk?.editor.getText() ? undefined : waiting[0])
     )
   }
+  // Announce a commit with its refreshed view. The previous frame can still show the old gate or PR.
+  let noticeOnRefresh = ''
   function decide({ id, from }: Decision, chosen: string) {
     const destination = dir
     queue(async () => {
       const wake = await runtime.decision(destination, id, chosen)
       if (wake) wakeRun(destination)
       if (dir === destination) {
-        notice = 'Decision recorded for ' + from
+        noticeOnRefresh = 'Decision recorded for ' + from
         refresh()
       }
     })
@@ -698,6 +699,10 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       next.tasks.findIndex((r) => r.task === data.tasks[index]?.task),
     )
     data = next
+    if (noticeOnRefresh) {
+      notice = noticeOnRefresh
+      noticeOnRefresh = ''
+    }
     preview()
     if (notice.startsWith('Stale:')) notice = ''
     monitor.observed(next.tasks)
@@ -896,6 +901,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   }
   function clearRun(draft?: Conversation) {
     monitor.close()
+    noticeOnRefresh = ''
     panes.detachWorkers()
     menu = undefined
     later.clear()
@@ -1171,7 +1177,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
         queue(async () => {
           const title = await runtime.rename(destination, value)
           if (dir === destination) {
-            notice = 'Renamed thread to ' + title
+            noticeOnRefresh = 'Renamed thread to ' + title
             refresh()
           }
         })
@@ -1649,19 +1655,27 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       if (refreshing) return
       refreshing = true
       notice = 'Refreshing PR'
-      const child = spawn(process.execPath, [cli, 'pr', '--repo', repo, '-f', data.fleet], { stdio: 'ignore' })
-      child.on('error', () => {
-        notice = 'Cannot start PR refresh'
-      })
-      child.on('close', (code) => {
-        refreshing = false
-        notice = code === 0 ? 'PR refreshed' : 'Refresh failed. Run fleet pr for details.'
-        refresh()
-      })
+      const destination = dir
+      void runJob(destination, { kind: 'view' })
+        .then(
+          () => {
+            if (dir === destination) noticeOnRefresh = 'PR refreshed'
+          },
+          (error) => {
+            if (dir === destination) notice = clean(error)
+          },
+        )
+        .finally(() => {
+          refreshing = false
+          refresh()
+        })
     },
     openPr() {
       if (!data.pr) return
-      background(dir, 'pr', 'open')
+      const destination = dir
+      queue(async () => {
+        await runJob(destination, { kind: 'open' })
+      })
       notice = 'Opening ' + data.pr.url
     },
     decide() {
@@ -1755,21 +1769,19 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       if (side.focused) board.close()
       if (k !== 'y' || !row.attempt) return
       if (action === 'stop') return stop(row, 'confirmed')
-      const args = [cli, action, row.task, '--repo', repo, '-f', data.fleet, '--attempt', row.attempt]
-      if (row.session) args.push('--session', row.session)
-      const child = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
-      let error = ''
-      child.stderr.on('data', (b) => {
-        error += b
-      })
-      child.on('error', (e) => {
-        notice = clean(e)
-        draw()
-      })
-      child.on('close', (code) => {
-        notice = error || row.task + (code === 0 ? ' returned' : ' failed, check logs')
-        refresh()
-      })
+      const destination = dir
+      void runJob(destination, { kind: 'resume', name: row.task, attempt: row.attempt, session: row.session }).then(
+        ({ failed }) => {
+          if (dir !== destination) return
+          noticeOnRefresh = row.task + (failed ? ' failed, check logs' : ' returned')
+          refresh()
+        },
+        (error) => {
+          if (dir !== destination) return
+          notice = clean(error)
+          refresh()
+        },
+      )
       notice = 'Requested one resume for ' + row.task
       return
     }

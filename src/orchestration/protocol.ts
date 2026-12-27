@@ -395,6 +395,7 @@ export function openGate(
       approval,
     })
     t.gate = m.id
+    if (who === 'leader') s.leader.actions = (s.leader.actions ?? 0) + 1
     return m
   })
 }

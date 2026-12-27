@@ -1,0 +1,51 @@
+import { once } from 'node:events'
+import { attachRuntime, UncertainDelivery } from '../rpc/client.ts'
+import type { BackgroundJob } from '../rpc/protocol.ts'
+import { wake } from '../../orchestration/leader.ts'
+import { launch } from '../../orchestration/workers.ts'
+import { listen } from '../../orchestration/notify.ts'
+import { delivery } from '../../orchestration/delivery.ts'
+import { followPR } from '../../orchestration/follow-pr.ts'
+import type { Fields } from '../../types.ts'
+
+async function execute(dir: string, job: BackgroundJob) {
+  await attachRuntime()
+  listen()
+  switch (job.kind) {
+    case 'wake':
+      await wake(dir)
+      break
+    case 'resume': {
+      const args = { attempt: job.attempt, session: job.session, timeout: 900 }
+      if (job.name === 'leader') {
+        const result = await wake(dir, args)
+        return { failed: result.state === 'blocked' }
+      }
+      const result: Fields = await launch(dir, job.name, args, 'resume')
+      return { failed: result.state !== 'passed' }
+    }
+    case 'follow':
+      await followPR(dir)
+      break
+    case 'view':
+    case 'open':
+      await delivery(dir, job.kind, {})
+      break
+  }
+  return {}
+}
+
+if (process.connected) {
+  const [request] = await once(process, 'message')
+  let reply
+  try {
+    reply = await execute(request.dir, request.job)
+  } catch (error) {
+    reply = { error: (error as Error).message, uncertain: error instanceof UncertainDelivery }
+    process.exitCode = 1
+  }
+  if (process.connected) {
+    process.send?.(reply, undefined, undefined, () => {})
+    process.disconnect()
+  }
+}

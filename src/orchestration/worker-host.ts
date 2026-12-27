@@ -1,11 +1,11 @@
 // The native host owns the request. A dashboard disconnect cannot strand an
 // accepted assignment between the database commit and launch.
 import { once } from 'node:events'
+import { cleanEnv } from '../agents/stream.ts'
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { dispatchedRun } from './dispatch.ts'
 import { listen } from './notify.ts'
-import { background } from './leader.ts'
 import { locked, read } from '../store/store.ts'
 import { attachRuntime, callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { Fields } from '../types.ts'
@@ -14,12 +14,15 @@ function notify(reply: Fields) {
   if (process.connected) process.send?.(reply, undefined, undefined, () => {})
 }
 
-async function start({ dir, name, workspace, ...args }: Fields) {
+async function start({ dir, name, workspace, role, turn, ...args }: Fields) {
   const dispatchId = randomUUID()
   try {
     await attachRuntime()
     await callRuntime({
       method: 'dispatch',
+      wakeEnv: cleanEnv(),
+      role,
+      turn,
       workspace,
       fleet: basename(dir),
       name,
@@ -36,11 +39,14 @@ async function start({ dir, name, workspace, ...args }: Fields) {
     }
     if (saved?.id !== dispatchId || saved.pid !== process.pid) throw error
   }
-  notify({ started: true })
+  notify({ started: true, task: name, pid: process.pid, id: dispatchId })
   if (process.connected) process.disconnect()
   listen()
-  const result = await dispatchedRun(dir, name, { timeout: args.timeout, dispatch: dispatchId })
-  if ((!('userStopped' in result) || !result.userStopped) && read(dir).leader) background(dir, 'wake')
+  await dispatchedRun(dir, name, {
+    timeout: args.timeout,
+    dispatch: dispatchId,
+    'verify-only': args['verify-only'],
+  })
 }
 
 if (process.connected) {

@@ -15,7 +15,7 @@ import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { acquire } from '../src/store/lock.ts'
-import { edit } from '../src/store/store.ts'
+import { edit, read } from '../src/store/store.ts'
 import { post } from '../src/orchestration/protocol.ts'
 
 function owner(dir: string) {
@@ -303,6 +303,17 @@ for (const lost of ['dashboard', 'host']) {
     r.init({ tasks: [task('api', { tool: 'codex' })] })
     const ws = workspace(r.cwd)
     const dir = path.join(ws.home, 'demo')
+    if (lost === 'host')
+      edit(dir, (s) => {
+        s.leader = {
+          id: 'leader',
+          state: 'idle',
+          goal: 'Handle failed starts',
+          timeout: 15,
+          runs: [],
+          agent: { tool: 'codex', vendor: 'openai', provider: 'openai', binary: path.join(r.bin, 'codex') },
+        }
+      })
     const { entered, release } = pauseCheckout(r)
     const host = fork(new URL('../src/orchestration/worker-host.ts', import.meta.url), [], {
       cwd: r.cwd,
@@ -339,6 +350,129 @@ for (const lost of ['dashboard', 'host']) {
     assert.equal(state.mail.filter((m: { body: string }) => m.body === 'Once').length, 1)
     assert.ok(fs.existsSync(worker.worktree))
     assert.equal(worker.runs.length, lost === 'host' ? 0 : 1)
-    if (lost === 'host') assert.equal(worker.state, 'dispatch_failed')
+    if (lost === 'host') {
+      assert.equal(worker.state, 'dispatch_failed')
+      const settled = await until(
+        () => read(dir),
+        'failure delivered to leader',
+        (s) => s.leader.runs.length === 1 && s.leader.state === 'idle',
+      )
+      assert.equal(settled.mail?.find((m) => m.kind === 'dispatch_failed')?.turn, settled.leader.runs[0].id)
+    }
   })
 }
+
+test('runtime coalesces concurrent wakes, releases the host and accepts the next turn', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `
+    const fs=require('fs')
+    fs.appendFileSync('owners',JSON.stringify([process.ppid,process.env.FLEET_ROLE,process.env.FLEET_TEST_LAUNCH])+'\\n')
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `,
+  )
+  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const client = conversationClient(workspace(r.cwd))
+  const dir = await client.create(
+    'First',
+    { tool: 'codex', vendor: 'openai', provider: 'openai', binary: path.join(r.bin, 'codex') },
+    { permissions: 'auto', timeout: 20 },
+  )
+  const wake = (value: string) =>
+    callRuntime({
+      method: 'job',
+      dir,
+      job: { kind: 'wake' },
+      env: { ...r.env, FLEET_TEST_LAUNCH: value, FLEET_ROLE: 'stale' },
+    })
+  const start = await Promise.all(Array.from({ length: 8 }, () => wake('first-shell')))
+  const pids = new Set(start.map(({ value }) => (value as { pid?: number }).pid).filter(Boolean))
+  assert.equal(pids.size, 1)
+  const complete = async (count: number) =>
+    until(
+      () => read(dir).leader,
+      'leader settled',
+      (leader) => leader.state === 'idle' && leader.runs.length === count,
+    )
+  const initial = await complete(1)
+  const previous = initial.runs[0]
+  assert.ok(pids.has(previous.owner))
+  await until(() => {
+    try {
+      process.kill(previous.owner, 0)
+      return false
+    } catch {
+      return true
+    }
+  }, 'previous host exited')
+  assert.deepEqual((await wake('empty')).value, { skipped: true })
+  await client.send(dir, { task: 'leader' }, 'Again', undefined, 20, [])
+  await wake('second-shell')
+  const final = await complete(2)
+  const owners = fs
+    .readFileSync(path.join(r.cwd, 'owners'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((s) => JSON.parse(s))
+  assert.deepEqual(owners, [
+    [previous.owner, 'leader', 'first-shell'],
+    [final.runs[1].owner, 'leader', 'second-shell'],
+  ])
+  assert.doesNotMatch(JSON.stringify(read(dir)), /FLEET_TEST_LAUNCH|first-shell|second-shell/)
+  await assert.rejects(
+    callRuntime({ method: 'job', dir, job: { kind: 'resume', name: 'leader', attempt: previous.id }, env: r.env }),
+    /Attempt changed/,
+  )
+  await assert.rejects(
+    callRuntime({ method: 'finishLeader', dir, pid: process.pid, run: { id: previous.id, state: 'passed' } }),
+    /Leader changed/,
+  )
+  assert.equal(read(dir).leader.runs.length, 2)
+})
+
+test('runtime rejects stale worker completion without changing the assignment', async (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(workspace(r.cwd).home, 'demo')
+  edit(dir, (s) => {
+    s.tasks[0].state = 'running'
+    s.tasks[0].runs.push({ id: 'new', owner: process.pid, state: 'running' })
+  })
+  const request = {
+    method: 'finishWorker' as const,
+    dir,
+    name: 'api',
+    attempt: 'new',
+    pid: process.pid,
+    result: { state: 'passed' },
+  }
+  await assert.rejects(callRuntime({ ...request, attempt: 'old' }), /Attempt changed/)
+  await assert.rejects(callRuntime({ ...request, pid: process.ppid }), /Worker changed/)
+  const state = read(dir)
+  assert.equal(state.tasks[0].state, 'running')
+  assert.equal(state.mail.length, 0)
+})
+
+test('runtime protects a PR monitor from duplicate claims and stale release', async (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(workspace(r.cwd).home, 'demo')
+  edit(dir, (s) => {
+    s.autoPublish = 'merge'
+    s.pr = { url: 'https://github.com/test/project/pull/1' }
+    s.follow = { url: s.pr.url, phase: 'review', rounds: [] }
+  })
+  const host = { method: 'prMonitor' as const, dir, pid: process.pid }
+  const claim = () => callRuntime({ ...host, action: { op: 'claim', retry: false } })
+  await claim()
+  await assert.rejects(claim(), /already running/)
+  await callRuntime({ ...host, action: { op: 'release', startedAt: 'previous', error: 'old failure' } })
+  assert.equal(read(dir).follow?.pid, process.pid)
+  assert.equal(read(dir).follow?.phase, 'review')
+  await callRuntime({ ...host, action: { op: 'pause' } })
+  assert.equal(read(dir).follow?.pid, undefined)
+  assert.equal(read(dir).follow?.phase, 'paused')
+  await assert.rejects(claim(), /stopped/)
+})

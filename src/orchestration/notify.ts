@@ -151,9 +151,13 @@ export function announce(dir: string, before: Fleet, after: Fleet) {
   deliverNotice(found, after.name, after.root)
 }
 export function deliverNotice(found: Notice, run: string, root: string) {
-  const child = start(found, run, root, false)
-  child?.on('error', () => {})
-  child?.unref()
+  try {
+    const child = start(found, run, root, false)
+    child?.on('error', () => {})
+    child?.unref()
+  } catch {
+    // Invalid notification settings cannot invalidate an already committed event.
+  }
 }
 /** Start notifying for every change this process commits. Each program that writes Run state calls it once. */
 export const listen = () => onChange(announce)

@@ -1472,6 +1472,7 @@ test('a session is handed over only while its leader is idle, and the answer nev
   chatSendLeader(dir, 'build it')
   const leader = connectLeader(
     dir,
+    r.cwd,
     () => {},
     () => {},
   )

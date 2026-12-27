@@ -1,3 +1,5 @@
+import { callHost } from '../runtime/jobs/actions.ts'
+import type { FollowAction } from '../runtime/rpc/protocol.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Fields, Fleet } from '../types.ts'
 import { alive } from '../agents/agents.ts'
@@ -6,8 +8,8 @@ import { commit, need } from '../governance/git.ts'
 import { checks, github } from '../integrations/github.ts'
 import { edit, read } from '../store/store.ts'
 import { mayTurn, prRepairLimit, quiet, repairsLeft } from '../store/rules.ts'
-import { delivery } from './delivery.ts'
-import { background } from './leader.ts'
+import { delivery, sameMonitor } from './delivery.ts'
+import { background } from '../runtime/jobs/client.ts'
 import { post } from './protocol.ts'
 
 // Only a new, reviewed SHA earns another automated repair. Old threads still
@@ -55,13 +57,43 @@ function current(s: Fleet) {
   need(s.autoPublish === 'merge' && f && s.pr?.url === f.url, 'No authorized PR to follow')
   return f
 }
-export function pausePR(dir: string) {
+async function monitorRequest(dir: string, action: FollowAction) {
   need(!process.env.FLEET_ROLE, 'User action required')
+  const result = await callHost({ method: 'prMonitor', dir, pid: process.pid, action })
+  return result.value as Fields
+}
+
+export function pausePR(dir: string) {
+  return monitorRequest(dir, { op: 'pause' })
+}
+
+// The monitor runs Git and gh outside the shared request loop. The runtime
+// owns its lease. A late exit cannot release a replacement monitor.
+export function monitorAction(dir: string, pid: number, action: FollowAction) {
   return edit(dir, (s) => {
     const f = current(s)
-    need(!finished.includes(f.phase) && f.phase !== 'merging', 'PR follow-up already stopped or merging')
-    f.phase = 'paused'
-    delete f.pid
+    if (action.op === 'pause') {
+      need(!finished.includes(f.phase) && f.phase !== 'merging', 'PR follow-up already stopped or merging')
+      f.phase = 'paused'
+      delete f.pid
+    } else if (action.op === 'claim') {
+      need(!f.pid || !alive(f.pid, f.startedAt), 'PR follow-up already running')
+      if (action.retry && ['failed', 'paused'].includes(f.phase)) {
+        f.phase = f.rounds.includes(f.head) ? 'repairing' : 'review'
+        delete f.error
+      }
+      need(!finished.includes(f.phase), 'PR follow-up stopped')
+      f.pid = pid
+      f.startedAt = new Date().toISOString()
+    } else {
+      need(action.op === 'release', 'Unknown PR monitor action')
+      if (!sameMonitor(f, { pid, startedAt: action.startedAt })) return f
+      if (action.error && !finished.includes(f.phase)) {
+        f.phase = 'failed'
+        f.error = action.error.slice(0, 240)
+      }
+      delete f.pid
+    }
     return f
   })
 }
@@ -85,7 +117,7 @@ function inspect(client: ReturnType<typeof github>, f: Fields) {
 function finish(dir: string, f: Fields, client: ReturnType<typeof github>, p: Fields, phase: string) {
   const notify = edit(dir, (s) => {
     const now = current(s)
-    if (now.head !== f.head || now.pid !== f.pid || finished.includes(now.phase)) return false
+    if (now.head !== f.head || !sameMonitor(now, f) || finished.includes(now.phase)) return false
     now.phase = phase
     updateReview(s, p)
     return true
@@ -113,10 +145,10 @@ function finish(dir: string, f: Fields, client: ReturnType<typeof github>, p: Fi
   }
 }
 
-export function pollPR(dir: string) {
+export function pollPR(dir: string, startedAt?: string) {
   const s = read(dir),
     f = current(s)
-  if (finished.includes(f.phase) || (f.pid && f.pid !== process.pid)) return
+  if (finished.includes(f.phase) || (f.pid && f.pid !== process.pid) || (startedAt && f.startedAt !== startedAt)) return
   if (f.phase === 'repairing' && !quiet(s)) return
   const client = github(s.root, s.ref)
   const p = inspect(client, f)
@@ -136,7 +168,7 @@ export function pollPR(dir: string) {
       s.leader?.state === 'idle' &&
       !s.leader.userStopped
     )
-      delivery(dir, 'create', {})
+      delivery(dir, 'create', {}, { pid: f.pid, startedAt: f.startedAt })
     return
   }
   if (action === 'repair' && (f.rounds.length >= prRepairLimit || repairsLeft(s) <= 0))
@@ -145,7 +177,7 @@ export function pollPR(dir: string) {
     if (f.phase !== action)
       edit(dir, (state) => {
         const now = current(state)
-        if (now.head !== f.head || now.phase !== f.phase || now.pid !== f.pid) return
+        if (now.head !== f.head || now.phase !== f.phase || !sameMonitor(now, f)) return
         now.phase = action
         updateReview(state, p)
       })
@@ -164,7 +196,7 @@ export function pollPR(dir: string) {
   }
   const claimed = edit(dir, (state) => {
     const now = current(state)
-    if (now.head !== f.head || now.pid !== f.pid || now.phase !== f.phase || !quiet(state)) return false
+    if (now.head !== f.head || !sameMonitor(now, f) || now.phase !== f.phase || !quiet(state)) return false
     need(
       state.leader?.state === 'idle' &&
         !state.leader.userStopped &&
@@ -219,39 +251,22 @@ export function pollPR(dir: string) {
 }
 
 export async function followPR(dir: string, retry = false) {
-  need(!process.env.FLEET_ROLE, 'User action required')
-  edit(dir, (s) => {
-    const f = current(s)
-    need(!f.pid || !alive(f.pid, f.startedAt), 'PR follow-up already running')
-    if (retry && ['failed', 'paused'].includes(f.phase)) {
-      f.phase = f.rounds.includes(f.head) ? 'repairing' : 'review'
-      delete f.error
-    }
-    need(!finished.includes(f.phase), 'PR follow-up stopped')
-    f.pid = process.pid
-    f.startedAt = new Date().toISOString()
-  })
+  const { startedAt } = await monitorRequest(dir, { op: 'claim', retry })
+  let error: string | undefined
   try {
     const until = Date.now() + 24 * 3600_000
     for (;;) {
-      pollPR(dir)
+      pollPR(dir, startedAt)
       const f = current(read(dir))
-      if (f.pid !== process.pid || finished.includes(f.phase)) break
+      if (!sameMonitor(f, { pid: process.pid, startedAt }) || finished.includes(f.phase)) break
       need(Date.now() < until, 'PR follow-up timed out')
       await delay(60_000)
     }
   } catch (e) {
-    edit(dir, (s) => {
-      const f = current(s)
-      if (f.pid !== process.pid || finished.includes(f.phase)) return
-      f.phase = 'failed'
-      f.error = String(e).slice(0, 240)
-    })
+    error = String(e).slice(0, 240)
     throw e
   } finally {
-    edit(dir, (s) => {
-      if (current(s).pid === process.pid) delete current(s).pid
-    })
+    await monitorRequest(dir, { op: 'release', startedAt, error })
   }
   return current(read(dir))
 }
