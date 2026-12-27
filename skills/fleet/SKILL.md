@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: Start a governed coding fleet for implementation, testing, independent review and optional PR delivery.
+description: Coordinate explicit Fleet requests, named agents, isolated changes and governed delivery. Keep ordinary questions and local work with the host.
 ---
 
 # Coding Fleet
@@ -11,7 +11,7 @@ Use `node ~/.coding-fleet/current/bin/fleet.ts` if the installed `fleet` is miss
 
 ## Choose the execution path
 
-- Answer straightforward questions directly. For independent read-only research, prefer native subagents when delegation is authorized.
+- Handle simple questions and minor edits locally. For independent reads, prefer native subagents if delegation is authorized.
 - Honor explicit team requests. For separate write scopes, named external agents or governed delivery, follow the [host workflow](references/fleet.md). Reuse the current Run. Only start `fleet run "GOAL"` for an authorized new Run.
 - Managed leaders follow the [dispatch loop](references/fleet.md#on-each-wake) for code changes, even with one developer. Workers and reviewers follow their assigned [role](references/roles.md) and brief. Never start a nested team.
 
