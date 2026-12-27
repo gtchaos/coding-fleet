@@ -15,7 +15,7 @@ import {progress} from '../store/view.ts'
 import {turnLimit,idleTurns,asked,mayTurn} from '../store/rules.ts'
 import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
-import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,cleanEnv,vendorList} from '../agents/agents.ts'
+import {attached,exited,identified,resumable,stopRequested,recovery,capabilities,discover,route,invocation,execute,observe,cleanEnv,vendorList} from '../agents/agents.ts'
 
 import {claiming,SessionBusy} from './session.ts'
 import {cli,references} from '../paths.ts'
@@ -342,6 +342,7 @@ export function finishLeaderTurn(s:Fleet,run:Run) {
     if (run.live) return
     throw Error('Leader changed')
   }
+  if (stopRequested(run)) leader.userStopped=true
   if (run.live && leader.userStopped) {
     run.state='interrupted'
     run.success=false

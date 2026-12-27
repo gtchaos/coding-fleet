@@ -83,6 +83,10 @@ export function supervised(run:Supervision) {
   return alive(run.owner,run.startedAt) || !!run.guard && !!run.pid && alive(run.guard,run.startedAt) && alive(-run.pid,run.startedAt)
 }
 
+/** Whether someone asked to stop an attempt. The marker is left before the Run records the stop,
+ *  so it is the request even when that record was never written. */
+export const stopRequested=(run:Partial<Run>)=>!!run.log && fs.existsSync(run.log+'.stop')
+
 /** The process that answers for what a task is doing now: its checks while they run, otherwise its attempt in progress. */
 export const answering=(t:Fields):Partial<Run>|undefined=>t.checking??(t.state==='running'?t.runs.at(-1):undefined)
 /** Whether that process is gone without having reported. */

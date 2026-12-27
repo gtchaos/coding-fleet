@@ -4,6 +4,14 @@ import {need} from '../governance/git.ts'
 import {permissionQueue,type Permit} from './stream.ts'
 
 /** ACP's answer to session/request_permission. Both the one-turn and the persistent transport send it. */
+/** The session an ACP agent opened: the one it names, or the one it was asked for when it names none.
+ *  The caller decides what a session nobody asked for means. */
+export function namedSession(old:string|undefined,named:unknown) {
+  const id=named??old
+  need(typeof id==='string' && /^[^\s\x00-\x1f]{1,256}$/.test(id),'Invalid ACP session')
+  return id
+}
+
 export function permissionReply(id:unknown,{optionId,withdrawn}:{optionId?:string,withdrawn:boolean}):Fields {
   if (withdrawn) return {id,error:{code:-32800,message:'Request cancelled'}}
   return {id,result:{outcome:optionId?{outcome:'selected',optionId}:{outcome:'cancelled'}}}
@@ -81,9 +89,8 @@ export async function converse(child:import('node:child_process').ChildProcess,c
     const {old,model,effort}=options
     need(!old || resume,'ACP resume unavailable')
     const session=await call(old?resume!:'session/new',{cwd,mcpServers:[],sessionId:old})
-    sessionId=old??session?.sessionId
-    need(typeof sessionId==='string' && /^[^\s\x00-\x1f]{1,256}$/.test(sessionId) &&
-      (!session?.sessionId || session.sessionId===sessionId),'Invalid ACP session')
+    sessionId=namedSession(old,session?.sessionId)
+    need(!old || sessionId===old,'Invalid ACP session')
     if (!options.catalog) emit({sid:sessionId})
     let config=session.configOptions
     function choices(category:string) {
