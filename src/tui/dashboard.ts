@@ -33,7 +33,8 @@ import { git } from '../governance/git.ts'
 import { historyBlocks, updateLive, welcome } from './conversation-view.ts'
 import { stdin, stdout } from 'node:process'
 import type { TokenUsage } from '../agents/usage.ts'
-import { liveActivity } from '../orchestration/logs.ts'
+import { rowDetail } from '../runtime/rpc/conversation.ts'
+import { inspector } from '../runtime/rpc/inspect.ts'
 import { canDiff } from '../orchestration/workers.ts'
 import { choose, chatReadOnly as readOnly, leaderBlockReason } from '../orchestration/leader.ts'
 import { configure, type Destination } from '../orchestration/notify.ts'
@@ -42,7 +43,7 @@ import { away, channel, unreadMail } from './thread.ts'
 import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 import { monitorRun } from '../orchestration/run-monitor.ts'
-import { view } from '../store/view.ts'
+import type { view } from '../store/view.ts'
 import { footerLines, jobLabel } from './footer.ts'
 import { teamBoard, type View } from './board.ts'
 import { parseCommand, runCommand, slashCommands, type CommandHandlers, type CommandName } from './commands.ts'
@@ -53,7 +54,7 @@ interface DashboardOptions {
   repo: string
   cmd: string
   options: Fields
-  startInChat: boolean
+  startInChat: boolean | 'leader'
   reconnect?: { target: string; attempt: string } | ReturnType<typeof newFork>
 }
 interface Prompt {
@@ -111,11 +112,12 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       audits: [],
       leader: { id: 'leader', agent, runs: [], state: 'ready' },
     }) as unknown as Fleet
-  let snapshot: Fleet = dir ? await runtime.snapshot(dir) : emptyRun(draftAgent),
-    data: View = dir ? view(dir, undefined, snapshot) : emptyView(draftAgent),
+  const initial = dir ? await runtime.screen(dir) : undefined
+  let snapshot: Fleet = initial?.state ?? emptyRun(draftAgent),
+    data: View = initial?.next ?? emptyView(draftAgent),
     input: Prompt | undefined
   const conversations = new Map<string, Conversation>()
-  let chat = startInChat && data.tasks[0] ? channel(data.tasks[0]) : ''
+  let chat = (startInChat === 'leader' ? !!snapshot.leader : startInChat) && data.tasks[0] ? channel(data.tasks[0]) : ''
   let unread = dir ? unreadMail(snapshot.mail ?? [], runtime.positions(dir)) : new Map<string, string>()
   const attention = (t: Fields): string | undefined => t.attention
   // While a dashboard has the run open, nobody needs a notification about it.
@@ -137,7 +139,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   }
   async function observedSnapshot(target: string) {
     const current = navigation
-    const state = await runtime.snapshot(target)
+    const state = await runtime.screen(target)
     if (current === navigation && dir === target && !visit?.connected && !quitting) {
       const reopened = await watchRun(target)
       if (current === navigation && !visit?.connected && !quitting) visit = reopened
@@ -382,7 +384,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       data.fleet,
       directory,
       unread,
-      (task) => (dir ? liveActivity(snapshot, task, 1)[0] : undefined),
+      (task) => (dir ? rowDetail(data.tasks.find((row) => row.task === task)!)?.lines.at(-1) : undefined),
       board.reading,
       stdout.columns < sidebarMin || panes.active ? notice : '',
     )
@@ -620,6 +622,8 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       sidebar: side.focused ? parts.side : undefined,
     }),
     onKey(boardKey),
+    (patch, name) => inspector(repo)<string>(patch ? 'diff' : 'logs', name, { dir }),
+    draw,
   )
   // Holds the keyboard while a thread cannot take a message.
   const lockedChat: Component = {
@@ -939,14 +943,13 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   /** Keep the current dashboard intact if the requested Run cannot be read. */
   async function openRun(next: string, draft?: Conversation) {
     const current = navigation
-    const state = await runtime.snapshot(next)
+    const { state, next: nextView } = await runtime.screen(next)
     void runtime.catalog().then(
       (next) => {
         catalog = next
       },
       () => {},
     )
-    const nextView = view(next, undefined, state)
     const opened = await watchRun(next)
     if (current !== navigation) {
       if (opened) trackActivity(opened.leave())

@@ -1,3 +1,4 @@
+import { inspect, screen } from './runs/inspect.ts'
 import { scheduleJob } from '../../jobs/scheduler.ts'
 import { hostRequest } from './jobs.ts'
 import { dispatchWorker } from './worker/dispatch.ts'
@@ -10,9 +11,14 @@ import { isMailboxMethod, type HostRequest, type RuntimeRequest, type RuntimeRes
 
 // Once a write commits the sender may have already disconnected. Submit the
 // resulting wake here so the host's exit or a failed notification cannot lose it.
-export async function dispatch(req: RuntimeRequest | HostRequest, signal: AbortSignal): Promise<RuntimeResult> {
+export async function dispatch(
+  req: RuntimeRequest | HostRequest,
+  signal: AbortSignal,
+  emit: (line: string) => void | Promise<void> = () => {},
+): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
+  if (req.method === 'inspect') return { value: await inspect(req, signal, emit) }
   const result: RuntimeResult = await route(req, signal)
   if (result.wake && wakeEnv) {
     try {
@@ -48,6 +54,7 @@ function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
   if (method === 'answer') return waitForAnswer(dir, req, signal)
   if (!isMailboxMethod(method)) {
     need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
+    if (method === 'screen') return screen(dir, req.args.version).then((value) => ({ value }))
     if (method === 'dispatch') return dispatchWorker(dir, req)
     const invoke = () => dashboardRequest(dir, req, signal)
     // Viewer activity has separate rows. Never wait for a worktree checkout.

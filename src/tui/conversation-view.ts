@@ -1,6 +1,6 @@
 import type { Fields, Fleet, Route } from '../types.ts'
 import { version } from '../paths.ts'
-import { record, activity, recordedUsage } from '../orchestration/logs.ts'
+import { rowDetail } from '../runtime/rpc/conversation.ts'
 import type { LiveStreamState } from '../orchestration/live-leader.ts'
 import type { Block, Conversation } from './chat.ts'
 import { clean, fit, hung } from './format.ts'
@@ -45,7 +45,7 @@ export function historyBlocks(
   const runs = (row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task))?.runs ?? []
   const mail = transcript(snapshot.mail ?? [], row.task, runs, (run) => {
     if (run.state === 'running' && run === runs.at(-1)) return ''
-    const work = record(run)
+    const work = rowDetail(row)?.history.get(run.id) ?? { calls: [] }
     return { body: recap(work, expanded.has(run.id)), foldable: work.calls.length > 1 }
   })
   // The host can be connecting before it claims the first message. Only a
@@ -99,7 +99,7 @@ interface Progress {
 export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, live, tips, interruptible }: Progress) {
   const owner = row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task)
   const run = owner?.runs.at(-1)
-  let tokenStats = run?.state === 'running' ? undefined : recordedUsage(run)
+  let tokenStats = run?.state === 'running' ? undefined : rowDetail(row)?.current?.stats
   // A warm leader can still be idle between accepting a message and claiming it.
   const pendingTurn =
     row.task === 'leader' &&
@@ -110,9 +110,10 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
       ? live.startedAt
       : Date.parse(owner?.checking?.startedAt ?? (run?.state === 'running' ? run.startedAt : ''))
     const seconds = start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : 0
-    const current = row.state === 'running' && run ? activity(run, !!live?.streaming) : undefined
+    const current = row.state === 'running' && run ? rowDetail(row)?.current : undefined
     if (current) tokenStats = current.stats
-    const tools = current?.lines.length ? current.lines : live?.streaming ? live.tools : []
+    const lines = live?.streaming ? rowDetail(row)?.tools : current?.lines
+    const tools = lines?.length ? lines : live?.streaming ? live.tools : []
     const expanded = !!run && talk.expanded.has(run.id)
     const phase = live?.streaming ? live.phase : pendingTurn ? 'queued' : row.state
     const action =

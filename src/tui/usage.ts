@@ -1,6 +1,6 @@
-import type { Fields, Fleet } from '../types.ts'
+import type { Fields } from '../types.ts'
 import type { UsageLimit } from '../agents/usage.ts'
-import { participantUsage } from '../orchestration/logs.ts'
+import type { participantUsage } from '../orchestration/logs.ts'
 import { paint } from './theme.ts'
 import { clean } from './format.ts'
 
@@ -51,8 +51,10 @@ function quota({ name, minutes, usedPercent, resetsAt }: UsageLimit, now: number
 }
 
 /** One read-only snapshot. Account limits can be shared by several participants. */
-export function usageView(snapshot: Fleet, rows: Fields[], now = Date.now()) {
-  const entries = rows.map((row) => ({ row, ...participantUsage(snapshot, row) }))
+export function usageView(
+  entries: Array<{ row: Fields } & Partial<ReturnType<typeof participantUsage>> & { limits: UsageLimit[] }>,
+  now = Date.now(),
+) {
   return (width: number) => {
     const time = new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
     const lines = [

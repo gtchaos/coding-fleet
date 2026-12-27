@@ -1742,7 +1742,14 @@ test('Pi message usage accumulates once and Codex session snapshots replace prev
 
 test('/usage shows only native account windows, context and usage for each participant', async (t) => {
   const { usageView } = await import('../src/tui/usage.ts')
-  const render = (rows: typeof participants, at = now) => stripVTControlCharacters(usageView(snapshot, rows, at)(120))
+  const { participantUsage } = await import('../src/orchestration/logs.ts')
+  const render = (rows: typeof participants, at = now) =>
+    stripVTControlCharacters(
+      usageView(
+        rows.map((row) => ({ row, ...participantUsage(snapshot, row) })),
+        at,
+      )(120),
+    )
   const { tmp } = repo(t)
   const now = Date.UTC(2026, 5, 2)
   const log = (name: string, events: object[]) => {

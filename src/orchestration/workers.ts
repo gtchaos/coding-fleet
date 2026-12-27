@@ -12,6 +12,7 @@ import { runChecks } from '../governance/audit.ts'
 import {
   git,
   gitResult,
+  gitOutput,
   commit,
   ancestor,
   need,
@@ -750,13 +751,13 @@ export function canDiff(t?: Task): t is Task & { worktree: string; base: string 
   return !!(t?.worktree && t.base && !t.cleaned)
 }
 
-export function diff(dir: string, name: string) {
+export async function diff(dir: string, name: string) {
   const s = read(dir)
   const t = task(s, name)
   need(canDiff(t), 'No active worktree')
-  const other = git(t.worktree, 'ls-files', '--others', '--exclude-standard')
+  const other = await gitOutput(t.worktree, ['ls-files', '--others', '--exclude-standard'])
   return (
-    git(t.worktree, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', t.base, '--') +
+    (await gitOutput(t.worktree, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', t.base, '--'])) +
     (other ? '\nUntracked files:\n' + other : '')
   )
 }

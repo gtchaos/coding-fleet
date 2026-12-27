@@ -568,3 +568,35 @@ test('a lost dashboard connection releases notification suppression even without
     db.close()
   }
 })
+
+test('dashboard refreshes log activity even when the conversation revision is unchanged', async (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(workspace(r.cwd).root, '.git/fleet-node/demo')
+  const log = path.join(r.tmp, 'activity.log')
+  const line = (n: number) =>
+    JSON.stringify({ type: 'turn.completed', usage: { input_tokens: n, output_tokens: 0 } }) + '\n'
+  fs.writeFileSync(log, line(5))
+  edit(dir, (s) => {
+    const worker = s.tasks.find((t) => t.id === 'api')!
+    worker.agent = { ...worker.agent, tool: 'codex' }
+    worker.state = 'running'
+    worker.runs.push({
+      id: 'attempt',
+      agent: worker.agent,
+      state: 'running',
+      log,
+      pid: process.pid,
+    })
+  })
+  const { conversationClient, rowDetail } = await import('../src/runtime/rpc/conversation.ts')
+  const client = conversationClient(workspace(r.cwd))
+  const first = await client.screen(dir)
+  fs.appendFileSync(log, line(7))
+  const second = await client.screen(dir)
+  assert.equal(second.state, first.state)
+  const stats = (frame: typeof first) => rowDetail(frame.next.tasks.find((r) => r.task === 'api')!)?.current.stats
+  assert.notDeepEqual(stats(first), stats(second))
+  edit(dir, (s) => post(s, 'api', 'user', 'new activity'))
+  assert.equal((await client.screen(dir)).state.mail.at(-1)?.body, 'new activity')
+})

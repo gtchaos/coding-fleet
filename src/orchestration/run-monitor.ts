@@ -1,11 +1,11 @@
 import type { Fields, Fleet } from '../types.ts'
 import { inProgress } from '../store/rules.ts'
-import { pollView, type view } from '../store/view.ts'
+import type { view } from '../store/view.ts'
 import { background } from '../runtime/jobs/client.ts'
 import { connectLeader, type LeaderConnection } from './leader-host.ts'
 
 interface Listener {
-  snapshot(dir: string): Promise<Fleet>
+  snapshot(dir: string): Promise<{ state: Fleet; next: ReturnType<typeof view> }>
   onStream(): void
   onState(): void
   onPoll(state: Fleet, next: ReturnType<typeof view>): void
@@ -34,7 +34,7 @@ export function monitorRun(listener: Listener) {
       async () => {
         try {
           if (listener.paused()) return
-          const { state, next } = await pollView(dir, listener.snapshot)
+          const { state, next } = await listener.snapshot(dir)
           if (timer === ticket && !listener.paused()) listener.onPoll(state, next)
         } catch (error) {
           if (timer === ticket) listener.onError(error)
