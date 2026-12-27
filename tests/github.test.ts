@@ -7,6 +7,7 @@ import { leaderPrompt } from '../src/orchestration/leader.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { repo, cli, sid, openScreen, openTerminal, typesKeys, task, until } from './helpers.ts'
 import { reviewAction } from '../src/orchestration/follow-pr.ts'
+import { pollView, view } from '../src/store/view.ts'
 import { checks } from '../src/integrations/github.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'
@@ -314,6 +315,31 @@ test('wrong target, mismatched remote and changed integration block publication'
   r.commit(r.cwd)
   r.fail('pr', 'create')
   assert.equal(r.git(r.cwd, 'ls-remote', '--refs', 'origin', 'refs/heads/integration'), '')
+})
+
+test('only a GitHub origin prompts the leader to publish a gated commit', async (t) => {
+  const r = repo(t)
+  r.init()
+  const head = r.develop()
+  r.call('audit', '--review', r.review(head))
+  r.call('gate')
+  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const state = r.call('history')
+  state.leader = { id: 'leader', state: 'idle', agent: { tool: 'codex', vendor: 'openai' }, runs: [] }
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state))
+  const check = async (expected?: string) => {
+    for (const snapshot of [view(dir), (await pollView(dir)).next]) {
+      assert.equal(snapshot.progress.nextAction, 'ready')
+      assert.equal(snapshot.tasks.find((row) => row.task === 'leader')?.attention, expected)
+    }
+  }
+  await check()
+  r.git(r.cwd, 'remote', 'add', 'origin', 'https://github.com/Acme/Example.git')
+  await check('PR ready · fleet pr allow if publishing')
+  r.git(r.cwd, 'remote', 'set-url', '--push', 'origin', 'git@github.com:Acme/Other.git')
+  await check()
+  r.git(r.cwd, 'remote', 'set-url', 'origin', r.tmp)
+  await check()
 })
 
 test('missing gh does not block the local gate, and worker cannot publish', (t) => {

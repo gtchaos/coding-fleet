@@ -39,8 +39,11 @@ export function git(repo: string, ...args: string[]) {
 const revision = (ref: string) => ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']
 const execGit = promisify(execFile)
 /** Read-only status polling must leave the terminal event loop free to process input. */
-export async function pollCommit(repo: string, ref: string) {
-  const { stdout } = await execGit('git', gitArgs(repo, revision(ref)), { timeout: 5000 })
+export function pollCommit(repo: string, ref: string) {
+  return pollGit(repo, revision(ref))
+}
+export async function pollGit(repo: string, args: string[]) {
+  const { stdout } = await execGit('git', gitArgs(repo, args), { timeout: 5000 })
   return stdout.trim()
 }
 export function commit(repo: string, ref: string) {

@@ -1,6 +1,6 @@
 /** Optional GitHub.com delivery. Git and gh own authentication. */
 import { spawnSync, execFile } from 'node:child_process'
-import { git, need } from '../governance/git.ts'
+import { git, need, pollGit } from '../governance/git.ts'
 
 // Only metadata enters Fleet. Review text and log output are untrusted.
 const reviewQuery = `query($owner:String!,$name:String!,$number:Int!){
@@ -58,11 +58,35 @@ function run(cwd: string, tool: string, args: string[]) {
   return p.stdout.trim()
 }
 
+const originArgs = (push: boolean) => ['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']
+
+function githubRepo(remote: string) {
+  const name = remote.trim().match(slug)?.[1]
+  if (name && !name.split('/').some((s) => s === '.' || s === '..')) return name.toLowerCase()
+}
+
 function origin(root: string, push = false) {
-  const remote = git(root, 'remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin').trim()
-  const name = remote.match(slug)?.[1]
-  need(name && !name.split('/').some((s) => s === '.' || s === '..'), 'Require one GitHub.com origin')
-  return name.toLowerCase()
+  const name = githubRepo(git(root, ...originArgs(push)))
+  need(name, 'Require one GitHub.com origin')
+  return name
+}
+
+// Status is advisory. Publication rechecks both URLs and the branch independently.
+export function hasGithubOrigin(root: string) {
+  try {
+    return origin(root) === origin(root, true)
+  } catch {
+    return false
+  }
+}
+
+export async function pollGithubOrigin(root: string) {
+  try {
+    const repo = githubRepo(await pollGit(root, originArgs(false)))
+    return !!repo && repo === githubRepo(await pollGit(root, originArgs(true)))
+  } catch {
+    return false
+  }
 }
 
 export function checks(rollup: unknown) {
