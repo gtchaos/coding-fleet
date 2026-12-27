@@ -1,5 +1,6 @@
 import {
   getKeybindings,
+  HStack,
   getSelectPageIndex,
   ScrollView,
   VStack,
@@ -16,6 +17,7 @@ import { teamHelp as teamKeys } from './keyboard.ts'
 import { clean, fit, format, prLink, prSummary, roster } from './format.ts'
 import { paint, type Role } from './theme.ts'
 import { channel, outcome, thread } from './thread.ts'
+import { sidebarMin, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 
 export interface View extends Fields {
@@ -30,6 +32,7 @@ interface BoardState {
   notice: string
   confirm: string
   input?: { field: Input }
+  sidebar?: Component
   rows: number
 }
 
@@ -41,7 +44,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
   let folded = false,
     top = 0,
     shown = 1
-  let page: VStack | undefined, scroll: ScrollView | undefined
+  let page: Component | undefined, scroll: ScrollView | undefined
   let resume: number | undefined
   const details = new Map<string, ScrollView>()
   const colors: Record<string, Role> = {
@@ -70,15 +73,14 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
           'Ctrl+D      Quit · agents keep working',
           '!command    Run locally · Ctrl+C interrupt · Ctrl+R history',
           'F2          View Needs You or active agents when shown',
-          '/sidebar    Toggle Command Center',
-          'Ctrl+X A    Focus Command Center · → or Esc returns to chat',
+          'Ctrl+X A    Focus Command Center · ? actions · → or Esc returns to chat',
           'Ctrl+X J    Worker terminal / chat · Ctrl+X F Fleet',
           '@agent      Open a teammate or installed CLI · add a message to assign work',
           '←           Focus Command Center at an empty prompt',
           'Alt+←/→     Switch agents with an empty prompt',
           'Tab         Queue a message during a turn',
           'Ctrl+R      Search prompt history',
-          'Ctrl+T      Transcript · F3 find · F4 activity · /team team view',
+          'Ctrl+T      Transcript · F3 find · F4 activity',
           'PgUp PgDn   Scroll · ↑↓ recall what you sent before',
         ]
       : []
@@ -102,7 +104,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       lines.push(fit(stats.join('  ·  '), w))
     }
     if (data.pr && rows >= 9) {
-      const label = prSummary(data.pr) + (cmd === 'tui' ? ' · p open · u refresh' : '') + '  ' + data.pr.url
+      const label = prSummary(data.pr) + (cmd === 'tui' && !page ? ' · p open · u refresh' : '') + '  ' + data.pr.url
       lines.push(prLink(data.pr, fit(label, w).trimEnd()))
     }
     return lines
@@ -211,7 +213,8 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
         { primary: true, scrollbar: 'hidden' },
       )
     if (key) details.set(key, scroll)
-    page = new VStack([
+    const { sidebar } = state()
+    const view = new VStack([
       {
         component: panel((width) => {
           const { data, rows } = state()
@@ -219,8 +222,22 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
         }),
       },
       { component: scroll, basis: 0, grow: 1 },
-      { component: panel(() => [paint('Esc back   ↑↓ scroll   q quit', 'strong')]) },
+      {
+        component: panel((width) => {
+          const { input, confirm, data, index } = state()
+          if (input) return input.field.render(width)
+          if (confirm)
+            return [paint(fit(confirm + ' ' + data.tasks[index].task + '? y confirm / n cancel', width), 'warn')]
+          return [paint('Esc back   ↑↓ scroll   q quit', 'strong')]
+        }),
+      },
     ])
+    page = sidebar
+      ? new HStack([
+          { component: sidebar, basis: sideWidth, shrink: 0, visible: (v) => v.width >= sidebarMin },
+          { component: view, basis: 0, grow: 1 },
+        ])
+      : view
   }
   return {
     get root() {
@@ -276,7 +293,30 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
     },
     commands(index: number) {
       resume = index
-      show(['Commands', ...commandHelp(), '', ...chatHelp, '', ...teamHelp].join('\n'))
+      show(['Commands', ...commandHelp(), '', ...chatHelp].join('\n'))
+    },
+    centerHelp(actions: string[]) {
+      show(
+        [
+          'Command Center',
+          '↑↓ preview · Enter open / expand · → or Esc back',
+          'Tab / Shift+Tab cycle filters · Ctrl+G group by status / agent',
+          'Home / End jump',
+          '',
+          ...actions,
+        ].join('\n'),
+      )
+    },
+    decision(question: string, choices: string[]) {
+      show(
+        [
+          question,
+          '',
+          ...choices.map((option, i) => i + 1 + ' ' + option),
+          '',
+          'Type an answer or option number · Esc cancel',
+        ].join('\n'),
+      )
     },
     help() {
       show([...teamHelp, '', ...chatHelp].join('\n'))

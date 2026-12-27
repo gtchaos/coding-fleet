@@ -5,7 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { leaderPrompt } from '../src/orchestration/leader.ts'
 import { execFile, execFileSync } from 'node:child_process'
-import { repo, cli, sid, openScreen, openTerminal, typesKeys, task, until } from './helpers.ts'
+import { repo, cli, sid, openScreen, typesKeys, task, until } from './helpers.ts'
 import { reviewAction } from '../src/orchestration/follow-pr.ts'
 import { pollView, view } from '../src/store/view.ts'
 import { checks } from '../src/integrations/github.ts'
@@ -372,35 +372,28 @@ test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p', 
   r.audit()
   r.call('pr', 'create')
   r.patch({ reviewDecision: 'APPROVED' })
-  const child = openTerminal('stty rows 26 cols 120; node "' + cli + '" tui', {
+  const s = openScreen('node "' + cli + '" tui', 120, 26, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color' },
   })
-  t.after(() => {
-    if (child.exitCode === null) child.kill()
-  })
-  let out = '',
-    step = 0
-  await new Promise<void>((resolve, reject) => {
-    child.stdout.on('data', (chunk) => {
-      out += chunk
-      if (!step && out.includes('\x1b]8;;' + url + '\x1b\\PR #42')) {
-        step++
-        child.stdin.write('u')
-      }
-      if (step === 1 && out.includes('Review APPROVED')) {
-        step++
-        child.stdin.write('p')
-      }
-      if (step === 2 && out.includes('Opening ' + url)) {
-        step++
-        child.stdin.write('q')
-      }
-    })
-    child.on('exit', (code) => (code === 0 ? resolve() : reject(Error(out))))
-  })
-  assert.equal(step, 3)
-  assert.ok(out.split('\x1b[?1049l').at(-1)?.includes(url))
+  t.after(() => s.child.kill())
+  await s.see('PR #42')
+  assert.ok(s.raw().includes('\x1b]8;;' + url + '\x1b\\PR #42'))
+  s.type('m\x18a')
+  await s.see('enter open · → back')
+  s.type('u')
+  await s.see('PR refreshed')
+  s.type('?')
+  assert.match(await s.see('Review APPROVED'), /Open PR[\s\S]*Refresh PR/)
+  s.type('\x1b')
+  await s.see('enter open · → back')
+  s.type('p')
+  await s.see('Opening ' + url)
+  s.type('\x1b')
+  await s.see('← for agents')
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
+  assert.ok(s.raw().split('\x1b[?1049l').at(-1)?.includes(url))
   for (let n = 0; n < 60 && !r.calls().some((a) => a.includes('--web')); n++)
     await new Promise((resolve) => setTimeout(resolve, 100))
   assert.ok(r.calls().some((a) => a.includes('--web')))

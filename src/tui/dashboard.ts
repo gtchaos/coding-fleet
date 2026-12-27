@@ -46,7 +46,7 @@ import { resolveGate } from '../orchestration/protocol.ts'
 import { configure } from '../orchestration/notify.ts'
 import { away, channel, unreadMail, markRead } from './thread.ts'
 import { lastSeen, watch } from '../store/presence.ts'
-import { Sidebar, sidebarStatus, sideWidth } from './sidebar.ts'
+import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 import { monitorRun } from '../orchestration/run-monitor.ts'
 import { location, optionalRun, read, renameRun, savedRuns } from '../store/store.ts'
@@ -54,7 +54,7 @@ import { summaries, view } from '../store/view.ts'
 import { footerLines, jobLabel } from './footer.ts'
 import { teamBoard, type View } from './board.ts'
 import { parseCommand, runCommand, slashCommands, type CommandHandlers, type CommandName } from './commands.ts'
-import { teamAction, type TeamActions } from './keyboard.ts'
+import { centerKeys, teamAction, type TeamActions } from './keyboard.ts'
 
 interface DashboardOptions {
   dir: string
@@ -143,6 +143,8 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     )
   function openChat(next: number) {
     panes.blur()
+    browsedFrom = undefined
+    side.blur()
     index = next
     chat = channel(data.tasks[index])
   }
@@ -199,7 +201,9 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     size: () => [chatWidth(), Math.max(1, rowCount() - 1)],
     redraw: () => tui.requestRender(),
     refresh,
-    blur: () => leaveSidebar(),
+    blur: () => {
+      if (!board.reading) leaveSidebar()
+    },
     notify: (message) => {
       notice = clean(message)
     },
@@ -228,13 +232,12 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   let shortcutsOpen = false,
     sidebarPinned: boolean | undefined,
     reading = false
-  const sidebarMin = 111
   // Browsing Command Center previews the highlighted conversation without opening it. Its unread mark stays, and
   // leaving without Enter returns to the thread that was open. A native pane keeps the screen while it is the open view.
   let browsedFrom: { task: string; chat: string } | undefined
   function focusSidebar(row: Fields, pending = false) {
     panes.discover()
-    if (!side.focused && chat && !panes.active) browsedFrom = { task: data.tasks[index].task, chat }
+    if (!side.focused && chat) browsedFrom = { task: data.tasks[index].task, chat }
     side.focus(row, pending)
     preview()
   }
@@ -269,14 +272,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   const terminalHint = (room: number) => jobLabel(backgroundCount(), room)
   const showSidebar = () =>
     sidebarPinned ?? (panes.local().length > 0 || data.tasks.filter((t) => t.task !== 'review').length > 1)
-  function toggleSidebar() {
-    if (stdout.columns < sidebarMin) {
-      focusSidebar(data.tasks[index])
-      return
-    }
-    leaveSidebar()
-    sidebarPinned = !showSidebar()
-  }
   let tokenStats: TokenUsage | undefined
   function footerMode(quiet: boolean) {
     if (reading) return 'transcript'
@@ -363,8 +358,16 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     panes.active.startsWith('@') ? rows.findIndex((t) => t.task === panes.active) : index
   function sideLines() {
     const rows = sidebarRows()
-    return side.render(rows, sidebarIndex(rows), rowCount(), data.fleet, directory, unread, (task) =>
-      dir ? liveActivity(snapshot, task, 1)[0] : undefined,
+    return side.render(
+      rows,
+      sidebarIndex(rows),
+      rowCount(),
+      data.fleet,
+      directory,
+      unread,
+      (task) => (dir ? liveActivity(snapshot, task, 1)[0] : undefined),
+      board.reading,
+      stdout.columns < sidebarMin || panes.active ? notice : '',
     )
   }
   // Decisions this thread can settle: its own, and in the leader's thread everyone's, the leader's first.
@@ -438,7 +441,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     const jobs =
       runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(false, openChat).length > 0)
     const ready: Partial<Record<CommandName, boolean>> = {
-      team: !!dir,
       rename: !!dir,
       usage: !!dir,
       attach: !!session?.attach,
@@ -584,7 +586,18 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   // Roster and detail pages
   const board = teamBoard(
     cmd,
-    () => ({ dir, data, snapshot, index, input, notice, confirm, unread, rows: rowCount() }),
+    () => ({
+      dir,
+      data,
+      snapshot,
+      index,
+      input,
+      notice,
+      confirm,
+      unread,
+      rows: rowCount(),
+      sidebar: side.focused ? parts.side : undefined,
+    }),
     onKey(boardKey),
   )
   // Holds the keyboard while a thread cannot take a message.
@@ -602,7 +615,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     () => chord,
   )
   function focusTarget(talk?: Conversation): Component {
-    if (panes.active || side.focused || reading) return lockedChat
+    if (!board.reading && (panes.active || side.focused || reading)) return lockedChat
     if (!talk) return input?.field ?? board.focus
     return talk.input ?? (locked() ? lockedChat : talk.editor)
   }
@@ -614,20 +627,22 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     }
     const narrow = side.focused && stdout.columns < sidebarMin
     const terminal = panes.current
-    const talk = chat && !terminal && !narrow ? syncChat() : undefined
+    const talk = chat && !terminal && !narrow && !board.reading ? syncChat() : undefined
     if (activeChat !== talk) {
       activeChat?.setLive()
       activeChat = talk
     }
-    tui.setLayoutRoot(narrow ? parts.side : terminal ? terminalLayout : (talk?.root ?? board.root))
+    tui.setLayoutRoot(
+      board.reading ? board.root : narrow ? parts.side : terminal ? terminalLayout : (talk?.root ?? board.root),
+    )
     const target = focusTarget(talk)
     if (!tui.hasOverlay() && target !== tui.getFocusedComponent()) tui.setFocus(target)
     // A list has a highlight, not a caret. The terminal still learns where the highlight is.
-    tui.setShowHardwareCursor(!side.focused)
+    tui.setShowHardwareCursor(!side.focused || !!input)
     tui.requestRender()
   }
   function ask(label: string, fields: Omit<Prompt, 'field'>) {
-    const room = Math.max(8, stdout.columns - 16)
+    const room = Math.max(8, (side.focused ? chatWidth() : stdout.columns) - 16)
     const field = new Input({ prompt: truncateToWidth(clean(label), room, '…') + '> ' })
     field.onEscape = () => {
       input = undefined
@@ -1151,7 +1166,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         .finally(() => draw())
     },
     quit: () => quit(),
-    team: () => leaveChat(),
     diff() {
       if (!canDiff(currentWorker())) throw Error('Open a worker with an active worktree to view its changes')
       board.output(true, index)
@@ -1159,7 +1173,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       refresh()
     },
     agents: () => switchAgent(),
-    sidebar: () => toggleSidebar(),
     decide() {
       if (!decisions().length) throw Error('No pending decisions')
       later.clear()
@@ -1267,9 +1280,13 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     return !quietFooter(talk) && !talk.editor.shellMode
   }
   /** Stop one participant's running attempt. Its session stays, so a message or a resume continues it. */
-  function stop(row: Fields) {
+  function stop(row: Fields, source: 'chat' | 'confirmed') {
     // A live turn may be answering before the Run records it as running. Then only the live session has anything to stop.
-    const live = row.task === 'leader' && row.state !== 'running' && !!monitor.leader?.stream.streaming
+    const live =
+      source === 'chat' &&
+      row.task === 'leader' &&
+      (row.phase ?? row.state) !== 'running' &&
+      !!monitor.leader?.stream.streaming
     const result = live ? undefined : control(dir, row.task, { attempt: row.attempt }, 'stop')
     if (row.task === 'leader') monitor.leader?.interrupt()
     notice =
@@ -1283,11 +1300,13 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   function answer(body: string) {
     const { to, gate, options: offered } = input!
     input = undefined
+    if (side.focused) board.close()
     if (!body.trim() || !gate) return
-    // A number picks the option in that position, unless an option is that very text.
+    // Command Center numbers every option. The compact roster prompt historically accepts literal values first.
     const choices = offered ?? [],
       typed = body.trim()
-    const chosen = (!choices.includes(typed) && /^[1-9]$/.test(typed) && choices[Number(typed) - 1]) || body
+    const numbered = /^[1-9]\d*$/.test(typed) && (side.focused || !choices.includes(typed))
+    const chosen = numbered ? (choices[Number(typed) - 1] ?? body) : body
     decide({ id: gate, from: to!, question: '', options: choices }, chosen)
   }
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
@@ -1382,7 +1401,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         leader = data.tasks[0]?.task === 'leader'
       if (changed()) openChat(index)
       else if (row.task === 'leader') {
-        if (canInterrupt()) stop(row)
+        if (canInterrupt()) stop(row, 'chat')
       } else if (leader) openChat(0)
       else leaveChat()
       return true
@@ -1416,7 +1435,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     const talk = conversations.get(chat)
     if (talk?.shell.running && !talk.asked) talk.shell.stop()
     else if (field?.getText()) field.setText('')
-    else if (chat && data.tasks[index].task === 'leader' && !changed() && leaderBusy()) stop(data.tasks[index])
+    else if (chat && data.tasks[index].task === 'leader' && !changed() && leaderBusy()) stop(data.tasks[index], 'chat')
     else if (again) quit()
     else {
       leaving = true
@@ -1431,6 +1450,15 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     leaving = false
     notice = ''
     const key = parseKey(raw)
+    // A detail page owns input until it returns to the same highlight. Pi handles scrolling and text.
+    if (side.focused && board.reading) {
+      if (key !== 'escape' && key !== 'ctrl+c' && (input || raw !== '?')) return
+      input = undefined
+      confirm = ''
+      board.close()
+      refresh()
+      return { consume: true }
+    }
     if (chat && !reading && (chord || key === 'ctrl+x' || /^\x18[ajf]$/i.test(raw))) {
       const next = raw.replace(/^\x18/, '').toLowerCase()
       if (!chord && key === 'ctrl+x') {
@@ -1469,13 +1497,11 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     }
     if (chat && side.focused) {
       guard(() => {
-        if (key === 't') {
-          leaveSidebar()
-          leaveChat()
-        } else if (key === 'ctrl+c') leaveSidebar()
+        if (centerKey(key ?? '', raw)) return
+        if (key === 'ctrl+c') leaveSidebar()
         else {
           const rows = sidebarRows()
-          side.key(raw === '?' ? '?' : (key ?? ''), rows, (next) => {
+          side.key(key ?? '', rows, (next) => {
             if (next < data.tasks.length) {
               browsedFrom = undefined
               selectAgent(next)
@@ -1488,7 +1514,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
           if (side.focused) preview()
           else leaveSidebar()
           // Text has nowhere to go while the list has the keyboard. Say how to reach the conversation.
-          if (side.focused && raw !== '?' && !/[\x00-\x1f\x7f]/.test(raw)) {
+          if (side.focused && !/[\x00-\x1f\x7f]/.test(raw)) {
             const row = rows.find((t) => t.task === side.selected)
             if (row) notice = 'Press Enter to open ' + (row.task.startsWith('@') ? '' : '@') + row.task + ', then type'
           }
@@ -1560,11 +1586,14 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     decide() {
       const row = data.tasks[index]
       if (!row.gate) throw Error('No decision pending')
-      const choices: string[] = (snapshot.mail ?? []).find((m) => m.id === row.gate)?.options ?? []
+      const gate = (snapshot.mail ?? []).find((m) => m.id === row.gate)
+      if (!gate) throw Error('Decision no longer available')
+      const choices = gate.options ?? []
+      if (side.focused) board.decision(gate.body, choices)
       ask(
         'Decide ' +
           row.task +
-          (choices.length
+          (!side.focused && choices.length
             ? ' [' +
               choices
                 .slice(0, 9)
@@ -1580,13 +1609,59 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     resume: () => confirmAttempt('resume'),
     stop: () => confirmAttempt('stop'),
   }
-  function confirmAttempt(action: 'resume' | 'stop') {
-    const row = data.tasks[index]
+  function attemptProblem(row: Fields, action: 'resume' | 'stop') {
     if (!row.attempt || row.tool === 'native' || row.task === 'review')
-      notice = 'No managed CLI attempt. Use the native host for native tasks.'
-    else if (action === 'stop' && (row.phase ?? row.state) !== 'running' && !row.stale) notice = 'No running attempt'
-    else if (action === 'resume' && (!row.resumable || row.gate)) notice = 'No stopped session to resume'
-    else confirm = action
+      return 'No managed CLI attempt. Use the native host for native tasks.'
+    if (action === 'stop' && (row.phase ?? row.state) !== 'running' && !row.stale) return 'No running attempt'
+    if (action === 'resume' && (!row.resumable || row.gate)) return 'No stopped session to resume'
+  }
+  function confirmAttempt(action: 'resume' | 'stop') {
+    const problem = attemptProblem(data.tasks[index], action)
+    if (problem) {
+      notice = problem
+      return
+    }
+    if (side.focused) board.details()
+    confirm = action
+  }
+  function centerKey(key: string, raw: string) {
+    const help = raw === '?'
+    const row = data.tasks[index]
+    const actions = centerKeys.filter(({ label, action }) => {
+      if (!help && key !== label) return false
+      if (action === 'pin') return stdout.columns >= sidebarMin
+      if (!dir) return false
+      if (action === 'openPr' || action === 'refreshPr') return !!data.pr
+      if (action === 'inbox') return true
+      // Empty filters, group controls and standalone terminals have no managed assignment.
+      if (!side.highlights(row) || changed()) return false
+      switch (action) {
+        case 'diff':
+          return canDiff(currentWorker())
+        case 'logs':
+          return !!row.attempt
+        case 'attach':
+          return sessionActions(snapshot, row.task).attach
+        case 'decide':
+          return !!row.gate
+        case 'resume':
+        case 'stop':
+          return !attemptProblem(row, action)
+        default:
+          return true
+      }
+    })
+    if (help) {
+      board.centerHelp(actions.map(({ label, help }) => label.padEnd(12) + help))
+      return true
+    }
+    if (!actions.length) return false
+    const { action } = actions[0]
+    if (action === 'pin') {
+      leaveSidebar()
+      sidebarPinned = !showSidebar()
+    } else teamActions[action]()
+    return true
   }
   function boardKey(k: string, ch: string, raw: string) {
     const row = data.tasks[index],
@@ -1596,8 +1671,9 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     if (confirm) {
       const action = confirm
       confirm = ''
+      if (side.focused) board.close()
       if (k !== 'y' || !row.attempt) return
-      if (action === 'stop') return stop(row)
+      if (action === 'stop') return stop(row, 'confirmed')
       const args = [cli, action, row.task, '--repo', repo, '-f', data.fleet, '--attempt', row.attempt]
       const child = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
       let error = ''

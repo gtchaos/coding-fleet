@@ -64,15 +64,13 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 
 | Team and terminals | What it does |
 | --- | --- |
-| `/sidebar` | Pin or unpin the Command Center. |
 | `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
-| `/team` | Select a task. Press **l** for logs, **d** for changes or **i** for the inbox. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
 | `/notify` | Show the active channel, settings source and [events](#notifications). |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | View a background terminal or local shell command. |
-| `/stop` | Choose a terminal or local command to stop. For a managed worker, use `/team` then **s**. |
+| `/stop` | Choose a terminal or local command to stop. For a managed worker, select it in Command Center and press **s**. |
 
 Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. Use the native CLI directly for other agents or older versions. An unknown status means Fleet could not verify sign-in.
 
@@ -81,6 +79,17 @@ If a task pauses for login, check the account in the native CLI before resuming.
 ## Work with agents
 
 Whoever's conversation is open gets what you type. At an empty prompt press **←** to browse the team in Command Center. **↑↓** previews each conversation, **Enter** opens the highlighted one with the cursor in its prompt, and **→** or **Esc** returns to the one you left. Use **Tab** or **Shift+Tab** to switch between **All** and **Needs you**. Each conversation keeps its own draft and reading position, and an unread mark stays until you open the conversation.
+
+With a draft or a native terminal open, use **Ctrl+X A** to focus Command Center. Press **?** to see available actions for the highlighted row.
+
+| In Command Center | Action |
+| --- | --- |
+| **t**, **l**, **d**, **i** | Inspect task details, logs, worktree changes or the Run inbox. **Esc** returns to the list. |
+| **g** | Answer a pending decision with text or an option number. |
+| **a** | Reconnect, observe or resume the highlighted session. |
+| **s**, **r** | Stop or resume a managed attempt. Confirm with **y** or cancel with **n**. |
+| **p**, **u** | Open or refresh the Run’s pull request. |
+| **b** | Pin or unpin the list on wide terminals. |
 
 The prompt names the recipient, such as `Message @backend…`. The line under it says what a message does: it starts a ready task, waits for a working agent's next checkpoint, or waits for a stopped agent to resume. Your message is marked **waiting** until the agent reads it. An agent that ends its turn without reading it does not pass, and resuming it delivers the message. A finished or reviewing task is read only.
 
@@ -99,7 +108,7 @@ An existing teammate takes priority over a tool with the same name.
 
 A standalone CLI like `@claude` keeps running when you quit Fleet. Reopen Fleet in the same checkout on the same machine, then type `@claude` again or select it with **←** or `/ps`. Only one Fleet window can control it at a time.
 
-Use `fleet attach backend --run NAME` in a terminal, or select the worker and press **a** in Fleet’s team list. Fleet reconnects to its existing terminal, shows progress for a running task, or resumes a confirmed idle session. In chat, use `/attach` for the current agent.
+Use `fleet attach backend --run NAME` in a terminal, or select the worker and press **a** in Command Center. Fleet reconnects to its existing terminal, shows progress for a running task, or resumes a confirmed idle session. In chat, use `/attach` for the current agent.
 
 Press **Ctrl+X J** in a worker chat to enter a supported native CLI session or switch back. The worker stays reserved for its original Run until the CLI exits. Use `fleet --resume ID` and `/ps` to return. Avoid opening the same session in a second CLI. Use `/new` for a fresh conversation.
 
@@ -251,7 +260,7 @@ For a local reminder omit `--mention`. Use `--channel=desktop` or `--channel=com
 
 For unattended follow-up, start a managed Run with `fleet run "Fix login" --publish merge`. Fleet checks its ready PR every minute for up to 24 hours. Failed CI or new findings trigger up to three repair rounds.
 
-Squash merge requires a passing local gate, successful CI, approval from someone other than the author on the latest commit, no outstanding review requests or unresolved threads, and a clean GitHub merge status. Fleet mentions the assignees (or author) on merge or exhaustion. When repairs run out, press **F2** to find the PR under **Needs you**. Review it manually. After closing or merging it on GitHub, refresh the PR in `/team` with **u** to clear the reminder.
+Squash merge requires a passing local gate, successful CI, approval from someone other than the author on the latest commit, no outstanding review requests or unresolved threads, and a clean GitHub merge status. Fleet mentions the assignees (or author) on merge or exhaustion. When repairs run out, press **F2** to find the PR under **Needs you**. Review it manually. After closing or merging it on GitHub, refresh the PR in Command Center with **u** to clear the reminder.
 
 Use `fleet pr pause` to stop follow-up, `fleet pr follow --retry` to resume after a pause or error, and `fleet status` to see progress.
 

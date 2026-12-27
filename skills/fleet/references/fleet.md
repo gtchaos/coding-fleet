@@ -103,7 +103,7 @@ For other hosts, verify repository, base and head before using native Git and ho
 
 ## Task conversations and results
 
-Use `m` in the team view to open a conversation, Tab to switch and Ctrl+T to return. At meaningful checkpoints read `fleet inbox --take`, answer user questions with `fleet send user --message TEXT` and acknowledge processed messages. Relay native worker replies through the host. Never poll, restart a worker for chat or treat chat as approval. Inspect `fleet status TASK` and `fleet status review` for recorded results. Distinguish worker claims from check exit codes and independent review findings.
+Press Ctrl+X A to focus Command Center, ↑↓ to preview, Enter to open a conversation or Esc to return. Press `?` in Command Center for available actions. At meaningful checkpoints read `fleet inbox --take`, answer user questions with `fleet send user --message TEXT` and acknowledge processed messages. Relay native worker replies through the host. Never poll, restart a worker for chat or treat chat as approval. Inspect `fleet status TASK` and `fleet status review` for recorded results. Distinguish worker claims from check exit codes and independent review findings.
 
 ## Recover and resume
 

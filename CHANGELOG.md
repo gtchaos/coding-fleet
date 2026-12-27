@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed `/team` and `/sidebar`. Press **←** at an empty prompt or **Ctrl+X A** to focus Command Center. Press **?** for task and PR actions or **b** to pin or unpin the list on wide terminals.
+
 - Check installed agents and local storage when opening a blank chat. Before the first send, choose **Ask me** or **Auto** for new chats across projects. Explicit `--permissions` flags and saved Runs keep their own settings.
 - Show relevant commands in the `/` menu and put pending decisions first. Open a worker’s changes with `/diff`, start fresh with `/clear`, and see adapter support tiers in `/agents`.
 

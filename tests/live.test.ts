@@ -1323,7 +1323,7 @@ test('a live turn that runs out of time is over before the session takes another
   }
 })
 
-test('under --permissions ask a live leader waits for the decision a person records', { timeout: 60000 }, async (t) => {
+function permissionRun(t: import('node:test').TestContext) {
   const r = repo(t)
   r.stub(
     'codex',
@@ -1352,6 +1352,48 @@ test('under --permissions ask a live leader waits for the decision a person reco
     })`,
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo', '--permissions', 'ask')
+  return r
+}
+
+test('a delayed Command Center stop cannot interrupt the next leader permission request', {
+  skip: !typesKeys,
+  timeout: 30000,
+}, async (t) => {
+  const r = permissionRun(t)
+  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const s = openScreen('node "' + cli + '" --resume demo', 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm' },
+  })
+  t.after(() => s.child.kill())
+  await s.see('Ask Fleet anything')
+  s.type('first\r')
+  await s.see('Allow once')
+  s.type('\x18as')
+  await s.see('stop leader? y confirm / n cancel')
+  const first = read(dir).leader.gate
+  // A queued turn starts when another dashboard answers the first request.
+  chatSendLeader(dir, 'second')
+  r.call('gates', 'resolve', first, '--message', 'Reject')
+  const second = await until(
+    () => read(dir).leader.gate,
+    'next permission request',
+    (gate) => !!gate && gate !== first,
+    10000,
+  )
+  s.type('y')
+  await s.see('Attempt changed. Refresh first')
+  assert.equal(read(dir).leader.gate, second)
+  r.call('gates', 'resolve', second, '--message', 'Reject')
+  await until(() => read(dir).leader.state === 'idle')
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
+})
+
+test('under --permissions ask a live leader waits for the decision a person records', { timeout: 60000 }, async (t) => {
+  const r = permissionRun(t)
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   const host = fileURLToPath(new URL('../src/orchestration/leader-host.ts', import.meta.url))
   // With no dashboard attached the host finishes what is waiting and exits.

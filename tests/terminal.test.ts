@@ -211,7 +211,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   })
   t.after(() => screen.child.kill())
   const steps: [string | RegExp, string][] = [
-    ['running', 'm/sidebar\rfirst\x18a\x1b[B\r'],
+    ['running', 'm\x18abfirst\x18a\x1b[B\r'],
     ['manager  🟢', 'unused\x18a\x1b[B\r'],
     ['Read only', '\x1b[1;3C'],
     [/^❯ first\s*$/m, '\r\x1b'],
@@ -326,6 +326,12 @@ test('browsing agents previews each conversation, and whoever is opened gets wha
   await s.see('• api')
   s.type('\x18a\x1b[A')
   assert.match(await s.see('answer second'), /› • api/)
+  s.type('i')
+  const inbox = await s.see('↑↓ scroll')
+  assert.match(inbox, /› • api/)
+  assert.match(inbox, /answer second/)
+  s.type('\x1b')
+  assert.match(await s.see('enter open · → back'), /› • api/)
   s.type('\x1b')
   assert.match(await s.see('❯ 草稿二'), /• api/)
   // Finished work moves below what is ready. Opening it there marks it read.
@@ -1356,20 +1362,20 @@ test('attaching hands the terminal to the native CLI and takes it back with the 
   await s.see('❯ start')
   s.type('unsent')
   await s.see('unsent')
-  // The team view attaches, so the draft is never typed over.
+  // Command Center attaches, so the draft is never typed over.
   s.type('\x14')
   assert.doesNotMatch(await s.see('Transcript · PgUp'), /unsent/)
   s.type('\x1b')
   await s.see('❯ unsent')
-  s.type('\x18at')
-  await s.see('q quit')
+  s.type('\x18a')
+  await s.see('enter open · → back')
   s.type('a')
   assert.doesNotMatch(await s.see('native session'), /CODING FLEET/)
   s.type('x')
   await s.see('Returned from codex')
   assert.match(s.raw(), /native got x/)
   s.type('\x1b')
-  await s.see('unsent')
+  await s.see(/^❯ unsent/m)
   s.type(' draft')
   await s.see('unsent draft')
   // Ctrl+C backs out a step at a time: first the draft, then the dashboard on a second press.
@@ -1472,6 +1478,15 @@ for (const width of [60, 120])
     const preview = await s.see('enter open · → back')
     assert.match(preview, /Working 1[\s\S]*› . api[\s\S]*\$ npm test/)
     assert.doesNotMatch(preview, /F2 to view/)
+    s.type('l')
+    assert.match(await s.see('↑↓ scroll'), /git status/)
+    s.type('\x1b')
+    await s.see('enter open · → back')
+    s.type('s')
+    await s.see('stop api? y confirm / n cancel')
+    s.type('n')
+    await s.see('enter open · → back')
+    assert.equal(r.call('status', 'api').tasks[0].state, 'running')
     s.type('\x1b[C')
     await s.see('❯ 草稿')
     assert.match(folded, /\$ npm test/)
@@ -1480,6 +1495,19 @@ for (const width of [60, 120])
     assert.match(await s.see('$ git status'), /❯ 草稿/)
     s.type('\x0f')
     assert.doesNotMatch(await s.see(hint), /\$ git status/)
+    if (width === 60) {
+      s.type('\x18as')
+      await s.see('stop api? y confirm / n cancel')
+      s.type('y')
+      await s.see(/Inactive 2[\s\S]*Stopped · codex/)
+      s.type('r')
+      await s.see('resume api? y confirm / n cancel')
+      s.type('\x1b')
+      await s.see('enter open · → back')
+      s.type('\x1b')
+      await s.see('❯ 草稿')
+      assert.equal(r.call('history').tasks[0].runs.length, 1)
+    }
     // Ctrl+D leaves only an empty draft alone.
     s.type('\x04')
     await s.see('❯ 草稿')
@@ -1834,9 +1862,9 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
   assert.doesNotMatch(s.text(), /Command Center|F2|for agents|for shortcuts/)
-  s.type('/sidebar\r')
-  await s.see('Command Center')
-  s.type('/sidebar\r')
+  s.type('\x1b[Db')
+  await s.see('^X A focus Command Center')
+  s.type('\x1b[Db')
   await s.see(/^❯ +Ask Fleet anything/m)
   assert.doesNotMatch(s.text(), /Command Center/)
   s.type('?')
@@ -1849,9 +1877,12 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   assert.match(popup, /❯ \/[\s\S]*› \/agents +Switch agent[\s\S]*\/notify +Show or choose/)
   assert.equal(s.cursor().row, before.row)
   assert.equal(s.cursor().col, before.col + 1)
-  assert.doesNotMatch(popup, /Enter run|for shortcuts|\/(attach|diff|team|decide|resume|rename|usage|ps|stop|fork)\b/)
+  assert.doesNotMatch(
+    popup,
+    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|usage|ps|stop|fork)\b/,
+  )
   s.type('\x1b[6~')
-  await s.see('› /doctor')
+  await s.see('› /quit')
   s.type('\x1b[5~')
   await s.see('› /agents')
   assert.equal(s.cursor().row, before.row)
@@ -1883,8 +1914,6 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   await s.see('› /model')
   s.type('\t')
   await s.see('❯ /model')
-  s.type('\x03/team\r')
-  await s.see('No team yet')
   s.type('\x03\x04')
   assert.equal(await s.exited, 0)
   assert.equal(r.call('list').length, 0)
@@ -1931,7 +1960,17 @@ test('worker /diff opens the board patch and Esc returns directly to the worker 
   assert.match(await s.see('Untracked files'), /api/)
   s.type('\x1b')
   await s.see('Message @api')
-  s.type('\x04')
+  s.type('draft\x18ad')
+  assert.doesNotMatch(await s.see('Untracked files'), /Command Center|draft/)
+  s.type('\x1b')
+  await s.see('enter open · → back')
+  s.type('i')
+  await s.see('↑↓ scroll')
+  s.type('\x1b')
+  await s.see('enter open · → back')
+  s.type('\x1b')
+  await s.see('❯ draft')
+  s.type('\x15\x04')
   assert.equal(await s.exited, 0)
 })
 
@@ -1949,7 +1988,7 @@ test('Command Center returns to the original draft on Right or Esc and opens a p
   await s.see('q quit')
   s.type('m')
   await s.see('Command Center')
-  s.type('/sidebar\r草稿')
+  s.type('\x18ab草稿')
   const start = await s.see('❯ 草稿')
   assert.doesNotMatch(start, /Command Center|F2/)
   const lines = start.split('\n')
@@ -1985,6 +2024,27 @@ test('Command Center returns to the original draft on Right or Esc and opens a p
   assert.doesNotMatch(await s.see(/^❯ 草稿/m), /Command Center/)
   await new Promise((resolve) => setTimeout(resolve, 80))
   assert.deepEqual(s.cursor(), cursor)
+  const formats = ['10', 'json', 'xml', 'doc', 'xls', 'yaml', 'pdf', 'md', 'rtf', 'csv']
+  r.call(
+    'gates',
+    'create',
+    'manager',
+    '--message',
+    'Preferred format?',
+    ...formats.flatMap((value) => ['--option', value]),
+  )
+  await s.see('Needs You 1')
+  s.type('\x18a\t')
+  await s.see('Preferred format?')
+  s.type('g')
+  assert.match(await s.see('Decide manager>'), /Command Center[\s\S]*1 10[\s\S]*10 csv/)
+  s.type('10\r')
+  await s.see('Nothing needs you')
+  const reply = r.call('history').mail.find((m: { kind: string }) => m.kind === 'decision_resolved')
+  assert.equal(reply.body, 'csv')
+  assert.equal(reply.to, 'manager')
+  s.type('\x1b')
+  await s.see('❯ 草稿')
   s.type('\x18a\x1b[B\r')
   await s.see('manager  🟢')
   assert.doesNotMatch(s.text(), /草稿/)
@@ -3075,8 +3135,12 @@ test('a line that names a chat command runs it, and any other line is a message'
   assert.deepEqual(ran, ['rename:Checkout retries', 'quit:', 'quit:', 'new:fix /tmp\nthen stop'])
   for (const line of ['/tmp is full', '/home/me/notes', 'say /quit', ' /quit', '/', '/quit2'])
     assert.equal(runCommand(line, handlers), false, line)
+  for (const retired of ['/team', '/sidebar']) {
+    assert.equal(parseCommand(retired), undefined)
+    assert.equal(runCommand(retired + ' now', handlers), false)
+  }
   // A command that takes no argument says so. Sending the line to an agent instead would hide the mistake.
-  assert.throws(() => runCommand('/team now', handlers), /^Error: Use \/team without arguments$/)
+  assert.throws(() => runCommand('/agents now', handlers), /^Error: Use \/agents without arguments$/)
   assert.throws(() => runCommand('/q now', handlers), /^Error: Use \/quit without arguments$/)
   assert.equal(ran.length, 4)
   assert.deepEqual(

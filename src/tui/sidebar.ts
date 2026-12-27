@@ -4,6 +4,7 @@ import { clean } from './format.ts'
 import { mark, nextLabel, working } from './words.ts'
 import { identityTitle, paint, selectedCommand, statusMark, subdued } from './theme.ts'
 
+export const sidebarMin = 111
 export const sideWidth = 34
 const width = sideWidth - 3
 const muted = (s: string) => paint(s, 'muted')
@@ -31,7 +32,6 @@ export class Sidebar {
   private first = 0
   private pending = false
   private byAgent = false
-  private help = false
   private expanded = new Set<string>()
   // Headers are not selectable. The keyboard and screen share the same ordered rows and controls.
   private list(rows: Fields[], active = this.cursor) {
@@ -62,25 +62,20 @@ export class Sidebar {
   get selected() {
     return this.cursor
   }
+  highlights(row: Fields) {
+    return this.focused && this.cursor === row.task && (!this.pending || !!row.attention)
+  }
   focus(row: Fields, pending = false) {
     this.focused = true
     this.cursor = row.task
     this.pending = pending
   }
   blur() {
-    this.focused = this.pending = this.help = false
+    this.focused = this.pending = false
   }
   key(k: string, rows: Fields[], open: (index: number) => void) {
-    if (this.help && k !== 'right') {
-      this.help = false
-      return
-    }
     if (k === 'escape' || k === 'right') {
       this.blur()
-      return
-    }
-    if (k === '?') {
-      this.help = true
       return
     }
     if (k === 'ctrl+g') {
@@ -125,6 +120,8 @@ export class Sidebar {
     path: string,
     unread: Map<string, string>,
     activity: (task: string) => string | undefined,
+    inspecting = false,
+    notice = '',
   ) {
     const focused = this.focused
     const active = focused ? this.cursor : rows[current]?.task
@@ -166,7 +163,7 @@ export class Sidebar {
           const prefix = (selected ? '› ' : '  ') + dot + ' '
           // The terminal's cursor is hidden here but still placed on the highlight, where an input method looks for it.
           return selected
-            ? (focused ? CURSOR_MARKER : '') + shade(prefix + name)
+            ? (focused && !inspecting ? CURSOR_MARKER : '') + shade(prefix + name)
             : prefix + identityTitle(run, t.task, name)
         })
         if (room >= 3)
@@ -204,17 +201,7 @@ export class Sidebar {
       }
     }
     this.first = Math.max(0, Math.min(Math.max(this.first, bottom - room), top, body.length - room))
-    if (this.help) {
-      lines.push(
-        ...[
-          '↑↓ move · Enter open / expand',
-          'Tab / Shift+Tab cycle filters',
-          '^G group by status / agent',
-          'Home / End jump',
-          't team · → / Esc back',
-        ].map(muted),
-      )
-    } else if (!list.length) lines.push(muted('  Nothing needs you'))
+    if (!list.length) lines.push(muted('  Nothing needs you'))
     else {
       const arrows = (this.first ? '↑' : '') + (this.first + room < body.length ? '↓' : '')
       if (arrows) {
@@ -226,11 +213,13 @@ export class Sidebar {
       }
       lines.push(...body.slice(this.first, this.first + room).map((draw) => draw()))
     }
-    const footer = this.help
-      ? strong('?') + ' close'
-      : focused
-        ? strong('enter') + muted(' open · ') + strong('→') + muted(' back · ') + strong('?') + muted(' help')
-        : strong('^X A') + muted(' focus Command Center')
+    const footer = inspecting
+      ? muted('Esc back to Command Center')
+      : focused && notice
+        ? paint(clip(notice), 'warn')
+        : focused
+          ? strong('enter') + muted(' open · ') + strong('→') + muted(' back · ') + strong('?') + muted(' help')
+          : strong('^X A') + muted(' focus Command Center')
     return Array.from({ length: height }, (_, i) => {
       const line = i === height - 1 ? footer : (lines[i] ?? '')
       return pad(line) + muted(' │ ')
