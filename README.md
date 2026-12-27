@@ -34,7 +34,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 | In Fleet | What happens |
 | --- | --- |
-| Press **←** at an empty prompt | See who's working, which tasks are blocked and who needs you. |
+| Press **←** at an empty prompt | Browse the team. Press **→** to return or **Enter** to open an agent. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
 | `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
 | `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |

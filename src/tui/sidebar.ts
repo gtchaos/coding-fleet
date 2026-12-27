@@ -71,11 +71,11 @@ export class Sidebar {
     this.focused = this.pending = this.help = false
   }
   key(k: string, rows: Fields[], open: (index: number) => void) {
-    if (this.help) {
+    if (this.help && k !== 'right') {
       this.help = false
       return
     }
-    if (k === 'escape') {
+    if (k === 'escape' || k === 'right') {
       this.blur()
       return
     }
@@ -89,8 +89,8 @@ export class Sidebar {
       if (!rows.some((t) => t.task === this.cursor)) this.cursor = this.list(rows)[0]?.key ?? ''
       return
     }
-    if (k === 'right' || k === 'left' || k === 'tab') {
-      this.pending = k === 'tab' ? !this.pending : k === 'right'
+    if (k === 'left' || k === 'tab' || k === 'shift+tab') {
+      this.pending = k !== 'left' && !this.pending
       this.first = 0
       this.cursor = this.list(rows, '')[0]?.key ?? ''
       return
@@ -135,7 +135,7 @@ export class Sidebar {
       tab('All ' + rows.length, !this.pending) +
         '  ' +
         tab('Needs you ' + rows.filter((t) => t.attention).length, this.pending) +
-        muted('  ›'),
+        (focused ? muted(' tab') : ''),
       muted('─'.repeat(width)),
     ]
     const folder = visibleWidth(path) > width - 5 ? '…/' + path.split('/').at(-1) : path
@@ -208,10 +208,10 @@ export class Sidebar {
       lines.push(
         ...[
           '↑↓ move · Enter open / expand',
-          '← All · → Needs you',
+          'Tab / Shift+Tab cycle filters',
           '^G group by status / agent',
           'Home / End jump',
-          't team · Esc back',
+          't team · → / Esc back',
         ].map(muted),
       )
     } else if (!list.length) lines.push(muted('  Nothing needs you'))
@@ -229,7 +229,7 @@ export class Sidebar {
     const footer = this.help
       ? strong('?') + ' close'
       : focused
-        ? strong('enter') + muted(' open · ') + strong('esc') + muted(' back · ') + strong('?') + muted(' help')
+        ? strong('enter') + muted(' open · ') + strong('→') + muted(' back · ') + strong('?') + muted(' help')
         : strong('^X A') + muted(' focus Command Center')
     return Array.from({ length: height }, (_, i) => {
       const line = i === height - 1 ? footer : (lines[i] ?? '')

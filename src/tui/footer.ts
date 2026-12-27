@@ -71,7 +71,7 @@ export function footerLines(w: number, info: Footer) {
   if (mode === 'shortcuts')
     return [
       '@agent open chat or CLI · @agent message assign work',
-      'Ctrl+X A focus Command Center · /sidebar toggle',
+      'Ctrl+X A focus Command Center · → back · /sidebar toggle',
       'Ctrl+X J worker terminal / chat · Ctrl+X F Fleet',
       '← focus Command Center · Alt+←/→ switch at empty prompt',
       '!command run locally · Ctrl+C interrupt',
