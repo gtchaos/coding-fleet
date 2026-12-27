@@ -184,6 +184,8 @@ Each developer tests its own change in its own worktree. Delivery does not rely 
 
 With an authenticated GitHub CLI and a dedicated branch on the target repository's `origin`, run `fleet pr create --draft` to push the verified commit and open a draft PR. Use `fleet pr checks` to inspect CI. You decide when to merge.
 
+To request review on a newly created PR, [configure the Feishu bot](../README.md#feishu-pr-review-requests) and run `fleet pr create --notify=feishu --mention=Ada,Lin`. The only supported PR notification channel is `feishu`. Omit `--mention` to use the local default, or specify `all` or `none`.
+
 For unattended follow-up, start a managed Run with `fleet run "Fix login" --publish merge`. Fleet checks its ready PR every minute for up to 24 hours. Failed CI or new findings trigger up to three repair rounds.
 
 Squash merge requires a passing local gate, successful CI, approval from someone other than the author on the latest commit, no outstanding review requests or unresolved threads, and a clean GitHub merge status. Fleet mentions the assignees (or author) on merge or exhaustion.
