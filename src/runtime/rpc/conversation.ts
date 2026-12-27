@@ -1,3 +1,5 @@
+import type { participantDetails, screen } from './methods/runs/inspect.ts'
+import type { record } from '../../orchestration/logs.ts'
 import type { runCatalog } from '../../orchestration/leader.ts'
 import { startWorker } from '../jobs/client.ts'
 import type { changedRun } from '../../store/db/runs/activity.ts'
@@ -17,13 +19,36 @@ function encode(images: DraftImage[] = []) {
 }
 type Summary = ReturnType<typeof summaries>[number] & { dir: string }
 
+type RowDetail = ReturnType<typeof participantDetails> & { history: Map<string, ReturnType<typeof record>> }
+const details = new WeakMap<Fields, RowDetail>()
+export const rowDetail = (row: Fields) => details.get(row)
 export function conversationClient(ws: ReturnType<typeof workspace>) {
   let cache: { dir: string; state: Fleet; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
+  let frame: { dir: string; version: string; state: Fleet; history: RowDetail['history'] } | undefined
   function call(method: DashboardMethod, dir: string, args: Fields = {}, name?: string) {
     return callRuntime({ method, workspace: ws, fleet: dir ? basename(dir) : undefined, name, args: { ...args, dir } })
   }
   return {
+    async screen(dir: string) {
+      const ticket = ++sequence
+      const prior = frame?.dir === dir ? frame : undefined
+      const { value } = await call('screen', dir, { version: prior?.version })
+      const response = value as Awaited<ReturnType<typeof screen>>
+      const { version, positions, next } = response
+      const state = response.state ?? prior?.state
+      if (!state) throw Error('Missing conversation')
+      const history = response.history ? new Map(response.history) : prior!.history
+      for (const row of next.tasks) {
+        details.set(row, { ...row.details, history })
+        delete row.details
+      }
+      if (ticket === sequence) {
+        frame = { dir, version, state, history }
+        cache = { dir, state, version, positions: new Map(positions) }
+      }
+      return { state, next }
+    },
     async snapshot(dir: string) {
       const ticket = ++sequence
       const previous = cache?.dir === dir ? cache : undefined

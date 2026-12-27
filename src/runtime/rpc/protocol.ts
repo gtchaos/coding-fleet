@@ -8,6 +8,8 @@ export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
 }
 export type DashboardMethod =
   | 'watch'
+  | 'screen'
+  | 'inspect'
   | 'markRead'
   | 'chat'
   | 'catalog'
@@ -35,6 +37,7 @@ export interface RuntimeResult {
   notice?: { title: string; body: string; run: string; root: string }
 }
 export function requestTimeout(request: RuntimeRequest | HostRequest) {
+  if (request.method === 'inspect' && request.args.follow) return 0
   if (request.method === 'job') return request.job.kind === 'resume' ? 0 : 150000
   return request.method === 'dispatch' || request.method === 'finishWorker' ? 120000 : 30000
 }

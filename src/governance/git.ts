@@ -38,6 +38,10 @@ export function git(repo: string, ...args: string[]) {
 }
 const revision = (ref: string) => ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']
 const execGit = promisify(execFile)
+export async function gitOutput(repo: string, args: string[]) {
+  const { stdout } = await execGit('git', gitArgs(repo, args), { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 })
+  return new TextDecoder('utf8', { fatal: true }).decode(stdout)
+}
 /** Read-only status polling must leave the terminal event loop free to process input. */
 export function pollCommit(repo: string, ref: string) {
   return pollGit(repo, revision(ref))

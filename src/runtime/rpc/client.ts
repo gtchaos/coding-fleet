@@ -64,7 +64,7 @@ export class UncertainDelivery extends Error {
     super('Fleet runtime disconnected. Check fleet inbox or history before retrying.')
   }
 }
-async function exchange(request: RuntimeRequest | HostRequest) {
+async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: string) => void) {
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
@@ -76,6 +76,20 @@ async function exchange(request: RuntimeRequest | HostRequest) {
     socket.setTimeout(requestTimeout(request), () => socket.destroy(uncertain))
     socket.on('data', (chunk) => {
       text += chunk
+      if (emit && chunk.includes('\n')) {
+        let end
+        while ((end = text.indexOf('\n')) >= 0) {
+          try {
+            const part = JSON.parse(text.slice(0, end))
+            if (part.id !== id) return socket.destroy(uncertain)
+            if (typeof part.line !== 'string') break
+            emit(part.line)
+            text = text.slice(end + 1)
+          } catch {
+            return socket.destroy(uncertain)
+          }
+        }
+      }
       if (request.method === 'watch' && text.endsWith('\n')) resolve(text)
     })
     socket.once('end', () => (text.endsWith('\n') ? resolve(text) : reject(uncertain)))
@@ -93,8 +107,11 @@ async function exchange(request: RuntimeRequest | HostRequest) {
   }
 }
 
-export async function callRuntime(request: RuntimeRequest | HostRequest): Promise<RuntimeResult> {
-  const { result, socket } = await exchange(request)
+export async function callRuntime(
+  request: RuntimeRequest | HostRequest,
+  emit?: (line: string) => void,
+): Promise<RuntimeResult> {
+  const { result, socket } = await exchange(request, emit)
   socket.end()
   return result
 }

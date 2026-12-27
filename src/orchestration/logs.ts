@@ -210,7 +210,7 @@ export function record(run: Run): { calls: string[]; ms?: number } {
 }
 
 // A background reservation precedes both the worker record and its output files.
-async function awaitSource(dir: string, name: string, a: Fields) {
+async function awaitSource(dir: string, name: string, a: Fields, signal?: AbortSignal) {
   const until = Date.now() + 5000
   let expected: string | undefined = a.attempt
   for (;;) {
@@ -223,7 +223,7 @@ async function awaitSource(dir: string, name: string, a: Fields) {
     if (!owner.dispatch && run?.log && fs.existsSync(run.log + (a.stderr ? '.err' : ''))) return id
     need(owner.dispatch || owner.state === 'running', 'No managed log')
     need(Date.now() < until, 'Log not ready. Check fleet status before retrying.')
-    await wait(80)
+    await wait(80, undefined, { signal })
   }
 }
 
@@ -274,10 +274,16 @@ export function recent(dir: string, name: string, a: Fields = {}) {
   }
 }
 
-export async function follow(dir: string, name: string, a: Fields, write: (line: string) => void) {
-  const log = open(dir, name, a, await awaitSource(dir, name, a))
+export async function follow(
+  dir: string,
+  name: string,
+  a: Fields,
+  write: (line: string) => void | Promise<void>,
+  signal?: AbortSignal,
+) {
+  const log = open(dir, name, a, await awaitSource(dir, name, a, signal))
   try {
-    log.initial().forEach(write)
+    for (const line of log.initial()) await write(line)
     for (;;) {
       const { run, running, pid } = attempt(dir, name)
       let done = !running || run.id !== log.run.id
@@ -289,9 +295,9 @@ export async function follow(dir: string, name: string, a: Fields, write: (line:
         }
       }
       const { n, lines } = log.batch(done)
-      lines.forEach(write)
+      for (const line of lines) await write(line)
       if (!n && done) return
-      if (!n) await wait(300)
+      await wait(n ? 0 : 300, undefined, { signal })
     }
   } finally {
     fs.closeSync(log.fd)

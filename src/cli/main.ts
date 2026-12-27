@@ -4,18 +4,19 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { stdin, stdout } from 'node:process'
 import { json, need, verify } from '../governance/git.ts'
-import { nativeBrief } from '../governance/brief.ts'
+import { inspector } from '../runtime/rpc/inspect.ts'
+import type { Fleet } from '../types.ts'
 import { location, read, edit, task } from '../store/store.ts'
 import { init } from '../store/plan.ts'
-import { requirePlan, requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
-import { view, summaries, filtered } from '../store/view.ts'
-import { deliveryReport, reportMarkdown } from '../store/report.ts'
+import { requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
+import { type view, type summaries, filtered } from '../store/view.ts'
+import { type deliveryReport, reportMarkdown } from '../store/report.ts'
 import { leaderWork } from '../store/rules.ts'
 import { dispatchedRun } from '../orchestration/dispatch.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
-import { claim, bind, launch, diff, handoff, finish, cleanup } from '../orchestration/workers.ts'
+import { claim, bind, launch, handoff, finish, cleanup } from '../orchestration/workers.ts'
 import { doctor, checks, agentStatus, probeAcp, catalogs, type Diagnosis } from '../agents/doctor.ts'
-import { attach, attachMode, attachTarget, newFork } from '../orchestration/attach.ts'
+import { attach, attachTarget, attachMode, newFork } from '../orchestration/attach.ts'
 import { discover, vendorList } from '../agents/agents.ts'
 import { startWorker } from '../runtime/jobs/client.ts'
 import { start, wake } from '../orchestration/leader.ts'
@@ -25,9 +26,7 @@ import { delivery } from '../orchestration/delivery.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
 import { audit, gate, amend } from '../governance/audit.ts'
 
-import { outcome } from '../tui/thread.ts'
 import type { parseCommand } from '../cli/help.ts'
-import { recent, follow, progressSteps } from '../orchestration/logs.ts'
 import { configure, listen } from '../orchestration/notify.ts'
 
 listen()
@@ -135,6 +134,7 @@ async function execute(parsed: Command, tty: boolean) {
     acted = { dir: location(repo, plan.name).dir!, cmd }
     return output(pinned)
   }
+  const inspect = inspector(repo, a.fleet)
   async function runLeader(dir: string, resume?: Fields) {
     const live = !a.json && process.stderr.isTTY
     const color = live && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
@@ -143,8 +143,8 @@ async function execute(parsed: Command, tty: boolean) {
       seenLog = '',
       offset = 0
     if (live) {
-      const s = read(dir),
-        tool = resume?.agent && resume.agent !== 'auto' ? resume.agent : s.leader?.agent?.tool
+      const s = await inspect('progress', undefined, { dir }),
+        tool = resume?.agent && resume.agent !== 'auto' ? resume.agent : s.tool
       process.stderr.write(
         paint('▸ ', 36) +
           paint(s.name, 1) +
@@ -157,19 +157,25 @@ async function execute(parsed: Command, tty: boolean) {
             2,
           ),
       )
-      const poll = () => {
+      let polling = false
+      const poll = async () => {
+        if (polling) return
+        polling = true
         try {
-          const run = read(dir).leader?.runs.at(-1)
-          if (!run?.log) return
-          if (run.log !== seenLog) {
-            seenLog = run.log
+          const run = await inspect('progress', undefined, { dir })
+          if (!run.id || !timer) return
+          if (run.id !== seenLog) {
+            seenLog = run.id
             offset = 0
           }
-          const steps = progressSteps(run)
+          const steps = run.steps
           for (const step of steps.slice(offset))
             process.stderr.write('  ' + paint(step.line[0], step.tool ? 36 : 2) + step.line.slice(1, 162) + '\n')
           offset = steps.length
-        } catch {}
+        } catch {
+        } finally {
+          polling = false
+        }
       }
       timer = setInterval(poll, 400)
     }
@@ -178,8 +184,9 @@ async function execute(parsed: Command, tty: boolean) {
       result = await wake(dir, resume, cmd === 'handoff')
     } finally {
       clearInterval(timer)
+      timer = undefined
     }
-    const pr = read(dir).pr
+    const pr = (await inspect('progress', undefined, { dir })).pr
     if (pr) result.url = pr.url
     if (cmd !== 'wake' && result.state === 'blocked' && !(a.once && result.lastTurn === 'passed')) process.exitCode = 1
     if (a.json) return output(result)
@@ -209,45 +216,45 @@ async function execute(parsed: Command, tty: boolean) {
       return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true })
     }
     if (!duplicate) return runLeader(dir)
-    const data = view(dir)
+    const { data } = await inspect('status', undefined, { dir })
     return output({
       fleet: data.fleet,
       duplicate,
-      state: read(dir).leader.state,
+      state: (await inspect('progress', undefined, { dir })).state,
       progress: data.progress,
       head: data.head,
     })
   }
-  const workspace = location(repo)
-  const { list } = workspace
-  if (a.resume) {
-    // A custom Run name can itself look like a short ID. Exact names win.
-    const key = a.resume
-    a.fleet = !list.includes(key) && /^[0-9a-f]{8}$/i.test(key) ? 'run-' + key.toLowerCase() : key
-    need(list.includes(a.fleet), 'Unknown Run. Use fleet list to find a saved Run in this workspace.')
-  }
-  // Bare interactive startup is a blank composer. Only the explicit roster infers a Run.
-  if (cmd === 'tui' && !a.fleet && (chatFirst || !list.length)) {
-    const { dashboard } = await import('../tui/dashboard.ts')
-    return dashboard({ dir: '', repo, cmd: 'tui', options: a, startInChat: true })
-  }
-  if (cmd === 'tui' && !a.fleet && list.length > 1) {
-    const latest = summaries(workspace).find((r) => r.state !== 'unavailable')
-    if (latest) a.fleet = latest.fleet
-  }
   if (cmd === 'list') {
-    const rows = summaries(workspace)
+    const rows = await inspect<ReturnType<typeof summaries>>('list')
     return output(a.json ? rows : overview(rows))
   }
-  if (!list.length && ['audit', 'gate', 'pr', 'claim', 'dispatch', 'fork'].includes(cmd)) requireProject(workspace)
-  need(
-    a.fleet || list.length === 1,
-    list.length
-      ? 'Select ' + (cmd === 'tui' ? '--resume ID' : '--run NAME') + ' from ' + list.join(', ')
-      : 'No runs here. Use fleet run GOAL.',
-  )
-  const { dir } = location(repo, a.fleet ?? list[0])
-  need(dir && list.includes(a.fleet ?? list[0]), 'Unknown fleet')
+  if (cmd === 'status' && !panel) {
+    const { result, data: full } = await inspect<{ result: string[]; data: ReturnType<typeof view> }>('status', name)
+    const data = filters.length ? filtered(full, filters[0]) : full
+    if (name) {
+      if (a.json) return output({ ...data, result })
+      return console.log([...result, format(data.tasks[0])].join('\n'))
+    }
+    if (a.json) return output(data)
+    console.log(roster(data, stdout.columns || Infinity).join('\n'))
+    if (data.pr) console.log(clean(prSummary(data.pr)) + '\n' + prLink(data.pr))
+    return
+  }
+  if (cmd === 'brief' || cmd === 'history' || cmd === 'diff') return output(await inspect(cmd, name))
+  if (cmd === 'logs') {
+    if (a.follow)
+      return void (await inspect('logs', name, a, (line) => console.log(a.json ? JSON.stringify(line) : line)))
+    return output(await inspect('logs', name, a))
+  }
+  if (cmd === 'report') {
+    const report = await inspect<ReturnType<typeof deliveryReport>>('report')
+    return a.json ? output(report) : console.log(reportMarkdown(report))
+  }
+  const dir =
+    cmd === 'tui' && chatFirst && !a.resume && !a.fleet
+      ? ''
+      : await inspect<string>('locate', name, { cmd, chatFirst, resume: a.resume })
   acted = { dir, cmd, sub, name }
   if (!panel) {
     if (cmd === 'pr') {
@@ -265,20 +272,6 @@ async function execute(parsed: Command, tty: boolean) {
       if (sub === 'checks') for (const c of pr.checks) console.log(clean(c.state + '  ' + c.name))
       if (pr.action) console.log(clean(pr.action))
       return console.log(prLink(pr))
-    }
-    if (cmd === 'status') {
-      const snapshot = read(dir),
-        full = view(dir, name, snapshot)
-      const data = filters.length ? filtered(full, filters[0]) : full
-      if (name) {
-        const result = outcome(snapshot, name, full.head)
-        if (a.json) return output({ ...data, result })
-        return console.log([...result, format(data.tasks[0])].join('\n'))
-      }
-      if (a.json) return output(data)
-      console.log(roster(data, stdout.columns || Infinity).join('\n'))
-      if (data.pr) console.log(clean(prSummary(data.pr)) + '\n' + prLink(data.pr))
-      return
     }
     if (cmd === 'resume') {
       need(
@@ -319,31 +312,20 @@ async function execute(parsed: Command, tty: boolean) {
       acted = undefined // The reservation already counted the leader action.
       return output({ task, pid, id })
     }
-    if (cmd === 'brief') {
-      const s = read(dir)
-      return output(nativeBrief(s, name === 'review' ? undefined : task(s, name)))
-    }
-    if (cmd === 'history') return output(read(dir))
-    if (cmd === 'report') {
-      const s = read(dir)
-      requirePlan(s)
-      const report = deliveryReport(s)
-      return a.json ? output(report) : console.log(reportMarkdown(report))
-    }
     if (cmd === 'fork') {
       need(tty, 'Fork requires an interactive terminal')
-      const fork = newFork(read(dir), name ?? 'leader')
+      const fork = newFork(await inspect<Fleet>('session', name, { dir }), name ?? 'leader')
       const { dashboard } = await import('../tui/dashboard.ts')
       return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: fork })
     }
     if (cmd === 'attach') {
-      const target = name ?? 'leader',
-        state = read(dir)
-      if (a.json) return output(attachTarget(state, target))
-      const { mode, attempt } = attachMode(state, target)
+      const target = name ?? 'leader'
+      const session = await inspect<Fleet>('session', target, { dir })
+      if (a.json) return output(attachTarget(session, target))
+      const { mode, attempt } = attachMode(session, target)
       if (tty && mode === 'observe') {
         console.log('Observing ' + target + ' · Ctrl+C to leave the task running')
-        return follow(dir, target, { attempt }, (line) => console.log(line))
+        return void (await inspect('logs', target, { dir, attempt, follow: true }, (line) => console.log(line)))
       }
       if (tty && mode === 'reconnect') {
         const { dashboard } = await import('../tui/dashboard.ts')
@@ -352,11 +334,6 @@ async function execute(parsed: Command, tty: boolean) {
       attach(dir, target, attempt)
       return
     }
-    if (cmd === 'logs') {
-      if (a.follow) return follow(dir, name, a, (line) => console.log(a.json ? JSON.stringify(line) : line))
-      return output(recent(dir, name, a))
-    }
-    if (cmd === 'diff') return output(diff(dir, name))
     if (cmd === 'stop' || cmd === 'recover')
       return output(
         (
@@ -399,7 +376,7 @@ async function execute(parsed: Command, tty: boolean) {
     repo,
     cmd: a.watch ? 'watch' : cmd,
     options: a,
-    startInChat: chatFirst && !!read(dir).leader,
+    startInChat: !dir || (chatFirst && 'leader'),
   })
 }
 

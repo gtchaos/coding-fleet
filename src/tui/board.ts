@@ -9,8 +9,7 @@ import {
   type Component,
 } from '@earendil-works/pi-tui'
 import type { Fields, Fleet } from '../types.ts'
-import { liveActivity, recent } from '../orchestration/logs.ts'
-import { diff } from '../orchestration/workers.ts'
+import { rowDetail } from '../runtime/rpc/conversation.ts'
 import { panel, tint } from './chat.ts'
 import { commandHelp } from './commands.ts'
 import { teamHelp as teamKeys } from './keyboard.ts'
@@ -47,7 +46,13 @@ const attention = (row: Fields) => row.attention
 const describe = (m: Fields) => m.body + (m.options?.length ? ' [' + m.options.join(' / ') + ']' : '')
 
 /** The roster keeps selection visible. Pi owns scrolling and reflow inside a detail page. */
-export function teamBoard(cmd: string, state: () => BoardState, handleInput: (raw: string) => void) {
+export function teamBoard(
+  cmd: string,
+  state: () => BoardState,
+  handleInput: (raw: string) => void,
+  loadOutput: (patch: boolean, name: string) => Promise<string>,
+  redraw: () => void,
+) {
   let folded = false,
     top = 0,
     shown = 1
@@ -146,7 +151,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       const result = outcome(snapshot, row.task, data.head, true)
       const info = row.vendor + '  ' + row.model + ' / ' + row.effort
       const summary = hint || result.join(' · ') || row.note || (last && describe(last)) || row.goal
-      const activity = split ? liveActivity(snapshot, row.task, row.state === 'running' ? 6 : 3) : []
+      const activity = split ? (rowDetail(row)?.lines ?? []).slice(row.state === 'running' ? -6 : -3) : []
       const detail = [row.task + ' · ' + row.state, ...(hint ? [hint] : []), ...result, row.goal, ...activity]
       if (row.commit) detail.push('Commit · ' + row.commit)
       const preview = split ? detail.flatMap((line) => wrapTextWithAnsi(clean(line), w - left - 3)) : []
@@ -304,9 +309,12 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       return index
     },
     usage(load: Parameters<typeof usageHistory>[0], redraw: () => void) {
-      const { snapshot, data, index } = state()
+      const { data, index } = state()
       const now = Date.now()
-      const overview = usageView(snapshot, data.tasks, now)
+      const overview = usageView(
+        data.tasks.map((row) => ({ row, ...rowDetail(row)?.usage, limits: rowDetail(row)?.usage.limits ?? [] })),
+        now,
+      )
       usage = usageHistory(load, now, redraw)
       show((width) => usage?.render(width) ?? overview(width))
       resume = index
@@ -354,9 +362,20 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       show([...outcome(snapshot, row.task, data.head), format(row)].join('\n'), key)
     },
     output(patch: boolean, returnToChat?: number) {
-      const { dir, data, index } = state()
-      show(format((patch ? diff : recent)(dir, data.tasks[index].task)) || '(empty)', undefined, patch)
+      const { data, index } = state()
+      show('Loading…', undefined, patch)
       resume = returnToChat
+      const pending = page
+      void loadOutput(patch, data.tasks[index].task)
+        .then(
+          (text) => format(text) || '(empty)',
+          (error) => clean(error),
+        )
+        .then((text) => {
+          if (page !== pending) return
+          content = text
+          redraw()
+        })
     },
   }
 }

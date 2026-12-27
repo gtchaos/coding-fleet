@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { createServer, type Socket } from 'node:net'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -67,7 +68,7 @@ export async function serve(idleMs = 60000) {
         peer.setTimeout(0)
         return
       }
-      let id
+      let id: unknown
       try {
         const parsed = JSON.parse(frame)
         id = parsed.id
@@ -75,7 +76,11 @@ export async function serve(idleMs = 60000) {
         const disconnected = new AbortController()
         peer.once('close', () => disconnected.abort())
         peer.once('end', () => disconnected.abort())
-        const result = await dispatch(parsed.request, AbortSignal.any([shutdown.signal, disconnected.signal]))
+        const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
+        const result = await dispatch(parsed.request, signal, async (line) => {
+          signal.throwIfAborted()
+          if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
+        })
         if (peer.writableEnded) return
         const reply = JSON.stringify({ id, result }) + '\n'
         if (parsed.request.method === 'watch') {
