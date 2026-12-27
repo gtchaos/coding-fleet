@@ -254,6 +254,8 @@ function attention(s: Fleet, summary: ReturnType<typeof progress>, head: string,
     const action = t.failure === 'quota_exhausted' ? 'fleet handoff leader' : 'fleet resume leader'
     return (t.error || 'Leader blocked') + ' · ' + action
   }
+  if (t.task === 'leader' && summary.nextAction === 'pr_exhausted')
+    return 'PR #' + s.pr.number + ' · Review manually · Repair limit reached'
   if (t.task === 'leader' && summary.nextAction === 'ready') return publicationHint(s, head)
   if (t.task === 'review' && summary.nextAction === 'approval_required') return 'Owner approval required'
 }
