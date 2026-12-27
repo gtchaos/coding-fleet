@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { need, text } from '../../../../governance/git.ts'
 import { runCatalog, createRun, chatSendLeader, send } from '../../../../orchestration/leader.ts'
 import { resolveGate } from '../../../../orchestration/protocol.ts'
 import { control } from '../../../../orchestration/workers.ts'
-import { changedRun } from '../../../../store/db/runs/run-store.ts'
+import { changedRun, markRead } from '../../../../store/db/runs/activity.ts'
+import { watch, leave } from '../../../../store/presence.ts'
 import { renameRun, savedRuns } from '../../../../store/store.ts'
 import { workspaceUsage } from '../../../../store/usage.ts'
 import { summaries } from '../../../../store/view.ts'
@@ -28,10 +30,34 @@ export function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequ
   return { value: dir }
 }
 
-export function dashboardRequest(dir: string, { method, name, args: a }: RuntimeRequest): RuntimeResult {
+export function dashboardRequest(
+  dir: string,
+  { method, name, args: a }: RuntimeRequest,
+  signal: AbortSignal,
+): RuntimeResult {
   switch (method) {
     case 'snapshot':
       return { value: changedRun(dir, a.version) }
+    case 'watch': {
+      signal.throwIfAborted()
+      const visit = randomUUID()
+      const since = watch(dir, visit, process.pid)
+      function release() {
+        try {
+          leave(dir, visit, process.pid)
+        } catch (error) {
+          // SQLite may still be busy when the socket closes. The visit ID
+          // keeps a deferred cleanup from ever removing a different viewer.
+          const code = (error as { errcode?: number }).errcode
+          if (code === 5 || code === 6) setTimeout(release, 1000).unref()
+        }
+      }
+      signal.addEventListener('abort', release, { once: true })
+      return { value: since }
+    }
+    case 'markRead':
+      need(text(name) && text(a.id), 'Missing read position')
+      return { value: markRead(dir, name, a.id) }
     case 'decision': {
       let wake
       const value = resolveGate(dir, a.id, a.message, () => {

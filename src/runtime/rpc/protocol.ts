@@ -7,7 +7,18 @@ export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
   return methods.some((m) => m === cmd)
 }
 export type DashboardMethod =
-  'chat' | 'catalog' | 'create' | 'snapshot' | 'list' | 'usage' | 'decision' | 'rename' | 'stop' | 'dispatch'
+  | 'watch'
+  | 'markRead'
+  | 'chat'
+  | 'catalog'
+  | 'create'
+  | 'snapshot'
+  | 'list'
+  | 'usage'
+  | 'decision'
+  | 'rename'
+  | 'stop'
+  | 'dispatch'
 export interface RuntimeRequest {
   method: MailboxMethod | DashboardMethod | 'answer'
   workspace: ReturnType<typeof workspace>

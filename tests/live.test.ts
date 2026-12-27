@@ -14,6 +14,9 @@ import { leaderPrompt, chatSendLeader, leaderBlockReason, send, wake } from '../
 import { connectLeader } from '../src/orchestration/leader-host.ts'
 import { control } from '../src/orchestration/workers.ts'
 import { edit, read } from '../src/store/store.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { databaseFile } from '../src/store/db/orchestration-connection.ts'
+import { updateActivity } from '../src/store/db/runs/activity.ts'
 import { view } from '../src/store/view.ts'
 
 const autoChat = 'node "' + cli + '" --permissions auto'
@@ -967,7 +970,9 @@ test('closing the dashboard leaves the leader working through its turn and the m
   await until(() => !running(owner) && !running(pid))
 
   // The second message was sent before the first reply. Each reply still follows what it answers.
-  fs.writeFileSync(path.join(dir, 'seen'), new Date(Date.now() - 2 * 3600000 - 5000).toISOString())
+  updateActivity(dir, (db, run) => {
+    db.prepare('UPDATE run_visits SET last_seen=? WHERE run_id=?').run(Date.now() - 2 * 3600000 - 5000, run)
+  })
   const third = open(' --resume ' + name.slice(4))
   t.after(() => third.child.kill())
   const done = await third.see('finished turn-2')
@@ -1490,4 +1495,51 @@ test('a session is handed over only while its leader is idle, and the answer nev
   assert.equal(await leader.release(), true)
   assert.equal(leader.connected, false)
   await until(() => !running(owner) && !running(pid), 'the host and its agent to exit')
+})
+
+test('/new keeps the blank chat and draft when an earlier creation finishes late', {
+  skip: !typesKeys,
+  timeout: 30000,
+}, async (t) => {
+  const r = repo(t)
+  r.init()
+  r.stub(
+    'codex',
+    `
+    console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+  `,
+  )
+  const screen = openScreen(autoChat, 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask a question')
+  const db = new DatabaseSync(databaseFile())
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    screen.type('start earlier work\r')
+    await wait(200)
+    screen.type('/new\rkeep latest draft')
+    await screen.see('keep latest draft')
+  } finally {
+    db.close()
+  }
+  const home = path.join(r.cwd, '.git/fleet-node')
+  await until(
+    () => {
+      const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
+      if (!name) return false
+      try {
+        const run = read(path.join(home, name)).leader
+        return run.runs.length === 1 && run.state === 'idle'
+      } catch {
+        return false
+      }
+    },
+    'background turn',
+    Boolean,
+    15000,
+  )
+  assert.match(await screen.see('keep latest draft'), /Ask a question/)
+  screen.type('\x03\x04')
+  assert.equal(await screen.exited, 0)
 })

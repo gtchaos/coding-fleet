@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { need } from '../../governance/git.ts'
+import { activityTables } from './schema/create-activity-tables-sql.ts'
 import { coreTables } from './schema/create-core-tables-sql.ts'
 import { graphTables } from './schema/create-graph-tables-sql.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
@@ -21,7 +22,7 @@ function initialize(file: string) {
   try {
     const db = new DatabaseSync(tmp)
     try {
-      db.exec(coreTables + graphTables)
+      db.exec(coreTables + graphTables + activityTables)
       db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=' + version + '; PRAGMA journal_mode=WAL')
     } finally {
       db.close()

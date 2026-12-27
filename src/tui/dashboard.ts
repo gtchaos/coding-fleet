@@ -38,8 +38,7 @@ import { canDiff } from '../orchestration/workers.ts'
 import { choose, chatReadOnly as readOnly, leaderBlockReason } from '../orchestration/leader.ts'
 import { configure, type Destination } from '../orchestration/notify.ts'
 import { notificationPicker } from './notify.ts'
-import { away, channel, unreadMail, markRead } from './thread.ts'
-import { lastSeen, watch } from '../store/presence.ts'
+import { away, channel, unreadMail } from './thread.ts'
 import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 import { monitorRun } from '../orchestration/run-monitor.ts'
@@ -117,20 +116,35 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     input: Prompt | undefined
   const conversations = new Map<string, Conversation>()
   let chat = startInChat && data.tasks[0] ? channel(data.tasks[0]) : ''
-  let unread = dir ? unreadMail(dir, snapshot.mail ?? []) : new Map<string, string>()
+  let unread = dir ? unreadMail(snapshot.mail ?? [], runtime.positions(dir)) : new Map<string, string>()
   const attention = (t: Fields): string | undefined => t.attention
   // While a dashboard has the run open, nobody needs a notification about it.
-  let leave = () => {},
-    absent: Block | undefined
-  function present(returning = false) {
-    leave()
-    leave = () => {}
-    absent = undefined
-    if (cmd !== 'tui' || !dir) return
-    if (returning) absent = away(lastSeen(dir), snapshot)
-    leave = watch(dir)
+  const activity = new Set<Promise<void>>()
+  function trackActivity(request: Promise<void>) {
+    activity.add(request)
+    void request.finally(() => activity.delete(request))
   }
-  present(true)
+  function watchRun(target: string) {
+    if (cmd === 'tui' && target) return runtime.watch(target).catch(() => undefined)
+  }
+  let navigation = 0
+  let visit = await watchRun(dir)
+  let absent: Block | undefined = away(visit?.since, snapshot)
+  function leave() {
+    if (visit) trackActivity(visit.leave())
+    visit = undefined
+    absent = undefined
+  }
+  async function observedSnapshot(target: string) {
+    const current = navigation
+    const state = await runtime.snapshot(target)
+    if (current === navigation && dir === target && !visit?.connected && !quitting) {
+      const reopened = await watchRun(target)
+      if (current === navigation && !visit?.connected && !quitting) visit = reopened
+      else if (reopened) trackActivity(reopened.leave())
+    }
+    return state
+  }
   const installed = capabilities().filter((c) => c.installed)
   const allowed = vendorList(options.vendors)
   const localTools = () =>
@@ -164,7 +178,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     }
   }
   const monitor = monitorRun({
-    snapshot: runtime.snapshot,
+    snapshot: observedSnapshot,
     onStream() {
       const row = data.tasks[index]
       if (!activeChat || row?.task !== 'leader' || attaching) return
@@ -567,12 +581,13 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     syncLive(row, talk)
     const marker = unread.get(row.task)
     if (!changed() && !side.focused && talk.scroll.isFollowingEnd && marker) {
-      try {
-        markRead(dir, row.task, marker)
-        unread.delete(row.task)
-      } catch {
-        notice = 'Could not save read marker'
-      }
+      const destination = dir
+      unread.delete(row.task)
+      trackActivity(
+        runtime.markRead(dir, row.task, marker).catch(() => {
+          if (dir === destination) notice = 'Could not save read marker'
+        }),
+      )
     }
     return talk
   }
@@ -692,7 +707,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     monitor.schedule(0)
   }
   function applyView(state: Fleet, next: ReturnType<typeof view>) {
-    unread = unreadMail(dir, state.mail ?? [])
+    unread = unreadMail(state.mail ?? [], runtime.positions(dir))
     snapshot = state
     index = Math.max(
       0,
@@ -729,7 +744,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
         /* keep the last known state */
       }
     monitor.close()
-    leave()
     tui.stop({ preserveScreen: true })
     if (working)
       stdout.write(
@@ -780,10 +794,16 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       })
     posting = pending
   }
-  function quit() {
-    if (posting || stops.size) {
-      void Promise.all([posting, ...stops]).then(() => process.exit())
-      return
+  let quitting = false
+  async function quit() {
+    if (quitting) return
+    quitting = true
+    await Promise.all([posting, ...stops])
+    leave()
+    // Do not keep a terminal open if the runtime went away during shutdown.
+    if (activity.size) {
+      setTimeout(() => process.exit(), 1500).unref()
+      await Promise.all(activity)
     }
     process.exit()
   }
@@ -846,7 +866,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     const draft = !dir && !fresh ? conversations.get(chat) : undefined
     function start(permissions: 'ask' | 'auto') {
       const selected = agent ?? choose(repo, { ...opts, catalog })
-      const origin = dir
+      const origin = navigation
       if (opening) throw Error('Opening a conversation. Wait for the first message.')
       opening = true
       queue(
@@ -854,12 +874,13 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
           try {
             const next = await runtime.create(goal, selected, { ...opts, permissions }, images)
             committed()
-            if (dir !== origin) {
+            if (navigation !== origin) {
               background(next, 'wake')
               return
             }
             try {
               await openRun(next, draft)
+              if (dir !== next) background(next, 'wake')
             } catch (error) {
               throw Error('Conversation saved. Reopen with /resume. ' + clean(error))
             }
@@ -900,7 +921,9 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     })
   }
   function clearRun(draft?: Conversation) {
+    navigation++
     monitor.close()
+    leave()
     noticeOnRefresh = ''
     panes.detachWorkers()
     menu = undefined
@@ -915,6 +938,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   }
   /** Keep the current dashboard intact if the requested Run cannot be read. */
   async function openRun(next: string, draft?: Conversation) {
+    const current = navigation
     const state = await runtime.snapshot(next)
     void runtime.catalog().then(
       (next) => {
@@ -923,13 +947,19 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       () => {},
     )
     const nextView = view(next, undefined, state)
+    const opened = await watchRun(next)
+    if (current !== navigation) {
+      if (opened) trackActivity(opened.leave())
+      return
+    }
     clearRun(draft)
+    visit = opened
+    absent = away(visit?.since, state)
     dir = next
     snapshot = state
     data = nextView
     chat = channel(data.tasks[0])
     if (draft) conversations.set(chat, draft)
-    present(true)
     bindLive()
     applyView(state, nextView)
   }
@@ -1087,7 +1117,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   function resetComposer(agent?: Route) {
     clearRun()
     dir = ''
-    present()
     setDraftAgent(agent ?? choose(repo, { ...options, catalog }, true))
     draw()
   }

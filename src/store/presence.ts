@@ -1,57 +1,44 @@
-import fs from 'node:fs'
-import path from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { alive } from '../agents/agents.ts'
+import { readActivity, updateActivity } from './db/runs/activity.ts'
 
-// Who has a Run on screen, and when it was last there. Each dashboard owns one marker named after its process,
-// so two of them never write the same file.
-const marker = (dir: string, pid: number | string = process.pid) => path.join(dir, 'viewer.' + pid)
-const seen = (dir: string) => path.join(dir, 'seen')
-function stamp(dir: string) {
-  const tmp = seen(dir) + '.' + process.pid + '.tmp'
-  fs.writeFileSync(tmp, new Date().toISOString(), { mode: 0o600 })
-  fs.renameSync(tmp, seen(dir))
+function viewers(db: DatabaseSync, run: string) {
+  return db.prepare('SELECT visit_id,pid,opened_at FROM run_viewers WHERE run_id=?').all(run)
+}
+function active(viewer: ReturnType<typeof viewers>[number]) {
+  return alive(Number(viewer.pid), new Date(Number(viewer.opened_at)).toISOString())
+}
+function stamp(db: DatabaseSync, run: string) {
+  db.prepare(`INSERT INTO run_visits(run_id,last_seen) VALUES(?,?)
+    ON CONFLICT(run_id) DO UPDATE SET last_seen=excluded.last_seen`).run(run, Date.now())
 }
 
-/** Mark the Run as on screen. Call the result when it leaves the screen. Presence is a convenience and never fails its caller. */
-export function watch(dir: string) {
-  try {
-    fs.writeFileSync(marker(dir), '', { mode: 0o600 })
-    stamp(dir)
-  } catch {}
-  return () => {
-    try {
-      stamp(dir)
-      fs.rmSync(marker(dir), { force: true })
-    } catch {}
-  }
-}
-export function watched(dir: string) {
-  let names: string[]
-  try {
-    names = fs.readdirSync(dir)
-  } catch {
-    return false
-  }
-  return names.some((name) => {
-    const pid = /^viewer\.(\d+)$/.exec(name)?.[1]
-    if (!pid) return false
-    try {
-      process.kill(Number(pid), 0)
-      return true
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ESRCH') return true
-      // That dashboard died without leaving. Its marker must not silence the Run.
-      try {
-        fs.rmSync(marker(dir, pid), { force: true })
-      } catch {}
-      return false
+// Each opening has its own ID. Closing an older visit must not silence or
+// unregister a newer one, even when the dashboard reused the same PID.
+export function watch(dir: string, visit: string, pid: number) {
+  return updateActivity(dir, (db, run) => {
+    let visible = false
+    for (const viewer of viewers(db, run)) {
+      if (active(viewer)) visible = true
+      else db.prepare('DELETE FROM run_viewers WHERE run_id=? AND visit_id=?').run(run, viewer.visit_id)
     }
+    const previous = db.prepare('SELECT last_seen FROM run_visits WHERE run_id=?').get(run)
+    db.prepare('INSERT INTO run_viewers(run_id,visit_id,pid,opened_at) VALUES(?,?,?,?)').run(
+      run,
+      visit,
+      pid,
+      Date.now(),
+    )
+    stamp(db, run)
+    return previous && !visible ? Number(previous.last_seen) : undefined
   })
 }
-/** When a dashboard last had the Run open, in milliseconds. Undefined before the first visit. */
-export function lastSeen(dir: string) {
-  try {
-    return Date.parse(fs.readFileSync(seen(dir), 'utf8')) || undefined
-  } catch {
-    return undefined
-  }
+export function leave(dir: string, visit: string, pid: number) {
+  updateActivity(dir, (db, run) => {
+    if (db.prepare('DELETE FROM run_viewers WHERE run_id=? AND visit_id=? AND pid=?').run(run, visit, pid).changes)
+      stamp(db, run)
+  })
+}
+export function watched(dir: string) {
+  return readActivity(dir, (db, run) => viewers(db, run).some(active)) ?? false
 }

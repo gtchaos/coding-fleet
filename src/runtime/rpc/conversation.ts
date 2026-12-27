@@ -1,5 +1,6 @@
 import type { runCatalog } from '../../orchestration/leader.ts'
 import { startWorker } from '../jobs/client.ts'
+import type { changedRun } from '../../store/db/runs/activity.ts'
 import { basename } from 'node:path'
 import type { Fields, Fleet, Task, Route } from '../../types.ts'
 import { workspace } from '../../store/workspace.ts'
@@ -8,7 +9,7 @@ import type { summaries } from '../../store/view.ts'
 import type { workspaceUsage } from '../../store/usage.ts'
 import { startsOnMessage } from '../../orchestration/dispatch.ts'
 import { checkStart } from '../../agents/doctor.ts'
-import { callRuntime } from './client.ts'
+import { callRuntime, watchRuntime } from './client.ts'
 import type { DashboardMethod } from './protocol.ts'
 
 function encode(images: DraftImage[] = []) {
@@ -17,7 +18,7 @@ function encode(images: DraftImage[] = []) {
 type Summary = ReturnType<typeof summaries>[number] & { dir: string }
 
 export function conversationClient(ws: ReturnType<typeof workspace>) {
-  let cache: { dir: string; state: Fleet; version: string } | undefined
+  let cache: { dir: string; state: Fleet; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
   function call(method: DashboardMethod, dir: string, args: Fields = {}, name?: string) {
     return callRuntime({ method, workspace: ws, fleet: dir ? basename(dir) : undefined, name, args: { ...args, dir } })
@@ -27,10 +28,19 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       const ticket = ++sequence
       const previous = cache?.dir === dir ? cache : undefined
       const { value } = await call('snapshot', dir, { version: previous?.version })
-      const { state = previous?.state, version } = value as { state?: Fleet; version: string }
+      const { state = previous?.state, version, positions } = value as ReturnType<typeof changedRun>
       if (!state) throw Error('Missing Run snapshot')
-      if (ticket === sequence) cache = { dir, state, version }
+      if (ticket === sequence) cache = { dir, state, version, positions: new Map(positions) }
       return state
+    },
+    positions(dir: string) {
+      return dir === cache?.dir ? cache.positions : undefined
+    },
+    async markRead(dir: string, sender: string, id: string) {
+      await call('markRead', dir, { id }, sender)
+    },
+    watch(dir: string) {
+      return watchRuntime({ method: 'watch', workspace: ws, fleet: basename(dir), args: { dir } })
     },
     async catalog() {
       return (await call('catalog', '')).value as ReturnType<typeof runCatalog>

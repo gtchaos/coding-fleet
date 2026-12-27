@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { repo, cli, task, sid, pty, openTerminal, openScreen, hasTerminal, typesKeys, until } from './helpers.ts'
+import { changedRun } from '../src/store/db/runs/activity.ts'
 import { outcome, recap, transcript, unreadMail } from '../src/tui/thread.ts'
 import { publicationHint } from '../src/store/view.ts'
 import { heading, nextLabel } from '../src/tui/words.ts'
@@ -471,7 +472,7 @@ test('chat leaves leader questions untouched and restores the reading position',
     attempt: state.tasks[0].runs.at(-1).id,
   })
   r.replaceState(state)
-  assert.ok(unreadMail(dir, state.mail).has('api'))
+  assert.ok(unreadMail(state.mail, new Map(changedRun(dir).positions)).has('api'))
   const s = openScreen('node "' + cli + '" tui', 120, 12, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
@@ -500,7 +501,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   assert.equal(mail.at(-1).kind, 'message')
   assert.equal(mail.at(-1).body, 'progress?')
   assert.equal(mail.at(-2).ack, undefined)
-  assert.equal(unreadMail(dir, mail).size, 0)
+  assert.equal(unreadMail(mail, new Map(changedRun(dir).positions)).size, 0)
 })
 
 test('a blocked leader is flagged under Needs You', { skip: !hasTerminal, timeout: 15000 }, async (t) => {

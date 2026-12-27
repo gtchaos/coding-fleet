@@ -76,7 +76,12 @@ export async function serve(idleMs = 60000) {
         peer.once('close', () => disconnected.abort())
         peer.once('end', () => disconnected.abort())
         const result = await dispatch(parsed.request, AbortSignal.any([shutdown.signal, disconnected.signal]))
-        if (!peer.writableEnded) peer.end(JSON.stringify({ id, result }) + '\n')
+        if (peer.writableEnded) return
+        const reply = JSON.stringify({ id, result }) + '\n'
+        if (parsed.request.method === 'watch') {
+          peer.setTimeout(0)
+          peer.write(reply)
+        } else peer.end(reply)
       } catch (e) {
         if (e instanceof UncertainDelivery) return peer.destroy()
         if (!peer.writableEnded) peer.end(JSON.stringify({ id, error: (e as Error).message }) + '\n')
