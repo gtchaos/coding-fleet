@@ -42,8 +42,8 @@ Run `fleet doctor` to see each agent CLI’s version and how far Fleet was check
 ### Fixed
 
 - An agent no longer runs on when the process controlling it is killed. `fleet stop` and its time limit keep working, and a live leader’s agent ends with its host.
-- A CLI that resumes a different session than the one Fleet asked for gets no message. The leader waits with `Session conflict`.
+- A CLI or ACP agent that resumes a different session than the one Fleet asked for gets no message. The leader waits with `Session conflict`.
 - A live turn can no longer be ended by an earlier turn’s late events, and a turn that runs out of time is over before the next one starts.
-- `fleet stop` twice, a failed state write and a host stopped during a turn no longer leave a session locked.
+- `fleet stop` twice, a failed state write and a host stopped during a turn no longer leave a session locked. A stop stays yours even if Fleet died before recording it.
 
 [Commands and shortcuts](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#chat-commands) · [Notification channels](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#notifications) · [PR follow-up](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#open-a-pull-request)
