@@ -18,7 +18,10 @@ const toUser = (before: Fleet, after: Fleet) => added(before, after).filter((m) 
 export const events: Record<string, Event> = {
   decision(before, after) {
     const gate = toUser(before, after).find((m) => m.kind === 'decision_gate')
-    return gate && { title: after.name + ' needs your decision', body: gate.from + ': ' + gate.body }
+    // Permission previews may contain private PR links or commands. The alert destination can be another group.
+    if (!gate) return
+    const body = gate.permission ? 'Review the pending permission in Fleet.' : gate.body
+    return { title: after.name + ' needs your decision', body: gate.from + ': ' + body }
   },
   blocked(before, after) {
     const reason = after.leader?.error
@@ -37,7 +40,7 @@ export const events: Record<string, Event> = {
   // A reply is news only when nothing else is in progress. Until then the Run is still working.
   waiting(before, after) {
     const last = toUser(before, after).at(-1)
-    return last && quiet(after)
+    return last && !last.permission && quiet(after)
       ? { title: after.name + ' is waiting for you', body: last.from + ': ' + last.body }
       : undefined
   },

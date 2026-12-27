@@ -1,3 +1,4 @@
+import { exited, stopRequested } from '../agents/agents.ts'
 import type { Fields } from '../types.ts'
 import { need, text } from '../governance/git.ts'
 import { prepareGroup } from '../integrations/pr-message.ts'
@@ -85,10 +86,13 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
       'PR changed. Notification cancelled.',
     )
     const latest = read(dir)
+    const active = latest.leader?.runs.at(-1)
     need(
       actor(latest) === 'leader' &&
         !latest.leader.userStopped &&
-        latest.leader.runs.at(-1).id === attempt &&
+        active?.id === attempt &&
+        !stopRequested(active) &&
+        !exited(active) &&
         (target || latest.pr?.url === row.url),
       'Request expired. Notification cancelled.',
     )

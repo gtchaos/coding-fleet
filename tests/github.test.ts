@@ -142,7 +142,7 @@ test('Feishu existing PR requests need an unambiguous open PR and named recipien
   assert.ok(r.calls().every((a) => a[1] === 'view' && a.includes('42')))
 })
 
-for (const choice of ['Send', 'Cancel', 'changed'])
+for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
   test('Feishu leader asks a colleague to merge · ' + choice, async (t) => {
     const r = existingPr(t),
       state = r.call('history')
@@ -150,6 +150,7 @@ for (const choice of ['Send', 'Cancel', 'changed'])
     state.pr = { url, number: 42, head: r.head, repo: 'acme/example', base: 'main', branch: 'integration' }
     const run = {
       id: 'turn',
+      log: path.join(r.tmp, 'turn.log'),
       live: choice === 'Cancel' ? undefined : 'session',
       owner: process.pid,
       startedAt: new Date().toISOString(),
@@ -180,10 +181,12 @@ for (const choice of ['Send', 'Cancel', 'changed'])
     assert.doesNotMatch(gate.body, /ou_1|private-token/)
     assert.deepEqual(gate.options, ['Cancel', 'Send'])
     assert.deepEqual(r.messages(), [])
+    if (choice === 'stopped') fs.writeFileSync(run.log + '.stop', '')
     if (choice === 'changed') r.patch({ headRefOid: 'new' })
     r.call('gates', 'resolve', gate.id, '--message', choice === 'Cancel' ? 'Cancel' : 'Send')
     const result = await pending
     if (choice === 'changed') assert.match(result.error, /PR changed/)
+    else if (choice === 'stopped') assert.match(result.error, /Request expired/)
     else assert.equal(result.notification, choice === 'Send' ? 'sent' : 'cancelled', JSON.stringify(result))
     if (choice === 'Send') {
       assert.match((await request()).error, /Already requested/)

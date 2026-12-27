@@ -155,6 +155,23 @@ test('checks under way are work in progress, and ones that died are reported to 
   assert.match(told[0].body, /fleet recover api, then fleet finish api/)
 })
 
+test('PR permission previews stay inside Fleet even when away alerts use another group', (t) => {
+  const { dir } = run(t)
+  const before = read(dir),
+    after = structuredClone(before)
+  const preview = 'feishu · @Ada · https://github.com/org/private/pull/42 · Private title'
+  const gate = post(after, 'leader', 'user', preview, 'turn', 'decision_gate', {
+    permission: true,
+    key: 'pr-notify:42',
+  })
+  assert.deepEqual(news(before, after), {
+    title: 'demo needs your decision',
+    body: 'leader: Review the pending permission in Fleet.',
+  })
+  assert.equal(news(before, after, ['waiting']), undefined)
+  assert.equal(gate.body, preview)
+})
+
 test('a finished task is announced, and the user chooses which events are', (t) => {
   const { dir } = run(t),
     before = read(dir),
