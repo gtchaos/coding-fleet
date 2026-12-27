@@ -2,7 +2,8 @@
   "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "vcs": {"enabled": true, "clientKind": "git", "useIgnoreFile": true},
   "files": {"includes": ["bin/**", "src/**", "scripts/**", "tests/**"]},
-  "formatter": {"enabled": false},
+  "formatter": {"enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 120},
+  "javascript": {"formatter": {"quoteStyle": "single", "semicolons": "asNeeded"}},
   "assist": {"enabled": false},
   "linter": {
     "enabled": true,
