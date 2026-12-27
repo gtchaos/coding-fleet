@@ -58,7 +58,11 @@ Ask the leader “After creating the PR, request review in Feishu and mention Ad
 
 Use `--mention=all` for everyone or `--mention=none` for no mentions. Omit `--mention` to use the configured default. An unknown name cancels the notification.
 
-This is separate from `/notify` alerts. Only an explicit request on a confirmed new PR sends the submitted title and verified link. The usual gate and publication authorization still apply. Reuse, repairs and uncertain creation skip the message. Check the separate Feishu outcome (`feishu` in JSON). Failure or uncertain delivery leaves the PR intact. Fleet never retries the notification.
+Creation sends once after confirmed publication. Reuse, repairs and uncertain creation skip the message.
+
+For an **existing PR**, ask “请 Ada 再 Review 一下这个 PR” or “请 Lin 帮忙合入 #42”. Check the Feishu group mention, request and PR link, then choose **Send**. Fleet leaves GitHub approval and merging to your colleague. [CLI examples](docs/guide.md#existing-pr-requests)
+
+PR requests are separate from `/notify` alerts. Fleet reports the Feishu outcome separately and never retries automatically.
 
 ## How it works
 

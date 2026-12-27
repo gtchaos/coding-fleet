@@ -186,6 +186,21 @@ With an authenticated GitHub CLI and a dedicated branch on the target repository
 
 To request review on a newly created PR, [configure the Feishu bot](../README.md#feishu-pr-review-requests) and run `fleet pr create --notify=feishu --mention=Ada,Lin`. The only supported PR notification channel is `feishu`. Omit `--mention` to use the local default, or specify `all` or `none`.
 
+### Existing PR requests
+
+With the same Feishu bot and member aliases, ask the leader “Please ask Ada to review this PR again” or “请 Lin 帮忙合入 #42”. Check the preview and select **Send** within 90 seconds. Cancelling, timing out or changing the PR head stops the send.
+
+From a Run, these explicit shell commands send immediately.
+
+```sh
+fleet pr notify --notify=feishu --mention=Ada
+fleet pr notify 42 --notify=feishu --mention=Lin --request=merge
+```
+
+Omit the target for the Run’s linked PR, or supply an open PR number or URL from the same repository. Use named aliases only. Review is the default. Merge requests require a non-draft PR. The bot mentions colleagues in the group. It does not assign GitHub reviewers, approve or merge.
+
+### Automatic follow-up
+
 For unattended follow-up, start a managed Run with `fleet run "Fix login" --publish merge`. Fleet checks its ready PR every minute for up to 24 hours. Failed CI or new findings trigger up to three repair rounds.
 
 Squash merge requires a passing local gate, successful CI, approval from someone other than the author on the latest commit, no outstanding review requests or unresolved threads, and a clean GitHub merge status. Fleet mentions the assignees (or author) on merge or exhaustion.
@@ -258,6 +273,7 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | `fleet repair --plan fixes.json --commit SHA --reason "Timeout failure"` | Add repair tasks within the original scope and approved routes. |
 | `fleet pr` | Inspect the associated PR and its head. |
 | `fleet pr allow --draft` | Authorize the managed leader to publish once for this audit, target and draft mode. |
+| `fleet pr notify 42 --notify=feishu --mention=Ada` | Request review in Feishu. Add `--request=merge` to ask Ada to merge. |
 | `fleet pr create --draft` | Push the verified commit and open or update a draft PR. Omit `--draft` to create a ready PR. |
 | `fleet pr open` | Open the PR in your browser. |
 | `fleet pr checks` | Show the latest GitHub checks. |

@@ -42,6 +42,7 @@ export const commands: Record<string, CommandSpec> = {
   pr: spec('Inspect the pull request', '', '', {
     allow: spec('Authorize publication once', '', 'base draft'),
     create: spec('Publish the audited commit', '', 'base draft title body notify mention'),
+    notify: spec('Ask colleagues to review or merge an open PR', '[NUMBER|URL]', 'notify mention request'),
     open: spec('Open the PR in a browser'),
     checks: spec('Show GitHub checks'),
     fix: spec('Request local PR repair', '', 'retry'),
@@ -122,6 +123,10 @@ const examples: Record<string, string[]> = {
     'Default 100 lines within 64 KiB. --raw skips event summaries.',
   ],
   doctor: ['fleet doctor --agent claude', 'fleet doctor --agent agy --transport acp'],
+  'pr notify': [
+    'fleet pr notify --notify=feishu --mention=Ada,Lin   Request review of the current Run’s PR',
+    'fleet pr notify 42 --notify=feishu --mention=Ada --request=merge   Ask Ada to merge. Fleet never merges here.',
+  ],
   'pr create': [
     'fleet pr create --notify=feishu   Use the configured mention default (none unless set)',
     'fleet pr create --notify=feishu --mention=Ada,Lin',
@@ -156,6 +161,7 @@ const labels: Record<string, string> = {
   limit: 'COUNT',
   notify: 'feishu',
   mention: 'default|none|all|ALIAS[,ALIAS...]',
+  request: 'review|merge',
   transport: 'acp|cli',
   permissions: 'auto|ask',
   publish: 'draft|ready|merge',
@@ -246,6 +252,7 @@ export function help(name?: string, sub?: string) {
     ].join('\n')
   const c = lookup(name, sub)
   const path = [name, sub].filter(Boolean).join(' ')
+  const flagLabels = path === 'pr notify' ? { ...labels, mention: 'ALIAS[,ALIAS...]' } : labels
   return [
     ('fleet ' + path + ' ' + c.arg).trim(),
     c.summary,
@@ -255,7 +262,7 @@ export function help(name?: string, sub?: string) {
         (k) =>
           '  --' +
           k +
-          (bool.has(k) ? '' : ' ' + (labels[k] ?? k.toUpperCase())) +
+          (bool.has(k) ? '' : ' ' + (flagLabels[k] ?? k.toUpperCase())) +
           (fileText.has(k) ? '   or --' + k + '-file PATH' : ''),
       ),
     ...Object.entries(c.children ?? {}).map(([k, v]) => '  fleet ' + name + ' ' + k + ' ' + v.arg + '  ' + v.summary),

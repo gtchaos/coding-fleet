@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
+import { leaderPrompt } from '../src/orchestration/leader.ts'
+import { execFile, execFileSync } from 'node:child_process'
 import { repo, cli, sid, openTerminal, typesKeys, task, until } from './helpers.ts'
 import { reviewAction } from '../src/orchestration/follow-pr.ts'
 import { checks } from '../src/integrations/github.ts'
@@ -101,6 +103,95 @@ function mockFeishu(r: ReturnType<typeof fixture>) {
           .map((line) => JSON.parse(line))
       : []
 }
+
+function existingPr(t: Pick<import('node:test').TestContext, 'after'>) {
+  const r = fixture(t),
+    messages = mockFeishu(r)
+  r.env.FLEET_FEISHU_MEMBERS = JSON.stringify({ 小李: 'ou_1' })
+  r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
+  fs.writeFileSync(
+    r.env.PR!,
+    JSON.stringify({
+      url,
+      number: 42,
+      title: '修复缓存',
+      state: 'OPEN',
+      isDraft: false,
+      headRefOid: r.head,
+      headRefName: 'integration',
+      baseRefName: 'main',
+    }),
+  )
+  return { ...r, messages }
+}
+
+test('Feishu existing PR requests need an unambiguous open PR and named recipients', (t) => {
+  const r = existingPr(t)
+  const args = ['pr', 'notify', '--notify=feishu', '--mention=小李']
+  assert.match(r.fail(...args).message, /no linked PR/)
+  r.fail(...args, url.replace('Example', 'Other'))
+  r.fail(...args, '42', '--request=approve')
+  for (const name of ['all', 'default', 'unknown']) r.fail('pr', 'notify', '42', '--notify=feishu', '--mention=' + name)
+  r.patch({ state: 'CLOSED' })
+  r.fail(...args, '42')
+  r.patch({ state: 'OPEN', isDraft: true })
+  r.fail(...args, '42', '--request=merge')
+  assert.deepEqual(r.messages(), [])
+  assert.equal(r.call(...args, url).feishu, 'sent')
+  assert.equal(r.messages()[0].content.text, '<at user_id="ou_1">Reviewer</at>\nPR review requested: 修复缓存\n' + url)
+  assert.ok(r.calls().every((a) => a[1] === 'view' && a.includes('42')))
+})
+
+for (const choice of ['Send', 'Cancel', 'changed'])
+  test('Feishu leader asks a colleague to merge · ' + choice, async (t) => {
+    const r = existingPr(t),
+      state = r.call('history')
+    state.permissions = 'auto'
+    state.pr = { url, number: 42, head: r.head, repo: 'acme/example', base: 'main', branch: 'integration' }
+    const run = {
+      id: 'turn',
+      live: choice === 'Cancel' ? undefined : 'session',
+      owner: process.pid,
+      startedAt: new Date().toISOString(),
+    }
+    state.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [run] }
+    fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(state))
+    assert.match(leaderPrompt(state, [], ''), /pr notify .*--request=review\|merge/)
+    assert.doesNotMatch(leaderPrompt(state, [], '', true), /pr notify/)
+    const args = ['pr', 'notify', '--notify=feishu', '--mention=小李', '--request=merge', '--json']
+    const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: run.live ?? run.id, FLEET_NAME: 'demo' }
+    const request = () =>
+      promisify(execFile)(process.execPath, [cli, ...args], { cwd: r.cwd, env, timeout: 30000 }).then(
+        ({ stdout }) => JSON.parse(stdout),
+        (error) => ({ error: error.stdout || error.message }),
+      )
+    let earlyResult: unknown
+    const pending = request().then((result) => (earlyResult = result))
+    const [gate] = await until(
+      () => {
+        assert.equal(earlyResult, undefined, JSON.stringify(earlyResult))
+        return r.call('gates')
+      },
+      'Feishu confirmation',
+      (g) => g.length,
+      20000,
+    )
+    assert.match(gate.body, /@小李.*pull\/42.*merge.*修复缓存/)
+    assert.doesNotMatch(gate.body, /ou_1|private-token/)
+    assert.deepEqual(gate.options, ['Cancel', 'Send'])
+    assert.deepEqual(r.messages(), [])
+    if (choice === 'changed') r.patch({ headRefOid: 'new' })
+    r.call('gates', 'resolve', gate.id, '--message', choice === 'Cancel' ? 'Cancel' : 'Send')
+    const result = await pending
+    if (choice === 'changed') assert.match(result.error, /PR changed/)
+    else assert.equal(result.feishu, choice === 'Send' ? 'sent' : 'cancelled', JSON.stringify(result))
+    if (choice === 'Send') {
+      assert.match((await request()).error, /Already requested/)
+      assert.match(r.messages()[0].content.text, /Please merge this PR if ready: 修复缓存/)
+    }
+    assert.equal(r.messages().length, choice === 'Send' ? 1 : 0)
+    assert.ok(r.calls().every((a) => a[0] === 'pr' && a[1] === 'view'))
+  })
 
 test('Feishu CLI rejects invalid notification options before contacting GitHub', (t) => {
   const r = fixture(t)

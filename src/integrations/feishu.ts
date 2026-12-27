@@ -17,6 +17,17 @@ function mentions(request: string, env: NodeJS.ProcessEnv) {
 }
 
 export async function notifyFeishu(request: string, title: unknown, url: string, env = process.env, post = fetch) {
+  const message = prepareFeishu(request, title, url, 'review', env)
+  return typeof message === 'string' ? message : message.send(post)
+}
+
+export function prepareFeishu(
+  request: string,
+  title: unknown,
+  url: string,
+  action: 'review' | 'merge',
+  env = process.env,
+) {
   const hook = env.FLEET_FEISHU_WEBHOOK
   if (!hook || !/^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]+$/.test(hook))
     return 'failed: check FLEET_FEISHU_WEBHOOK'
@@ -33,8 +44,13 @@ export async function notifyFeishu(request: string, title: unknown, url: string,
     .replaceAll('&', '＆')
     .replaceAll('<', '＜')
     .replaceAll('>', '＞')
-    .replace(/[\r\n]+/g, ' ')
-  const text = [prefix, 'PR review requested: ' + safe, url].filter(Boolean).join('\n')
+    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+  const summary = (action === 'merge' ? 'Please merge this PR if ready: ' : 'PR review requested: ') + safe
+  const text = [prefix, summary, url].filter(Boolean).join('\n')
+  return { summary, send: (post = fetch) => sendFeishu(hook, text, post) }
+}
+
+async function sendFeishu(hook: string, text: string, post: typeof fetch) {
   try {
     const response = await post(hook, {
       method: 'POST',

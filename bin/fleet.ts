@@ -19,6 +19,7 @@ import { discover, vendorList } from '../src/agents/agents.ts'
 import { start, background, wake, send, ask, reply } from '../src/orchestration/leader.ts'
 import { progressNote, inbox, ack, openGate, gates, resolveGate } from '../src/orchestration/protocol.ts'
 import { followPR, pausePR } from '../src/orchestration/follow-pr.ts'
+import { requestPrHelp } from '../src/orchestration/pr-notify.ts'
 import { delivery } from '../src/orchestration/delivery.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../src/tui/format.ts'
 import { audit, gate, amend } from '../src/governance/audit.ts'
@@ -294,6 +295,7 @@ async function main() {
   acted = { dir, cmd, sub, name }
   if (!panel) {
     if (cmd === 'pr') {
+      if (sub === 'notify') return output(await requestPrHelp(dir, name, a))
       if (sub === 'follow') return output(await followPR(dir, a.retry))
       if (sub === 'pause') return output(pausePR(dir))
       const pr: Fields = await delivery(dir, sub ?? 'view', a)

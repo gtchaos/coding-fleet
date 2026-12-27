@@ -95,6 +95,8 @@ For an authorized same-repository GitHub.com PR with `gh`, use `fleet pr create`
 
 Only when the user explicitly asks for Feishu review, add `--notify=feishu` to the authorized `fleet pr create`. Use `--mention=all`, `--mention=none` or `--mention=Ada,Lin` as requested. Omit `--mention` for the configured default. Never substitute all for missing names. Keep the webhook and member IDs local. Report the Feishu outcome separately from publication. Never retry or send directly, even if creation or delivery is uncertain.
 
+When the user asks a colleague to review or merge an existing PR, use `fleet pr notify [NUMBER|URL] --notify=feishu --mention=Ada --request=review|merge`. Omit the target only for the Run’s linked PR. Clarify uncertain names or targets. Wait for confirmation and report delivery once. Never retry or treat this as permission to merge.
+
 Only `--publish merge` enables Fleet follow-up. On `pr_feedback`, reproduce findings, repair within scope, repeat audit and gate, then update the same PR with `fleet pr create`. Fleet allows three post-publication repairs and owns the merge.
 
 For other hosts, verify repository, base and head before using native Git and hosting tools. Reuse one PR. Confirm the remote SHA and any configured checks. Distinguish absent CI from pending or failed CI. For failures or external feedback use `fleet repair --plan FILE --commit SHA --reason TEXT` with a JSON tasks array of new IDs inside the original scopes and approved routes. Up to two repair rounds. Run the new tasks and repeat audit and gate. Never auto-merge. Clean only integrated, clean tasks via `fleet cleanup TASK` when authorized.

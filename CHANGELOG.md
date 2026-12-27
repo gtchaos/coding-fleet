@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask the leader to mention a colleague in Feishu for review or merge of an existing PR. `fleet pr notify` leaves GitHub unchanged.
+
 - `fleet pr create` now separates the channel (`--notify=feishu`) from recipients (`--mention=Ada,Lin`, `--mention=all` or `--mention=none`). Omit `--mention` for the configured default. The former combined flag has been removed.
 
 ## v0.4.1 — 2026-12-27
