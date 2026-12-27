@@ -17,7 +17,7 @@ import {adapters} from '../agents/adapters.ts'
 import {checkStart,nativeModels} from '../agents/doctor.ts'
 import {attached,exited,identified,resumable,recovery,capabilities,discover,route,invocation,execute,observe,cleanEnv,vendorList} from '../agents/agents.ts'
 
-import {claimSession,SessionBusy} from './session.ts'
+import {claiming,SessionBusy} from './session.ts'
 import {cli,references} from '../paths.ts'
 const workflow=fileURLToPath(new URL('fleet.md',references))
 
@@ -336,7 +336,9 @@ export function beginLeaderTurn(s:Fleet,run:Run,batch:Message[],rules:string) {
 
 export function finishLeaderTurn(s:Fleet,run:Run) {
   const leader=s.leader, stored=leader?.runs.at(-1)
-  if (stored?.id!==run.id) {
+  // An attempt ends once. Whoever released or recovered its session first has settled it, and a
+  // live session's last word, arriving after that, changes nothing.
+  if (stored?.id!==run.id || stored.state!=='running') {
     if (run.live) return
     throw Error('Leader changed')
   }
@@ -388,7 +390,7 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
   }
   const rules=instructions('Leader')
   for (;;) {
-    const turn=edit(dir,s=>{
+    const turn=claiming(dir,(s,claim)=>{
       const c=s.leader
       need(c,'No managed leader')
       if (attached(c)) {
@@ -433,13 +435,14 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
       if (retryWake) need(pending.length,'No pending events to resume')
       if (!resume && !pending.length) return
       if (!checkTurnBudget(c,pending)) return
+      let writer:ReturnType<typeof claim>
       try {
         const prior=replacement||retryStart||retryHandoff?undefined:
           resume || !last || resumable(last) || last.evidence==='mismatch' || last.unexpectedModel ? last : latestIdentifiedRun(c)
         const run:Launched={...invocation(replacement??c.agent,prior,false,s.permissions!=='ask',s.base===''),id:randomUUID(),owner:process.pid,startedAt:new Date().toISOString(),
           state:'running',log:path.join(dir,randomUUID()+'.log')}
         if (s.base && (!last || replacement)) run.startDigest=cleanStart(s.root)
-        const writer=claimSession(dir,'leader',run.agent!,run.session,{fresh:!run.resuming})
+        writer=claim('leader',run.agent!,run.session,{fresh:!run.resuming})
         delete c.userStopped
         const batch=retryHandoff??pending.slice(0,resume && !retryWake?7:8)
         if (retryHandoff) {
@@ -456,6 +459,8 @@ export async function wake(dir:string,resume?:Fields,transfer=false) {
           'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',last.id,'resume'))
         return {run,c,s,writer,input:beginLeaderTurn(s,run,batch,rules)}
       } catch(e) {
+        // No turn starts, so nothing holds the session.
+        writer?.release()
         if (resume || !(e instanceof Error)) throw e
         // The warm host will consume the pending mail through its normal pump.
         if (e instanceof SessionBusy && e.local) return

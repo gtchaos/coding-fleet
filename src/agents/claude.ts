@@ -1,7 +1,7 @@
 import {once} from 'node:events'
 import {createInterface} from 'node:readline'
-import {spawn,spawnSync} from 'node:child_process'
-import {killGroup,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
+import {spawnSync} from 'node:child_process'
+import {killGroup,startAgent,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
 import fs,{readFileSync} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -40,9 +40,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     // Without the bypass the CLI sends what it would prompt for to its host, as it does for the Agent SDK.
     ...(opts.auto?['--permission-mode','bypassPermissions']:['--permission-prompt-tool','stdio']),
     ...(opts.old?['--resume',opts.old]:['--session-id',requested])]
-  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']})
-  const onAbort=()=>killGroup(child.pid)
-  opts.signal?.addEventListener('abort',onAbort,{once:true})
+  const {child,end}=startAgent(binary,args,cwd,env,opts.signal)
   let closed=false, sessionId:string|undefined=opts.old
   let activeTurn:{
     hooks:LiveHooks,streamed:string,tokens?:number,resolve:(r:LiveTurnResult)=>void,clock:ReturnType<typeof turnClock>
@@ -104,6 +102,8 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     if (typeof msg.session_id==='string') {
       sessionId=msg.session_id
       activeTurn.hooks.onSession?.(sessionId)
+      // Whoever hears the session named may close it, and the turn with it.
+      if (!activeTurn) return
     }
     if (msg.type==='stream_event') {
       const ev=msg.event
@@ -167,7 +167,8 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
       })
     },
     interrupt() {killGroup(child.pid)},
-    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+    // Whoever closes the session ends the turn in it too. Nothing is left that could.
+    close() {cleanup('Claude live session closed');lines.close();end()}
   }
 }
 

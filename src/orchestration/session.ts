@@ -5,10 +5,10 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {adapters} from '../agents/adapters.ts'
-import type {Route,Tool} from '../types.ts'
+import type {Fleet,Route,Tool} from '../types.ts'
 import {alive,discover,nativeSession} from '../agents/agents.ts'
 import {need} from '../governance/git.ts'
-import {locked,receipt} from '../store/store.ts'
+import {edit,locked,receipt} from '../store/store.ts'
 
 export class SessionBusy extends Error {
   local:boolean
@@ -24,8 +24,9 @@ function storage(tool:string) {
   return fs.existsSync(root)?fs.realpathSync(root):path.resolve(root)
 }
 
-// External CLIs need not honor Fleet locks. Check known resume arguments
-// and optional native activity reports, without logging the command line.
+// External CLIs need not honor Fleet locks, so this is a best effort: the resume words each adapter declares,
+// with the ID anywhere after one, and optional native activity reports. A session a CLI switches to from
+// inside its own interface cannot be seen. The command line is never logged.
 function checkExternal(agent:Route,root:string,id:string) {
   const {tool}=agent, session=nativeSession(tool,agent.transport)
   if (!session) return
@@ -50,7 +51,8 @@ function checkExternal(agent:Route,root:string,id:string) {
     if (command===argv) continue
     const args=argv.trim().split(/\s+/)
     if (session.fork?.(id).every(arg=>args.includes(arg))) continue
-    need(!args.some((arg,i)=>flags.includes(arg) && args[i+1]===id || flags.some(f=>arg===f+'='+id)),conflict)
+    const resumed=args.findIndex(arg=>flags.includes(arg))
+    need(!(resumed>=0 && args.includes(id,resumed+1)) && !args.some(arg=>flags.some(f=>arg===f+'='+id)),conflict)
   }
 }
 
@@ -89,4 +91,21 @@ export function claimSession(dir:string,name:string,agent:Route,id?:string|null,
     if (!fresh) checkExternal(agent,root,id)
     return {track,release}
   } catch(e) {release();throw e}
+}
+
+type Claim=(name:string,agent:Route,id?:string|null,options?:{live?:boolean,fresh?:boolean})=>ReturnType<typeof claimSession>
+/** Change a Run's state together with the sessions that change takes. A session claimed for a change
+ *  that was never saved is released, so the next try finds it free. */
+export function claiming<T>(dir:string,change:(s:Fleet,claim:Claim)=>T) {
+  const held:NonNullable<ReturnType<typeof claimSession>>[]=[]
+  try {
+    return edit(dir,s=>change(s,(...claimed)=>{
+      const writer=claimSession(dir,...claimed)
+      if (writer) held.push(writer)
+      return writer
+    }))
+  } catch(e) {
+    for (const writer of held) writer.release()
+    throw e
+  }
 }

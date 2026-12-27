@@ -1,4 +1,4 @@
-import type {Fields,Launched} from '../types.ts'
+import type {Fields,Fleet,Launched} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -6,7 +6,7 @@ import {instructions} from '../governance/brief.ts'
 import {turnImages} from '../store/images.ts'
 import {edit,read} from '../store/store.ts'
 import {mayTurn} from '../store/rules.ts'
-import {attached,cleanEnv,identified,stalled} from '../agents/agents.ts'
+import {attached,cleanEnv,identified,stalled,witness} from '../agents/agents.ts'
 import {openLiveSession,supportsLive,type LiveSession} from '../agents/live.ts'
 import {background,checkTurnBudget,beginLeaderTurn,finishLeaderTurn} from './leader.ts'
 import {claimSession,SessionBusy} from './session.ts'
@@ -37,6 +37,8 @@ export interface LiveLeaderController {
 /** Keeps one warm persistent leader process for instant, token-by-token streaming. Runs inside leader-host. */
 export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=onStream):LiveLeaderController {
   let writer:ReturnType<typeof claimSession>, remote=false
+  /** The session a CLI opened in place of the one it was asked to resume. */
+  let conflict:string|undefined
   let session:LiveSession|undefined
   let opening:Promise<LiveSession|undefined>|undefined
   let busy=false, fallback=false, closed=false, sessionKey='', activeRunId='', lastRun:string|undefined
@@ -58,6 +60,8 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     tickTimer=active?setInterval(()=>{if(stream.streaming && !stream.text) onStream()},1000):undefined
     tickTimer?.unref()
   }
+
+  const sessionConflict=(named:string)=>'Session conflict. The CLI opened '+named+', not the session it was asked for. Inspect fleet history before continuing.'
 
   function dropSession() {
     session?.close()
@@ -94,12 +98,20 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
     opening=(async()=>{
       let opened:LiveSession|undefined
       remote=false
+      conflict=undefined
       try {
         writer=claimSession(dir,'leader',c.agent,old,{live:true})
         opened=await openLiveSession(c.agent,snap.root,
           {...cleanEnv(),FLEET_ROLE:'leader',FLEET_TURN:token,FLEET_NAME:snap.name},
           {old,auto:snap.permissions!=='ask',token,signal:lifecycle.signal})
         if (closed) {opened.close();return}
+        // Asked for one session, the CLI opened another. The lock held is not for that one, so it gets no word.
+        if (old && opened.sessionId && opened.sessionId!==old) {
+          conflict=opened.sessionId
+          opened.close()
+          dropSession()
+          return
+        }
         if (!old) writer=claimSession(dir,'leader',c.agent,opened.sessionId??opened.requestedId,{live:true,fresh:true})
         if (opened.pid) writer?.track(opened.pid)
         session=opened
@@ -146,32 +158,48 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
         }
         const live=await ensureSession(false)
         if (closed) return
-        if (!live) {
-          setStreaming(false)
-          if (remote) return
-          onState()
-          background(dir,'wake')
-          return
-        }
         const rules=instructions('Leader')
-        const claimed=edit(dir,s=>{
+        // Take the waiting events for one turn of the session that was opened, or of the one that was refused.
+        const claim=(s:Fleet,opened?:LiveSession)=>{
           const leader=s.leader
           if (!leader || leader.state==='running' || leader.state==='blocked' || attached(leader)) return
           const due=waiting(s)
           if (!due.length || !checkTurnBudget(leader,due)) return
           const batch=due.slice(0,8)
           const old=latestSession(leader)
-          if (leader.runs.at(-1)?.id!==lastRun) return
-          const sid=live.sessionId??old??null
+          if (opened && leader.runs.at(-1)?.id!==lastRun) return
+          const sid=old??opened?.sessionId??null
           const run:Launched={
-            id:randomUUID(),live:live.token,owner:process.pid,pid:live.pid,
+            id:randomUUID(),live:opened?.token??randomUUID(),owner:process.pid,pid:opened?.pid,
             agent:leader.agent,argv:[leader.agent.binary??leader.agent.tool,'live'],
-            transport:leader.agent.transport,session:sid,requested:sid,resuming:!!old,
+            transport:leader.agent.transport,session:sid,requested:sid??opened?.requestedId??null,resuming:!!old,
             evidence:sid?(old?'confirmed':'observed'):'unknown',
             startedAt:new Date().toISOString(),state:'running',log:path.join(dir,randomUUID()+'.log')
           }
           return {run,batch,timeout:(leader.timeout??900)*1000,input:beginLeaderTurn(s,run,batch,rules)}
-        })
+        }
+        if (!live) {
+          setStreaming(false)
+          if (remote) return
+          if (conflict) {
+            // Record the turn that was refused, as a background turn that came back under another ID is recorded.
+            // No other process may take it instead: the conflict is the CLI's, whoever asks.
+            const named=conflict
+            edit(dir,s=>{
+              const refused=claim(s)?.run
+              if (!refused) return
+              fs.writeFileSync(refused.log,JSON.stringify({type:'session',sid:named})+'\n',{flag:'wx',mode:0o600})
+              witness(refused,named)
+              finishLeaderTurn(s,{...refused,state:'failed',success:false,error:sessionConflict(named)})
+            })
+            onState()
+            return
+          }
+          onState()
+          background(dir,'wake')
+          return
+        }
+        const claimed=edit(dir,s=>claim(s,live))
         if (!claimed) {dropSession();setStreaming(false);onState();return}
         const {run,batch,timeout,input}=claimed
         activeRunId=lastRun=run.id
@@ -194,8 +222,11 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           result=await live.turn(input,{
             onSession(sid) {
               if (sid!==run.session) writeLog({type:'session',sid})
-              run.session=sid
-              run.evidence=run.resuming?'confirmed':'observed'
+              // An agent that answers as another session ends the turn. What it goes on to say is not this turn's.
+              if (!witness(run,sid)) {
+                run.error=sessionConflict(sid)
+                live.close()
+              }
             },
             onPhase(phase) {
               if (!stream.text) {stream.phase=phase;notifyStream(true)}
@@ -230,16 +261,15 @@ export function createLiveLeader(dir:string,onStream:()=>void,onState:()=>void=o
           activeRunId=''
           try {fs.closeSync(fd)} catch {}
         }
-        if (result.session) {
-          run.session=result.session
-          run.evidence=run.resuming?'confirmed':'observed'
-        }
+        if (result.session && !witness(run,result.session)) run.error??=sessionConflict(result.session)
+        if (run.evidence==='mismatch') result={ok:false,answer:'',tokens:result.tokens,error:run.error}
         run.state=result.ok?'passed':'failed'
         run.success=result.ok
         if (result.tokens!==undefined) run.tokens=result.tokens
         if (result.failure) run.failure=result.failure
         if (result.error) run.error=result.error
         if (result.answer) run.answer=result.answer.slice(-8000)
+        if (run.evidence==='mismatch') live.close()
         if (!result.ok && live.closed) dropSession()
         edit(dir,s=>finishLeaderTurn(s,run))
         setStreaming(false)

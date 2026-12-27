@@ -1,6 +1,6 @@
 import {createInterface} from 'node:readline'
-import {spawn,spawnSync} from 'node:child_process'
-import {turnEnv,killGroup,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
+import {spawnSync} from 'node:child_process'
+import {turnEnv,killGroup,startAgent,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveTurnResult,type LiveHooks,type OpenLive} from './stream.ts'
 import path from 'node:path'
 import {version} from '../paths.ts'
 import {need} from '../governance/git.ts'
@@ -39,9 +39,7 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     ...turnEnv.flatMap(k=>env[k]?['-c',`shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`]:[]),
     ...(agent.effort?['-c','model_reasoning_effort='+JSON.stringify(agent.effort)]:[])
   ]
-  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']})
-  const onAbort=()=>killGroup(child.pid)
-  opts.signal?.addEventListener('abort',onAbort,{once:true})
+  const {child,end}=startAgent(binary,args,cwd,env,opts.signal)
   let closed=false, seq=0, threadId:string|undefined, activeTurnId:string|undefined
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer:NodeJS.Timeout}>()
   let activeTurn:{
@@ -63,10 +61,11 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     (id,{optionId,withdrawn},request)=>{if (!withdrawn) send({id,result:{decision:optionId??request.options[1].optionId}})},
     (_,id,request)=>send({id,result:{decision:request.options[1].optionId}}))
   const send=(frame:Fields)=>{if(!closed && child.stdin.writable) child.stdin.write(JSON.stringify(frame)+'\n')}
-  const request=(method:string,params:Fields,timeoutMs=10000)=>new Promise<Fields>((resolve,reject)=>{
+  // `answered` reads the answer as it arrives, before the line after it. A promise would be a tick late.
+  const request=(method:string,params:Fields,timeoutMs=10000,answered?:(result:Fields)=>void)=>new Promise<Fields>((resolve,reject)=>{
     const id=++seq
     const timer=setTimeout(()=>{pending.delete(id);reject(Error('Codex app-server timeout: '+method))},timeoutMs)
-    pending.set(id,{resolve,reject,timer})
+    pending.set(id,{resolve:result=>{answered?.(result);resolve(result)},reject,timer})
     send({id,method,params})
   })
   const cleanup=(reason:string)=>{
@@ -112,9 +111,15 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
       return
     }
     if (!activeTurn || typeof method!=='string') return
+    // A notification names its thread and turn. One from a thread the agent opened for itself, or from a turn
+    // that is over, must not reach the turn in progress, least of all end it. A turn is first named by the
+    // answer to its request or by its own start.
+    if (typeof params.threadId==='string' && params.threadId!==threadId) return
+    const turnId=params.turnId??params.turn?.id
+    if (typeof turnId==='string' && turnId!==activeTurnId && (activeTurnId || method!=='turn/started')) return
     activeTurn.hooks.onLog?.(msg)
-    if (method==='turn/started' && typeof params.turn?.id==='string') {
-      activeTurnId=params.turn.id
+    if (method==='turn/started' && typeof turnId==='string') {
+      activeTurnId=turnId
       activeTurn.hooks.onPhase?.('thinking')
     } else if (method==='mcpServer/startupStatus/updated' && typeof params.name==='string') {
       if (params.status==='starting') activeTurn.hooks.onPhase?.('starting MCP '+params.name)
@@ -173,6 +178,8 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
     killGroup(child.pid)
     throw e
   }
+  // Whoever closes the session ends the turn in it too. Nothing is left that could.
+  const close=()=>{cleanup('Codex live session closed');lines.close();end()}
   return {
     tool:'codex',token:opts.token,get sessionId(){return threadId},get pid(){return child.pid},get closed(){return closed},
     async turn(prompt,hooks,timeoutMs,images=[]) {
@@ -189,18 +196,21 @@ const openLive:OpenLive=async (agent,cwd,env,opts)=>{
           turn.grace=setTimeout(()=>killGroup(child.pid),stopGrace)
         })
         activeTurn={hooks,streamed:'',resolve,clock}
-        request('turn/start',{threadId,input:[{type:'text',text:prompt},...images.map(({path})=>({type:'localImage',path}))]},15000).then(res=>{
-          if (typeof res?.turn?.id==='string') activeTurnId=res.turn.id
+        // The answer names the turn, and the turn's events follow it at once.
+        request('turn/start',{threadId,input:[{type:'text',text:prompt},...images.map(({path})=>({type:'localImage',path}))]},15000,res=>{
+          if (activeTurn?.clock===clock && typeof res.turn?.id==='string') activeTurnId=res.turn.id
         }).catch(e=>{
           if (!activeTurn) return
           const done=endTurn()
           const detail=e instanceof Error?e.message:String(e)
           done.resolve({ok:false,session:threadId,answer:done.streamed,error:detail,failure:classifyFailure(detail)})
+          // Whether the thread took the turn is unknown, and nothing names it. Its events must not meet the next one.
+          close()
         })
       })
     },
     interrupt() {if (!closed && activeTurnId) send({id:++seq,method:'turn/interrupt',params:{threadId,turnId:activeTurnId}})},
-    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+    close
   }
 }
 

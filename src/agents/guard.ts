@@ -8,9 +8,11 @@ import {fileURLToPath} from 'node:url'
 
 const script=fileURLToPath(import.meta.url)
 
-/** Start a guard for a process group. Returns its PID and a way to dismiss it once the attempt is settled. */
-export function guard(group:number,log:string,seconds:number) {
-  const child=spawn(process.execPath,[script,String(group),log,String(Date.now()+seconds*1000)],
+/** Start a guard for a process group. Returns its PID and a way to dismiss it once the group is settled.
+ *  With a limit, the guard keeps it and reads the stop marker beside the log. Without one, only the controller
+ *  could reach the group, as over the pipes of a protocol session, so the group ends when the controller does. */
+export function guard(group:number,limit?:{log:string,seconds:number}) {
+  const child=spawn(process.execPath,[script,String(group),...(limit?[limit.log,String(Date.now()+limit.seconds*1000)]:[])],
     {detached:true,stdio:['pipe','ignore','ignore']})
   child.on('error',()=>{})
   child.stdin.on('error',()=>{})
@@ -23,10 +25,12 @@ export function guard(group:number,log:string,seconds:number) {
 if (process.argv[1]===script) {
   const group=Number(process.argv[2]), log=process.argv[3], deadline=Number(process.argv[4])
   const gone=()=>{try {process.kill(-group,0);return false} catch(e) {return (e as NodeJS.ErrnoException).code==='ESRCH'}}
+  const due=()=>!log || fs.existsSync(log+'.stop') || Date.now()>=deadline
+  const check=()=>{
+    if (gone()) process.exit()
+    if (due()) try {process.kill(-group,'SIGKILL')} catch { /* Gone meanwhile. */ }
+  }
   // The controller holds the other end of this pipe. Only its exit closes it.
   process.stdin.resume()
-  process.stdin.once('close',()=>setInterval(()=>{
-    if (gone()) process.exit()
-    if (fs.existsSync(log+'.stop') || Date.now()>=deadline) try {process.kill(-group,'SIGKILL')} catch { /* Gone meanwhile. */ }
-  },300))
+  process.stdin.once('close',()=>{check();setInterval(check,300)})
 }

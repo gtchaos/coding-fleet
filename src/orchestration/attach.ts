@@ -10,7 +10,7 @@ import {attachArgs,attached,cleanEnv,discover,forkArgs,identified} from '../agen
 import {commit,git,need,safeWorkspace,snapshot} from '../governance/git.ts'
 import {edit,id,read,task} from '../store/store.ts'
 import {background} from './leader.ts'
-import {claimSession} from './session.ts'
+import {claiming} from './session.ts'
 import {waiting} from './protocol.ts'
 
 function participant(s:Fleet,name:string) {
@@ -52,13 +52,13 @@ export function attachTarget(s:Fleet,target:string,expected?:string|null) {
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
 function reserve(dir:string,name:string,expected?:string|null,embedded=false) {
   const id=randomUUID()
-  const {spec,writer}=edit(dir,s=>{
+  const {spec,writer}=claiming(dir,(s,claim)=>{
     const spec=attachTarget(s,name,expected)
     const owner=name==='leader'?s.leader:task(s,name)
     if (embedded) {
       need(!owner.gate && owner.state!=='done','Select a confirmed, unfinished worker session')
     }
-    const writer=claimSession(dir,name,owner.agent,owner.runs.at(-1).session)
+    const writer=claim(name,owner.agent,owner.runs.at(-1).session)
     owner.attachment={id,pid:process.pid,startedAt:new Date().toISOString()}
     return {spec,writer}
   })

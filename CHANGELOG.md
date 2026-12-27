@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Refuse a live session that is not the one Fleet asked for. A CLI that resumes another thread gets no message, and a Claude turn that answers under another session ID is not accepted. The leader waits with `Session conflict` and no background turn runs instead. Fleet used to continue in the other session while holding the lock of the first.
+- Let only its own thread and turn reach a live Codex or ACP turn. An earlier turn's late completion or a thread the agent opened for itself could end the turn in progress or add to its answer.
+- End a live agent when the leader's host is killed. The agent could stay alive with nobody able to reach it, and `fleet stop leader` and recovery were refused until it went.
+- Let a host that is told to stop during a turn exit. It used to wait forever for the turn it had just closed, holding the session.
+- Find `codex exec resume --json ID` and other outside resumes where options stand between the resume word and the ID.
+- Release a session claimed for an attempt whose record could not be saved. The next try used to report `Session already controlled by Fleet`.
+- Accept a repeated `fleet stop` for the same attempt. The second one used to fail with `EEXIST`.
 - Stop adding a verification task to every standard or complex plan. A developer owns its change and its tests in one worktree. A leader adds a `verify` task when the work needs dedicated testing. Independent review and the pinned checks on the final commit stay required.
 - Run pinned checks as the project's own programs, without the Run's agent identity. A project whose tests run Fleet used to see the reviewer's role and fail with `Worker cannot coordinate`.
 - Pin `setup` commands in a plan or in `.coding-fleet.json` to prepare a fresh checkout, such as installing dependencies. Fleet runs them before the pinned checks and shows them to each developer with the checks. An older Fleet rejects a policy file that has `setup`.
