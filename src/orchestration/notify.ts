@@ -60,11 +60,14 @@ export function news(before: Fleet, after: Fleet, chosen = Object.keys(events)) 
   }
 }
 
-interface Choice {
+export interface Destination {
   channel: string
   target: string
+}
+interface Choice extends Destination {
   events: string[]
   source: string
+  savedChannel: string
 }
 /** What is in force: the user's saved settings, unless FLEET_NOTIFY sets the channel for this shell.
  *  FLEET_NOTIFY is `channel`, `channel:target`, or a bare shell command. */
@@ -72,31 +75,28 @@ export function choice(): Choice {
   const saved = settings().notify,
     env = process.env.FLEET_NOTIFY
   const chosen = saved?.events?.filter((name) => Object.hasOwn(events, name)) ?? Object.keys(events)
+  const savedChannel = saved?.channel ?? 'desktop'
   if (!env)
     return {
-      channel: saved?.channel ?? 'desktop',
+      channel: savedChannel,
+      savedChannel,
       target: saved?.target ?? '',
       events: chosen,
       source: saved ? 'saved' : 'default',
     }
   const at = env.indexOf(':'),
     name = at < 0 ? env : env.slice(0, at)
-  return Object.hasOwn(channels, name)
-    ? { channel: name, target: at < 0 ? '' : env.slice(at + 1), events: chosen, source: 'FLEET_NOTIFY' }
-    : { channel: 'command', target: env, events: chosen, source: 'FLEET_NOTIFY' }
+  const override = Object.hasOwn(channels, name)
+    ? { channel: name, target: at < 0 ? '' : env.slice(at + 1) }
+    : { channel: 'command', target: env }
+  return { ...override, events: chosen, source: 'FLEET_NOTIFY', savedChannel }
 }
 
 const line = (text: string, max: number) => {
   const flat = text.replace(/[\x00-\x1f\x7f]+/g, ' ').trim()
   return flat.length > max ? flat.slice(0, max - 1) + '…' : flat
 }
-function start(
-  notice: Notice,
-  run: string,
-  repo: string,
-  wait: boolean,
-  destination: Pick<Choice, 'channel' | 'target'> = choice(),
-) {
+function start(notice: Notice, run: string, repo: string, wait: boolean, destination: Destination = choice()) {
   // Every notification names its sender. A chat bot that only accepts messages with a keyword can use `Fleet`.
   const { channel, target } = destination,
     tidy = { title: line('Fleet · ' + notice.title, 80), body: line(notice.body, 400) }
@@ -155,13 +155,17 @@ export function announce(dir: string, before: Fleet, after: Fleet) {
 /** Start notifying for every change this process commits. Each program that writes Run state calls it once. */
 export const listen = () => onChange(announce)
 
-const hide = (target: string) => (address(target) ? new URL(target).origin + '/…' + target.slice(-4) : line(target, 48))
-function describe() {
+function hide(channel: string, target: string) {
+  if (address(target)) return new URL(target).origin + '/…' + target.slice(-4)
+  // Old settings and environment overrides can contain malformed webhooks with real tokens.
+  return channels[channel]?.needs === 'URL' ? '(invalid URL)' : line(target, 48)
+}
+function describe(includeTarget = true) {
   const { channel, target, events: chosen, source } = choice()
   return (
     'Notifications: ' +
     channel +
-    (target ? ' ' + hide(target) : '') +
+    (includeTarget && target ? ' ' + hide(channel, target) : '') +
     ' (' +
     source +
     ') · events: ' +
@@ -169,13 +173,17 @@ function describe() {
   )
 }
 /** Send a notification now and report what came back, so a wrong address or a refused message shows at once. */
-function test(): Promise<string> {
-  const { channel } = choice()
+function test(includeOutput: boolean, expected?: Destination): Promise<string> {
+  const destination = choice()
+  const { channel } = destination
+  if (expected)
+    need(channel === expected.channel && destination.target === expected.target, 'Destination changed · reopen /notify')
   const child = start(
     { title: 'Test notification', body: 'Notifications from Fleet reach you here.' },
     'test',
     '',
     true,
+    destination,
   )
   if (!child) return Promise.resolve('Notifications are off. Nothing was sent.')
   return new Promise((resolve) => {
@@ -183,11 +191,11 @@ function test(): Promise<string> {
     const timer = setTimeout(() => child.kill(), 15000)
     for (const stream of [child.stdout, child.stderr])
       stream?.on('data', (chunk) => {
-        output += chunk
+        if (includeOutput) output += chunk
       })
     child.on('error', (e) => {
       clearTimeout(timer)
-      resolve('Could not send through ' + channel + ': ' + e.message)
+      resolve('Could not send through ' + channel + (includeOutput ? ': ' + e.message : '.'))
     })
     child.on('close', (code) => {
       clearTimeout(timer)
@@ -200,16 +208,20 @@ function test(): Promise<string> {
     })
   })
 }
-/** The one way to see and change the notification settings: `fleet notify …` and `/notify …` both end here. */
-export async function configure(words: string[]): Promise<string> {
+/** The shell tests a new destination immediately. In chat, sending a test is a separate action.
+ *  Keep service replies, webhook addresses and shell commands out of the conversation. */
+export async function configure(
+  words: string[],
+  { chat, expected }: { chat?: boolean; expected?: Destination } = {},
+): Promise<string> {
   const [first, ...rest] = words
-  if (!first) return describe()
+  if (!first) return describe(!chat)
   need(!process.env.FLEET_ROLE, 'Only the user can change notifications')
   need(
     !rest.some((word) => word === '--channel' || word.startsWith('--channel=')),
     'Specify one channel before its destination',
   )
-  if (first === 'test') return test()
+  if (first === 'test') return test(!chat, expected)
   if (first === 'events') {
     const chosen = rest
       .join(',')
@@ -223,7 +235,7 @@ export async function configure(words: string[]): Promise<string> {
     update((s) => {
       s.notify = { channel: 'desktop', ...s.notify, events: chosen }
     })
-    return describe()
+    return chat ? 'Saved events · ' + chosen.join(', ') : describe()
   }
   const name = channelName(first === '--channel' ? rest.shift() : first.replace(/^--channel=/, ''))
   const channel = channels[name],
@@ -239,5 +251,9 @@ export async function configure(words: string[]): Promise<string> {
       ...(s.notify?.events ? { events: s.notify.events } : {}),
     }
   })
-  return name === 'off' ? describe() : 'Saved. ' + (await test())
+  if (chat) {
+    const override = process.env.FLEET_NOTIFY ? ' · FLEET_NOTIFY still active' : ''
+    return 'Saved channel · ' + name + override
+  }
+  return name === 'off' ? describe() : 'Saved. ' + (await test(true))
 }

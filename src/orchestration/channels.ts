@@ -20,7 +20,7 @@ interface Channel {
   /** The program to run. The text travels as arguments or variables and is never part of a command line. */
   deliver: (notice: Notice, target: string) => Delivery | undefined
 }
-export const address = (target: string) => /^https?:\/\/\S+$/.test(target)
+export const address = (target: string) => /^https?:\/\/\S+$/.test(target) && URL.canParse(target)
 /** A chat service's bot address: the notice becomes the JSON body that service expects. The body can use what
  *  the address carries, and `accepts` can ask more of the address than being one. */
 const webhook = (summary: string, body: NonNullable<Channel['payload']>, accepts = address): Channel => ({
