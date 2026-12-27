@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `/notify` to search channels, edit events, send a test or turn alerts off. The webhook field hides pasted URLs. Saving in chat leaves testing to you. The shell command `fleet notify` still tests a new channel immediately.
+
 - Use `/agents` to switch conversations or select an agent, including **Auto** in a blank chat. Before the first message, `/model` opens the selected agent’s models and reasoning settings directly. Existing Runs keep their configuration.
 
 - `fleet --help` fits an 80×24 terminal. It lists seven common commands first and groups the rest by purpose. Use `fleet COMMAND --help` for arguments and examples.

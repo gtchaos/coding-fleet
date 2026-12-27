@@ -3344,7 +3344,7 @@ test('a line that names a chat command runs it, and any other line is a message'
   assert.equal(ran.length, 4)
   assert.deepEqual(
     slashCommands.filter((c) => parseCommand('/' + c.name)!.command.unrecalled).map((c) => c.name),
-    ['rename', 'login'],
+    ['notify', 'rename', 'login'],
   )
   // Help and the guide list what completion offers.
   const guide = fs.readFileSync(new URL('../docs/guide.md', import.meta.url), 'utf8')

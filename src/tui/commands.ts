@@ -1,6 +1,5 @@
 /** Every chat command, declared once. Completion, /help and the dashboard's handlers all read this table,
  *  so a command cannot be offered without being handled or handled without being listed. */
-import { channels } from '../orchestration/channels.ts'
 
 interface Spec {
   description: string
@@ -20,7 +19,8 @@ const specs = {
   resume: { description: 'Open another run in this repository' },
   notify: {
     description: 'Show or choose how Fleet notifies you',
-    argumentHint: '[--channel=' + Object.keys(channels).join('|') + ' | events LIST | test]',
+    argumentHint: '[channel | events | test | off]',
+    unrecalled: true,
   },
   help: { description: 'Show commands' },
   rename: { description: 'Rename this thread', argumentHint: '[name]', unrecalled: true },

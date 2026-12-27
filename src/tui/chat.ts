@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import {
   Box,
   CombinedAutocompleteProvider,
+  CURSOR_MARKER,
   Container,
   Editor,
   fuzzyFilter,
@@ -186,6 +187,7 @@ export interface Choice {
   pick: (value: string) => void
   stop?: (value: string) => void
   requireEnter?: true
+  masked?: boolean
 }
 export interface Parts {
   side: Component
@@ -281,6 +283,7 @@ class Composer extends Editor {
       .sort((a, b) => text.indexOf(imageMarker(a.index)) - text.indexOf(imageMarker(b.index)))
   }
   literal = false
+  masked = false
   placeholder = 'Ask Fleet anything'
   fitsBelow?: (width: number, rows: number) => boolean
   agents?: () => SelectItem[]
@@ -386,6 +389,11 @@ class Composer extends Editor {
     return hidden ? super.renderBottomBorder(width, hidden) : ' '.repeat(width)
   }
   override render(width: number) {
+    // A webhook can contain a bot token. Never put it in a terminal frame, even while pasting.
+    if (this.masked && this.getText()) {
+      const cursor = this.focused ? CURSOR_MARKER + renderFakeCursor(' ') : ''
+      return [truncateToWidth('  ••••••••' + cursor, width)]
+    }
     // A cursor says where typing goes. Without the keyboard this editor shows none, and the terminal's own cursor,
     // which an input method follows, stays wherever the focus is.
     const lines = this.focused
@@ -643,6 +651,7 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
             9,
             listTheme,
           )
+          if (choice.current) choices.setSelectedIndex(choice.items.findIndex((item) => item.value === choice.current))
           choices.onSelect = (item) => choice.pick(item.value)
         }
         asking.addChild(choices)
@@ -650,6 +659,7 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
       } else {
         asking.addChild(hint)
         answer = composer(undefined, choice.initial !== undefined)
+        answer.masked = !!choice.masked
         answer.placeholder = choice.placeholder ?? (choice.initial !== undefined ? 'Thread name' : 'Type your answer')
         answer.setText(choice.initial ?? drafts.get(choice.id) ?? '')
         drafts.delete(choice.id)

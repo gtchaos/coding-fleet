@@ -2,12 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { repo, task, until } from './helpers.ts'
+import { cli, openScreen, repo, task, typesKeys, until } from './helpers.ts'
 import { edit, read } from '../src/store/store.ts'
 import { lastSeen, watch } from '../src/store/presence.ts'
 import http from 'node:http'
 import { channels } from '../src/orchestration/channels.ts'
-import { configure, events, listen, news } from '../src/orchestration/notify.ts'
+import { choice, configure, events, listen, news } from '../src/orchestration/notify.ts'
 import { post, noteStalled } from '../src/orchestration/protocol.ts'
 import { away } from '../src/tui/thread.ts'
 
@@ -219,7 +219,12 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
     process.env.FLEET_NOTIFY = 'off'
   })
 
-  await assert.rejects(configure(['feishu', 'not an address']), /Use: notify --channel=feishu URL/)
+  for (const invalid of ['not an address', 'https://['])
+    await assert.rejects(configure(['feishu', invalid]), /Use: notify --channel=feishu URL/)
+  const previous = choice()
+  await configure(['feishu', url], { chat: true })
+  await assert.rejects(configure(['test'], { chat: true, expected: previous }), /Destination changed/)
+  assert.equal(got.length, 0)
   await assert.rejects(
     configure(['pager', 'x']),
     /Channels: desktop, feishu, dingtalk, wecom, slack, telegram, command, off/,
@@ -258,6 +263,7 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   // An agent cannot redirect the user's notifications.
   process.env.FLEET_ROLE = 'leader'
   await assert.rejects(configure(['off']), /Only the user/)
+  await assert.rejects(configure(['test'], { chat: true }), /Only the user/)
   delete process.env.FLEET_ROLE
   assert.match(await configure(['off']), /^Notifications: off \(saved\)/)
   edit(dir, (s) => post(s, 'api', 'user', 'Use Postgres?', undefined, 'decision_gate'))
@@ -293,6 +299,11 @@ test('notify accepts channel flags in the CLI and dashboard without confusing ac
     assert.notEqual(r.invoke('notify', ...args).status, 0)
   assert.match(r.invoke('notify', 'test').stdout, /Nothing was sent/)
   assert.match(r.invoke('notify', 'events', 'decision').stdout, /events: decision/)
+  r.env.FLEET_NOTIFY = 'slack:https://[bad]/private-token'
+  const status = r.invoke('notify')
+  assert.equal(status.status, 0)
+  assert.match(status.stdout, /slack \(invalid URL\) \(FLEET_NOTIFY\)/)
+  assert.doesNotMatch(status.stdout + status.stderr, /private-token/)
 })
 
 test('each chat service gets the message in the shape its webhook expects', (t) => {
@@ -330,4 +341,111 @@ test('each chat service gets the message in the shape its webhook expects', (t) 
     )
   // The event names in help are written out. This catches a new event that help does not mention.
   assert.ok(help.includes(Object.keys(events).join(', ')))
+})
+
+test('/notify keeps edits local until saved, masks webhooks and sends only an explicit test', {
+  skip: !typesKeys,
+  timeout: 40000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub('codex', 'process.exit(1)')
+  delete r.env.FLEET_NOTIFY
+  const requests: string[] = []
+  const server = http
+    .createServer((request, reply) => {
+      requests.push(request.url!)
+      reply.end('private-service-reply')
+    })
+    .listen(0, '127.0.0.1')
+  t.after(() => server.close())
+  await new Promise((resolve) => server.once('listening', resolve))
+  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/private-hook'
+  const file = path.join(r.tmp, '.coding-fleet/settings.json')
+  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8')).notify
+  const s = openScreen('node "' + cli + '"', 80, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' } })
+  t.after(() => s.child.kill())
+  await s.see('Ask Fleet anything')
+  s.type('/notify\r')
+  assert.match(await s.see('Notifications · desktop (default)'), /decision, blocked, done, waiting, delivery/)
+  s.type('\r')
+  await s.see('Search channels')
+  s.type('slack\r')
+  await s.see('Paste URL')
+  s.type('\x1b[200~' + url + '\x1b[201~')
+  await s.see('••••')
+  assert.equal(fs.existsSync(file), false)
+  s.type('\r')
+  await s.see('Saved channel · slack')
+  assert.deepEqual(saved(), { channel: 'slack', target: url })
+  assert.deepEqual(requests, [])
+  async function editEvents() {
+    s.type('/notify\r')
+    await s.see('Notifications · slack (saved)')
+    s.type('2\r')
+    await s.see('[x] blocked')
+    s.type('\x1b[B\r')
+    await s.see('→ 2. [ ] blocked')
+  }
+  await editEvents()
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  assert.equal(saved().events, undefined)
+  await editEvents()
+  s.type('6')
+  await s.see('Saved events')
+  const events = ['decision', 'done', 'waiting', 'delivery']
+  assert.deepEqual(saved(), { channel: 'slack', target: url, events })
+  s.type('/notify\r')
+  await s.see('Send test')
+  s.type('3\r')
+  await s.see('Test sent through slack')
+  assert.deepEqual(requests, ['/private-hook'])
+  assert.doesNotMatch(s.raw(), /private-hook|private-service-reply/)
+  async function turnOff() {
+    s.type('/notify\r')
+    await s.see('Turn off notifications')
+    s.type('4\r')
+    await s.see('Turn off saved notifications?')
+  }
+  await turnOff()
+  s.type('\r')
+  await s.see('Ask Fleet anything')
+  assert.equal(saved().target, url)
+  await turnOff()
+  s.type('\x1b[B\r')
+  await s.see('Saved channel · off')
+  assert.deepEqual(saved(), { channel: 'off', events })
+  s.type('/notify\r')
+  assert.doesNotMatch(await s.see('Notifications · off (saved)'), /Send test|Turn off/)
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  s.type('\x12')
+  await s.see('No prompts yet in this chat')
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
+  assert.deepEqual(r.call('list'), [])
+})
+
+test('/notify distinguishes the environment override from the saved destination and skips prompt history', {
+  skip: !typesKeys,
+  timeout: 30000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub('codex', 'process.exit(1)')
+  r.env.FLEET_NOTIFY = 'off'
+  const s = openScreen('node "' + cli + '"', 60, 22, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' } })
+  t.after(() => s.child.kill())
+  await s.see('Ask Fleet anything')
+  s.type('/notify --channel=slack https://example.invalid/private\r')
+  await s.see('Saved channel · slack')
+  s.type('/notify\r')
+  const menu = await s.see('Notifications · off (FLEET_NOTIFY)')
+  assert.match(menu, /saved channel \(slack\)/)
+  assert.doesNotMatch(menu, /Send test|private/)
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  s.type('\x12')
+  await s.see('No prompts yet in this chat')
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
 })

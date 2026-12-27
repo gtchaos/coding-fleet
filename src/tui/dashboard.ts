@@ -44,7 +44,8 @@ import {
   leaderBlockReason,
 } from '../orchestration/leader.ts'
 import { resolveGate } from '../orchestration/protocol.ts'
-import { configure } from '../orchestration/notify.ts'
+import { configure, type Destination } from '../orchestration/notify.ts'
+import { notificationPicker } from './notify.ts'
 import { away, channel, unreadMail, markRead } from './thread.ts'
 import { lastSeen, watch } from '../store/presence.ts'
 import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
@@ -1137,18 +1138,21 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       else resetComposer()
     },
     notify(arg) {
-      // Saving a channel sends a test, which can take a few seconds. The result replaces this line.
-      notice = 'Notifications: working…'
-      void configure(arg ? arg.split(/\s+/) : [])
-        .then(
-          (text) => {
-            notice = text
-          },
-          (e) => {
-            notice = clean(e)
-          },
+      function run(words: string[], expected?: Destination) {
+        const request = inputSequence
+        notice = 'Notifications · working…'
+        void configure(words, { chat: true, expected }).then(
+          (text) => report(text),
+          (error) => report(clean(error)),
         )
-        .finally(() => draw())
+        function report(text: string) {
+          if (request !== inputSequence) return
+          notice = text
+          draw()
+        }
+      }
+      if (arg) run(arg.split(/\s+/))
+      else notificationPicker(show, run)
     },
     quit: () => quit(),
     diff() {

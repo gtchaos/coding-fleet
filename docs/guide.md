@@ -66,7 +66,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | --- | --- |
 | `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
-| `/notify` | Show the active channel, settings source and [events](#notifications). |
+| `/notify` | Choose a channel and [events](#notifications), send a test or turn alerts off. |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
@@ -139,7 +139,14 @@ Image paste uses the clipboard on the machine running Fleet. Sent images stay in
 
 Fleet defaults to desktop alerts for all five events. **Automatic alerts are quiet while any Fleet dashboard has that Run open.** A test sends immediately, even with the dashboard open.
 
-Use `/notify` inside Fleet or `fleet notify` in a shell. They share one channel and event list across repositories. For example, to hear about decisions, blockers and PR outcomes in Slack, set `SLACK_WEBHOOK_URL` in your shell and run these commands.
+Open `/notify` to see the active channel, its source and the enabled events. Settings apply across repositories.
+
+- **Change channel** lets you search by name. Choose desktop, paste a webhook or Telegram URL into the masked field, or enter a trusted shell command. Saving replaces the previous destination. Fleet leaves `/notify` out of prompt history.
+- **Choose events** lets you toggle events with **Enter**. Select **Save events** to apply them or press **Esc** to discard changes.
+- **Send test** sends one message to the active channel, including any environment override. Saving in chat never sends a test. Confirm that the message arrived.
+- **Turn off notifications** asks for confirmation before removing the saved destination. Your event selection is kept.
+
+The shell command `fleet notify` uses the same settings. For example, to hear about decisions, blockers and PR outcomes in Slack, set `SLACK_WEBHOOK_URL` in your shell and run these commands.
 
 ```sh
 fleet notify --channel=slack "$SLACK_WEBHOOK_URL"
@@ -147,16 +154,11 @@ fleet notify events decision,blocked,delivery
 fleet notify
 ```
 
-Both `fleet notify` and `/notify` accept `--channel=NAME`. The previous positional form still works. Setting a channel replaces the previous destination and sends a test. Check the service’s reply and confirm the message arrived. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
+In the shell, setting a channel sends a test immediately and shows the service’s reply. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
 
 ### Channels
 
-Choose one destination. In the shell examples, set the variable to the full URL from your bot settings. Inside Fleet, paste the URL directly, without quotes or shell variables. For example, replace `TOKEN` in this Feishu command.
-
-```text
-/notify --channel=feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN
-/notify events decision,done
-```
+Both commands accept `--channel=NAME` or the channel name as the first argument. In the shell examples, set the variable to the full URL from your bot settings. Inside Fleet, use **Change channel** to keep the URL hidden while you paste it. Direct arguments to `/notify` are visible as you type.
 
 | Destination | Shell example |
 | --- | --- |
