@@ -476,3 +476,95 @@ test('runtime protects a PR monitor from duplicate claims and stale release', as
   assert.equal(read(dir).follow?.phase, 'paused')
   await assert.rejects(claim(), /stopped/)
 })
+
+test('dashboard visits and read positions survive concurrent windows without acknowledging agent mail', async (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const dir = path.join(ws.home, 'demo')
+  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { unreadMail } = await import('../src/tui/thread.ts')
+  const { watched } = await import('../src/store/presence.ts')
+  const a = conversationClient(ws)
+  const b = conversationClient(ws)
+  const [older, latest, other, privateMail, decision] = edit(dir, (s) => [
+    post(s, 'api', 'user', 'first'),
+    post(s, 'api', 'user', 'second'),
+    post(s, 'leader', 'user', 'third'),
+    post(s, 'api', 'leader', 'question', undefined, 'question'),
+    post(s, 'api', 'user', 'approval', undefined, 'decision_gate'),
+  ])
+  const initial = await a.snapshot(dir)
+  const before = read(dir)
+  const unread = () => unreadMail(initial.mail!, a.positions(dir))
+  assert.deepEqual(
+    [...unread()],
+    [
+      ['api', latest.id],
+      ['leader', other.id],
+    ],
+  )
+  const first = await a.watch(dir)
+  const second = await b.watch(dir)
+  assert.equal(second.since, undefined)
+  await first.leave()
+  await first.leave()
+  assert.equal(watched(dir), true)
+  await Promise.all([a.markRead(dir, 'api', latest.id), b.markRead(dir, 'leader', other.id)])
+  await b.markRead(dir, 'api', older.id)
+  for (const wrong of [other, privateMail, decision])
+    await assert.rejects(a.markRead(dir, 'api', wrong.id), /Not a user message/)
+  assert.equal(await a.snapshot(dir), initial)
+  assert.equal(unread().size, 0)
+  assert.deepEqual(read(dir), before)
+  await second.leave()
+  assert.equal(watched(dir), false)
+  const reopened = conversationClient(ws)
+  const visit = await reopened.watch(dir)
+  assert.ok(visit.since)
+  await reopened.snapshot(dir)
+  assert.deepEqual(reopened.positions(dir), a.positions(dir))
+  await visit.leave()
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((file) => /^(read\.json|seen|viewer\.)/.test(file)),
+    [],
+  )
+})
+
+test('a lost dashboard connection releases notification suppression even without a watch reply', async (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const dir = path.join(ws.home, 'demo')
+  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { watched } = await import('../src/store/presence.ts')
+  const client = conversationClient(ws)
+  // Start with the original orchestration schema in this isolated profile.
+  const db = new DatabaseSync(databaseFile())
+  try {
+    db.exec('DROP TABLE thread_read_positions; DROP TABLE run_viewers; DROP TABLE run_visits')
+    const state = await client.snapshot(dir)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='run_visits'").get(), undefined)
+    const connection = createConnection(endpoint().socket)
+    t.after(() => connection.destroy())
+    await once(connection, 'connect')
+    connection.pause()
+    connection.write(
+      JSON.stringify({ id: 'lost', request: { method: 'watch', workspace: ws, fleet: 'demo', args: { dir } } }) + '\n',
+    )
+    await until(() => watched(dir), 'registered visit')
+    connection.destroy()
+    await until(() => !watched(dir), 'lost visit released')
+    const visit = await client.watch(dir)
+    assert.equal(await client.snapshot(dir), state)
+    process.kill(owner(endpoint().dir), 'SIGKILL')
+    await until(() => !visit.connected && !watched(dir), 'dead runtime no longer suppresses notifications')
+    const next = await client.watch(dir)
+    assert.equal(watched(dir), true)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM run_viewers').get()?.n, 1)
+    await next.leave()
+    assert.equal(watched(dir), false)
+  } finally {
+    db.close()
+  }
+})

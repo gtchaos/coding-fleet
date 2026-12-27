@@ -1,6 +1,4 @@
 import type { Fields, Fleet, Message, Run } from '../types.ts'
-import fs from 'node:fs'
-import path from 'node:path'
 import { verification } from '../store/view.ts'
 import { deliveryReport, reportLines } from '../store/report.ts'
 import { busy, quiet } from '../store/rules.ts'
@@ -146,24 +144,11 @@ export function channel(row: Fields) {
   ])
 }
 
-// Local read positions are independent of protocol ACKs and the run's state lock.
-// One small file holds the last message read from each sender.
-const cursors = (dir: string) => path.join(dir, 'read.json')
-function positions(dir: string): Record<string, string> {
-  try {
-    const value = JSON.parse(fs.readFileSync(cursors(dir), 'utf8'))
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch {
-    return {}
-  }
-}
 /** Senders whose latest message to the user is unread, with that message's id. */
-export function unreadMail(dir: string, mail: Message[]) {
+export function unreadMail(mail: Message[], read?: ReadonlyMap<string, string>) {
   const latest = new Map<string, string>()
   for (const m of mail) if (m.to === 'user' && m.kind === 'message') latest.set(m.from, m.id)
-  if (!latest.size) return latest
-  const read = positions(dir)
-  for (const [name, id] of latest) if (read[name] === id) latest.delete(name)
+  for (const [name, id] of latest) if (read?.get(name) === id) latest.delete(name)
   return latest
 }
 const span = (ms: number) => {
@@ -220,9 +205,4 @@ export function away(since: number | undefined, s: Fleet, now = Date.now()): Blo
       .map(([key, value]) => key.padEnd(10) + value)
       .join('\n'),
   }
-}
-export function markRead(dir: string, name: string, id: string) {
-  const tmp = cursors(dir) + '.' + process.pid + '.tmp'
-  fs.writeFileSync(tmp, JSON.stringify({ ...positions(dir), [name]: id }), { mode: 0o600 })
-  fs.renameSync(tmp, cursors(dir))
 }

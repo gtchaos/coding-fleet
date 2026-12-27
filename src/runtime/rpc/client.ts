@@ -64,7 +64,7 @@ export class UncertainDelivery extends Error {
     super('Fleet runtime disconnected. Check fleet inbox or history before retrying.')
   }
 }
-export async function callRuntime(request: RuntimeRequest | HostRequest): Promise<RuntimeResult> {
+async function exchange(request: RuntimeRequest | HostRequest) {
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
@@ -76,18 +76,48 @@ export async function callRuntime(request: RuntimeRequest | HostRequest): Promis
     socket.setTimeout(requestTimeout(request), () => socket.destroy(uncertain))
     socket.on('data', (chunk) => {
       text += chunk
+      if (request.method === 'watch' && text.endsWith('\n')) resolve(text)
     })
     socket.once('end', () => (text.endsWith('\n') ? resolve(text) : reject(uncertain)))
     socket.once('error', () => reject(uncertain))
     socket.write(line)
   })
-  let envelope
   try {
-    envelope = JSON.parse(response)
-  } catch {
-    throw uncertain
+    const envelope = JSON.parse(response)
+    if (envelope?.id !== id || (!envelope.result && typeof envelope.error !== 'string')) throw uncertain
+    if (envelope.error !== undefined) throw Error(envelope.error)
+    return { result: envelope.result as RuntimeResult, socket }
+  } catch (error) {
+    socket.destroy()
+    throw error instanceof SyntaxError ? uncertain : error
   }
-  if (envelope?.id !== id || (!envelope.result && typeof envelope.error !== 'string')) throw uncertain
-  if (envelope.error !== undefined) throw Error(envelope.error)
-  return envelope.result
+}
+
+export async function callRuntime(request: RuntimeRequest | HostRequest): Promise<RuntimeResult> {
+  const { result, socket } = await exchange(request)
+  socket.end()
+  return result
+}
+
+// Keep the visit alive only while this connection is open. Even a lost first
+// reply releases it when the socket closes, without a separate logout RPC.
+export async function watchRuntime(request: RuntimeRequest) {
+  const { result, socket } = await exchange({ ...request, method: 'watch' })
+  socket.setTimeout(0)
+  socket.unref()
+  return {
+    since: result.value as number | undefined,
+    get connected() {
+      return !socket.destroyed && !socket.readableEnded
+    },
+    leave() {
+      return new Promise<void>((resolve) => {
+        if (socket.destroyed) return resolve()
+        socket.ref()
+        socket.setTimeout(1500, () => socket.destroy())
+        socket.once('close', () => resolve())
+        socket.end()
+      })
+    },
+  }
 }

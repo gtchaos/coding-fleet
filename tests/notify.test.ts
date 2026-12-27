@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { cli, openScreen, repo, task, typesKeys, until } from './helpers.ts'
 import { edit, read } from '../src/store/store.ts'
-import { lastSeen, watch } from '../src/store/presence.ts'
+import { leave, watch, watched } from '../src/store/presence.ts'
 import http from 'node:http'
 import { channels } from '../src/orchestration/channels.ts'
 import { choice, configure, events, listen, news } from '../src/orchestration/notify.ts'
@@ -51,9 +51,9 @@ test('a notification is sent when the run waits for the user, and never while a 
   await until(() => sent().length === 2)
   assert.match(sent()[1], /^Fleet · demo needs your decision\|api: Use Postgres\?\|demo$/)
 
-  const close = watch(dir)
+  watch(dir, 'first', process.pid)
   edit(dir, (s) => post(s, 'api', 'user', 'Another question', undefined, 'decision_gate'))
-  close()
+  leave(dir, 'first', process.pid)
   edit(dir, (s) => {
     s.tasks[0].state = 'done'
     post(s, 'api', 'user', 'all done')
@@ -61,10 +61,10 @@ test('a notification is sent when the run waits for the user, and never while a 
   await until(() => sent().length === 3)
   assert.match(sent()[2], /waiting for you\|api: all done/)
   // A marker left by a dashboard that died does not silence the run.
-  fs.writeFileSync(path.join(dir, 'viewer.2147483646'), '')
+  watch(dir, 'abandoned', 2147483646)
   edit(dir, (s) => post(s, 'api', 'user', 'still here'))
   await until(() => sent().length === 4)
-  assert.equal(fs.existsSync(path.join(dir, 'viewer.2147483646')), false)
+  assert.equal(watched(dir), false)
 })
 
 test('a blocked leader is news once, and a user stop is not', (t) => {
@@ -108,12 +108,11 @@ test('the away summary covers what changed since the run was last on screen', (t
   // Back within a minute is not away.
   assert.equal(away(Date.now() - 30000, read(dir)), undefined)
   // A dashboard records the visit when it opens and when it leaves.
-  assert.equal(lastSeen(dir), undefined)
-  const leave = watch(dir),
-    opened = lastSeen(dir)!
-  assert.ok(opened >= now - 1000)
-  leave()
-  assert.ok(lastSeen(dir)! >= opened)
+  assert.equal(watch(dir, 'first', process.pid), undefined)
+  leave(dir, 'first', process.pid)
+  const sinceLastVisit = watch(dir, 'second', process.pid)!
+  assert.ok(sinceLastVisit >= now)
+  leave(dir, 'second', process.pid)
 })
 
 test('checks under way are work in progress, and ones that died are reported to the leader once', (t) => {

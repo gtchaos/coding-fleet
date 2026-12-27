@@ -49,8 +49,10 @@ function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
   if (!isMailboxMethod(method)) {
     need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
     if (method === 'dispatch') return dispatchWorker(dir, req)
-    const invoke = () => dashboardRequest(dir, req)
-    return method === 'snapshot' ? invoke() : withWriteSlot(dir, invoke, signal)
+    const invoke = () => dashboardRequest(dir, req, signal)
+    // Viewer activity has separate rows. Never wait for a worktree checkout.
+    if (method === 'snapshot' || method === 'watch' || method === 'markRead') return invoke()
+    return withWriteSlot(dir, invoke, signal)
   }
   const handle = () => handleRequest(req, dir)
   return (method === 'inbox' && !req.args.take) || (method === 'gates' && !req.args.sub)

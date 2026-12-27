@@ -497,32 +497,8 @@ test('cleanup removes retained worktrees and keeps a dirty one until a user disc
   assert.match(r.invoke('cleanup', 'api').stderr, /Already cleaned/)
 })
 
-test('read positions live in one file and repeated status reads reuse an unchanged log', async (t) => {
+test('repeated status reads reuse an unchanged log', async (t) => {
   const r = repo(t)
-  r.init()
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
-  const { unreadMail, markRead } = await import('../src/tui/thread.ts')
-  const mail = [1, 2, 3].map((n) => ({
-    id: 'm' + n,
-    from: n < 3 ? 'api' : 'leader',
-    to: 'user',
-    kind: 'message',
-    body: 'x',
-  })) as never
-  assert.deepEqual(
-    [...unreadMail(dir, mail)],
-    [
-      ['api', 'm2'],
-      ['leader', 'm3'],
-    ],
-  )
-  markRead(dir, 'api', 'm2')
-  markRead(dir, 'leader', 'm3')
-  assert.equal(unreadMail(dir, mail).size, 0)
-  assert.deepEqual(
-    fs.readdirSync(dir).filter((f) => /seen|read/.test(f)),
-    ['read.json'],
-  )
   const { observe } = await import('../src/agents/agents.ts')
   const log = path.join(r.tmp, 'run.log')
   const line = (n: number) =>

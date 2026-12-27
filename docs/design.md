@@ -94,6 +94,12 @@ The [core schema](../src/store/db/schema/create-core-tables-sql.ts) and [task gr
 | [Mailbox delivery](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/messages/role-mailbox-delivery.ts) | A take commits a batch atomically. Fleet records a delivery per message because a single batch can mix instructions requiring explicit ACK, questions requiring replies and ordinary chat. `status` tracks the delivery generation and `phase` tracks Fleet's processing outcome. |
 | [Mutation receipts](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts) | The primary key combines a caller fingerprint and a request ID. A receipt points to the resulting message. Both commit in the same transaction, so a pending receipt cannot outlive a failed insert. |
 
+### Dashboard activity
+
+Like [Orca's activity marks](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/client/activity-marks/activity-mark-registry.ts), each window updates only the conversation it viewed. Fleet stores a [read position](../src/store/db/runs/activity.ts) per Run and sender. Opening a thread at the bottom advances the position to the displayed message sequence. Previewing it leaves the position unchanged. An older window cannot move it backwards. These positions have no effect on agent ACKs, decisions or Run revisions.
+
+The runtime tracks each dashboard visit through a dedicated socket. Notifications stay quiet while any window has the Run open. Disconnecting releases that visit. Other hosts can check [viewer records](../src/store/presence.ts) and ignore a dead runtime. The next visit uses the last visit time for the away summary. Existing SQLite profiles gain the [activity tables](../src/store/db/schema/create-activity-tables-sql.ts) on the first activity write. Old file-based read positions and visit times are ignored, so existing messages may appear unread once.
+
 ### Structured mail
 
 The [message protocol](../src/orchestration/protocol.ts) follows Orca's [agent message views](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/cli/orchestration/messages/message-agent-views.ts). A sender can attach a subject, thread ID and JSON object. Fleet keeps that object under `payload`. A sender cannot change the envelope, report a successful task or authorize publication through a payload field.
