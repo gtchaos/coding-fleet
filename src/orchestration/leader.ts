@@ -451,8 +451,12 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
         (Object.keys(discover()).join(', ') || 'none') +
         '. Do not run fleet doctor or fleet discover unless needed.',
       'Authorized vendors: ' +
-        (s.vendors?.length ? s.vendors.join(', ') : s.leader.agent.vendor + ' (ask before sharing with others)') +
+        (s.vendors?.length
+          ? s.vendors.join(', ')
+          : s.leader.agent.vendor +
+            ', and the vendor of any agent the user names for the work. Ask before sharing with another') +
         '. Prefer independent vendors or record singleVendorReason.',
+      'Before a task exists, ask the user in your reply and end the turn. No native ask tool reaches them.',
       !s.ref
         ? 'For code, fleet init FILE with name ' +
             s.name +
