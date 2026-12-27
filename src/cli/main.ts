@@ -11,13 +11,14 @@ import { requirePlan, requireProject, workspace as inspectWorkspace } from '../s
 import { view, summaries, filtered } from '../store/view.ts'
 import { deliveryReport, reportMarkdown } from '../store/report.ts'
 import { leaderWork } from '../store/rules.ts'
-import { dispatch, dispatchedRun } from '../orchestration/dispatch.ts'
-import { claim, bind, launch, control, diff, handoff, finish, cleanup } from '../orchestration/workers.ts'
+import { dispatchedRun } from '../orchestration/dispatch.ts'
+import { callHost } from '../runtime/jobs/actions.ts'
+import { claim, bind, launch, diff, handoff, finish, cleanup } from '../orchestration/workers.ts'
 import { doctor, checks, agentStatus, probeAcp, catalogs, type Diagnosis } from '../agents/doctor.ts'
 import { attach, attachMode, attachTarget, newFork } from '../orchestration/attach.ts'
 import { discover, vendorList } from '../agents/agents.ts'
-import { start, background, wake, ask } from '../orchestration/leader.ts'
-import { openGate, gates, resolveGate } from '../orchestration/protocol.ts'
+import { startWorker } from '../runtime/jobs/client.ts'
+import { start, wake } from '../orchestration/leader.ts'
 import { followPR, pausePR } from '../orchestration/follow-pr.ts'
 import { requestPrHelp } from '../orchestration/pr-notify.ts'
 import { delivery } from '../orchestration/delivery.ts'
@@ -252,7 +253,7 @@ async function execute(parsed: Command, tty: boolean) {
     if (cmd === 'pr') {
       if (sub === 'notify') return output(await requestPrHelp(dir, name, a))
       if (sub === 'follow') return output(await followPR(dir, a.retry))
-      if (sub === 'pause') return output(pausePR(dir))
+      if (sub === 'pause') return output(await pausePR(dir))
       const pr: Fields = await delivery(dir, sub ?? 'view', a)
       if (sub === 'allow') return output(pr)
       if (sub === 'checks')
@@ -279,10 +280,6 @@ async function execute(parsed: Command, tty: boolean) {
       if (data.pr) console.log(clean(prSummary(data.pr)) + '\n' + prLink(data.pr))
       return
     }
-    if (cmd === 'gates' && !sub) return output(gates(dir))
-    if (sub === 'create') return output(openGate(dir, name, a.message, a))
-    if (sub === 'resolve') return output(resolveGate(dir, name, a.message, () => background(dir, 'wake')))
-    if (cmd === 'ask') return output(await ask(dir, name, a))
     if (cmd === 'resume') {
       need(
         name !== 'review',
@@ -308,7 +305,20 @@ async function execute(parsed: Command, tty: boolean) {
       return runLeader(dir, a)
     }
     if (cmd === 'wake') return runLeader(dir)
-    if (cmd === 'dispatch' && !a.wait) return output(dispatch(dir, name, a.timeout, a['verify-only'], a.once))
+    if (cmd === 'dispatch' && !a.wait) {
+      const { task, pid, id } = await startWorker({
+        dir,
+        name,
+        workspace: inspectWorkspace(repo),
+        role: process.env.FLEET_ROLE,
+        turn: process.env.FLEET_TURN,
+        timeout: a.timeout,
+        'verify-only': a['verify-only'],
+        once: a.once,
+      })
+      acted = undefined // The reservation already counted the leader action.
+      return output({ task, pid, id })
+    }
     if (cmd === 'brief') {
       const s = read(dir)
       return output(nativeBrief(s, name === 'review' ? undefined : task(s, name)))
@@ -347,7 +357,20 @@ async function execute(parsed: Command, tty: boolean) {
       return output(recent(dir, name, a))
     }
     if (cmd === 'diff') return output(diff(dir, name))
-    if (cmd === 'stop' || cmd === 'recover') return output(control(dir, name, a, cmd))
+    if (cmd === 'stop' || cmd === 'recover')
+      return output(
+        (
+          await callHost({
+            method: 'control',
+            dir,
+            pid: process.pid,
+            name,
+            attempt: a.attempt,
+            session: a.session,
+            command: cmd,
+          })
+        ).value,
+      )
     if (cmd === 'approve' || cmd === 'repair') return output(amend(dir, cmd, a))
     if (['claim', 'finish', 'cleanup', 'bind', 'handoff'].includes(cmd))
       return output(
@@ -365,7 +388,6 @@ async function execute(parsed: Command, tty: boolean) {
           : a.dispatch
             ? await dispatchedRun(dir, name, a)
             : await launch(dir, name, a, cmd)
-    if (['dispatch', 'resume'].includes(cmd) && !result.userStopped && read(dir).leader) background(dir, 'wake')
     if (!['pass', 'passed'].includes(result.state ?? '')) process.exitCode = result.state === 'review_required' ? 3 : 1
     return output(result)
   }

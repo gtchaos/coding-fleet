@@ -1,15 +1,14 @@
 import type { runCatalog } from '../../orchestration/leader.ts'
-import { fork } from 'node:child_process'
+import { startWorker } from '../jobs/client.ts'
 import { basename } from 'node:path'
 import type { Fields, Fleet, Task, Route } from '../../types.ts'
 import { workspace } from '../../store/workspace.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { summaries } from '../../store/view.ts'
 import type { workspaceUsage } from '../../store/usage.ts'
-import { cleanEnv } from '../../agents/stream.ts'
 import { startsOnMessage } from '../../orchestration/dispatch.ts'
 import { checkStart } from '../../agents/doctor.ts'
-import { callRuntime, UncertainDelivery } from './client.ts'
+import { callRuntime } from './client.ts'
 import type { DashboardMethod } from './protocol.ts'
 
 function encode(images: DraftImage[] = []) {
@@ -70,12 +69,6 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       const name = row.task
       const images = encode(files)
       if (worker && startsOnMessage(worker)) {
-        const host = fork(new URL('../../orchestration/worker-host.ts', import.meta.url), [], {
-          cwd: ws.root,
-          env: cleanEnv(),
-          detached: true,
-          stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-        })
         const assignment = {
           id: worker.id,
           state: worker.state,
@@ -83,25 +76,8 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
           runs: worker.runs.slice(-1).map((r) => ({ id: r.id })),
           transfer: { from: worker.transfer?.from },
         }
-        try {
-          await new Promise<void>((resolve, reject) => {
-            const lost = () => reject(new UncertainDelivery())
-            host.once('error', lost)
-            host.once('disconnect', lost)
-            host.once('message', (reply: Fields) => {
-              if (reply.started) resolve()
-              else if (reply.uncertain) lost()
-              else reject(Error(reply.error))
-            })
-            host.send({ dir, name, workspace: ws, assignment, timeout, message, images }, (err) => {
-              if (err) lost()
-            })
-          })
-          return 'dispatching'
-        } finally {
-          if (host.connected) host.disconnect()
-          host.unref()
-        }
+        await startWorker({ dir, name, workspace: ws, assignment, timeout, message, images })
+        return 'dispatching'
       }
       const expected =
         name === 'leader'

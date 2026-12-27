@@ -2,8 +2,7 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import type { Fields } from '../types.ts'
-import { read } from '../store/store.ts'
-import { background } from './leader.ts'
+import { background } from '../runtime/jobs/client.ts'
 import { cleanEnv } from '../agents/agents.ts'
 import { createLiveLeader, type LiveStreamState } from './live-leader.ts'
 import { listen } from './notify.ts'
@@ -23,11 +22,11 @@ export interface LeaderConnection {
   release(): Promise<boolean>
 }
 
-export function connectLeader(dir: string, onStream: () => void, onState: () => void): LeaderConnection {
+export function connectLeader(dir: string, root: string, onStream: () => void, onState: () => void): LeaderConnection {
   const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
   // Its own process group, so a signal to the terminal does not reach it.
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), dir], {
-    cwd: read(dir).root,
+    cwd: root,
     env: cleanEnv(),
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -43,10 +42,7 @@ export function connectLeader(dir: string, onStream: () => void, onState: () => 
       if (!watching) return
       watching = false
       stream.streaming = false
-      // The Run can disappear with its repository. That must not take the dashboard down.
-      try {
-        background(dir, 'wake')
-      } catch {}
+      background(dir, 'wake')
       onState()
     }
     child.once('exit', gone)

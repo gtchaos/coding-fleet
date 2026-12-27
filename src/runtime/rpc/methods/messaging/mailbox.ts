@@ -1,14 +1,41 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { withWriteSlot } from '../../../../store/lock.ts'
 import { need, text } from '../../../../governance/git.ts'
 import { onChange } from '../../../../store/store.ts'
 import { news, choice } from '../../../../orchestration/notify.ts'
 import { watched } from '../../../../store/presence.ts'
 import { send, reply } from '../../../../orchestration/leader.ts'
 import { callers } from '../../../../orchestration/caller.ts'
-import { progressNote, readDelivery, inbox, ackBatch } from '../../../../orchestration/protocol.ts'
+import {
+  ack,
+  openGate,
+  gates,
+  resolveGate,
+  progressNote,
+  readDelivery,
+  inbox,
+  ackBatch,
+} from '../../../../orchestration/protocol.ts'
 import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
 function execute(dir: string, req: RuntimeRequest): RuntimeResult {
   const { args: a, method, name, role } = req
+  if (method === 'gates') {
+    if (!a.sub) return { value: gates(dir) }
+    need(text(name), 'Missing decision target')
+    if (a.sub === 'create') return { value: openGate(dir, name, a.message, a) }
+    need(a.sub === 'resolve' && !role, 'Human decision required')
+    let wake
+    const value = resolveGate(dir, name, a.message, () => {
+      wake = dir
+    })
+    return { value, wake }
+  }
+  if (method === 'ask') {
+    need(role && role !== 'leader', 'Only workers can ask')
+    const value = a.human ? openGate(dir, role, name!, a) : send(dir, 'leader', name!, { asking: true, key: a.key })
+    return { value, wake: !a.human && !value.ack && !value.turn ? dir : undefined }
+  }
   if (method === 'inbox') {
     if (a.id !== undefined) {
       need(!a.ack && !a.take && !a.pending && a.limit === undefined, 'Read a message ID alone')
@@ -42,6 +69,10 @@ function execute(dir: string, req: RuntimeRequest): RuntimeResult {
 
 export function handleRequest(req: RuntimeRequest, dir: string) {
   const { role, turn } = req
+  return captureNotice(() => callers.run({ role, turn }, () => execute(dir, req)))
+}
+
+export function captureNotice(fn: () => RuntimeResult) {
   // Notification commands and wake-ups run with the invoking shell's environment.
   let notice: RuntimeResult['notice']
   const dispose = onChange((changed, before, after) => {
@@ -49,9 +80,28 @@ export function handleRequest(req: RuntimeRequest, dir: string) {
     if (found && !watched(changed)) notice = { ...found, run: after.name, root: after.root }
   })
   try {
-    const result = callers.run({ role, turn }, () => execute(dir, req))
+    const result = fn()
     return { ...result, notice }
   } finally {
     dispose()
   }
+}
+
+// A waiting worker holds no write lock. Read a bounded reply index so a busy
+// conversation does not reload history on each wait.
+export function waitForAnswer(dir: string, { role, turn, args }: RuntimeRequest, signal: AbortSignal) {
+  need(role && role !== 'leader' && text(args.id) && Number.isFinite(args.wait), 'Invalid reply request')
+  return callers.run({ role, turn }, async () => {
+    const end = Date.now() + Math.min(args.wait, 15000)
+    for (;;) {
+      signal.throwIfAborted()
+      const [reply] = inbox(dir, { replyTo: args.id })
+      if (reply) {
+        const value = reply.ack ? reply : await withWriteSlot(dir, () => ack(dir, reply.id), signal)
+        return { value }
+      }
+      if (Date.now() >= end) return { value: null }
+      await delay(Math.min(500, end - Date.now()), undefined, { signal })
+    }
+  })
 }

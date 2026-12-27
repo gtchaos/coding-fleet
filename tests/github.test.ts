@@ -8,6 +8,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { repo, cli, sid, openScreen, typesKeys, task, until } from './helpers.ts'
 import { reviewAction } from '../src/orchestration/follow-pr.ts'
 import { pollView, view } from '../src/store/view.ts'
+import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { checks } from '../src/integrations/github.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'
@@ -511,7 +512,7 @@ test('a reverted out-of-scope file in a merged side branch blocks publication', 
   assert.equal(r.git(r.cwd, 'ls-remote', 'origin', 'refs/heads/integration'), '')
 })
 
-test('PR refresh distinguishes pending review, closed and merged on the same commit', (t) => {
+test('PR refresh distinguishes pending review, closed and merged on the same commit', async (t) => {
   const r = fixture(t)
   r.audit()
   r.call('pr', 'create')
@@ -521,7 +522,10 @@ test('PR refresh distinguishes pending review, closed and merged on the same com
     ['MERGED', 'merged'],
   ]) {
     r.patch({ state, reviewDecision: '', statusCheckRollup: [] })
-    r.call('pr')
+    if (state === 'CLOSED') {
+      const dir = path.join(r.cwd, '.git/fleet-node/demo')
+      await callRuntime({ method: 'job', dir, job: { kind: 'view' }, env: r.env })
+    } else r.call('pr')
     assert.equal(r.call('status').progress.nextAction, expected)
   }
 })
@@ -677,6 +681,24 @@ test('third repair wakes once per head and never merges with outstanding feedbac
   const next = r.integrate('fix', '--session', 'fix-session')
   r.call('audit', '--review', r.review(next))
   r.call('gate')
+  const deliveryModule = new URL('../src/orchestration/delivery.ts', import.meta.url).href
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import {delivery} from ' +
+            JSON.stringify(deliveryModule) +
+            '; delivery(process.argv[1], "create", {}, {pid: process.pid, startedAt: "stale"})',
+          path.join(r.cwd, '.git/fleet-node/demo'),
+        ],
+        { env: r.env, cwd: r.cwd, stdio: 'pipe' },
+      ),
+    /PR monitor changed/,
+  )
+  assert.equal(r.git(r.bare, 'rev-parse', 'integration'), r.head)
   poll()
   assert.equal(read().follow.head, next)
   assert.equal(r.git(r.bare, 'rev-parse', 'integration'), next)

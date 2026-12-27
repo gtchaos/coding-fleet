@@ -9,7 +9,7 @@ import type { Fleet } from '../types.ts'
 import { attachArgs, attached, cleanEnv, discover, forkArgs, identified } from '../agents/agents.ts'
 import { commit, git, need, safeWorkspace, snapshot } from '../governance/git.ts'
 import { edit, id, read, task } from '../store/store.ts'
-import { background } from './leader.ts'
+import { background } from '../runtime/jobs/client.ts'
 import { claiming } from './session.ts'
 import { waiting } from './protocol.ts'
 

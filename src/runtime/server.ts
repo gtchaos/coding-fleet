@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { endpoint } from './rpc/endpoint.ts'
 import { requestLimit, requestTimeout } from './rpc/protocol.ts'
+import { UncertainDelivery } from './rpc/client.ts'
 import { acquire } from '../store/lock.ts'
 
 // A profile's host outlives individual commands. Hold the election lock until
@@ -70,13 +71,14 @@ export async function serve(idleMs = 60000) {
       try {
         const parsed = JSON.parse(frame)
         id = parsed.id
-        peer.setTimeout(requestTimeout(parsed.request.method))
+        peer.setTimeout(requestTimeout(parsed.request))
         const disconnected = new AbortController()
         peer.once('close', () => disconnected.abort())
         peer.once('end', () => disconnected.abort())
         const result = await dispatch(parsed.request, AbortSignal.any([shutdown.signal, disconnected.signal]))
         if (!peer.writableEnded) peer.end(JSON.stringify({ id, result }) + '\n')
       } catch (e) {
+        if (e instanceof UncertainDelivery) return peer.destroy()
         if (!peer.writableEnded) peer.end(JSON.stringify({ id, error: (e as Error).message }) + '\n')
       }
     })

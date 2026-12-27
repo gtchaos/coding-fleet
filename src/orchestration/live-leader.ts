@@ -8,7 +8,10 @@ import { edit, read } from '../store/store.ts'
 import { mayTurn } from '../store/rules.ts'
 import { attached, cleanEnv, identified, stalled, witness } from '../agents/agents.ts'
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
-import { background, checkTurnBudget, beginLeaderTurn, finishLeaderTurn } from './leader.ts'
+import { background } from '../runtime/jobs/client.ts'
+import { leaderResult } from '../runtime/rpc/protocol.ts'
+import { callHost } from '../runtime/jobs/actions.ts'
+import { checkTurnBudget, beginLeaderTurn, finishLeaderTurn } from './leader.ts'
 import { claimSession, SessionBusy } from './session.ts'
 import { settle, waiting, noteStalled, permission, promptBatch } from './protocol.ts'
 
@@ -369,7 +372,7 @@ export function createLiveLeader(
         if (result.answer) run.answer = result.answer.slice(-8000)
         if (run.evidence === 'mismatch') live.close()
         if (!result.ok && live.closed) dropSession()
-        edit(dir, (s) => finishLeaderTurn(s, run))
+        await callHost({ method: 'finishLeader', dir, pid: process.pid, run: leaderResult(run) })
         setStreaming(false)
         stream.text = ''
         stream.tools = []

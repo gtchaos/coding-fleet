@@ -1,7 +1,7 @@
 import type { Fields, Fleet } from '../types.ts'
 import { inProgress } from '../store/rules.ts'
 import { pollView, type view } from '../store/view.ts'
-import { background } from './leader.ts'
+import { background } from '../runtime/jobs/client.ts'
 import { connectLeader, type LeaderConnection } from './leader-host.ts'
 
 interface Listener {
@@ -68,11 +68,11 @@ export function monitorRun(listener: Listener) {
     get leader() {
       return leader
     },
-    open(next: string, managed: boolean, tasks: Fields[]) {
+    open(next: string, root: string, managed: boolean, tasks: Fields[]) {
       close()
       dir = next
       active = tasks.some((row) => inProgress(row.state))
-      if (managed && dir) leader = connectLeader(dir, listener.onStream, listener.onState)
+      if (managed && dir) leader = connectLeader(dir, root, listener.onStream, listener.onState)
       schedule()
     },
     observed(tasks: Fields[]) {

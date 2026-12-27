@@ -1,7 +1,7 @@
 import type { DraftImage } from '../../store/images.ts'
-import type { Fields } from '../../types.ts'
+import type { Fields, Run } from '../../types.ts'
 import type { workspace } from '../../store/workspace.ts'
-export const methods = ['inbox', 'ack', 'send', 'reply'] as const
+export const methods = ['inbox', 'ack', 'send', 'reply', 'ask', 'gates'] as const
 export type MailboxMethod = (typeof methods)[number]
 export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
   return methods.some((m) => m === cmd)
@@ -9,22 +9,97 @@ export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
 export type DashboardMethod =
   'chat' | 'catalog' | 'create' | 'snapshot' | 'list' | 'usage' | 'decision' | 'rename' | 'stop' | 'dispatch'
 export interface RuntimeRequest {
-  method: MailboxMethod | DashboardMethod
+  method: MailboxMethod | DashboardMethod | 'answer'
   workspace: ReturnType<typeof workspace>
   fleet?: string
   role?: string
   turn?: string
   name?: string
   args: Fields
+  wakeEnv?: NodeJS.ProcessEnv
 }
 export interface RuntimeResult {
   value: unknown
   wake?: string
   notice?: { title: string; body: string; run: string; root: string }
 }
-export const requestTimeout = (method: string) => (method === 'dispatch' ? 120000 : 30000)
+export function requestTimeout(request: RuntimeRequest | HostRequest) {
+  if (request.method === 'job') return request.job.kind === 'resume' ? 0 : 150000
+  return request.method === 'dispatch' || request.method === 'finishWorker' ? 120000 : 30000
+}
 export const requestLimit = 48 * 1024 * 1024
 
 export function images(input: { index: number; mimeType: string; bytes: string }[] = []): DraftImage[] {
   return input.map(({ index, mimeType, bytes }) => ({ index, mimeType, bytes: Buffer.from(bytes, 'base64') }))
+}
+
+export type BackgroundJob =
+  | { kind: 'worker'; worker: Fields }
+  | { kind: 'wake' | 'follow' | 'view' | 'open' }
+  | { kind: 'resume'; name: string; attempt: string; session?: string }
+
+export type FollowAction =
+  { op: 'claim'; retry: boolean } | { op: 'release'; startedAt: string; error?: string } | { op: 'pause' }
+export type HostRequest =
+  | { method: 'prMonitor'; dir: string; pid: number; action: FollowAction }
+  | {
+      method: 'control'
+      dir: string
+      pid: number
+      name: string
+      attempt?: string
+      session?: string
+      command: 'stop' | 'recover'
+    }
+  | { method: 'job'; dir: string; env: NodeJS.ProcessEnv; job: BackgroundJob }
+  | { method: 'finishLeader'; dir: string; pid: number; run: Run }
+  | {
+      method: 'finishWorker'
+      dir: string
+      pid: number
+      name: string
+      attempt: string
+      result: Fields
+      wakeEnv?: NodeJS.ProcessEnv
+    }
+
+// Both endpoints project the receipt. Launch arguments, environment and
+// session ownership always come from the reservation, never from the result.
+export function leaderResult(run: Run) {
+  const {
+    id,
+    live,
+    code,
+    state,
+    answer,
+    error,
+    success,
+    failure,
+    incomplete,
+    tokens,
+    evidence,
+    session,
+    actual,
+    actualEffort,
+    unexpectedModel,
+    authRejected,
+  } = run
+  return {
+    id,
+    live,
+    code,
+    state,
+    answer,
+    error,
+    success,
+    failure,
+    incomplete,
+    tokens,
+    evidence,
+    session,
+    actual,
+    actualEffort,
+    unexpectedModel,
+    authRejected,
+  }
 }

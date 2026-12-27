@@ -3,12 +3,13 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Fields, Task, Fleet } from '../types.ts'
 import { attachImages, type DraftImage } from '../store/images.ts'
 import { alive } from '../agents/agents.ts'
-import { randomUUID } from 'node:crypto'
+import { callHost } from '../runtime/jobs/actions.ts'
+import { UncertainDelivery } from '../runtime/rpc/client.ts'
+import { caller } from './caller.ts'
 import { need } from '../governance/git.ts'
 import { runLimit, strikes } from '../store/rules.ts'
 import { edit, task } from '../store/store.ts'
-import { background } from './leader.ts'
-import { failedDispatch, post } from './protocol.ts'
+import { actor, failedDispatch, post } from './protocol.ts'
 import { available, ready, launch, reserveWorktree } from './workers.ts'
 
 /** Whether a person's message starts this task. Otherwise it waits in the task's inbox. */
@@ -18,12 +19,12 @@ export const startsOnMessage = (t: Task) =>
 export function dispatch(
   dir: string,
   name: string,
-  timeout: number,
-  verifyOnly?: boolean,
-  once?: boolean,
-  instruction?: { body: string; expected: Task; images?: DraftImage[]; hostPid: number; dispatchId: string },
+  host: { pid: number; id: string; verifyOnly?: boolean; once?: boolean },
+  instruction?: { body: string; expected: Task; images?: DraftImage[] },
 ) {
   return edit(dir, (s) => {
+    const { id, pid, once, verifyOnly } = host
+    if (caller().role) need(actor(s) === 'leader' && !once && !instruction, 'Only a user can override dispatch')
     available(s)
     const t = ready(s, name)
     need(
@@ -32,7 +33,7 @@ export function dispatch(
     )
     if (strikes(t) >= runLimit(t)) {
       need(
-        once && !process.env.FLEET_ROLE,
+        once && !caller().role,
         'Task stopped after ' +
           strikes(t) +
           ' failures in a row. A user may authorize fleet dispatch ' +
@@ -47,8 +48,7 @@ export function dispatch(
     if (instruction) {
       const { expected, body } = instruction
       need(
-        !process.env.FLEET_ROLE &&
-          expected.id === name &&
+        expected.id === name &&
           expected.state === t.state &&
           isDeepStrictEqual(expected.agent, t.agent) &&
           expected.runs.at(-1)?.id === t.runs.at(-1)?.id &&
@@ -59,30 +59,16 @@ export function dispatch(
     }
     // One command starts ready external work. Reserve only after every check above has passed.
     if (t.state === 'pending') reserveWorktree(s, t)
-    const id = instruction?.dispatchId ?? randomUUID()
     // Git may have completed after the host died. Preserve the new worktree
     // and instruction for explicit recovery instead of losing the checkout.
-    if (instruction && !alive(instruction.hostPid)) {
-      return recordFailure(s, t, id, 'Dispatcher exited during checkout')
+    if (!alive(pid)) {
+      return recordFailure(dir, s, t, id, 'Dispatcher exited during checkout')
     }
-    const pid =
-      instruction?.hostPid ??
-      background(
-        dir,
-        'dispatch',
-        name,
-        '--wait',
-        '--dispatch',
-        id,
-        '--timeout',
-        String(timeout),
-        ...(verifyOnly ? ['--verify-only'] : []),
-      )
-    need(pid, 'Cannot start dispatcher')
     t.dispatch = { id, pid, startedAt: new Date().toISOString() }
     delete t.dispatchError
     t.state = 'dispatching'
-    return { task: name, pid, id }
+    if (caller().role === 'leader') s.leader.actions = (s.leader.actions ?? 0) + 1
+    return { value: { task: name, pid, id } }
   })
 }
 
@@ -90,20 +76,32 @@ export async function dispatchedRun(dir: string, name: string, a: Fields) {
   try {
     return await launch(dir, name, a, 'dispatch')
   } catch (error) {
-    if (!(error instanceof Error)) throw error
-    return edit(dir, (s) => {
-      const t = task(s, name)
-      if (!t.dispatch || t.dispatch.id !== a.dispatch || t.dispatch.pid !== process.pid) throw error
-      return recordFailure(s, t, a.dispatch, error.message)
+    if (!(error instanceof Error) || error instanceof UncertainDelivery) throw error
+    const { value } = await callHost({
+      method: 'finishWorker',
+      dir,
+      name,
+      pid: process.pid,
+      attempt: a.dispatch,
+      result: { state: 'dispatch_failed', error: error.message },
     })
+    return value as Fields
   }
 }
 
-function recordFailure(s: Fleet, t: Task, id: string, reason: string) {
+export function failStart(dir: string, name: string, attempt: string, pid: number, reason: string) {
+  return edit(dir, (s) => {
+    const t = task(s, name)
+    need(t.dispatch && t.dispatch.id === attempt && t.dispatch.pid === pid, 'Worker reservation changed')
+    return recordFailure(dir, s, t, attempt, reason)
+  })
+}
+
+function recordFailure(dir: string, s: Fleet, t: Task, id: string, reason: string) {
   const result = failedDispatch(t, reason)
   post(s, t.id, s.leader ? 'leader' : 'user', result.error, id, 'dispatch_failed', {
     outcome: 'failed',
     phase: t.state,
   })
-  return result
+  return { value: result, wake: s.leader ? dir : undefined }
 }

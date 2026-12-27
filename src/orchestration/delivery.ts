@@ -1,5 +1,5 @@
 import { requirePlan } from '../store/workspace.ts'
-import type { Fields } from '../types.ts'
+import type { Fields, Fleet } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
 import { commit, git, need, text } from '../governance/git.ts'
@@ -8,12 +8,36 @@ import { repairsLeft } from '../store/rules.ts'
 import { read, edit } from '../store/store.ts'
 import { deliveryReport, reportMarkdown } from '../store/report.ts'
 import { actor, post } from './protocol.ts'
-import { send, background } from './leader.ts'
+import { background } from '../runtime/jobs/client.ts'
+import { send } from './leader.ts'
+
+interface Monitor {
+  pid?: number
+  startedAt?: string
+}
+
+export function sameMonitor(current: Monitor, expected: Monitor) {
+  return current.pid === expected.pid && current.startedAt === expected.startedAt
+}
+
+function checkMonitor(s: Fleet, monitor?: Monitor) {
+  if (monitor)
+    need(
+      s.autoPublish === 'merge' && s.follow?.phase === 'repairing' && sameMonitor(s.follow, monitor),
+      'PR monitor changed',
+    )
+}
 
 // Consume a single matching grant under the state lock, before either network write. Granting says whether the
 // leader must be woken. Publishing says on whose authority it goes out, which no later reader of the Run can tell.
-function authorize(dir: string, grant: Fields, allow: boolean): { wake?: boolean; authority?: string } {
+function authorize(
+  dir: string,
+  grant: Fields,
+  allow: boolean,
+  monitor?: Monitor,
+): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
+    checkMonitor(s, monitor)
     need(
       commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
       'Audit or branch changed',
@@ -68,7 +92,7 @@ function authorize(dir: string, grant: Fields, allow: boolean): { wake?: boolean
   })
 }
 
-export function delivery(dir: string, action: string, a: Fields) {
+export function delivery(dir: string, action: string, a: Fields, monitor?: Monitor) {
   const s = read(dir),
     allow = action === 'allow',
     create = allow || action === 'create'
@@ -80,8 +104,10 @@ export function delivery(dir: string, action: string, a: Fields) {
   const head = commit(s.root, s.ref)
   function verify() {
     const g = gate(dir)
+    const state = read(dir)
+    checkMonitor(state, monitor)
     need(
-      g.state === 'pass' && g.commit === head && read(dir).audits.at(-1)?.id === s.audits.at(-1)?.id,
+      g.state === 'pass' && g.commit === head && state.audits.at(-1)?.id === s.audits.at(-1)?.id,
       'Require a passing gate for this commit',
     )
   }
@@ -130,7 +156,7 @@ export function delivery(dir: string, action: string, a: Fields) {
     const before = remote()
     need(!before || before === head || (row && row.headRefOid === before), 'Remote branch belongs to other work')
     const grant = { repo, branch, base, head, draft: !!a.draft, audit: s.audits.at(-1)!.id }
-    const { wake, authority } = authorize(dir, grant, allow)
+    const { wake, authority } = authorize(dir, grant, allow, monitor)
     if (allow) {
       if (wake) background(dir, 'wake')
       return { allowed: grant }
@@ -177,6 +203,7 @@ export function delivery(dir: string, action: string, a: Fields) {
     updated: new Date().toISOString(),
   }
   const start = edit(dir, (state) => {
+    checkMonitor(state, monitor)
     need(
       commit(state.root, state.ref) === head && (!state.pr || state.pr.url === row.url),
       'Delivery changed. Refresh fleet pr.',
@@ -198,7 +225,7 @@ export function delivery(dir: string, action: string, a: Fields) {
     }
     return first
   })
-  if (start) background(dir, 'pr', 'follow')
+  if (start) background(dir, 'follow')
   if (action === 'open') client.open(row.number)
   if (action === 'fix') {
     need(!result.stale && row.state === 'OPEN', 'Require a current open PR')

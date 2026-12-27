@@ -1,0 +1,41 @@
+import { scheduleJob } from '../../jobs/scheduler.ts'
+import { need, text } from '../../../governance/git.ts'
+import { monitorAction } from '../../../orchestration/follow-pr.ts'
+import { finishLeaderTurn } from '../../../orchestration/leader.ts'
+import { edit } from '../../../store/store.ts'
+import { withWriteSlot } from '../../../store/lock.ts'
+import { dispatchWorker } from './worker/dispatch.ts'
+import { leaderResult, type HostRequest, type RuntimeResult } from '../protocol.ts'
+import { captureNotice } from './messaging/mailbox.ts'
+
+export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResult | Promise<RuntimeResult> {
+  need(text(req.dir), 'Missing Run directory')
+  if (req.method === 'job') return scheduleJob(req.dir, req.job, req.env)
+  const { dir, pid } = req
+  need(text(dir) && Number.isSafeInteger(pid) && pid > 1, 'Missing job host')
+  process.kill(pid, 0)
+  if (req.method === 'prMonitor')
+    return withWriteSlot(dir, () => captureNotice(() => ({ value: monitorAction(dir, pid, req.action) })), signal)
+  if (req.method === 'control') {
+    need(text(req.name) && (req.command === 'stop' || req.command === 'recover'), 'Invalid task control')
+    return dispatchWorker(dir, req)
+  }
+  if (req.method === 'finishWorker') return dispatchWorker(dir, req)
+  need(req.method === 'finishLeader', 'Unknown host request')
+  return withWriteSlot(
+    dir,
+    () =>
+      captureNotice(() => {
+        const value = edit(dir, (s) => {
+          const current = s.leader?.runs.at(-1)
+          if (req.run.live && (current?.id !== req.run.id || current.state !== 'running')) return false
+          need(current?.id === req.run.id && current.owner === pid && current.live === req.run.live, 'Leader changed')
+          need(['passed', 'failed', 'timed_out', 'interrupted'].includes(req.run.state ?? ''), 'Invalid leader outcome')
+          finishLeaderTurn(s, { ...current, ...leaderResult(req.run) })
+          return true
+        })
+        return { value }
+      }),
+    signal,
+  )
+}

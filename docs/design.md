@@ -26,26 +26,33 @@ Opening `fleet` starts or joins the local runtime. The first message creates a R
 ```mermaid
 flowchart TD
     UI["Fleet chat windows"] -->|Unix socket| RPC["Runtime RPC"]
-    CLI["fleet inbox / ack / send / reply"] -->|Unix socket| RPC
-    RPC --> Methods["Runs · Messaging · Worker dispatch"]
+    CLI["Fleet CLI · mailbox, decisions and task control"] -->|Unix socket| RPC
+    RPC --> Methods["Runs · Messaging · Jobs"]
     Methods --> Rules["Orchestration rules"]
     Rules --> Store["Store · orchestration.db"]
-    UI -->|Local IPC| Hosts["Leader and worker hosts"]
-    Hosts -->|Worker start request| RPC
-    Hosts -->|Turn lifecycle| Rules
+    UI -->|Local IPC| Live["Live leader host"]
+    Methods --> Scheduler["Background scheduler"]
+    Scheduler --> Hosts["Worker, leader and PR hosts"]
+    Hosts -->|Reservations and results| RPC
+    Live -->|Turn results| RPC
+    Live --> Adapters
     Hosts --> Adapters["Native agent adapters"]
     Adapters --> Agents["Codex · Claude · Gemini · Pi"]
 ```
 
 The [client](../src/runtime/rpc/client.ts) connects to a Unix socket under a private directory in `/tmp`. It retries discovery before sending. Once a request leaves the client, losing the reply means the outcome may be unknown. Check the saved conversation before repeating a command. Requests are limited to 48 MiB including encoded attachments. Native authentication stays with the agent. The socket trusts processes running as the same OS user.
 
-The [router](../src/runtime/rpc/methods/routing.ts) separates [conversation operations](../src/runtime/rpc/methods/runs/conversation.ts), [mailbox operations](../src/runtime/rpc/methods/messaging/mailbox.ts) and [worker starts](../src/runtime/rpc/methods/worker/dispatch.ts). Chat uses RPC to create and rename Runs, send instructions, resolve decisions, stop attempts and read snapshots and usage history. Existing CLI commands remain available for agents and automation. Native terminals, background turns, Git checks and publication still use local hosts and shared orchestration code. These paths can open their own database connections.
+The [router](../src/runtime/rpc/methods/routing.ts) separates [conversation operations](../src/runtime/rpc/methods/runs/conversation.ts), [mailbox operations](../src/runtime/rpc/methods/messaging/mailbox.ts) and [host requests](../src/runtime/rpc/methods/jobs.ts). Chat uses RPC to create and rename Runs, send instructions, resolve decisions, stop attempts and read snapshots and usage history. The CLI uses the same mailbox for questions, replies and human decisions. A worker waiting for an answer reads indexed replies without holding the Run lock. Stop and recovery requests target the selected attempt. Native session claims, process tracking, Git checks and publication still use shared orchestration code and can open their own database connections.
+
+The [scheduler](../src/runtime/jobs/scheduler.ts) starts detached hosts for worker dispatch, leader wake-ups, dashboard resumes and PR operations. After a message or worker result commits, the runtime can submit the wake even if the sender disconnects. Concurrent automatic wakes for a Run share one active host. The runtime checks again on exit when another wake arrived during startup or shutdown. PR monitors claim their work through RPC. A release must match both the process and its start time.
+
+Launch and wake requests carry the invoking shell environment over the local socket. Fleet removes the previous turn identity and pins the host home directory to the runtime profile. Each host gets its own environment. The runtime does not install those values in its own environment or save them in SQLite. This differs from Orca's [daemon environment plus overrides](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/daemon/pty-subprocess/spawn-environment.ts#L156-L208).
 
 A short command leaves the server running. Dashboards and managed hosts hold connections while active. After the last connection closes, the server waits 60 seconds before exiting. A new installation gets a separate socket. Old clients can continue using their original installation while it remains in place and both versions support the database schema. An unknown schema stops access.
 
 ### Worker startup and recovery
 
-When a user addresses a ready worker, the dashboard launches a [host](../src/orchestration/worker-host.ts) with the terminal's environment. The host requests a dispatch with its PID and a fresh ID. [Dispatch](../src/orchestration/dispatch.ts) checks the current assignment, dependencies and available slots under the Run lock. Git prepares the worktree on a separate runtime thread so a slow checkout leaves the mailbox responsive. The instruction and reservation commit together in SQLite. Git effects are outside that transaction.
+When a user addresses a ready worker, the dashboard sends a structured start request to the runtime. As in Orca's [local worker start](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts#L167-L191), the runtime coordinates placement. Fleet launches a [worker host](../src/orchestration/worker-host.ts) in the Run root. The host requests a dispatch with its PID and a fresh ID. [Dispatch](../src/orchestration/dispatch.ts) checks the current assignment, dependencies and available slots under the Run lock. Git prepares the worktree on a separate runtime thread so a slow checkout leaves the mailbox responsive. The instruction and reservation commit together in SQLite. Git effects are outside that transaction.
 
 Only the host matching both the dispatch ID and PID can start the native turn. Closing the window leaves the host running. A lost reply makes the host check its saved reservation before launching. If the host dies during checkout, Fleet retains the completed checkout and records the failed start. If it dies after reservation, inspect the task and use `fleet recover TASK` after the owner exits. A stop request names the exact attempt so a delayed request cannot interrupt the next turn.
 
