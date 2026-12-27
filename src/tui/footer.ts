@@ -75,7 +75,7 @@ export function footerLines(w: number, info: Footer) {
       'Ctrl+X J worker terminal / chat · Ctrl+X F Fleet',
       '← focus Command Center · Alt+←/→ switch at empty prompt',
       '!command run locally · Ctrl+C interrupt',
-      'Tab queue while busy · / commands · /team team view',
+      'Tab to queue message while busy · / commands · /team team view',
       'Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+V paste image · Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll',
       'F2 view Needs You or active agents when shown',
@@ -125,17 +125,15 @@ export function footerLines(w: number, info: Footer) {
           ? 'Shell · Enter run locally'
           : 'Shell · Enter run locally · Ctrl+R history'
         : ''
-  const jobs = jobLabel(info.jobs, room - [local, state].reduce((n, s) => n + (s ? measure(s) + 3 : 0), 0))
+  const available = room - [local, state].reduce((n, s) => n + (s ? measure(s) + 3 : 0), 0)
+  const queueLabel = 'Tab to queue message'
+  const queue =
+    !quiet && !local && info.hint === 'queue' ? (queueLabel.length <= available ? queueLabel : 'Tab to queue') : ''
+  const jobs = jobLabel(info.jobs, available - (queue ? queue.length + 3 : 0))
   const hint =
-    quiet || !info.hint || local
-      ? ''
-      : info.hint === 'queue'
-        ? 'Tab to queue'
-        : small
-          ? '← agents · ? shortcuts'
-          : '← for agents · ? for shortcuts'
+    quiet || info.hint !== 'keys' || local ? '' : small ? '← agents · ? shortcuts' : '← for agents · ? for shortcuts'
   if (small)
-    return [withTail(paint(compact(room, [local, state, jobs, usage, participant, model, hint, ref]), 'muted'))]
+    return [withTail(paint(compact(room, [local, state, queue, jobs, usage, participant, model, hint, ref]), 'muted'))]
   const path =
     measure([model, usage, directory, ref].filter(Boolean).join(' · ')) <= w ? directory : basename(directory)
   const subject = participant || title
@@ -159,7 +157,7 @@ export function footerLines(w: number, info: Footer) {
     line += paint(' · ', 'muted') + paint(truncateToWidth(subject, w - used - 3, '…'), 'accent')
   if (mode === 'sidebar') return [paint(fit([model, path, ref, subject].filter(Boolean).join(' · '), w), 'muted'), '']
   if (quiet) return [line, '']
-  const keys = compact(room, [local, state, jobs, hint])
+  const keys = compact(room, [local, state, queue, jobs, hint])
     .split(/(←|\?|Tab|Ctrl\+C|Ctrl\+R|Enter|esc(?= to interrupt))/)
     .map((part, i) => paint(part, i % 2 ? 'strong' : 'muted'))
     .join('')

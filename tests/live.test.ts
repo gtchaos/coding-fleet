@@ -811,7 +811,7 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   screen.type('\x03')
   assert.doesNotMatch(await screen.see('1 active · F2 to view'), /Command Center|Tab to queue/)
   screen.type('follow up')
-  const draft = await screen.see('Tab to queue')
+  const draft = await screen.see('Tab to queue message')
   assert.doesNotMatch(draft, /for agents|for shortcuts/)
   screen.type('\t')
   const queued = await screen.see('You · waiting')

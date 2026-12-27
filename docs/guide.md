@@ -97,7 +97,7 @@ Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s fil
 | **←** at an empty prompt, or **Ctrl+X** then **A** | Focus the agent list. **Enter** opens a conversation. **→** or **Esc** returns to your draft. |
 | **Ctrl+G** in the list | Group tasks by status or agent. |
 | **F2** when shown | See who needs an answer or who's working. Use `/decide` to reopen a question. |
-| **Tab** while busy | Queue a follow-up once autocomplete closes. |
+| **Tab** while busy | When the leader is working, type a follow-up. Press **Tab** when **Tab to queue message** appears. The message waits for the next turn. |
 | **Ctrl+O** | Expand or collapse tool details. |
 | **Ctrl+R** | Search previous prompts and shell commands. |
 | **Ctrl+V** | Paste a screenshot. **Backspace** after `[Image #1]` removes it. |
