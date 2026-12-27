@@ -69,7 +69,7 @@ export const commands: Record<string, CommandSpec> = {
     remove: spec('Remove the links and leave them out on update'),
   }),
   history: spec('Private evidence and audit history'),
-  report: spec('What the branch commit rests on: checks, review, authorization and what still blocks it'),
+  report: spec('Show commit checks, review, authorization and blockers'),
   ack: spec('Confirm event processing', 'ID'),
   ask: spec('Wait for a decision', 'TEXT', 'human approval option key timeout'),
   reply: spec('Answer a question', 'ID', 'message'),
@@ -176,29 +176,14 @@ const labels: Record<string, string> = {
 export const fileText = new Set(['message', 'note', 'summary', 'reason', 'body'])
 const base = (k: string) => (k.endsWith('-file') && fileText.has(k.slice(0, -5)) ? k.slice(0, -5) : k)
 // Display order only. Every command stays at the top level.
+const everyday = ['run', 'list', 'status', 'logs', 'diff', 'report', 'doctor']
 const groups: [string, string[]][] = [
-  ['Run', ['run', 'list', 'status', 'tui', 'attach', 'fork', 'history', 'update']],
-  [
-    'Worker',
-    [
-      'dispatch',
-      'logs',
-      'diff',
-      'stop',
-      'resume',
-      'handoff',
-      'recover',
-      'claim',
-      'brief',
-      'bind',
-      'finish',
-      'cleanup',
-      'repair',
-    ],
-  ],
-  ['Message and decision', ['send', 'inbox', 'ack', 'ask', 'reply', 'gates', 'wake']],
-  ['Review and delivery', ['verify', 'audit', 'gate', 'report', 'approve', 'pr']],
-  ['Setup', ['init', 'discover', 'doctor', 'notify', 'skills']],
+  ['Sessions', ['tui', 'attach', 'fork', 'history']],
+  ['Recovery', ['stop', 'resume', 'handoff', 'recover', 'cleanup']],
+  ['Messages', ['send', 'inbox', 'ask', 'reply', 'gates']],
+  ['Delivery', ['verify', 'audit', 'gate', 'approve', 'repair', 'pr']],
+  ['Setup', ['discover', 'notify', 'skills', 'update']],
+  ['Agent protocol', ['init', 'dispatch', 'claim', 'brief', 'bind', 'finish', 'ack', 'wake']],
 ]
 const unscoped = new Set(['list', 'doctor', 'discover', 'update', 'skills', 'verify', 'notify', 'tui'])
 const globals = ['repo', 'run', 'json', 'help', 'version']
@@ -237,17 +222,16 @@ export function help(name?: string, sub?: string) {
   if (!name)
     return [
       'Coding Fleet',
-      'fleet                     Start a fresh chat',
-      'fleet --resume ID         Open a saved chat by name, full Run ID or 8-digit hex ID',
-      'fleet COMMAND [options]   ·   fleet --version (-V)',
-      common,
-      ...groups.flatMap(([title, keys]) => [
-        '',
-        title,
-        ...keys.map((key) => '  ' + (key + ' ' + commands[key].arg).padEnd(28) + commands[key].summary),
-      ]),
+      '  fleet                    Start a fresh chat',
+      '  fleet --resume ID        Reopen a chat by name, full Run ID or 8 hex digits',
+      '  fleet COMMAND [options]  Use fleet COMMAND --help for flags and examples',
+      '  ' + common + '  ·  fleet --version (-V)',
       '',
-      'Use fleet COMMAND --help for options and examples.',
+      'Common commands',
+      ...everyday.map((key) => '  ' + (key + ' ' + commands[key].arg).padEnd(18) + commands[key].summary),
+      '',
+      'More commands',
+      ...groups.map(([title, keys]) => '  ' + title.padEnd(18) + keys.join('  ')),
     ].join('\n')
   const c = lookup(name, sub)
   const action = (key: string) =>

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fleet --help` fits an 80×24 terminal. It lists seven common commands first and groups the rest by purpose. Use `fleet COMMAND --help` for arguments and examples.
+
 - Compare agents in `/usage`. See reported tokens, context use, remaining account limits and time until reset. Press **Esc** to return to the conversation.
 
 - Removed `/stop` and `/logout`. In `/ps`, highlight a terminal or local command and press **s** to stop it. Use `/login` to check status or sign in. Resume paused tasks with **r** in Command Center. Sign out in the native CLI.

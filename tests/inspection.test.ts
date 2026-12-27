@@ -73,12 +73,31 @@ test('catalog discovery is explicit, scoped and never invents authorization', (t
   r.fail('discover', '--models', '--agent', 'unknown')
 })
 
+test('the CLI index fits one 80×24 screen with common commands first and every command listed once', (t) => {
+  const r = repo(t)
+  const index = r.invoke('--help').stdout.trimEnd()
+  const lines = index.split('\n')
+  // Leave a line for the command and one for the next shell prompt.
+  assert.ok(lines.length <= 22)
+  assert.ok(lines.every((line) => line.length < 80))
+  const [intro, common, more] = index.split('\n\n')
+  assert.match(intro, /fleet --resume ID[\s\S]*fleet COMMAND --help/)
+  const primary = common
+    .split('\n')
+    .slice(1)
+    .map((line) => line.trim().split(' ')[0])
+  assert.deepEqual(primary, ['run', 'list', 'status', 'logs', 'diff', 'report', 'doctor'])
+  assert.match(more, /Agent protocol +init +dispatch +claim +brief +bind.*wake/)
+  const other = more
+    .split('\n')
+    .slice(1)
+    .flatMap((line) => line.trim().split(/ {2,}/).slice(1))
+  assert.deepEqual([...primary, ...other].sort(), Object.keys(commands).sort())
+  for (const name of Object.keys(commands)) assert.ok(help(name).startsWith('fleet ' + name))
+})
+
 test('scoped help and status filters use real scheduler readiness', (t) => {
   const r = repo(t)
-  for (const name of Object.keys(commands)) {
-    assert.ok(help().includes('  ' + name + ' '))
-    assert.ok(help(name).startsWith('fleet ' + name))
-  }
   const h = r.invoke('resume', '--help').stdout
   assert.match(h, /--once/)
   assert.doesNotMatch(h, /fleet run/)
@@ -396,7 +415,6 @@ test('text flags read a file and refuse a second source, an empty file or a miss
   assert.match(r.fail('send', 'api', '--message-file', r.tmp + '/missing').message, /Cannot read/)
   assert.match(r.fail('status', '--message-file', put('x', 'x.txt')).message, /Unsupported/)
   assert.match(r.invoke('send', '--help').stdout, /--message-file PATH/)
-  assert.match(r.invoke('--help').stdout, /\nWorker\n  dispatch TASK/)
 })
 
 test('status asks Git a fixed number of questions however many tasks depend on each other', (t) => {

@@ -267,7 +267,7 @@ Use `fleet pr pause` to stop follow-up, `fleet pr follow --retry` to resume afte
 
 ## CLI reference
 
-Use these commands in a shell for automation, inspection and recovery. Run `fleet --help` for the index, `fleet pr create --help` for action-specific flags and `fleet --version` for the installed version. Examples use `backend` as a task name. Replace uppercase placeholders with actual values.
+Use these commands in a shell for automation, inspection and recovery. Run `fleet --help` for common commands and a grouped index. Use `fleet COMMAND --help` for arguments and examples, `fleet pr create --help` for action-specific flags and `fleet --version` for the installed version. Examples use `backend` as a task name. Replace uppercase placeholders with actual values.
 
 **Which Run?** Use `fleet list` to find the saved name. Add `--run NAME` to Run operations when more than one exists, for example `fleet status backend --run run-1234abcd --json`. Use `--repo PATH` to target another checkout.
 
