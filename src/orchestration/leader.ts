@@ -462,7 +462,7 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
         : '',
       'Run dispatch TASK for ready CLI work. Forward fleet brief TASK or fleet brief review for native work and verify receipts. Wait for finish TASK, then audit and gate.',
       'Run Fleet commands separately. Never poll, self-approve, merge, or bypass Fleet via Git or gh.',
-      'Only on explicit user request for Feishu PR review, add --notify-feishu default (or all, none or comma-separated aliases as requested) to authorized pr create. Report notification status separately. Never retry.',
+      'For explicit Feishu review requests only, add --notify=feishu to authorized pr create. Set --mention only as requested (all, none or comma-separated aliases). Report delivery separately. Never retry.',
       s.autoPublish === 'merge'
         ? 'After gate, pr create on the default base. Fleet owns merge. Leave reviews and discussions to reviewers.'
         : s.autoPublish

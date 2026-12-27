@@ -218,7 +218,7 @@ export function delivery(dir: string, action: string, a: Fields) {
     } else result.action = 'Give this to the original host: ' + body
   }
   const published = automatic ? { ...result, follow: read(dir).follow } : result
-  if (action !== 'create' || !a['notify-feishu']) return published
+  if (action !== 'create' || a.notify !== 'feishu') return published
   if (!created || created.url !== row.url) return { ...published, feishu: 'skipped: no confirmed new PR' }
-  return notifyFeishu(a['notify-feishu'], created.title, row.url).then((feishu) => ({ ...published, feishu }))
+  return notifyFeishu(a.mention ?? 'default', created.title, row.url).then((feishu) => ({ ...published, feishu }))
 }

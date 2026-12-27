@@ -41,7 +41,7 @@ export const commands: Record<string, CommandSpec> = {
   ),
   pr: spec('Inspect the pull request', '', '', {
     allow: spec('Authorize publication once', '', 'base draft'),
-    create: spec('Publish the audited commit', '', 'base draft title body notify-feishu'),
+    create: spec('Publish the audited commit', '', 'base draft title body notify mention'),
     open: spec('Open the PR in a browser'),
     checks: spec('Show GitHub checks'),
     fix: spec('Request local PR repair', '', 'retry'),
@@ -122,6 +122,10 @@ const examples: Record<string, string[]> = {
     'Default 100 lines within 64 KiB. --raw skips event summaries.',
   ],
   doctor: ['fleet doctor --agent claude', 'fleet doctor --agent agy --transport acp'],
+  'pr create': [
+    'fleet pr create --notify=feishu   Use the configured mention default (none unless set)',
+    'fleet pr create --notify=feishu --mention=Ada,Lin',
+  ],
   notify: [
     'fleet notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN',
     'fleet notify slack https://hooks.slack.com/services/T000/B000/TOKEN',
@@ -150,7 +154,8 @@ const labels: Record<string, string> = {
   attempt: 'ID',
   tail: 'LINES',
   limit: 'COUNT',
-  'notify-feishu': 'default|none|all|ALIAS[,ALIAS...]',
+  notify: 'feishu',
+  mention: 'default|none|all|ALIAS[,ALIAS...]',
   transport: 'acp|cli',
   permissions: 'auto|ask',
   publish: 'draft|ready|merge',
@@ -295,6 +300,8 @@ export function parseCommand(tty: boolean) {
       delete a[k]
     }
   if (!a.help && !a.version) {
+    need(a.notify === undefined || a.notify === 'feishu', 'Supported PR notification channel: --notify=feishu')
+    need(a.mention === undefined || a.notify, 'Use --mention with --notify=feishu')
     const count = positionals.length - (positionals.length ? 1 : 0) - (sub ? 1 : 0)
     need(count === (c.arg ? 1 : 0) || (!count && c.arg.startsWith('[')), 'Use fleet ' + cmd + ' --help')
   }

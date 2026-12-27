@@ -54,7 +54,9 @@ export FLEET_FEISHU_DEFAULT_MENTION=none
 
 Use the bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/…`. The optional JSON map associates aliases with group members’ Feishu open IDs. The optional default is `none` or `all` and falls back to no mentions when unset.
 
-Ask the leader “After creating the PR, request review in Feishu and mention Ada and Lin.” For an authorized publication the equivalent command is `fleet pr create --notify-feishu Ada,Lin`. Use `all`, `none` or `default` for everyone, no mentions or the configured default. An unknown name cancels the notification.
+Ask the leader “After creating the PR, request review in Feishu and mention Ada and Lin.” For an authorized publication on `main`, use `fleet pr create --notify=feishu --mention=Ada,Lin`. Check `fleet pr create --help` for the flags in your installed version.
+
+Use `--mention=all` for everyone or `--mention=none` for no mentions. Omit `--mention` to use the configured default. An unknown name cancels the notification.
 
 This is separate from `/notify` alerts. Only an explicit request on a confirmed new PR sends the submitted title and verified link. The usual gate and publication authorization still apply. Reuse, repairs and uncertain creation skip the message. Check the separate Feishu outcome (`feishu` in JSON). Failure or uncertain delivery leaves the PR intact. Fleet never retries the notification.
 

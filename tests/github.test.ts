@@ -102,12 +102,22 @@ function mockFeishu(r: ReturnType<typeof fixture>) {
       : []
 }
 
+test('Feishu CLI rejects invalid notification options before contacting GitHub', (t) => {
+  const r = fixture(t)
+  assert.match(r.fail('pr', 'create', '--mention=all').message, /--notify=feishu/)
+  assert.match(r.fail('pr', 'create', '--notify=unknown').message, /--notify=feishu/)
+  assert.match(r.fail('pr', 'create', '--notify=feishu', '--mention=').message, /Empty --mention/)
+  assert.match(r.fail('pr', 'create', '--notify-feishu', 'all').message, /Unknown option/)
+  assert.ok(!fs.existsSync(r.env.CALLS!))
+})
+
 test('Feishu review requires a gate and confirmed creation, then sends the submitted title and verified URL once', (t) => {
   const r = fixture(t),
     messages = mockFeishu(r)
-  const args = ['pr', 'create', '--notify-feishu', 'all', '--title', 'Requested title']
+  r.env.FLEET_FEISHU_MEMBERS = JSON.stringify({ Ada: 'ou_1', Lin: 'ou_2' })
+  const args = ['pr', 'create', '--notify=feishu', '--mention=Ada,Lin', '--title', 'Requested title']
   r.fail(...args)
-  r.fail('pr', 'checks', '--notify-feishu', 'all')
+  r.fail('pr', 'checks', '--notify=feishu', '--mention=all')
   assert.deepEqual(messages(), [])
   r.audit()
   const pr = r.call(...args)
@@ -116,7 +126,14 @@ test('Feishu review requires a gate and confirmed creation, then sends the submi
   assert.match(r.call(...args).feishu, /skipped/)
   assert.equal(r.call('pr').feishu, undefined)
   assert.deepEqual(messages(), [
-    { msg_type: 'text', content: { text: '<at user_id="all">All</at>\nPR review requested: Requested title\n' + url } },
+    {
+      msg_type: 'text',
+      content: {
+        text:
+          '<at user_id="ou_1">Reviewer</at> <at user_id="ou_2">Reviewer</at>\nPR review requested: Requested title\n' +
+          url,
+      },
+    },
   ])
 })
 
@@ -124,14 +141,16 @@ test('uncertain Feishu delivery preserves successful publication and never retri
   const r = fixture(t),
     messages = mockFeishu(r)
   r.audit()
+  r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
   r.env.LOST_REPLY = '1'
-  const result = r.invoke('pr', 'create', '--notify-feishu', 'none')
+  const result = r.invoke('pr', 'create', '--notify=feishu')
   assert.equal(result.status, 0)
   assert.match(result.stdout, /Feishu review notification: unconfirmed/)
   assert.equal(result.stdout.trim().split('\n').at(-1), url)
   assert.doesNotMatch(result.stdout + result.stderr, /private-token/)
-  assert.equal(r.call('pr', 'create', '--notify-feishu', 'all').url, url)
+  assert.equal(r.call('pr', 'create', '--notify=feishu', '--mention=all').url, url)
   assert.equal(messages().length, 1)
+  assert.match(messages()[0].content.text, /^<at user_id="all">/)
 })
 
 test('gate → exact Git push → draft PR → reuse → clickable URL → checks and repair', (t) => {
@@ -141,7 +160,7 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   r.audit()
   const messages = mockFeishu(r)
   r.env.LOST = '1'
-  const p = r.call('pr', 'create', '--draft', '--title', 'My change', '--notify-feishu', 'all')
+  const p = r.call('pr', 'create', '--draft', '--title', 'My change', '--notify=feishu', '--mention=all')
   assert.match(p.feishu, /skipped/)
   assert.deepEqual(messages(), [])
   assert.equal(p.url, url)
@@ -335,7 +354,7 @@ test('leader needs a human one-shot grant bound to audit, head and draft', (t) =
   Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
   const messages = mockFeishu(r)
   r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
-  r.fail('pr', 'create', '--notify-feishu', 'all')
+  r.fail('pr', 'create', '--notify=feishu', '--mention=all')
   r.fail('pr', 'allow')
   delete r.env.FLEET_ROLE
   r.call('pr', 'allow', '--draft')
