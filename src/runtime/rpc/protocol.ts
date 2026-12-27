@@ -37,6 +37,7 @@ export interface RuntimeResult {
   notice?: { title: string; body: string; run: string; root: string }
 }
 export function requestTimeout(request: RuntimeRequest | HostRequest) {
+  if (request.method === 'operation') return 0
   if (request.method === 'inspect' && request.args.follow) return 0
   if (request.method === 'job') return request.job.kind === 'resume' ? 0 : 150000
   return request.method === 'dispatch' || request.method === 'finishWorker' ? 120000 : 30000
@@ -54,7 +55,35 @@ export type BackgroundJob =
 
 export type FollowAction =
   { op: 'claim'; retry: boolean } | { op: 'release'; startedAt: string; error?: string } | { op: 'pause' }
+export const operations = [
+  'init',
+  'start',
+  'wake',
+  'resume',
+  'handoff',
+  'dispatch',
+  'pr',
+  'approve',
+  'repair',
+  'claim',
+  'finish',
+  'cleanup',
+  'bind',
+  'gate',
+  'audit',
+  'notify',
+  'notice',
+] as const
+export type Operation = {
+  op: (typeof operations)[number]
+  dir: string
+  name?: string
+  sub?: string
+  args: Fields
+}
+export type OperationRequest = Operation & { method: 'operation'; cwd: string; env: NodeJS.ProcessEnv }
 export type HostRequest =
+  | OperationRequest
   | { method: 'prMonitor'; dir: string; pid: number; action: FollowAction }
   | {
       method: 'control'

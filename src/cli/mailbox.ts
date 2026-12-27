@@ -27,8 +27,8 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
     background(wake, 'wake')
   }
   if (notice) {
-    const { deliverNotice } = await import('../orchestration/notify.ts')
-    deliverNotice(notice, notice.run, notice.root)
+    const { notifyUser } = await import('../runtime/jobs/actions.ts')
+    await notifyUser(notice)
   }
   if (method !== 'ask') return console.log(JSON.stringify(value, null, 2))
   const question = value as Message

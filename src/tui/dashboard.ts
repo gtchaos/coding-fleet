@@ -20,12 +20,11 @@ import { adopt } from './theme.ts'
 import { clean, prLink } from './format.ts'
 import { capabilities, vendorList } from '../agents/agents.ts'
 import { stateAccess } from '../agents/doctor.ts'
-import { chatPermissions, update } from '../store/settings.ts'
 import { accountStatus, authenticate } from '../agents/auth.ts'
 import { authPicker, confirmAction, diagnostics, modelPicker, agentPicker } from './agent-controls.ts'
 import { terminalPanes } from './panes.ts'
 import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
-import { background, runJob } from '../runtime/jobs/client.ts'
+import { background, runJob, operate } from '../runtime/jobs/client.ts'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { workspace, workspaceHead } from '../store/workspace.ts'
@@ -37,8 +36,7 @@ import { rowDetail } from '../runtime/rpc/conversation.ts'
 import { inspector } from '../runtime/rpc/inspect.ts'
 import { canDiff } from '../orchestration/workers.ts'
 import { choose, chatReadOnly as readOnly, leaderBlockReason } from '../orchestration/leader.ts'
-import { configure, type Destination } from '../orchestration/notify.ts'
-import { notificationPicker } from './notify.ts'
+import { notificationPicker, type NotificationView } from './notify.ts'
 import { away, channel, unreadMail } from './thread.ts'
 import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
@@ -67,7 +65,7 @@ interface Prompt {
 export async function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
   const ws = workspace(repo)
   const runtime = conversationClient(ws)
-  let catalog = await runtime.catalog().catch(() => ({ names: [] as string[], prior: [] }))
+  let catalog = await runtime.catalog().catch(() => ({ names: [] as string[], prior: [], permissions: undefined }))
   const side = new Sidebar()
   let chord = false
   let refreshing = false
@@ -868,7 +866,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       ? { ...options, fleet: undefined, publish: undefined, key: undefined }
       : { ...options, fleet: undefined }
     const draft = !dir && !fresh ? conversations.get(chat) : undefined
-    function start(permissions: 'ask' | 'auto') {
+    function start(permissions: 'ask' | 'auto', remember = false) {
       const selected = agent ?? choose(repo, { ...opts, catalog })
       const origin = navigation
       if (opening) throw Error('Opening a conversation. Wait for the first message.')
@@ -876,7 +874,13 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       queue(
         async (committed) => {
           try {
-            const next = await runtime.create(goal, selected, { ...opts, permissions }, images)
+            const next = await runtime.create(
+              goal,
+              selected,
+              { ...opts, permissions, remember, defaultPermissions: !remember && !options.permissions },
+              images,
+            )
+            if (remember) catalog.permissions = permissions
             committed()
             if (navigation !== origin) {
               background(next, 'wake')
@@ -888,6 +892,9 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
             } catch (error) {
               throw Error('Conversation saved. Reopen with /resume. ' + clean(error))
             }
+          } catch (error) {
+            if (!options.permissions) catalog.permissions = undefined
+            throw error
           } finally {
             opening = false
           }
@@ -897,7 +904,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
         },
       )
     }
-    const permissions = options.permissions ?? chatPermissions()
+    const permissions = options.permissions ?? catalog.permissions
     if (permissions) return start(permissions)
 
     // Keep the resolved recipient and attachments. A confirmation must not route the text a second time.
@@ -913,10 +920,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       hint: '↑↓ choose · Enter save and send · Esc edit',
       pick(mode) {
         if (mode !== 'ask' && mode !== 'auto') return
-        update((s) => {
-          s.chatPermissions = mode
-        })
-        start(mode)
+        start(mode, true)
         if (draft) {
           draft.editor.setText('')
           draft.editor.addToHistory(goal)
@@ -1238,10 +1242,10 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       else resetComposer()
     },
     notify(arg) {
-      function run(words: string[], expected?: Destination) {
+      function run(words: string[], expected?: string) {
         const request = inputSequence
         notice = 'Notifications · working…'
-        void configure(words, { chat: true, expected }).then(
+        void operate<string>('notify', '', { words, chat: true, expected }).then(
           (text) => report(text),
           (error) => report(clean(error)),
         )
@@ -1252,7 +1256,16 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
         }
       }
       if (arg) run(arg.split(/\s+/))
-      else notificationPicker(show, run)
+      else {
+        const ticket = inputSequence
+        queue(async () => {
+          const active = await operate<NotificationView>('notify', '', { preview: true })
+          if (ticket === inputSequence) {
+            notificationPicker(show, run, active)
+            draw()
+          }
+        })
+      }
     },
     quit: () => quit(),
     diff() {

@@ -1,3 +1,4 @@
+import { locked } from './lock.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -33,10 +34,17 @@ export function chatPermissions() {
 }
 
 export function update(change: (current: Settings) => void) {
-  const next = readSettings(),
-    tmp = file() + '.' + process.pid + '.tmp'
-  change(next)
-  fs.mkdirSync(path.dirname(file()), { recursive: true, mode: 0o700 })
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 })
-  fs.renameSync(tmp, file())
+  const dir = path.dirname(file())
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  locked(
+    dir,
+    () => {
+      const next = readSettings(),
+        tmp = file() + '.' + process.pid + '.tmp'
+      change(next)
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 })
+      fs.renameSync(tmp, file())
+    },
+    'settings.lock',
+  )
 }

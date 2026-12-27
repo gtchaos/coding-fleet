@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
 import type { Fields, Fleet, Message } from '../types.ts'
 import { attachImages, type DraftImage } from './images.ts'
@@ -80,6 +81,12 @@ export function onChange(observer: Observer) {
     observers.delete(observer)
   }
 }
+// Check a controller's admission under the lock, before the first change.
+// Later settlement must be able to record an already started attempt.
+const admission = new AsyncLocalStorage<{ check?: (s: Fleet) => void }>()
+export function guardFirstWrite<T>(check: (s: Fleet) => void, work: () => T) {
+  return admission.run({ check }, work)
+}
 export function edit<T>(dir: string, fn: (s: Fleet, prior?: Message) => T, operation?: RequestIdentity | 'pending') {
   let change: [Fleet, Fleet] | undefined
   const result = locked(dir, () => {
@@ -94,6 +101,11 @@ export function edit<T>(dir: string, fn: (s: Fleet, prior?: Message) => T, opera
         ? { pending: true }
         : 'all'
     const stored = loadRun(dir, mail, request)
+    const guard = admission.getStore()
+    if (guard?.check) {
+      guard.check(stored.state)
+      delete guard.check
+    }
     // A replay still passes actor and input checks. It cannot write a partial snapshot.
     if (stored.replay) return fn(stored.state, stored.state.mail[0])
     const before = stored.state

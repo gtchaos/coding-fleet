@@ -4,7 +4,7 @@ import { attached, stalled } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { loadRun } from '../../store/db/runs/run-store.ts'
 import { task } from '../../store/store.ts'
-import type { BackgroundJob } from '../rpc/protocol.ts'
+import { operations, type OperationRequest, type BackgroundJob } from '../rpc/protocol.ts'
 import type { Fields } from '../../types.ts'
 import { UncertainDelivery } from '../rpc/client.ts'
 function admit(dir: string, job: BackgroundJob) {
@@ -56,13 +56,7 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
   env.HOME = process.env.HOME
   const worker = job.kind === 'worker'
   const entry = worker ? '../../orchestration/worker-host.ts' : './host.ts'
-  const host = fork(new URL(entry, import.meta.url), [], {
-    cwd: root,
-    env,
-    execArgv: [],
-    detached: true,
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-  })
+  const host = startHost(entry, root, env)
   if (job.kind === 'wake' && host.pid) {
     // We disconnect IPC as soon as submission succeeds. Track process exit
     // independently of the channel's close event.
@@ -74,6 +68,35 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
     })
   }
   const wait = job.kind !== 'wake' && job.kind !== 'follow'
+  return submit(host, worker ? { ...job.worker, dir } : { dir, job }, wait)
+}
+
+function startHost(entry: string, root: string, env: NodeJS.ProcessEnv) {
+  return fork(new URL(entry, import.meta.url), [], {
+    cwd: root,
+    env,
+    execArgv: [],
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  })
+}
+
+export function foreground({ env, cwd, method, ...operation }: OperationRequest, signal: AbortSignal) {
+  signal.throwIfAborted()
+  need(operations.includes(operation.op), 'Unknown runtime operation')
+  const host = startHost('./host.ts', cwd, { ...env, HOME: process.env.HOME })
+  // Disconnect tells a controller to stop at the next event-loop boundary.
+  // Never kill a synchronous checkout between creating and recording it.
+  const cancel = () => {
+    if (host.connected) host.disconnect()
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  return submit(host, { operation }, true)
+    .then(({ value }) => ({ value: value.result }))
+    .finally(() => signal.removeEventListener('abort', cancel))
+}
+
+async function submit(host: ReturnType<typeof fork>, request: Fields, wait: boolean) {
   try {
     const value = await new Promise<Fields>((resolve, reject) => {
       const lost = () => reject(new UncertainDelivery())
@@ -86,7 +109,7 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
           else resolve(reply)
         })
       }
-      host.send(worker ? { ...job.worker, dir } : { dir, job }, (err) => {
+      host.send(request, (err) => {
         if (err) lost()
         else if (!wait) resolve({ pid: host.pid })
       })

@@ -600,3 +600,64 @@ test('dashboard refreshes log activity even when the conversation revision is un
   edit(dir, (s) => post(s, 'api', 'user', 'new activity'))
   assert.equal((await client.screen(dir)).state.mail.at(-1)?.body, 'new activity')
 })
+
+test('CLI commands work with local SQLite access disabled in the client process', (t) => {
+  const r = repo(t)
+  const guard = path.join(r.tmp, 'guard.cjs')
+  fs.writeFileSync(
+    guard,
+    `
+ if(process.argv[1]===${JSON.stringify(cli)}){
+   require('node:sqlite').DatabaseSync=class { constructor(){ throw Error('Client tried to open SQLite') } }
+   require('node:module').syncBuiltinESMExports()
+ }`,
+  )
+  r.env.NODE_OPTIONS = '--require "' + guard + '"'
+  r.init()
+  r.call('claim', 'api')
+  assert.equal(r.call('history').tasks[0].state, 'claimed')
+  assert.equal(r.call('status', 'api').tasks[0].state, 'claimed')
+  assert.equal(r.call('list')[0].fleet, 'demo')
+  assert.match(r.fail('gate').message, /Integrate every task/)
+})
+
+test('foreground checkout rejects a stale turn and survives disconnect after admission', async (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_NAME: 'demo', FLEET_TURN: 'stale' }
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [cli, 'claim', 'api'], { cwd: r.cwd, env }),
+    /Stale sender/,
+  )
+  assert.equal(read(dir).tasks[0].state, 'pending')
+  const { entered, release } = pauseCheckout(r)
+  const child = spawn(process.execPath, [cli, 'claim', 'api'], { cwd: r.cwd, env: r.env, stdio: 'ignore' })
+  await until(() => fs.existsSync(entered), 'checkout started')
+  const exited = once(child, 'exit')
+  child.kill('SIGKILL')
+  await exited
+  fs.writeFileSync(release, '')
+  await until(() => read(dir).tasks[0].state === 'claimed', 'checkout recorded after client exit')
+  assert.ok(fs.existsSync(read(dir).tasks[0].worktree!))
+})
+
+test('a second dashboard cannot silently reuse a changed permission choice', async (t) => {
+  const r = repo(t)
+  const { update, chatPermissions } = await import('../src/store/settings.ts')
+  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const client = conversationClient(workspace(r.cwd))
+  update((s) => {
+    s.chatPermissions = 'auto'
+  })
+  const { permissions } = await client.catalog()
+  update((s) => {
+    s.chatPermissions = 'ask'
+  })
+  await assert.rejects(
+    callRuntime({ method: 'create', workspace: workspace(r.cwd), args: { permissions, defaultPermissions: true } }),
+    /Permissions changed/,
+  )
+  assert.equal(chatPermissions(), 'ask')
+  assert.deepEqual(await client.list(), [])
+})

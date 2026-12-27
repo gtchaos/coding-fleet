@@ -1,11 +1,11 @@
 import { channels } from '../orchestration/channels.ts'
-import { choice, events, type Destination } from '../orchestration/notify.ts'
+import { type choice, events } from '../orchestration/notify.ts'
 import { confirmAction } from './agent-controls.ts'
 import type { Choice } from './chat.ts'
 import { clean } from './format.ts'
 
 type Show = (menu: Choice) => void
-type Run = (words: string[], expected?: Destination) => void
+type Run = (words: string[], expected?: string) => void
 const hint = '↑↓ choose · Enter select · Esc cancel'
 
 function chooseEvents(show: Show, run: Run, selected: string[]) {
@@ -67,8 +67,8 @@ function chooseChannel(show: Show, run: Run, saved: string, override: boolean) {
   })
 }
 
-export function notificationPicker(show: Show, run: Run) {
-  const active = choice()
+export type NotificationView = Omit<ReturnType<typeof choice>, 'target'> & { key: string }
+export function notificationPicker(show: Show, run: Run, active: NotificationView) {
   const override = active.source === 'FLEET_NOTIFY'
   const saved = active.savedChannel
   const detail = ['Events · ' + (active.events.join(', ') || 'none')]
@@ -98,7 +98,7 @@ export function notificationPicker(show: Show, run: Run) {
           'Turn off',
           () => run(['off']),
         )
-      if (action === 'test') run(['test'], active)
+      if (action === 'test') run(['test'], active.key)
     },
   })
 }
