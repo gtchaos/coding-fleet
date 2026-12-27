@@ -29,7 +29,7 @@ const specs = {
     argumentHint: '[agent]',
     unrecalled: true,
   },
-  model: { description: 'Choose a leader, model and reasoning effort for a new chat' },
+  model: { description: 'Set the selected agent’s model and reasoning effort' },
   usage: { description: 'Tokens, context and account limits by agent' },
   doctor: { description: 'Check local tools, sign-in and workspace access' },
   ps: { description: 'View or stop a background terminal or local command' },

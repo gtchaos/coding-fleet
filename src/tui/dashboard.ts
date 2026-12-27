@@ -100,7 +100,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       {
         task: 'leader',
         vendor: '• ' + (agent?.vendor ?? '—'),
-        tool: agent?.tool ?? '/model',
+        tool: agent?.tool ?? '/agents',
         model: agent?.model ? '~' + agent.model : '?',
         effort: agent?.effort ? '~' + agent.effort : '?',
         state: 'ready',
@@ -141,6 +141,13 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   const localTools = () =>
     installed.filter((c) =>
       [allowed, snapshot.vendors].every((vendors) => !vendors?.length || vendors.includes(c.vendor)),
+    )
+  // A backend CLI can only be checked against --vendors after a provider has been chosen.
+  const pickerTools = () =>
+    (dir ? localTools() : installed).filter(
+      (c) =>
+        (!options.transport || c.transports.includes(options.transport)) &&
+        (!allowed.length || c.vendor === 'backend' || allowed.includes(c.vendor)),
     )
   function openChat(next: number) {
     panes.blur()
@@ -453,8 +460,8 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       }),
       ps: jobs,
       login: installed.length > 0,
-      model: installed.length > 0,
-      agents: !!dir || localTools().length > 0,
+      model: !dir && !!draftAgent,
+      agents: !!dir || pickerTools().length > 0,
     }
     const commands = slashCommands.filter((c) => ready[c.name] !== false)
     if (ready.decide) commands.sort((a, b) => Number(b.name === 'decide') - Number(a.name === 'decide'))
@@ -958,25 +965,51 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       else report(state)
     })
   }
-  function useAgent(agent: Route) {
-    checkDrafts()
-    resetComposer(agent)
+  function setDraftAgent(agent?: Route) {
+    // Keep the blank editor and local shell jobs. Publication grants never follow a new selection.
+    options = { ...options, publish: undefined, key: undefined }
+    const draft = conversations.get(chat)
+    conversations.delete(chat)
+    draftAgent = agent
+    snapshot = emptyRun(agent)
+    data = emptyView(agent)
+    chat = channel(data.tasks[0])
+    if (draft) conversations.set(chat, draft)
   }
-  function pickModel(tool?: string) {
-    modelPicker(repo, options, participant('leader'), !!dir, show, useAgent, draw, tool)
+  function selectAgentTool(tool: Tool | 'auto', pickModel: boolean) {
+    function apply(provider?: string, model?: string, effort?: string) {
+      const agent = choose(repo, { ...options, agent: tool, provider, model, effort })
+      if (allowed.length && !allowed.includes(agent.vendor)) throw Error('Provider outside authorized vendors')
+      if (!dir) return setDraftAgent(agent)
+      checkDrafts()
+      confirmAction(
+        show,
+        'Start a new chat?',
+        'The current run keeps its agent and can be reopened with /resume.',
+        'Use ' + agent.tool + ' · ' + (model ?? 'default'),
+        () => resetComposer(agent),
+      )
+    }
+    if (pickModel && tool !== 'auto')
+      modelPicker(repo, tool, !dir && draftAgent?.tool === tool ? draftAgent : undefined, show, apply)
+    else apply()
   }
   function switchAgent() {
+    const tools = pickerTools()
+    if (!dir && !tools.length) throw Error('No eligible agent · /doctor')
+    // A CLI that needs a model can still use Auto when a previous Run confirmed one.
+    const auto =
+      !dir && canSuggest(() => !!choose(repo, { vendors: options.vendors, transport: options.transport }, true))
     show(
       agentPicker({
         repo,
-        options,
-        tasks: data.tasks,
+        tasks: dir || draftAgent ? data.tasks : [],
         index,
-        tools: localTools(),
+        tools,
         participant,
         draw,
-        model: pickModel,
-        start: useAgent,
+        auto,
+        select: selectAgentTool,
         open(task) {
           const next = data.tasks.findIndex((t) => t.task === task)
           if (next < 0) throw Error('Agent no longer available')
@@ -993,11 +1026,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     clearRun()
     dir = ''
     present()
-    options = { ...options, publish: undefined, key: undefined }
-    draftAgent = agent ?? choose(repo, options, true)
-    snapshot = emptyRun(draftAgent)
-    data = emptyView(draftAgent)
-    chat = channel(data.tasks[0])
+    setDraftAgent(agent ?? choose(repo, options, true))
     draw()
   }
   function submit(text: string) {
@@ -1043,7 +1072,17 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         signIn,
       )
     },
-    model: () => pickModel(),
+    model() {
+      if (dir) {
+        notice = 'Model fixed for this run · use /new then /model'
+        return
+      }
+      if (!draftAgent || draftAgent.tool === 'native') {
+        notice = 'Choose an agent with /agents first'
+        return
+      }
+      selectAgentTool(draftAgent.tool, true)
+    },
     usage() {
       board.usage()
       chat = ''
@@ -1190,7 +1229,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     }
     const row = data.tasks[target]
     if (address && !body.trim()) return selectAgent(target)
-    if (!dir && !draftAgent) throw Error('Choose a leader with /model · /doctor checks installed agents')
+    if (!dir && !draftAgent) throw Error('Choose an agent with /agents · /doctor checks installed agents')
     if (!dir) return startNewRun(body, draftAgent, false, images)
     if (address && readOnly(row)) throw Error('@' + row.task + ' is read only · ask the leader about this task')
     // Whoever's thread is open gets the message, exactly as if it had been addressed to them by name.

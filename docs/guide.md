@@ -35,7 +35,7 @@ Fleet remembers `chatPermissions` in `~/.coding-fleet/settings.json` for new cha
 
 ### Agent support
 
-Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `/agents` shows support tiers. `fleet doctor`, `/doctor` and `/model` also show the CLI version each adapter was checked on.
+Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `/agents` shows support tiers. `fleet doctor` and `/doctor` also show the CLI version each adapter was checked on.
 
 | Tier | What was checked with the real CLI | Agents today |
 | --- | --- | --- |
@@ -54,9 +54,9 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/new` or `/new Fix checkout retries` | Open a blank chat or start a new goal. `/clear` also starts fresh and keeps the previous Run available in `/resume`. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/resume` | Search this repository’s saved Runs by title, goal or ID. |
-| `/agents` | Switch conversations or choose an installed agent. |
+| `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
-| `/model` | Choose Auto or set the leader, model and supported reasoning effort for a new chat. |
+| `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
 | `/usage` | Compare tokens, context, remaining quota and reset times by agent. Esc returns to chat. |
 | `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
 | `/help` | Show commands and keyboard shortcuts. |
