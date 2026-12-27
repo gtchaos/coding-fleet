@@ -80,10 +80,10 @@ export function hasGithubOrigin(root: string) {
   }
 }
 
-export async function pollGithubOrigin(root: string) {
+export async function pollGithubOrigin(root: string, gitPath?: string) {
   try {
-    const repo = githubRepo(await pollGit(root, originArgs(false)))
-    return !!repo && repo === githubRepo(await pollGit(root, originArgs(true)))
+    const repo = githubRepo(await pollGit(root, originArgs(false), gitPath))
+    return !!repo && repo === githubRepo(await pollGit(root, originArgs(true), gitPath))
   } catch {
     return false
   }

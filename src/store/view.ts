@@ -278,12 +278,12 @@ export function view(dir: string, selected?: string, s = read(dir)) {
   return project(s, head, hint && hasGithubOrigin(s.root) ? hint : undefined, selected)
 }
 
-export async function pollView(dir: string, load = async (dir: string) => read(dir)) {
+export async function pollView(dir: string, load = async (dir: string) => read(dir), gitPath?: string) {
   const initial = await load(dir)
-  const head = initial.ref ? await pollCommit(initial.root, initial.ref) : initial.base
+  const head = initial.ref ? await pollCommit(initial.root, initial.ref, gitPath) : initial.base
   const state = [initial.leader, ...initial.tasks].some((t) => t && stalled(t)) ? await load(dir) : initial
   const hint = publicationHint(state, head)
-  return { state, next: project(state, head, hint && (await pollGithubOrigin(state.root)) ? hint : undefined) }
+  return { state, next: project(state, head, hint && (await pollGithubOrigin(state.root, gitPath)) ? hint : undefined) }
 }
 
 function project(s: Fleet, head: string, hint: string | undefined, selected?: string) {

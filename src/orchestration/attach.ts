@@ -1,7 +1,6 @@
 import { requireGitRun } from '../store/workspace.ts'
 import { loadPty } from '../terminal/pty.ts'
 import { randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { existsSync, lstatSync } from 'node:fs'
 import path from 'node:path'
@@ -56,7 +55,7 @@ export function attachTarget(s: Fleet, target: string, expected?: string | null)
 }
 
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
-function reserve(dir: string, name: string, expected?: string | null, embedded = false) {
+export function reserve(dir: string, name: string, expected?: string | null, embedded = false) {
   const id = randomUUID()
   const { spec, writer } = claiming(dir, (s, claim) => {
     const spec = attachTarget(s, name, expected)
@@ -92,18 +91,6 @@ function reserve(dir: string, name: string, expected?: string | null, embedded =
       })
       if (wake) background(dir, 'wake')
     },
-  }
-}
-
-export function attach(dir: string, name: string, expected?: string | null) {
-  const { target, release } = reserve(dir, name, expected)
-  try {
-    const result = spawnSync(target.argv[0], target.argv.slice(1), { cwd: target.cwd, stdio: 'inherit' })
-    if (result.error) throw result.error
-    need(result.status === 0, target.tool + ' exited with ' + (result.signal ?? result.status))
-    return target.tool
-  } finally {
-    release()
   }
 }
 

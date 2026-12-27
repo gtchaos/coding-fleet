@@ -43,11 +43,14 @@ export async function gitOutput(repo: string, args: string[]) {
   return new TextDecoder('utf8', { fatal: true }).decode(stdout)
 }
 /** Read-only status polling must leave the terminal event loop free to process input. */
-export function pollCommit(repo: string, ref: string) {
-  return pollGit(repo, revision(ref))
+export function pollCommit(repo: string, ref: string, gitPath?: string) {
+  return pollGit(repo, revision(ref), gitPath)
 }
-export async function pollGit(repo: string, args: string[]) {
-  const { stdout } = await execGit('git', gitArgs(repo, args), { timeout: 5000 })
+export async function pollGit(repo: string, args: string[], gitPath = process.env.PATH) {
+  const { stdout } = await execGit('git', gitArgs(repo, args), {
+    timeout: 5000,
+    env: { ...process.env, PATH: gitPath },
+  })
   return stdout.trim()
 }
 export function commit(repo: string, ref: string) {

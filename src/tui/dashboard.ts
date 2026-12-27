@@ -19,11 +19,11 @@ import { conversation, panel, type Block, type Choice, type Conversation } from 
 import { adopt } from './theme.ts'
 import { clean, prLink } from './format.ts'
 import { capabilities, vendorList } from '../agents/agents.ts'
-import { stateAccess } from '../agents/doctor.ts'
 import { accountStatus, authenticate } from '../agents/auth.ts'
 import { authPicker, confirmAction, diagnostics, modelPicker, agentPicker } from './agent-controls.ts'
 import { terminalPanes } from './panes.ts'
-import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
+import { attach } from '../runtime/rpc/session.ts'
+import { attachMode, type newFork, sessionActions } from '../orchestration/attach.ts'
 import { background, runJob, operate } from '../runtime/jobs/client.ts'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
@@ -65,7 +65,9 @@ interface Prompt {
 export async function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
   const ws = workspace(repo)
   const runtime = conversationClient(ws)
-  let catalog = await runtime.catalog().catch(() => ({ names: [] as string[], prior: [], permissions: undefined }))
+  let catalog = await runtime
+    .catalog()
+    .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))
   const side = new Sidebar()
   let chord = false
   let refreshing = false
@@ -192,6 +194,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   })
   function bindLive() {
     monitor.open(dir, snapshot.root, cmd === 'tui' && !!snapshot.leader && !deferLeader, data.tasks)
+    if (monitor.leader) trackActivity(monitor.leader.admitted)
   }
   let index = 0,
     notice = '',
@@ -208,13 +211,14 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   // Keep Git off the streaming redraw path.
   const root = resolve(snapshot.root ?? repo)
   const directory = root.startsWith(homedir() + '/') ? '~' + root.slice(homedir().length) : root
-  const access = dir ? 'ok' : stateAccess(ws.home)
+  const access = dir ? 'ok' : catalog.access
   const branch = workspaceHead(ws) ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim() : 'Folder mode'
   const chatWidth = () => Math.max(1, stdout.columns - (stdout.columns >= parts.splitAt ? sideWidth : 0))
   const panes = terminalPanes({
     root,
     tools: () => localTools().map((t) => t.tool),
     state: () => ({ dir, snapshot, tasks: data.tasks, index, chat }),
+    forks: () => runtime.forks(dir),
     size: () => [chatWidth(), Math.max(1, rowCount() - 1)],
     redraw: () => tui.requestRender(),
     refresh,
@@ -847,7 +851,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     }
     tui.stop({ preserveScreen: true })
     try {
-      notice = 'Returned from ' + attach(dir, row.task, row.attempt ?? null)
+      notice = 'Returned from ' + (await attach(dir, row.task, row.attempt ?? null))
     } catch (e) {
       if (!(e instanceof Error)) throw e
       notice = clean(e)
@@ -1234,8 +1238,13 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       const row = data.tasks[index],
         target = arg ? arg.replace(/^@/, '') : row.task
       if (target === row.task && changed()) throw Error('Worker changed. Reopen the conversation.')
-      const fork = newFork(snapshot, target, data.tasks.find((t) => t.task === target)?.attempt)
-      enterTerminal(fork.name, undefined, fork.attempt)
+      const attempt = data.tasks.find((t) => t.task === target)?.attempt
+      const origin = dir,
+        ticket = navigation
+      queue(async () => {
+        const fork = await operate<ReturnType<typeof newFork>>('fork', origin, { attempt }, target)
+        if (ticket === navigation && dir === origin) enterTerminal(fork.name, undefined, fork.attempt)
+      })
     },
     new(arg) {
       if (arg) startNewRun(arg, choose(repo, { ...options, catalog }), true)

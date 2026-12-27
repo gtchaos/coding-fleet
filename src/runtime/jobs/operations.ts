@@ -1,3 +1,4 @@
+import { attachTarget, newFork } from '../../orchestration/attach.ts'
 import { actor } from '../../orchestration/protocol.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
@@ -130,6 +131,10 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Pr
   }
 
   switch (cmd) {
+    case 'fork':
+      return newFork(read(dir), name, a.attempt)
+    case 'attachTarget':
+      return attachTarget(read(dir), name)
     case 'claim':
       return claim(dir, name)
     case 'finish':

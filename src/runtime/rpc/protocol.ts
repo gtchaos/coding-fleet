@@ -73,6 +73,8 @@ export const operations = [
   'audit',
   'notify',
   'notice',
+  'fork',
+  'attachTarget',
 ] as const
 export type Operation = {
   op: (typeof operations)[number]
@@ -82,7 +84,12 @@ export type Operation = {
   args: Fields
 }
 export type OperationRequest = Operation & { method: 'operation'; cwd: string; env: NodeJS.ProcessEnv }
+export type SessionRequest = { dir: string; env: NodeJS.ProcessEnv } & (
+  | { method: 'leaderStream' }
+  | { method: 'attachSession'; name: string; attempt?: string | null }
+)
 export type HostRequest =
+  | { method: 'terminal'; dir: string; env: NodeJS.ProcessEnv; name: string; attempt?: string }
   | OperationRequest
   | { method: 'prMonitor'; dir: string; pid: number; action: FollowAction }
   | {

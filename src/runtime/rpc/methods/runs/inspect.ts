@@ -1,3 +1,5 @@
+import { attachMode } from '../../../../orchestration/attach.ts'
+import { forkNames } from '../../../../terminal/host.ts'
 import type { Fields, Fleet, Run } from '../../../../types.ts'
 import { need, text } from '../../../../governance/git.ts'
 import { nativeBrief } from '../../../../governance/brief.ts'
@@ -59,7 +61,7 @@ export function participantDetails(s: Fleet, row: Fields) {
 // Reuse the immutable state while polling a busy log. A cache miss reads
 // the saved Run, and a matching client revision never needs the mail again.
 const screens = new Map<string, { state: Fleet; version: string }>()
-export async function screen(dir: string, known?: string) {
+export async function screen(dir: string, known?: string, gitPath?: string) {
   let saved = screens.get(dir)
   let positions: ReturnType<typeof changedRun>['positions'] = []
   function load() {
@@ -72,14 +74,19 @@ export async function screen(dir: string, known?: string) {
     }
     return Promise.resolve(saved!.state)
   }
-  const { state, next } = await pollView(dir, load)
-  const version = saved!.version
-  for (const row of next.tasks) row.details = participantDetails(state, row)
-  if (version === known) return { version, positions, next }
+  const { state, next } = await pollView(dir, load, gitPath)
+  const version = saved!.version,
+    forks = forkNames(dir)
+  for (const row of next.tasks) {
+    // Preserve the empty host field on the details page across JSON encoding.
+    if ('originalHost' in row) row.originalHost ??= null
+    row.details = participantDetails(state, row)
+  }
+  if (version === known) return { version, positions, forks, next }
   const history = [...(state.leader?.runs ?? []), ...state.tasks.flatMap((t) => t.runs)]
     .filter((r: Run) => r.state !== 'running' && r.log)
     .map((r: Run) => [r.id, record(r)] as const)
-  return { version, positions, next, state, history }
+  return { version, positions, forks, next, state, history }
 }
 
 export async function inspect(
@@ -124,7 +131,7 @@ export async function inspect(
       }
     }
     case 'session':
-      return read(dir)
+      return attachMode(read(dir), name!)
     case 'logs':
     case 'diff':
       need(text(name), 'Missing task')

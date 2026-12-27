@@ -2,7 +2,7 @@ import { stdout } from 'node:process'
 import { HStack } from '@earendil-works/pi-tui'
 import type { Fleet, Fields } from '../types.ts'
 import { nativeSession } from '../agents/agents.ts'
-import { connectTerminal, existingTerminal, forkNames } from '../terminal/host.ts'
+import { connectTerminal, existingTerminal } from '../terminal/host.ts'
 import { panel, type Parts } from './chat.ts'
 import { channel } from './thread.ts'
 import { paint } from './theme.ts'
@@ -16,6 +16,7 @@ interface TerminalTarget {
 interface Workspace {
   root: string
   tools: () => string[]
+  forks: () => string[]
   state: () => { dir: string; snapshot: Fleet; tasks: Fields[]; index: number; chat: string }
   size: () => [number, number]
   notify: (message: unknown) => void
@@ -37,7 +38,7 @@ export function terminalPanes(ui: Workspace) {
     if (process.env.FLEET_ROLE) return found
     const { dir } = ui.state()
     const names = ui.tools()
-    if (dir) names.push(...forkNames(dir))
+    if (dir) names.push(...ui.forks())
     for (const tool of names) {
       if (terminals.has('@' + tool)) continue
       try {

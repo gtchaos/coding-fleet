@@ -54,7 +54,7 @@ function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
   if (method === 'answer') return waitForAnswer(dir, req, signal)
   if (!isMailboxMethod(method)) {
     need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
-    if (method === 'screen') return screen(dir, req.args.version).then((value) => ({ value }))
+    if (method === 'screen') return screen(dir, req.args.version, req.args.gitPath).then((value) => ({ value }))
     if (method === 'dispatch') return dispatchWorker(dir, req)
     const invoke = () => dashboardRequest(dir, req, signal)
     // Viewer activity has separate rows. Never wait for a worktree checkout.

@@ -1,6 +1,6 @@
 /** Keep each native CLI, its reservation and its parsed screen together
  * in a detached process. A dashboard can disconnect without ending either. */
-import { fork } from 'node:child_process'
+import { callRuntime } from '../runtime/rpc/client.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createConnection, createServer, type Socket } from 'node:net'
@@ -216,21 +216,12 @@ export function connectTerminal(
   }
   if (address) connect(address)
   else {
-    const child = fork(script, attempt ? [name, attempt] : [name], {
-      cwd,
-      detached: true,
-      stdio: 'ignore',
-      execArgv: [],
-    })
-    child.once('message', (address) => connect(String(address)))
-    let reason = 'retry or check /ps'
-    child.once('error', (error) => {
-      reason = error.message
-    })
-    child.once('close', () => {
-      if (!socket && !detached) closed('Cannot start @' + name + ' · ' + reason)
-    })
-    child.unref()
+    void callRuntime({ method: 'terminal', dir: cwd, name, attempt, env: process.env }).then(
+      ({ value }) => connect(String(value)),
+      (error) => {
+        if (!detached) closed('Cannot start @' + name + ' · ' + error.message)
+      },
+    )
   }
   return {
     detach() {

@@ -25,7 +25,7 @@ export const rowDetail = (row: Fields) => details.get(row)
 export function conversationClient(ws: ReturnType<typeof workspace>) {
   let cache: { dir: string; state: Fleet; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
-  let frame: { dir: string; version: string; state: Fleet; history: RowDetail['history'] } | undefined
+  let frame: { dir: string; version: string; state: Fleet; forks: string[]; history: RowDetail['history'] } | undefined
   function call(method: DashboardMethod, dir: string, args: Fields = {}, name?: string) {
     return callRuntime({ method, workspace: ws, fleet: dir ? basename(dir) : undefined, name, args: { ...args, dir } })
   }
@@ -33,7 +33,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     async screen(dir: string) {
       const ticket = ++sequence
       const prior = frame?.dir === dir ? frame : undefined
-      const { value } = await call('screen', dir, { version: prior?.version })
+      const { value } = await call('screen', dir, { version: prior?.version, gitPath: process.env.PATH })
       const response = value as Awaited<ReturnType<typeof screen>>
       const { version, positions, next } = response
       const state = response.state ?? prior?.state
@@ -44,10 +44,13 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
         delete row.details
       }
       if (ticket === sequence) {
-        frame = { dir, version, state, history }
+        frame = { dir, version, state, history, forks: response.forks }
         cache = { dir, state, version, positions: new Map(positions) }
       }
       return { state, next }
+    },
+    forks(dir: string) {
+      return frame?.dir === dir ? frame.forks : []
     },
     async snapshot(dir: string) {
       const ticket = ++sequence
@@ -68,7 +71,10 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       return watchRuntime({ method: 'watch', workspace: ws, fleet: basename(dir), args: { dir } })
     },
     async catalog() {
-      return (await call('catalog', '')).value as ReturnType<typeof runCatalog> & { permissions?: 'ask' | 'auto' }
+      return (await call('catalog', '')).value as ReturnType<typeof runCatalog> & {
+        permissions?: 'ask' | 'auto'
+        access: string
+      }
     },
     async list() {
       return (await call('list', '')).value as Summary[]

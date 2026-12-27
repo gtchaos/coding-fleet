@@ -1381,3 +1381,36 @@ test('Pi external resume blocks a second writer, but an explicit fork does not',
     await until(() => child.signalCode !== null)
   }
 })
+
+test('losing the attach client preserves the lease through the terminal child’s final edit', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `
+ const fs=require('fs')
+ if(process.argv[2]==='resume'){
+   fs.writeFileSync(process.env.HOME+'/entered','')
+   const loop=setInterval(()=>{
+    if(!fs.existsSync(process.env.HOME+'/release'))return
+    fs.writeFileSync('api','late edit')
+    clearInterval(loop)
+   },50)
+   setTimeout(()=>process.exit(1),30000).unref()
+ }else{fs.writeFileSync('api','initial');${completed}}`,
+  )
+  r.init({ tasks: [task('api', { tool: 'codex' })] })
+  r.call('dispatch', 'api', '--wait')
+  const worker = () => state(r).tasks[0]
+  const cwd = worker().worktree
+  const child = spawn(process.execPath, [cli, 'attach', 'api'], { cwd: r.cwd, env: r.env, stdio: 'ignore' })
+  t.after(() => child.kill())
+  await until(() => fs.existsSync(path.join(r.tmp, 'entered')))
+  child.kill('SIGKILL')
+  await until(() => child.signalCode !== null)
+  assert.match(r.fail('attach', 'api').message, /already attached/)
+  assert.ok(worker().attachment)
+  fs.writeFileSync(path.join(r.tmp, 'release'), '')
+  await until(() => !worker().attachment)
+  assert.equal(fs.readFileSync(path.join(cwd, 'api'), 'utf8'), 'late edit')
+  assert.equal(worker().state, 'inspection_required')
+})
