@@ -3,6 +3,14 @@ import { createInterface } from 'node:readline'
 import { need } from '../governance/git.ts'
 import { permissionQueue, type Permit } from './stream.ts'
 
+// Context occupancy is a snapshot, separate from the billable usage in the prompt reply.
+export function contextUpdate(update?: Fields) {
+  if (update?.sessionUpdate !== 'usage_update') return
+  const { used, size } = update
+  if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size > 0)
+    return { type: 'usage_update', used, size }
+}
+
 /** ACP's answer to session/request_permission. Both the one-turn and the persistent transport send it. */
 /** The session an ACP agent opened: the one it names, or the one it was asked for when it names none.
  *  The caller decides what a session nobody asked for means. */
@@ -80,11 +88,10 @@ export async function converse(
             update = msg.params?.update
           need(sid === (sessionId ?? options.old), 'ACP session mismatch')
           // session/load replays history. Never count it as output from this turn.
-          if (
-            method === 'session/prompt' &&
-            update?.sessionUpdate === 'agent_message_chunk' &&
-            update.content?.type === 'text'
-          )
+          if (method !== 'session/prompt') continue
+          const context = contextUpdate(update)
+          if (context) emit(context)
+          else if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
             emit({ delta: update.content.text })
         }
         continue

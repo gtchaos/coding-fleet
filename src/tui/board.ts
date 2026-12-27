@@ -18,6 +18,7 @@ import { clean, fit, format, prLink, prSummary, roster } from './format.ts'
 import { paint, type Role } from './theme.ts'
 import { channel, outcome, thread } from './thread.ts'
 import { sidebarMin, sideWidth } from './sidebar.ts'
+import { usageView } from './usage.ts'
 import { nextLabel } from './words.ts'
 
 export interface View extends Fields {
@@ -294,6 +295,11 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       if (!scroll) return Math.max(0, Math.min(count - 1, index + delta))
       scroll.scrollBy(delta)
       return index
+    },
+    usage() {
+      const { snapshot, data, index } = state()
+      show(usageView(snapshot, data.tasks))
+      resume = index
     },
     commands(index: number) {
       resume = index

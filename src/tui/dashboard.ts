@@ -19,7 +19,7 @@ import { capabilities, vendorList } from '../agents/agents.ts'
 import { stateAccess } from '../agents/doctor.ts'
 import { chatPermissions, update } from '../store/settings.ts'
 import { accountStatus, authenticate } from '../agents/auth.ts'
-import { authPicker, confirmAction, diagnostics, usageView, modelPicker, agentPicker } from './agent-controls.ts'
+import { authPicker, confirmAction, diagnostics, modelPicker, agentPicker } from './agent-controls.ts'
 import { directWorker, startsOnMessage } from '../orchestration/dispatch.ts'
 import { terminalPanes } from './panes.ts'
 import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
@@ -31,7 +31,8 @@ import { git } from '../governance/git.ts'
 import { historyBlocks, updateLive, welcome } from './conversation-view.ts'
 import { cli } from '../paths.ts'
 import { stdin, stdout } from 'node:process'
-import { liveActivity, type TokenUsage } from '../orchestration/logs.ts'
+import type { TokenUsage } from '../agents/usage.ts'
+import { liveActivity } from '../orchestration/logs.ts'
 import { canDiff, control } from '../orchestration/workers.ts'
 import {
   choose,
@@ -1043,7 +1044,11 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       )
     },
     model: () => pickModel(),
-    usage: () => show(usageView(data.tasks)),
+    usage() {
+      board.usage()
+      chat = ''
+      refresh()
+    },
     doctor() {
       const request = inputSequence
       notice = 'Checking local environment…'

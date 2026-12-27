@@ -1,5 +1,5 @@
 import type { Fields } from '../types.ts'
-import type { TokenUsage } from '../orchestration/logs.ts'
+import type { TokenUsage } from '../agents/usage.ts'
 import { stdout } from 'node:process'
 import { createRequire } from 'node:module'
 

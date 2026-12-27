@@ -127,7 +127,7 @@ test('claude stream-json live session stays warm across two turns and streams pa
       ev({type:'content_block_stop',index:2})
       console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'Hi '}}}))
       console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text}}}))
-      console.log(JSON.stringify({type:'result',session_id:id,is_error:false,result:'Hi '+text,usage:{input_tokens:10,output_tokens:5}}))
+      console.log(JSON.stringify({type:'result',session_id:id,is_error:false,result:'Hi '+text,usage:{input_tokens:10,output_tokens:5,cache_read_input_tokens:7,cache_creation_input_tokens:2}}))
     })`,
   )
   const prev = process.env.PATH
@@ -176,7 +176,7 @@ test('claude stream-json live session stays warm across two turns and streams pa
   assert.equal(r1.ok, true)
   assert.equal(r2.ok, true)
   assert.deepEqual(deltas, ['Hi ', 'one', 'Hi ', 'two'])
-  assert.equal(r1.tokens, 15)
+  assert.equal(r1.tokens, 24)
   assert.equal(fs.readFileSync(starts, 'utf8').trim().split('\n').length, 1)
 })
 
@@ -195,6 +195,8 @@ test('live ACP sends image blocks only when the agent advertises image prompts',
       if(method==='session/new') return reply({sessionId:'demo',configOptions:[{id:'model',currentValue:'high',options:[{name:'Gemini High',value:'high'}]}]})
       if(method==='session/prompt') {
         require('fs').writeFileSync(process.env.TRACE,JSON.stringify(params.prompt))
+        for (const sessionId of ['demo', 'foreign'])
+          console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:32,size:1024,_meta:'private'}}}))
         reply({stopReason:'end_turn'})
       }
     })`,
@@ -213,8 +215,13 @@ test('live ACP sends image blocks only when the agent advertises image prompts',
       { auto: true, token: 'test' },
     )
     try {
-      const result = await session.turn('look', {}, 5000, [{ index: 1, path: image, mimeType: 'image/png' }])
+      const events: object[] = []
+      const result = await session.turn('look', { onLog: (e) => events.push(e) }, 5000, [
+        { index: 1, path: image, mimeType: 'image/png' },
+      ])
       assert.ok(result.ok, result.error)
+      assert.deepEqual(events, [{ type: 'usage_update', used: 32, size: 1024 }])
+      assert.equal(result.tokens, undefined)
       assert.deepEqual(JSON.parse(fs.readFileSync(trace, 'utf8')), [
         { type: 'text', text: 'look' },
         ...(supports ? [{ type: 'image', mimeType: 'image/png', data: png }] : []),

@@ -30,7 +30,7 @@ const specs = {
     unrecalled: true,
   },
   model: { description: 'Choose a leader, model and reasoning effort for a new chat' },
-  usage: { description: 'Reported tokens by participant in this run' },
+  usage: { description: 'Tokens, context and account limits by agent' },
   doctor: { description: 'Check local tools, sign-in and workspace access' },
   ps: { description: 'View or stop a background terminal or local command' },
   quit: { description: 'Leave the dashboard', aliases: ['exit', 'q'] },

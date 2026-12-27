@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare agents in `/usage`. See reported tokens, context use, remaining account limits and time until reset. Press **Esc** to return to the conversation.
+
 - Removed `/stop` and `/logout`. In `/ps`, highlight a terminal or local command and press **s** to stop it. Use `/login` to check status or sign in. Resume paused tasks with **r** in Command Center. Sign out in the native CLI.
 
 - Removed `/team` and `/sidebar`. Press **←** at an empty prompt or **Ctrl+X A** to focus Command Center. Press **?** for task and PR actions or **b** to pin or unpin the list on wide terminals.
