@@ -298,7 +298,7 @@ export function modelPicker(
         label: c.tool,
         value: c.tool,
         get description() {
-          return (c.vendor === 'backend' ? 'Choose provider and model' : c.vendor) + ' · ' + status(c.tool)
+          return [c.vendor === 'backend' ? 'Choose provider and model' : c.vendor, status(c.tool), c.tier].join(' · ')
         },
       })),
     ],

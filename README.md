@@ -61,7 +61,7 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 | Layer | What it uses |
 | --- | --- |
 | Terminal | [Pi TUI](https://github.com/earendil-works/pi/tree/main/packages/tui) for chat. [`@lydell/node-pty` and `@xterm/headless`](package.json) for native panes. |
-| Agents | [Native CLIs and ACP](src/agents/adapters.ts) for Codex, Claude Code, Gemini CLI, Antigravity, Pi, OpenCode, Kimi, Qwen and Cursor. |
+| Agents | [Native CLIs and ACP](src/agents/adapters.ts) for Codex, Claude Code, Gemini CLI, Antigravity, Pi, OpenCode, Kimi, Qwen and Cursor. Each has a [support tier](docs/guide.md#agent-support) that `fleet doctor` reports. |
 | Local coordination | [TypeScript on Node.js](src/orchestration), Git worktrees and local files. No database setup. |
 | GitHub delivery | [GitHub CLI](src/integrations/github.ts) (`gh`) for optional PR operations. |
 

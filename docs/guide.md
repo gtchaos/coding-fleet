@@ -27,7 +27,17 @@ A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. T
 
 **Bare `fleet` defaults to automatic permissions.** Agents can edit files, run commands and spend quota. Managed Codex has full access and headless Claude bypasses permission prompts. Use `--permissions ask` to decide yourself. A request from the leader then appears in Fleet as a pending decision with **Allow once** and **Reject**, in chat and in `fleet gates`. The leader's turn waits for your answer and its time limit stops meanwhile. This works for live Codex, Claude Code and ACP sessions. Fleet answers the leader's own plain Fleet commands itself. Codex wraps its commands in a shell, so it asks about each one. A background turn that cannot ask refuses instead. See [trust boundaries](design.md#what-does-fleet-trust).
 
-The offline suite exercises adapters with stand-in CLIs. `fleet doctor` shows each installed agent's version and how far a real CLI was checked. **Session checked** means a real session recalled an earlier turn. **Protocol checked** means the real CLI answered Fleet's opening exchange and no model was called. **Stand-in tests only** means no real CLI was used, which currently includes Kimi, Qwen and Cursor. Try a small task first whenever doctor suggests it.
+### Agent support
+
+Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `fleet doctor`, `/doctor` and `/model` show the tier of each installed agent, with the CLI version it was checked on.
+
+| Tier | What was checked with the real CLI | Agents today |
+| --- | --- | --- |
+| **Supported** | A session recalled an earlier turn, per turn and in a live session where the agent has one. | None yet |
+| **Preview** | The CLI answered Fleet's opening exchange. No model was called. | Codex, Claude Code |
+| **Experimental** | Nothing. Only stand-in tests ran. | Gemini CLI, Antigravity, Pi, OpenCode, Kimi, Qwen, Cursor |
+
+Try a small task first whenever doctor suggests it: on an Experimental agent, or when your CLI is a different version from the one checked. An agent moves up a tier when the [live smoke test](development.md#optional-live-smoke-test) passes against its real CLI and the result is recorded in its adapter.
 
 ## Chat commands
 

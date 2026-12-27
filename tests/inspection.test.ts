@@ -10,6 +10,7 @@ import { cli, repo, sid, task } from './helpers.ts'
 import { commands, help } from '../src/cli/help.ts'
 import { adapters } from '../src/agents/adapters.ts'
 import { support } from '../src/agents/doctor.ts'
+import { capabilities } from '../src/agents/agents.ts'
 
 const codex = { tool: 'codex' }
 const begin = "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}));"
@@ -261,21 +262,34 @@ test('doctor says which real CLI an adapter was checked on, and asks only a CLI 
   // A CLI other than the one checked is worth a small task first. So is an adapter no real CLI has exercised.
   assert.deepEqual(rows.codex, [
     '9.9.9',
-    'Protocol checked on ' + adapters.codex.checked!.version + ' · try a small task first',
+    'Preview · protocol checked on ' + adapters.codex.checked!.version + ' · try a small task first',
   ])
   assert.deepEqual(rows.claude, [
     adapters.claude.checked!.version,
-    'Protocol checked on ' + adapters.claude.checked!.version,
+    'Preview · protocol checked on ' + adapters.claude.checked!.version,
   ])
-  assert.deepEqual(rows.kimi, [undefined, 'Stand-in tests only · try a small task first'])
-  assert.equal(support({ version: '1.2.3', level: 'session' }, '1.2.3'), 'Session checked on 1.2.3')
+  assert.deepEqual(rows.kimi, [undefined, 'Experimental · stand-in tests only · try a small task first'])
+  assert.equal(support({ version: '1.2.3', level: 'session' }, '1.2.3'), 'Supported · session checked on 1.2.3')
   // Nothing was sent to a CLI whose version flag is unverified. An unknown flag could be taken for a prompt.
   const sent = fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean)
   assert.deepEqual(sent.filter((line) => line === '--version').length, 2)
   assert.match(
     r.invoke('doctor').stdout,
-    /codex +9\.9\.9 · .*Protocol checked on [\d.]+ · try a small task first\n[\s\S]*kimi +.*Stand-in tests only/,
+    /codex +9\.9\.9 · .*Preview · protocol checked on [\d.]+ · try a small task first\n[\s\S]*kimi +.*Experimental · stand-in tests only[\s\S]*Supported = a real session recalled/,
   )
+})
+
+test('the guide puts as many agents in each support tier as the adapters record', () => {
+  const guide = fs.readFileSync(new URL('../docs/guide.md', import.meta.url), 'utf8')
+  const listed = Object.fromEntries(
+    [...guide.matchAll(/^\| \*\*(\w+)\*\* \|[^|]+\| ([^|]+) \|$/gm)].map(([, name, agents]) => [
+      name,
+      agents === 'None yet' ? 0 : agents.split(', ').length,
+    ]),
+  )
+  const recorded = { Supported: 0, Preview: 0, Experimental: 0 }
+  for (const agent of capabilities({})) recorded[agent.tier]++
+  assert.deepEqual(listed, recorded)
 })
 
 test('status accounts for occupied slots even without dependencies', (t) => {
@@ -434,7 +448,7 @@ test('old Git limits integration but allows chat', (t) => {
   const ok = r.invoke('doctor')
   assert.equal(ok.status, 0)
   assert.match(ok.stdout, /Environment\n  ✓ Git      ok\n/)
-  assert.match(ok.stdout, /Agents \(1\)\n  claude     Unknown · Protocol checked on [\d.]+\n/)
+  assert.match(ok.stdout, /Agents \(1\)\n  claude     Unknown · Preview · protocol checked on [\d.]+\n/)
   assert.match(ok.stdout, /Quota is not checked/)
   assert.match(ok.stdout, /✓ PTY +ok|! PTY +Embedded terminal unavailable/)
   assert.doesNotMatch(ok.stdout, / \[\d+m/)

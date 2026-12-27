@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give each agent a support tier from how far a real CLI has exercised its adapter: **Supported**, **Preview** or **Experimental**. `fleet doctor`, `/doctor` and `/model` show it, and `fleet doctor --json` reports `tier`. Codex and Claude Code are Preview today and every other agent is Experimental.
+
 ## v0.5.0 — 2026-12-27
 
 - **Upgrade from v0.4.1** — Publish first, then request review with `fleet pr notify --channel=feishu --mention=Ada`. Remove `--notify-feishu`, `--notify` and `--mention` from `fleet pr create` in scripts.

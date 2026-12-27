@@ -9,7 +9,7 @@ import { githubStatus } from '../integrations/github.ts'
 import { authStatus } from './auth.ts'
 import os from 'node:os'
 import { adapters } from './adapters.ts'
-import { discover, capabilities, execute } from './agents.ts'
+import { discover, capabilities, execute, tier } from './agents.ts'
 
 // Run the same small write test locally and inside Codex. Never touch a ref,
 // create a branch, change sandbox permissions or start a model.
@@ -85,16 +85,14 @@ export async function cliVersion(repo: string, tool: Tool): Promise<string | und
   })
 }
 
-/** How far real CLIs have exercised an adapter, and whether the installed one is the one that was checked. */
+/** An adapter's tier and the evidence for it. A CLI other than the one checked is worth a small task first, and
+ *  so is an adapter no real CLI has exercised. */
 export function support(checked: Adapter['checked'], version?: string) {
-  if (!checked) return 'Stand-in tests only · try a small task first'
-  const level = checked.level === 'session' ? 'Session' : 'Protocol'
-  return (
-    level +
-    ' checked on ' +
-    checked.version +
-    (version && version !== checked.version ? ' · try a small task first' : '')
-  )
+  const { name, evidence } = tier(checked)
+  const untried = !checked || (!!version && version !== checked.version)
+  return [name, evidence + (checked ? ' ' + checked.version : ''), untried && 'try a small task first']
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export async function doctor(repo: string, tool?: string) {

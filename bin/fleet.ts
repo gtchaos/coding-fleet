@@ -147,7 +147,8 @@ async function main() {
         ...agents,
         '',
         'Unknown = no confirmed login status. Quota is not checked.',
-        'Checked = the newest real CLI Fleet was tried with. Stand-in tests used no real CLI.',
+        'Supported = a real session recalled an earlier turn. Preview = the real CLI answered the opening',
+        'exchange and no model was called. Experimental = stand-in tests only.',
       ].join('\n'),
     )
   }

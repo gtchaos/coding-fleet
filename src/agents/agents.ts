@@ -1,4 +1,4 @@
-import type { Fleet, Phase, Fields, Route, Tool, AcpOptions, Run, Supervision } from '../types.ts'
+import type { Adapter, Fleet, Phase, Fields, Route, Tool, AcpOptions, Run, Supervision } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -176,6 +176,15 @@ export function recovery(run: Partial<Run>, stopped = false) {
   return { pause, canResume, rejectedBeforeStart }
 }
 
+/** What Fleet promises for an adapter, by how far a real CLI has exercised it. Best first, one row per level of
+ *  evidence. An adapter moves up when its `checked` record does, never by being named here. */
+const tiers = [
+  { level: 'session', name: 'Supported', evidence: 'session checked on' },
+  { level: 'handshake', name: 'Preview', evidence: 'protocol checked on' },
+  { level: undefined, name: 'Experimental', evidence: 'stand-in tests only' },
+] as const
+export const tier = (checked: Adapter['checked']) => tiers.find((t) => t.level === checked?.level)!
+
 export function capabilities(found = discover()) {
   return Object.entries(adapters).map(([tool, a]) => ({
     tool,
@@ -189,6 +198,7 @@ export function capabilities(found = discover()) {
     interactiveResume: !!a.session,
     fork: !!a.session?.fork,
     checked: a.checked,
+    tier: tier(a.checked).name,
   }))
 }
 
