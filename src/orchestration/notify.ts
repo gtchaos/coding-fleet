@@ -6,7 +6,7 @@ import { quiet } from '../store/rules.ts'
 import { watched } from '../store/presence.ts'
 import { settings, update } from '../store/settings.ts'
 import { cleanEnv } from '../agents/agents.ts'
-import { address, channels, type Notice } from './channels.ts'
+import { address, channels, channelName, type Notice } from './channels.ts'
 
 // Tells a person who is not looking at a Run what happened to it. Two tables, each open to new entries:
 // events here say what is worth telling, channels.ts says how it is delivered. The user's settings pick from both.
@@ -87,9 +87,15 @@ const line = (text: string, max: number) => {
   const flat = text.replace(/[\x00-\x1f\x7f]+/g, ' ').trim()
   return flat.length > max ? flat.slice(0, max - 1) + '…' : flat
 }
-function start(notice: Notice, run: string, repo: string, wait: boolean) {
+function start(
+  notice: Notice,
+  run: string,
+  repo: string,
+  wait: boolean,
+  destination: Pick<Choice, 'channel' | 'target'> = choice(),
+) {
   // Every notification names its sender. A chat bot that only accepts messages with a keyword can use `Fleet`.
-  const { channel, target } = choice(),
+  const { channel, target } = destination,
     tidy = { title: line('Fleet · ' + notice.title, 80), body: line(notice.body, 400) }
   const delivery = channels[channel]?.deliver(tidy, target)
   if (!delivery) return
@@ -107,6 +113,34 @@ function start(notice: Notice, run: string, repo: string, wait: boolean) {
     env,
   })
 }
+// For a local PR reminder only the user's saved command is eligible. No script comes from the leader.
+export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
+  const saved = settings().notify
+  const target = saved?.channel === 'command' ? saved.target : ''
+  need(
+    channel === 'desktop' || (channel === 'command' && typeof target === 'string' && target.trim()),
+    'Configure a trusted script with fleet notify --channel=command first',
+  )
+  const destination = { channel, target: channel === 'command' ? target! : '' }
+  return () =>
+    new Promise<string>((resolve) => {
+      const child = start(notice, s.name, s.root, false, destination)
+      if (!child) return resolve('failed: no local channel')
+      const timer = setTimeout(() => {
+        child.kill()
+        resolve('unconfirmed')
+      }, 10000)
+      child.once('error', () => {
+        clearTimeout(timer)
+        resolve('failed: cannot start notification')
+      })
+      child.once('close', (code) => {
+        clearTimeout(timer)
+        resolve(code === 0 ? 'sent' : 'failed: local notification')
+      })
+    })
+}
+
 /** Deliver the news of one committed change. A failure to notify never reaches the writer. */
 export function announce(dir: string, before: Fleet, after: Fleet) {
   const found = news(before, after, choice().events)
@@ -168,6 +202,10 @@ export async function configure(words: string[]): Promise<string> {
   const [first, ...rest] = words
   if (!first) return describe()
   need(!process.env.FLEET_ROLE, 'Only the user can change notifications')
+  need(
+    !rest.some((word) => word === '--channel' || word.startsWith('--channel=')),
+    'Specify one channel before its destination',
+  )
   if (first === 'test') return test()
   if (first === 'events') {
     const chosen = rest
@@ -184,19 +222,19 @@ export async function configure(words: string[]): Promise<string> {
     })
     return describe()
   }
-  need(Object.hasOwn(channels, first), 'Channels: ' + Object.keys(channels).join(', '))
-  const channel = channels[first],
+  const name = channelName(first === '--channel' ? rest.shift() : first.replace(/^--channel=/, ''))
+  const channel = channels[name],
     target = rest.join(' ')
   need(
     channel.needs ? target && (channel.accepts?.(target) ?? true) : !target,
-    'Use: notify ' + first + (channel.needs ? ' ' + channel.needs : '') + ' · ' + channel.summary,
+    'Use: notify --channel=' + name + (channel.needs ? ' ' + channel.needs : '') + ' · ' + channel.summary,
   )
   update((s) => {
     s.notify = {
-      channel: first,
+      channel: name,
       ...(target ? { target } : {}),
       ...(s.notify?.events ? { events: s.notify.events } : {}),
     }
   })
-  return first === 'off' ? describe() : 'Saved. ' + (await test())
+  return name === 'off' ? describe() : 'Saved. ' + (await test())
 }

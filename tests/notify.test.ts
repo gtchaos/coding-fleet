@@ -202,12 +202,15 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
     process.env.FLEET_NOTIFY = 'off'
   })
 
-  await assert.rejects(configure(['feishu', 'not an address']), /Use: notify feishu URL/)
+  await assert.rejects(configure(['feishu', 'not an address']), /Use: notify --channel=feishu URL/)
   await assert.rejects(
     configure(['pager', 'x']),
     /Channels: desktop, feishu, dingtalk, wecom, slack, telegram, command, off/,
   )
-  assert.equal(await configure(['feishu', url]), 'Saved. Test sent through feishu. Answer: {"code":0,"msg":"success"}')
+  assert.equal(
+    await configure(['--channel=feishu', url]),
+    'Saved. Test sent through feishu. Answer: {"code":0,"msg":"success"}',
+  )
   assert.deepEqual(got[0], {
     method: 'POST',
     type: 'application/json',
@@ -245,7 +248,34 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   assert.equal(got.length, 2)
   // The same settings from the command line. FLEET_NOTIFY in a shell wins over what is saved.
   assert.match(r.invoke('notify').stdout, /^Notifications: off \(FLEET_NOTIFY\)/)
-  assert.match(r.invoke('notify', '--help').stdout, /fleet notify feishu URL/)
+  assert.match(r.invoke('notify', '--help').stdout, /fleet notify --channel=feishu URL/)
+})
+
+test('notify accepts channel flags in the CLI and dashboard without confusing actions with channels', async (t) => {
+  const { r } = run(t)
+  r.env.FLEET_NOTIFY = 'off'
+  for (const args of [['--channel=slack'], ['--channel', 'slack'], ['slack']]) {
+    const result = r.invoke('notify', ...args, 'https://example.invalid/webhook')
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Nothing was sent/)
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(r.tmp, '.coding-fleet/settings.json'), 'utf8')).notify.channel,
+      'slack',
+    )
+  }
+  assert.match(await configure(['--channel', 'off']), /Notifications: off/)
+  await assert.rejects(configure(['--channel=test']), /Channels:/)
+  await assert.rejects(configure(['test', '--channel=slack']), /one channel/)
+  for (const args of [
+    ['--channel=events'],
+    ['--channel=foo'],
+    ['--channel=feishu', '--channel=off'],
+    ['test', '--channel=off'],
+    ['--channel=feishu'],
+  ])
+    assert.notEqual(r.invoke('notify', ...args).status, 0)
+  assert.match(r.invoke('notify', 'test').stdout, /Nothing was sent/)
+  assert.match(r.invoke('notify', 'events', 'decision').stdout, /events: decision/)
 })
 
 test('each chat service gets the message in the shape its webhook expects', (t) => {
@@ -277,7 +307,10 @@ test('each chat service gets the message in the shape its webhook expects', (t) 
   // Help lists a command for every channel without a second list to keep in step.
   const help = r.invoke('notify', '--help').stdout
   for (const [name, channel] of Object.entries(channels))
-    assert.ok(help.includes('fleet notify ' + name + ' ' + (channel.needs ?? '')), name)
+    assert.ok(
+      help.includes('fleet notify ' + (name === 'off' ? '' : '--channel=') + name + ' ' + (channel.needs ?? '')),
+      name,
+    )
   // The event names in help are written out. This catches a new event that help does not mention.
   assert.ok(help.includes(Object.keys(events).join(', ')))
 })

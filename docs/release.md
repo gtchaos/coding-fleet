@@ -23,7 +23,7 @@ Three more things behave differently:
 
 Only use `fleet run "Fix checkout retries" --publish merge` if you want Fleet to publish a PR and squash merge it automatically. Fleet can request up to three repair rounds. The latest commit must pass the local gate and CI, earn independent approval and have no unresolved review threads.
 
-To ask for a review in a Feishu group once a new PR exists, tell the leader who to mention, or use `fleet pr create --notify=feishu --mention=Ada,Lin`. [Set up the group bot](https://github.com/gtchaos/coding-fleet#feishu-pr-review-requests) first. The message is sent once and never changes whether the PR was published.
+After publication, use `fleet pr notify --channel=feishu --mention=Ada,Lin` to request review. [Configure the group bot](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#existing-pr-requests) first. A notification never changes publication status.
 
 Run `fleet pr pause` to pause follow-up. The new `delivery` notification event reports the outcome while you’re away.
 

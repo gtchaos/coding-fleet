@@ -108,7 +108,6 @@ function existingPr(t: Pick<import('node:test').TestContext, 'after'>) {
   const r = fixture(t),
     messages = mockFeishu(r)
   r.env.FLEET_FEISHU_MEMBERS = JSON.stringify({ 小李: 'ou_1' })
-  r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
   fs.writeFileSync(
     r.env.PR!,
     JSON.stringify({
@@ -127,17 +126,18 @@ function existingPr(t: Pick<import('node:test').TestContext, 'after'>) {
 
 test('Feishu existing PR requests need an unambiguous open PR and named recipients', (t) => {
   const r = existingPr(t)
-  const args = ['pr', 'notify', '--notify=feishu', '--mention=小李']
+  const args = ['pr', 'notify', '--channel=feishu', '--mention=小李']
   assert.match(r.fail(...args).message, /no linked PR/)
   r.fail(...args, url.replace('Example', 'Other'))
   r.fail(...args, '42', '--request=approve')
-  for (const name of ['all', 'default', 'unknown']) r.fail('pr', 'notify', '42', '--notify=feishu', '--mention=' + name)
+  for (const name of ['all', 'default', 'unknown'])
+    r.fail('pr', 'notify', '42', '--channel=feishu', '--mention=' + name)
   r.patch({ state: 'CLOSED' })
   r.fail(...args, '42')
   r.patch({ state: 'OPEN', isDraft: true })
   r.fail(...args, '42', '--request=merge')
   assert.deepEqual(r.messages(), [])
-  assert.equal(r.call(...args, url).feishu, 'sent')
+  assert.equal(r.call(...args, url).notification, 'sent')
   assert.equal(r.messages()[0].content.text, '<at user_id="ou_1">Reviewer</at>\nPR review requested: 修复缓存\n' + url)
   assert.ok(r.calls().every((a) => a[1] === 'view' && a.includes('42')))
 })
@@ -156,9 +156,9 @@ for (const choice of ['Send', 'Cancel', 'changed'])
     }
     state.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [run] }
     fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(state))
-    assert.match(leaderPrompt(state, [], ''), /pr notify .*--request=review\|merge/)
+    assert.match(leaderPrompt(state, [], ''), /pr notify .*--channel=CHANNEL --mention=aliases --request=review\|merge/)
     assert.doesNotMatch(leaderPrompt(state, [], '', true), /pr notify/)
-    const args = ['pr', 'notify', '--notify=feishu', '--mention=小李', '--request=merge', '--json']
+    const args = ['pr', 'notify', '--channel=feishu', '--mention=小李', '--request=merge', '--json']
     const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: run.live ?? run.id, FLEET_NAME: 'demo' }
     const request = () =>
       promisify(execFile)(process.execPath, [cli, ...args], { cwd: r.cwd, env, timeout: 30000 }).then(
@@ -184,7 +184,7 @@ for (const choice of ['Send', 'Cancel', 'changed'])
     r.call('gates', 'resolve', gate.id, '--message', choice === 'Cancel' ? 'Cancel' : 'Send')
     const result = await pending
     if (choice === 'changed') assert.match(result.error, /PR changed/)
-    else assert.equal(result.feishu, choice === 'Send' ? 'sent' : 'cancelled', JSON.stringify(result))
+    else assert.equal(result.notification, choice === 'Send' ? 'sent' : 'cancelled', JSON.stringify(result))
     if (choice === 'Send') {
       assert.match((await request()).error, /Already requested/)
       assert.match(r.messages()[0].content.text, /Please merge this PR if ready: 修复缓存/)
@@ -193,55 +193,60 @@ for (const choice of ['Send', 'Cancel', 'changed'])
     assert.ok(r.calls().every((a) => a[0] === 'pr' && a[1] === 'view'))
   })
 
-test('Feishu CLI rejects invalid notification options before contacting GitHub', (t) => {
+test('PR local reminders use only a saved script or the desktop, without group mentions', (t) => {
+  const r = existingPr(t)
+  const args = ['pr', 'notify', '42']
+  r.fail(...args, '--channel=command')
+  r.env.NOTICE_FILE = path.join(r.tmp, 'reminder')
+  r.stub(
+    process.platform === 'darwin' ? 'osascript' : 'notify-send',
+    "require('fs').writeFileSync(process.env.NOTICE_FILE,process.env.FLEET_NOTIFY_BODY)",
+  )
+  assert.equal(r.call(...args, '--channel=desktop').notification, 'sent')
+  assert.equal(fs.readFileSync(r.env.NOTICE_FILE, 'utf8'), url)
+  r.invoke('notify', '--channel=command', 'printf "%s" "$FLEET_NOTIFY_TITLE" > "$NOTICE_FILE"')
+  assert.equal(r.call(...args, '--channel=command').notification, 'sent')
+  assert.match(fs.readFileSync(r.env.NOTICE_FILE, 'utf8'), /PR review requested: 修复缓存/)
+  assert.deepEqual(r.messages(), [])
+})
+
+test('PR notification flags belong only to pr notify and invalid options never reach GitHub', (t) => {
   const r = fixture(t)
-  assert.match(r.fail('pr', 'create', '--mention=all').message, /--notify=feishu/)
-  assert.match(r.fail('pr', 'create', '--notify=unknown').message, /--notify=feishu/)
-  assert.match(r.fail('pr', 'create', '--notify=feishu', '--mention=').message, /Empty --mention/)
-  assert.match(r.fail('pr', 'create', '--notify-feishu', 'all').message, /Unknown option/)
+  for (const cmd of ['notify', 'create']) assert.match(r.fail('pr', cmd, '--notify=feishu').message, /Unknown option/)
+  for (const flag of ['--channel=feishu', '--mention=Ada', '--request=merge'])
+    assert.match(r.fail('pr', 'create', flag).message, /Unsupported/)
+  for (const args of [
+    [],
+    ['--channel=unknown'],
+    ['--channel=off'],
+    ['--channel=desktop', '--mention=Ada'],
+    ['--channel=slack'],
+    ['--channel=wecom', '--mention=all'],
+  ])
+    r.fail('pr', 'notify', ...args)
   assert.ok(!fs.existsSync(r.env.CALLS!))
 })
 
-test('Feishu review requires a gate and confirmed creation, then sends the submitted title and verified URL once', (t) => {
+test('PR creation never notifies, and asking separately does not republish or retry', (t) => {
   const r = fixture(t),
     messages = mockFeishu(r)
   r.env.FLEET_FEISHU_MEMBERS = JSON.stringify({ Ada: 'ou_1', Lin: 'ou_2' })
-  const args = ['pr', 'create', '--notify=feishu', '--mention=Ada,Lin', '--title', 'Requested title']
-  r.fail(...args)
-  r.fail('pr', 'checks', '--notify=feishu', '--mention=all')
+  r.audit()
+  assert.equal(r.call('pr', 'create', '--title', 'Requested title').url, url)
   assert.deepEqual(messages(), [])
-  r.audit()
-  const pr = r.call(...args)
-  assert.equal(pr.url, url)
-  assert.equal(pr.feishu, 'sent')
-  assert.match(r.call(...args).feishu, /skipped/)
-  assert.equal(r.call('pr').feishu, undefined)
-  assert.deepEqual(messages(), [
-    {
-      msg_type: 'text',
-      content: {
-        text:
-          '<at user_id="ou_1">Reviewer</at> <at user_id="ou_2">Reviewer</at>\nPR review requested: Requested title\n' +
-          url,
-      },
-    },
-  ])
-})
-
-test('uncertain Feishu delivery preserves successful publication and never retries', (t) => {
-  const r = fixture(t),
-    messages = mockFeishu(r)
-  r.audit()
-  r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
+  r.patch({ title: 'Verified <at user_id="all">@everyone</at>' })
   r.env.LOST_REPLY = '1'
-  const result = r.invoke('pr', 'create', '--notify=feishu')
-  assert.equal(result.status, 0)
-  assert.match(result.stdout, /Feishu review notification: unconfirmed/)
-  assert.equal(result.stdout.trim().split('\n').at(-1), url)
-  assert.doesNotMatch(result.stdout + result.stderr, /private-token/)
-  assert.equal(r.call('pr', 'create', '--notify=feishu', '--mention=all').url, url)
+  const result = r.call('pr', 'notify', '--channel=feishu', '--mention=Ada,Lin')
+  assert.equal(result.notification, 'unconfirmed')
+  assert.ok(!JSON.stringify(result).includes('private-token'))
+  assert.equal(r.call('pr', 'create').url, url)
   assert.equal(messages().length, 1)
-  assert.match(messages()[0].content.text, /^<at user_id="all">/)
+  assert.equal(
+    messages()[0].content.text,
+    '<at user_id="ou_1">Reviewer</at> <at user_id="ou_2">Reviewer</at>\nPR review requested: Verified ＜at user_id="all"＞＠everyone＜/at＞\n' +
+      url,
+  )
+  assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
 test('gate → exact Git push → draft PR → reuse → clickable URL → checks and repair', (t) => {
@@ -251,8 +256,7 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   r.audit()
   const messages = mockFeishu(r)
   r.env.LOST = '1'
-  const p = r.call('pr', 'create', '--draft', '--title', 'My change', '--notify=feishu', '--mention=all')
-  assert.match(p.feishu, /skipped/)
+  const p = r.call('pr', 'create', '--draft', '--title', 'My change')
   assert.deepEqual(messages(), [])
   assert.equal(p.url, url)
   assert.equal(p.draft, true)
@@ -444,8 +448,7 @@ test('leader needs a human one-shot grant bound to audit, head and draft', (t) =
   fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
   Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
   const messages = mockFeishu(r)
-  r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
-  r.fail('pr', 'create', '--notify=feishu', '--mention=all')
+  r.fail('pr', 'create')
   r.fail('pr', 'allow')
   delete r.env.FLEET_ROLE
   r.call('pr', 'allow', '--draft')

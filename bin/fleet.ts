@@ -307,7 +307,6 @@ async function main() {
       if (a.json) return output(pr)
       console.log(clean(prSummary(pr)))
       if (sub === 'checks') for (const c of pr.checks) console.log(clean(c.state + '  ' + c.name))
-      if (pr.feishu) console.log('Feishu review notification: ' + pr.feishu)
       if (pr.action) console.log(clean(pr.action))
       return console.log(prLink(pr))
     }

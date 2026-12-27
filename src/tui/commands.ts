@@ -21,7 +21,7 @@ const specs = {
   resume: { description: 'Open another run in this repository' },
   notify: {
     description: 'Show or choose how Fleet notifies you',
-    argumentHint: '[' + Object.keys(channels).join('|') + '|events LIST|test]',
+    argumentHint: '[--channel=' + Object.keys(channels).join('|') + ' | events LIST | test]',
   },
   help: { description: 'Show commands' },
   rename: { description: 'Rename this thread', argumentHint: '[name]', unrecalled: true },

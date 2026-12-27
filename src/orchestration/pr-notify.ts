@@ -1,6 +1,7 @@
 import type { Fields } from '../types.ts'
 import { need, text } from '../governance/git.ts'
-import { prepareFeishu } from '../integrations/feishu.ts'
+import { prepareGroup } from '../integrations/pr-message.ts'
+import { prepareLocalNotice } from './notify.ts'
 import { github } from '../integrations/github.ts'
 import { read } from '../store/store.ts'
 import { actor, askPermission } from './protocol.ts'
@@ -10,10 +11,15 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
   const s = read(dir),
     sender = actor(s)
   need(sender === 'user' || sender === 'leader', 'Only the user or leader can request PR help')
-  need(a.notify === 'feishu' && text(a.mention), 'Use --notify=feishu --mention=ALIAS[,ALIAS...]')
-  const aliases = a.mention.split(',').map((name) => name.trim())
+  const channel: string = a.channel
+  const local = channel === 'desktop' || channel === 'command'
   need(
-    a.mention.length <= 200 &&
+    local ? a.mention === undefined : text(a.mention),
+    local ? 'Local reminders cannot mention a colleague' : 'Use --mention=ALIAS[,ALIAS...]',
+  )
+  const aliases: string[] = a.mention?.split(',').map((name: string) => name.trim()) ?? []
+  need(
+    (a.mention?.length ?? 0) <= 200 &&
       aliases.every(
         (name) => /^[\p{L}\p{M}\p{N}_. -]+$/u.test(name) && !['all', 'none', 'default'].includes(name.toLowerCase()),
       ),
@@ -52,19 +58,27 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     return row
   }
   const row = lookup()
-  const message = prepareFeishu(aliases.join(','), row.title, row.url, request)
-  if (typeof message === 'string') throw Error(message)
-  const result = { url: row.url, request }
+  const title = row.title
+    .replaceAll('&', '＆')
+    .replaceAll('<', '＜')
+    .replaceAll('>', '＞')
+    .replaceAll('@', '＠')
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, ' ')
+  const summary = (request === 'merge' ? 'Please merge this PR if ready: ' : 'PR review requested: ') + title
+  const send = local
+    ? prepareLocalNotice(channel, { title: summary, body: row.url }, s)
+    : prepareGroup(channel, aliases, summary + '\n' + row.url)
+  const result = { url: row.url, request, channel }
   if (sender === 'leader') {
     const attempt = s.leader.runs.at(-1).id
-    const preview = 'Feishu group · @' + aliases.join(' @') + ' · ' + row.url + ' · ' + message.summary
+    const preview = [channel, ...aliases.map((name) => '@' + name), row.url, summary].join(' · ')
     const answer = await askPermission(dir, 'leader', attempt, {
       title: preview,
       labels: ['Cancel', 'Send'],
       signal: AbortSignal.timeout(90000),
       key: 'pr-notify:' + number,
     })
-    if (answer !== 'Send') return { ...result, feishu: answer === 'Cancel' ? 'cancelled' : 'not confirmed' }
+    if (answer !== 'Send') return { ...result, notification: answer === 'Cancel' ? 'cancelled' : 'not confirmed' }
     const current = lookup()
     need(
       ['url', 'title', 'headRefOid', 'baseRefName', 'headRefName', 'isDraft'].every((k) => current[k] === row[k]),
@@ -79,5 +93,5 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
       'Request expired. Notification cancelled.',
     )
   }
-  return { ...result, feishu: await message.send() }
+  return { ...result, notification: await send() }
 }
