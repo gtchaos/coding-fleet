@@ -14,7 +14,7 @@ Tests use temporary Git repositories and simulated agents. On macOS, enable keyb
 
 ## Optional live smoke test
 
-**These commands use your signed-in account and may incur charges.** Choose one. The [smoke test](../scripts/smoke.ts) uses a temporary repository and up to four turns to verify that a per-turn session and, where the agent has one, a live session can recall a random identifier. It prints the CLI version to record as the adapter's `checked` entry, which `fleet doctor` reports.
+**These commands use your signed-in account and may incur charges.** Choose one. The [smoke test](../scripts/smoke.ts) uses a temporary repository and up to four turns to verify that a per-turn session and, where the agent has one, a live session can recall a random identifier. It prints the CLI version to record as the adapter's `checked` entry. That entry alone sets the adapter's [tier](guide.md#agent-support), so record it only from a run you made. Rerun it for every Supported agent before a release and after its CLI changes.
 
 ```sh
 node scripts/smoke.ts --live --agent claude

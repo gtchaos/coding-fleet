@@ -2757,6 +2757,9 @@ test('native account controls redact status, confirm logout and keep Pi provider
   assert.match(calls(), /^logout$/m)
   s.type('/doctor\r')
   await s.see('Installed · Signed in')
+  // Each agent says how far a real CLI has exercised its adapter, here and where a leader is chosen.
+  await s.see('Preview · protocol checked on')
+  await s.see('Experimental · stand-in tests only')
   s.type('\x1b')
   await s.see('Ask Fleet anything')
   s.type('/usage\r')
@@ -2765,6 +2768,8 @@ test('native account controls redact status, confirm logout and keep Pi provider
   await s.see('Ask Fleet anything')
   s.type('/model\r')
   await s.see('Leader for a new chat')
+  await s.see('Signed in · Preview')
+  await s.see('Per provider · Experimental')
   s.type('pi\r')
   await s.see('sample-id')
   s.type('\r')
