@@ -1506,8 +1506,13 @@ for (const width of [60, 120])
     s.type('\t')
     await s.see('[2 Statistics]')
     s.type('r')
-    await s.see('30d')
+    await s.see('Project · 30d')
+    s.type('s')
+    await s.see('Global · 30d')
     s.type('3')
+    await s.see('Global · 365d')
+    s.type('s')
+    await s.see('Project · 365d')
     await s.see('[3 Models]')
     s.type('1')
     await s.see('5h limit')
@@ -1779,6 +1784,17 @@ test('/usage shows only native account windows, context and usage for each parti
     rate({ primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: now / 1000 + 120 } }),
     rate({ limitId: 'other', primary: { usedPercent: -1, resetsAt: 'bad' } }),
   ])
+  const overage = log('overage', [
+    rate({ primary: { usedPercent: 10, windowDurationMins: 300 } }),
+    { method: 'account/updated' },
+    rate({
+      limitId: 'extra',
+      limitName: 'Extra',
+      primary: { usedPercent: 105, windowDurationMins: 300, resetsAt: now / 1000 + 90060 },
+      secondary: { usedPercent: 12 },
+    }),
+    rate({ limitId: 'extra', secondary: null }),
+  ])
   const worker = log('claude', [
     {
       type: 'rate_limit_event',
@@ -1814,6 +1830,10 @@ test('/usage shows only native account windows, context and usage for each parti
     render([{ task: 'changed', tool: 'codex', attempt: changed.id }]),
     /Last call  125 tokens\n  Context  \?/,
   )
+  snapshot.tasks.push({ id: 'overage', runs: [overage] })
+  const reported = render([{ task: 'overage', tool: 'codex', attempt: overage.id }])
+  assert.match(reported, /Extra 5h limit +█+  105% used · 0% left · resets in 1d 1h 1m/)
+  assert.doesNotMatch(reported, /90% left|88% left/)
   const page = render(participants)
   assert.match(page, /leader · codex\n  Context  \?\n  5h limit +█+  100% used · 0% left · resets in 2m/)
   assert.match(page, /Weekly limit  ░+  0% used · 100% left · resets in 2d 1h/)
@@ -3402,4 +3422,73 @@ test('a line that names a chat command runs it, and any other line is a message'
     assert.ok(commandHelp()[i].startsWith('/' + c.name + ' '), c.name)
     assert.match(guide, RegExp('\\| `/' + c.name + '[ `]|, `/' + c.name + '[ `]'), 'The guide omits /' + c.name)
   }
+})
+
+test('/usage opens global statistics from an empty folder without creating a Run', {
+  skip: !typesKeys,
+  timeout: 30000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub('codex', 'process.exit(1)')
+  const { save } = await import('../src/store/store.ts')
+  const agent = { tool: 'codex', provider: 'openai' }
+  const dir = path.join(r.cwd, '.git', 'fleet-node', 'saved')
+  fs.mkdirSync(path.dirname(dir), { recursive: true })
+  save(dir, {
+    root: r.cwd,
+    name: 'saved',
+    tasks: [],
+    audits: [],
+    leader: { agent, runs: [{ id: 'turn', agent, tokens: 123, startedAt: new Date().toISOString() }] },
+  })
+  const sessions = path.join(r.tmp, '.codex', 'sessions')
+  fs.mkdirSync(sessions, { recursive: true })
+  const timestamp = new Date().toISOString()
+  fs.writeFileSync(
+    path.join(sessions, 'outside.jsonl'),
+    [
+      { type: 'session_meta', payload: { id: 'outside', cwd: r.cwd } },
+      { type: 'token_usage_record', timestamp, payload: { response_id: 'response', usage: { total_tokens: 17 } } },
+      {
+        type: 'event_msg',
+        timestamp,
+        payload: {
+          type: 'token_count',
+          rate_limits: {
+            primary: { used_percent: 24, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 7200 },
+          },
+        },
+      },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join('\n'),
+  )
+  const cwd = path.join(r.tmp, 'empty')
+  fs.mkdirSync(cwd)
+  guardClient(r)
+  const s = openScreen('node "' + cli + '" --agent codex', 80, 26, {
+    cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+  })
+  t.after(() => s.child.kill())
+  await s.see('Ask Fleet anything')
+  s.type('/usage\r')
+  await s.see('Usage · snapshot at')
+  s.type('2')
+  await s.see('Project · 7d · 0')
+  s.type('s')
+  const global = await s.see('Global · 7d · 140')
+  assert.match(global, /24% used · 76% left/)
+  assert.match(global, /Group by project/)
+  assert.match(global, /repo · [0-9a-f]{8}/)
+  s.type('g')
+  await s.see('Group by agent')
+  s.type('s')
+  await s.see('Project · 7d · 0')
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { savedRuns } = await import('../src/store/store.ts')
+  assert.deepEqual(savedRuns(workspace(cwd)).list, [])
+  assert.deepEqual(fs.readdirSync(cwd), [])
 })

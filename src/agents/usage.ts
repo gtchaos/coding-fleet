@@ -31,9 +31,16 @@ export interface UsageLimit {
 const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0
 function limit(history: UsageHistory, key: string, name: string, report: Fields, minutes?: number) {
   const { usedPercent, resetsAt } = report
-  const valid = Number.isFinite(usedPercent) && usedPercent >= 0 && usedPercent <= 100
+  // Codex explicitly permits overages. Keep the reported value and clamp only the meter.
+  const valid = Number.isFinite(usedPercent) && usedPercent >= 0
   const reset = count(resetsAt) && resetsAt > 0 ? new Date(resetsAt * 1000).getTime() : undefined
-  if (!valid && !reset) return
+  if (!valid && !reset) {
+    if (history.limits?.[key]) {
+      history.limits = { ...history.limits }
+      delete history.limits[key]
+    }
+    return
+  }
   // Replace only the window that was reported. A rolling update can omit the other one.
   history.limits = {
     ...history.limits,
@@ -75,13 +82,22 @@ function snapshot(u: Fields | undefined, scope: TokenUsage['scope']): TokenUsage
   }
 }
 function codexLimits(history: UsageHistory, limits?: Fields) {
-  const id = typeof limits?.limitId === 'string' ? limits.limitId : 'codex'
+  if (!limits || typeof limits !== 'object') return
+  const rawId = limits.limitId ?? limits.limit_id
+  const id = typeof rawId === 'string' ? rawId : 'codex'
+  const label = limits.limitName ?? limits.limit_name
   for (const key of ['primary', 'secondary']) {
-    const report = limits?.[key]
-    if (!report) continue
-    const minutes = report.windowDurationMins
-    const name = id === 'codex' ? '' : id
-    limit(history, id + ':' + key, name, report, count(minutes) && minutes ? minutes : undefined)
+    if (!(key in limits)) continue
+    const report = limits[key] ?? {}
+    const minutes = report.windowDurationMins ?? report.window_minutes
+    const name = typeof label === 'string' && label ? label : id === 'codex' ? '' : id
+    limit(
+      history,
+      id + ':' + key,
+      name,
+      { usedPercent: report.usedPercent ?? report.used_percent, resetsAt: report.resetsAt ?? report.resets_at },
+      count(minutes) && minutes ? minutes : undefined,
+    )
   }
 }
 
@@ -101,6 +117,11 @@ function claudeLimit(history: UsageHistory, info?: Fields) {
 
 // Replace cumulative snapshots. Only Pi message_end reports a separate usage per model call.
 export function updateUsage(history: UsageHistory, e: Fields) {
+  if (e.method === 'account/updated') {
+    history.limits = undefined
+    return
+  }
+  if (e.type === 'event_msg' && e.payload?.type === 'token_count') return codexLimits(history, e.payload.rate_limits)
   if (e.method === 'account/rateLimits/updated') return codexLimits(history, e.params?.rateLimits)
   if (e.type === 'rate_limit_event') return claudeLimit(history, e.rate_limit_info)
   if (e.type === 'usage_update' && count(e.used) && count(e.size) && e.size > 0) {

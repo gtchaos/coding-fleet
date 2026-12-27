@@ -57,7 +57,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
-| `/usage` | Compare agent limits and workspace token history. Esc returns to chat. |
+| `/usage` | Compare agent limits, project and global token history. Esc returns to chat. |
 | `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
 | `/help` | Show commands and keyboard shortcuts. |
 | `/quit` | Leave Fleet. Managed work can continue. Aliases include `/exit` and `/q`. |
@@ -73,11 +73,19 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 
 Switch `/usage` tabs with **Tab** or **1–3**. **Esc** returns to chat.
 
-- **Overview** shows what each agent reported on its latest attempt. Token details cover the last call, turn or session as labeled. Bars show context and account usage. Agents can share limits. Reset times are local, with a countdown at page opening. **?** means unavailable.
-- **Statistics** charts saved Fleet tokens for this workspace. Press **r** to switch between 7 and 30 days, **g** to group by agent, model, role or Run, and **←/→** to inspect a day. The four largest groups have distinct marks. Smaller groups share a mark and remain separate in the list.
+- **Overview** shows what each agent reported on its latest attempt. Token details cover the last call, turn or session as labeled. Bars show context and account usage. Agents can share limits. Account windows use the latest native Codex or Claude report for that attempt. Remaining percentage comes from reported utilization, never token totals. Reset times come from the native timestamp, shown in local time with a countdown at page opening. A past reset needs a new report before showing a balance. **?** means unavailable.
+- **Statistics** charts native agent and Fleet token usage. Press **r** to switch between 7 and 30 days, **g** to group by agent, model, role, Run, provider or (in Global) project, and **←/→** to inspect a day. The four largest groups have distinct marks. Smaller groups share a mark and remain separate in the list.
 - **Models** shows activity, streaks and model shares. Press **r** for 365, 7 or 30 days. Narrow terminals show the latest weeks of the heatmap. Totals cover the full range. **~** marks a configured model when the agent did not report the actual model.
 
-Opening a history tab reads existing Run state once per visit. Reopen `/usage` for newer data. History counts each saved attempt on its local start date, including retries and reviews. Missing counts, undated attempts, mismatched sessions and unreadable Runs are skipped. In-progress work may lag behind Overview. Fleet does not query providers, access credentials or save a separate usage database.
+On **Statistics** or **Models**, press **s** to switch between **Project** (the current workspace) and **Global** (local projects, including sessions outside Fleet). Both tabs share the selection. Global statistics start with a project ranking. Each scope remembers its own grouping while the panel is open. The calendar totals show today, this week starting Monday, this month and this year. The chart range is independent. You can open `/usage` in an empty folder without creating a Run.
+
+History counts reported tokens, not money or context occupancy. For completed call reports, a native total takes precedence over its breakdown. Codex input already includes cache reads. Claude and Pi report cache separately. Live Codex follows the CLI’s input and output counter increases, ignoring repeated snapshots and synthetic context-window totals. On resume without a baseline it takes the first reported call, never the previous session balance. Host-supplied native counts are only as accurate as the host's report.
+
+Fleet reads the default local histories under `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.claude/projects` and `~/.pi/agent/sessions`, plus OpenCode’s `~/.local/share/opencode/opencode.db` in read-only mode. Custom locations and other tools’ external sessions are outside this scan. Global Statistics shows the latest native quota report when available. Check its timestamp before relying on it, especially after account changes.
+
+Each response counts on its local date. For matching sessions, native records take precedence over Fleet attempt totals. Unmatched Fleet attempts use their recorded tokens and local start date. External sessions appear as **External** under role. Use **g** to inspect them. Missing data can make totals incomplete. Records without a matching session ID cannot always be reconciled.
+
+Reopen `/usage` to refresh. The private, rebuildable cache at `~/.coding-fleet/usage-v1.json` stores file checkpoints, usage metadata (including local directories and session IDs) and reported limits. It excludes conversation text and credentials. No provider requests are made.
 
 Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. **Ready** means the provider can be used. It does not identify the active account. If the status is **Unknown**, check it in the native CLI. Use the native CLI directly to sign out, switch accounts or sign in with an unsupported version.
 

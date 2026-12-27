@@ -9,15 +9,18 @@ import { changedRun, markRead } from '../../../../store/db/runs/activity.ts'
 import { watch, leave } from '../../../../store/presence.ts'
 import { runId } from '../../../../store/db/runs/run-store.ts'
 import { renameRun, savedRuns } from '../../../../store/store.ts'
-import { workspaceUsage } from '../../../../store/usage.ts'
-import { listRuns } from '../worker/dispatch.ts'
+import { usageReport, listRuns } from '../worker/dispatch.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
 export async function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequest): Promise<RuntimeResult> {
   if (method === 'access') return { value: workspaceAccess(ws, a.committed) }
   if (method === 'catalog')
     return { value: { ...runCatalog(savedRuns(ws)), permissions: chatPermissions(), access: stateAccess(ws.home) } }
-  if (method === 'usage') return { value: workspaceUsage(ws) }
+  if (method === 'usage') {
+    const scope = a.scope ?? 'project'
+    need(scope === 'global' || scope === 'project', 'Unknown usage scope')
+    return { value: await usageReport(ws, scope) }
+  }
   if (method === 'list') {
     const location = savedRuns(ws)
     return { value: (await listRuns(location)).map((row) => ({ ...row, dir: location.runDir(row.fleet) })) }

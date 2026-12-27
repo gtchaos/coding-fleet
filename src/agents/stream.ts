@@ -165,12 +165,13 @@ export function extractTokens(usage: Fields | undefined) {
   if (!usage || typeof usage !== 'object') return undefined
   const input = usage.input_tokens ?? usage.inputTokens ?? usage.input
   const output = usage.output_tokens ?? usage.outputTokens ?? usage.output
-  const count =
-    usage.totalTokens ??
-    usage.total_tokens ??
-    usage.total ??
-    (typeof input === 'number' && typeof output === 'number' ? input + output : undefined)
-  return Number.isSafeInteger(count) && count >= 0 ? count : undefined
+  const reported = usage.totalTokens ?? usage.total_tokens ?? usage.total
+  if (reported != null) return Number.isSafeInteger(reported) && reported >= 0 ? reported : undefined
+  // Pi separates cache reads and writes. Codex cached_input_tokens is already in input.
+  const parts = [input, output, usage.cacheRead ?? 0, usage.cacheWrite ?? 0]
+  if (!parts.every((n) => Number.isSafeInteger(n) && n >= 0)) return
+  const total = parts.reduce((sum, n) => sum + n, 0)
+  return Number.isSafeInteger(total) ? total : undefined
 }
 
 export function killGroup(pid?: number) {

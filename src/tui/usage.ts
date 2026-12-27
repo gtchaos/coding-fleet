@@ -19,7 +19,7 @@ function resetTime(reset: number, now: number) {
   const duration = [
     hours >= 24 && Math.floor(hours / 24) + 'd',
     hours % 24 && (hours % 24) + 'h',
-    hours < 24 && minutes % 60 && (minutes % 60) + 'm',
+    minutes % 60 && (minutes % 60) + 'm',
   ]
     .filter(Boolean)
     .join(' ')
@@ -39,7 +39,7 @@ function meter(used: number, width: number) {
   return paint('█'.repeat(fill), role) + paint('░'.repeat(size - fill), 'muted')
 }
 
-function quota({ name, minutes, usedPercent, resetsAt }: UsageLimit, now: number, width: number) {
+export function quota({ name, minutes, usedPercent, resetsAt }: UsageLimit, now: number, width: number) {
   const label = [clean(name), minutes && period(minutes), 'limit'].filter(Boolean).join(' ')
   if (resetsAt && resetsAt <= now) return label + '  ? · reset time passed'
   const usage =
@@ -59,7 +59,7 @@ export function usageView(
     const time = new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
     const lines = [
       paint('Usage · snapshot at ' + time + ' · ? = unavailable', 'muted'),
-      paint('Account limits may be shared.', 'muted'),
+      paint('Last reported limits · local reset times · accounts may be shared', 'muted'),
     ]
     for (const { row, context, limits, stats } of entries) {
       const title = [row.task, row.tool, row.model !== '?' && row.model].filter(Boolean).map(clean).join(' · ')

@@ -1,8 +1,9 @@
-import { localDay, type UsageSample, type workspaceUsage } from '../store/usage.ts'
+import { localDay, type UsageSample, type UsageScope, type workspaceUsage } from '../store/usage.ts'
 import { fit, tokenCount } from './format.ts'
+import { quota } from './usage.ts'
 import { paint } from './theme.ts'
 
-const groups = ['agent', 'model', 'role', 'run'] as const
+const groups = ['agent', 'model', 'role', 'run', 'provider', 'project'] as const
 type Group = (typeof groups)[number]
 const colors = ['accent', 'tip', 'ok', 'warn', 'muted'] as const
 const marks = '█▓▒░▪'
@@ -106,7 +107,10 @@ function models(rows: UsageSample[], days: number, today: number, width: number)
   lines.push(
     '    Less ░▒▓█ More',
     '',
-    counts.size + ' active days · ' + new Set(rows.map((r) => r.run)).size + ' Runs',
+    counts.size +
+      ' active days · ' +
+      new Set(rows.map((r) => r.run)).size +
+      (rows.some((r) => r.role === 'External') ? ' Runs / sessions' : ' Runs'),
     'Streak · ' + streak + ' current · ' + longest + ' longest',
     '',
     paint('Models · ~ configured · ? unknown', 'strong'),
@@ -130,16 +134,44 @@ function models(rows: UsageSample[], days: number, today: number, width: number)
 }
 
 type Usage = ReturnType<typeof workspaceUsage>
-export function usageHistory(load: () => Usage | Promise<Usage>, now = Date.now(), redraw?: () => void) {
-  let data: Usage | undefined
-  let loading = false,
-    failed = false
+export function usageHistory(
+  load: (scope: UsageScope) => Usage | Promise<Usage>,
+  now = Date.now(),
+  redraw?: () => void,
+) {
+  let scope: UsageScope = 'project'
+  const cache: Partial<Record<UsageScope, { data?: Usage; failed?: boolean }>> = {}
+  function history(key: UsageScope) {
+    const entry = (cache[key] ??= {})
+    try {
+      const result = load(key)
+      if (result instanceof Promise) {
+        void result
+          .then(
+            (data) => {
+              entry.data = data
+            },
+            () => {
+              entry.failed = true
+            },
+          )
+          .finally(() => redraw?.())
+      } else entry.data = result
+    } catch {
+      entry.failed = true
+    }
+    return entry
+  }
   let tab = 0,
-    group = 0,
     offset = 0
+  const group = { project: 0, global: groups.indexOf('project') }
   const ranges = [0, 7, 365]
   const tabs = ['Overview', 'Statistics', 'Models']
-  const today = localDay(new Date(now))
+  const current = new Date(now)
+  const today = localDay(current)
+  const month = localDay(new Date(current.getFullYear(), current.getMonth(), 1))
+  const year = localDay(new Date(current.getFullYear(), 0, 1))
+  const week = today - ((current.getDay() + 6) % 7)
   return {
     title(width: number) {
       return tabs
@@ -150,16 +182,23 @@ export function usageHistory(load: () => Usage | Promise<Usage>, now = Date.now(
         .join('  ')
     },
     hint() {
-      return 'Esc back  Tab switch  ' + (tab === 1 ? '←→ day  g group  ' : '') + (tab ? 'r range  ' : '') + '↑↓ scroll'
+      return (
+        'Esc back  Tab switch  ' +
+        (tab ? 's scope  r range  ' : '') +
+        (tab === 1 ? 'g group  ←→ day  ' : '') +
+        '↑↓ scroll'
+      )
     },
     handle(key: string) {
       if (key === 'tab' || key === 'shift+tab') tab = (tab + (key === 'tab' ? 1 : 2)) % 3
       else if (['1', '2', '3'].includes(key)) tab = Number(key) - 1
-      else if (tab && key === 'r') {
+      else if (tab && key === 's') {
+        scope = scope === 'project' ? 'global' : 'project'
+      } else if (tab && key === 'r') {
         ranges[tab] = ranges[tab] === 7 ? 30 : tab === 2 && ranges[tab] === 30 ? 365 : 7
         offset = 0
       } else if (tab !== 1) return false
-      else if (key === 'g') group = (group + 1) % groups.length
+      else if (key === 'g') group[scope] = (group[scope] + 1) % (scope === 'global' ? groups.length : groups.length - 1)
       else if (key === 'left') offset = Math.min(ranges[1] - 1, offset + 1)
       else if (key === 'right') offset = Math.max(0, offset - 1)
       else return false
@@ -167,40 +206,31 @@ export function usageHistory(load: () => Usage | Promise<Usage>, now = Date.now(
     },
     render(width: number) {
       if (!tab) return
-      try {
-        if (failed) throw Error()
-        if (!data && !loading) {
-          const sample = load()
-          if (sample instanceof Promise) {
-            loading = true
-            void sample
-              .then(
-                (result) => {
-                  data = result
-                },
-                () => {
-                  failed = true
-                },
-              )
-              .finally(() => redraw?.())
-          } else data = sample
-        }
-        if (!data) return 'Loading workspace history…'
-      } catch {
-        return 'Cannot read workspace history. Reopen /usage to retry.'
-      }
+      const label = scope === 'global' ? 'Global' : 'Project'
+      const { data, failed } = cache[scope] ?? history(scope)
+      if (failed) return 'Cannot read ' + label.toLowerCase() + ' history. Reopen /usage to retry.'
+      if (!data) return 'Loading ' + label.toLowerCase() + ' history…'
       const days = ranges[tab]
       const rows = data.samples.filter((r) => r.day > today - days && r.day <= today)
       const lines = [
-        paint('Workspace · ' + days + 'd · ' + total(rows).toLocaleString('en-US') + ' recorded tokens', 'strong'),
+        paint(label + ' · ' + days + 'd · ' + total(rows).toLocaleString('en-US') + ' recorded tokens', 'strong'),
       ]
-      if (data.skipped)
-        lines.push(paint('Incomplete history · ' + data.skipped + ' skipped records across workspace', 'warn'))
+      const sumSince = (start: number) =>
+        tokenCount(total(data.samples.filter((row) => row.day >= start && row.day <= today)))
+      const recent = 'Today ' + sumSince(today) + '  Week ' + sumSince(week)
+      const longer = 'Month ' + sumSince(month) + '  Year ' + sumSince(year)
+      lines.push(recent + (recent.length + longer.length + 2 > width ? '\n' : '  ') + longer)
+      if (tab === 1)
+        for (const report of data.reports ?? []) {
+          lines.push(paint(report.agent + ' · last reported ' + new Date(report.time).toLocaleString(), 'muted'))
+          for (const limit of report.limits) lines.push(quota(limit, now, width))
+        }
+      if (data.skipped) lines.push(paint('Incomplete history · ' + data.skipped + ' skipped records', 'warn'))
       if (!rows.length) lines.push('No recorded usage in this range.')
       else
         lines.push(
           ...(tab === 1
-            ? statistics(rows, groups[group], days, today, offset, width)
+            ? statistics(rows, groups[group[scope]], days, today, offset, width)
             : models(rows, days, today, width)),
         )
       return lines.join('\n')

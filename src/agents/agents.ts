@@ -8,7 +8,7 @@ import { need, text } from '../governance/git.ts'
 
 import { adapters } from './adapters.ts'
 import { converse } from './acp.ts'
-import { cleanEnv, turnEnv } from './stream.ts'
+import { cleanEnv, turnEnv, extractTokens } from './stream.ts'
 import { guard } from './guard.ts'
 export { cleanEnv, turnEnv }
 export { piArgs } from './pi.ts'
@@ -373,12 +373,8 @@ function parse(tool: string, run: Partial<Run>) {
     if (ok !== undefined) success = ok
     if (typeof sid === 'string' && (acp ? /^[^\s\x00-\x1f]{1,256}$/ : (adapter.session?.idPattern ?? uuid)).test(sid))
       seen.add(sid)
-    if (usage) {
-      const input = usage.input_tokens ?? usage.inputTokens ?? usage.input,
-        output = usage.output_tokens ?? usage.outputTokens ?? usage.output
-      const count = usage.totalTokens ?? usage.total_tokens ?? usage.total ?? input + output
-      if (Number.isSafeInteger(count) && count >= 0) total = (total ?? 0) + count
-    }
+    const count = extractTokens(usage)
+    if (count !== undefined) total = (total ?? 0) + count
   }
   run.tokens = total
   if (seen.size > 1) run.evidence = 'mismatch'
