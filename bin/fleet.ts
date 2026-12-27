@@ -18,7 +18,16 @@ import { doctor, checks, agentStatus, probeAcp, catalogs, type Diagnosis } from 
 import { attach, attachMode, attachTarget, newFork } from '../src/orchestration/attach.ts'
 import { discover, vendorList } from '../src/agents/agents.ts'
 import { start, background, wake, send, ask, reply } from '../src/orchestration/leader.ts'
-import { progressNote, inbox, ack, openGate, gates, resolveGate } from '../src/orchestration/protocol.ts'
+import {
+  progressNote,
+  inbox,
+  readDelivery,
+  ack,
+  ackBatch,
+  openGate,
+  gates,
+  resolveGate,
+} from '../src/orchestration/protocol.ts'
 import { followPR, pausePR } from '../src/orchestration/follow-pr.ts'
 import { requestPrHelp } from '../src/orchestration/pr-notify.ts'
 import { delivery } from '../src/orchestration/delivery.ts'
@@ -62,7 +71,12 @@ async function main() {
   need(cmd !== 'discover' || a.models || (!a.agent && !a.transport), 'Use discover --models with --agent')
   need(cmd !== 'doctor' || !a.transport || (a.agent && a.transport === 'acp'), 'Specify an agent for --transport acp')
   need(
-    a.note === undefined || (name === 'leader' && a.message === undefined && a.key === undefined && !a['require-ack']),
+    a.note === undefined ||
+      (name === 'leader' &&
+        a.message === undefined &&
+        a.key === undefined &&
+        !a['require-ack'] &&
+        !['subject', 'priority', 'thread-id', 'payload'].some((k) => a[k] !== undefined)),
     'Use send leader --note TEXT alone',
   )
   if (a.tail !== undefined) {
@@ -326,8 +340,12 @@ async function main() {
       if (data.pr) console.log(clean(prSummary(data.pr)) + '\n' + prLink(data.pr))
       return
     }
+    if (cmd === 'inbox' && a.id !== undefined) {
+      need(!a.ack && !a.take && !a.pending && a.limit === undefined, 'Read a message ID alone')
+      return output(readDelivery(dir, a.id))
+    }
     if (cmd === 'inbox') return output(inbox(dir, a))
-    if (cmd === 'ack') return output(ack(dir, name))
+    if (cmd === 'ack') return output(a.messageIds.length === 1 ? ack(dir, name) : ackBatch(dir, a.messageIds))
     if (cmd === 'gates' && !sub) return output(gates(dir))
     if (sub === 'create') return output(openGate(dir, name, a.message, a))
     if (sub === 'resolve') return output(resolveGate(dir, name, a.message, () => background(dir, 'wake')))
@@ -335,7 +353,14 @@ async function main() {
     if (cmd === 'reply') return output(reply(dir, name, a.message))
     if (cmd === 'send') {
       if (a.note !== undefined) return output(progressNote(dir, a.note))
-      const message = send(dir, name, a.message, { key: a.key, required: a['require-ack'] })
+      const message = send(dir, name, a.message, {
+        key: a.key,
+        required: a['require-ack'],
+        subject: a.subject,
+        priority: a.priority,
+        threadId: a['thread-id'],
+        payload: a.payload,
+      })
       if (!message.duplicate && name === 'leader') background(dir, 'wake')
       return output(message)
     }

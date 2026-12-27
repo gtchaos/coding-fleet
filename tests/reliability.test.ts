@@ -37,7 +37,7 @@ test('trusted check argv cannot be replaced, audit evidence must match', (t) => 
   r.call('gate')
   const s = r.call('history')
   s.audits[0].checks[0].argv = ['true']
-  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+  r.replaceState(s)
   r.fail('gate')
 })
 
@@ -269,10 +269,9 @@ test('an attempt cut short counts toward the breaker and a user stop does not', 
   r.fail('resume', 'api')
   r.fail('resume', 'api')
   assert.equal(r.call('status').progress.nextAction, 'budget_exhausted')
-  const file = path.join(r.cwd, '.git', 'fleet-node', 'demo', 'state.json')
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const s = r.history()
   for (const run of s.tasks[0].runs) run.userStopped = true
-  fs.writeFileSync(file, JSON.stringify(s))
+  r.replaceState(s)
   assert.equal(r.call('status', 'api').tasks[0].remaining, 3)
 })
 

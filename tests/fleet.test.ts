@@ -300,7 +300,7 @@ test('controller loss keeps worker evidence and never relaunches on recover', (t
   const current = state.tasks[0]
   current.state = 'running'
   Object.assign(current.runs[0], { state: 'running', session: null, owner: 2147483600, pid: 2147483600 })
-  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(state))
+  r.replaceState(state)
   const recovered = r.call('recover', 'api')
   assert.equal(recovered.session, result.session)
   assert.equal(recovered.state, 'interrupted')
@@ -477,13 +477,12 @@ test('cleanup removes retained worktrees and keeps a dirty one until a user disc
   const r = repo(t)
   r.init()
   r.develop('api')
-  const state = path.join(r.cwd, '.git/fleet-node/demo/state.json')
-  const s = JSON.parse(fs.readFileSync(state, 'utf8'))
+  const s = r.history()
   const [clean, dirty] = ['old-clean', 'old-dirty'].map((name) => path.join(r.tmp, name))
   for (const dir of [clean, dirty]) r.git(r.cwd, 'worktree', 'add', '-q', '--detach', dir, r.base)
   fs.writeFileSync(path.join(dirty, 'draft'), 'partial')
   s.tasks[0].retained = [clean, dirty, path.join(r.tmp, 'gone')]
-  fs.writeFileSync(state, JSON.stringify(s))
+  r.replaceState(s)
   const first = r.call('cleanup', 'api')
   assert.deepEqual(first.removed, [s.tasks[0].worktree, clean])
   assert.deepEqual(first.kept, [dirty])

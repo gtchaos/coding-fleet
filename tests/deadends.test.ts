@@ -101,10 +101,9 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   await until(() => fs.existsSync(path.join(worktree, 'api')), 'the worker to write its file')
   assert.match(r.fail('recover', 'api').message, /Confirm the controller/)
   assert.equal(r.call('status', 'api').tasks[0].state, 'running')
-  const file = path.join(r.cwd, '.git', 'fleet-node', 'demo', 'state.json')
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const s = r.history()
   s.tasks[0].runs[0].startedAt = '2000-01-01T00:00:00.000Z'
-  fs.writeFileSync(file, JSON.stringify(s))
+  r.replaceState(s)
   const row = r.call('status', 'api').tasks[0]
   assert.equal(row.state, 'stale')
   assert.match(row.error, /fleet recover api/)
@@ -208,13 +207,12 @@ test('a run whose controller died before recording the child PID is recoverable'
   r.stub('codex', "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}));process.exit(1)")
   r.init({ tasks: [task('api', { tool: 'codex' })] })
   r.fail('dispatch', 'api', '--wait')
-  const file = path.join(r.cwd, '.git', 'fleet-node', 'demo', 'state.json')
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const s = r.history()
   const dead = spawnSync(process.execPath, ['-e', '']).pid
   Object.assign(s.tasks[0], { state: 'running' })
   Object.assign(s.tasks[0].runs[0], { state: 'running', owner: dead, startedAt: new Date().toISOString() })
   delete s.tasks[0].runs[0].pid
-  fs.writeFileSync(file, JSON.stringify(s))
+  r.replaceState(s)
   assert.equal(r.call('status', 'api').tasks[0].state, 'stale')
   assert.equal(r.call('recover', 'api').state, 'interrupted')
 })

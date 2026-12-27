@@ -1,3 +1,4 @@
+import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../store/workspace.ts'
 import type { Fields, Route, Phase, Run, Launched, Task, Fleet } from '../types.ts'
 import { claiming } from './session.ts'
@@ -23,7 +24,9 @@ import {
 import { needsDesign, independent, runLimit, strikes, turnLimit, idleTurns, slots, blockers } from '../store/rules.ts'
 import { task, edit, read } from '../store/store.ts'
 import {
-  agentMessages,
+  promptEvents,
+  pointerInstructions,
+  promptBatch,
   report as tidy,
   post,
   reserve,
@@ -373,10 +376,14 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
       verifyOnly,
     }
     if (resume) transferMail(s, t)
-    const messages = (s.mail ?? []).filter(
+    const pending = (s.mail ?? []).filter(
       (m) => m.to === t.id && (!m.attempt || m.attempt === last?.id) && !m.turn && !m.ack,
     )
+    const messages = promptBatch(pending.sort(byPriority))
+    // The worker can take overflow through its inbox before finishing.
+    for (const m of pending.slice(messages.length)) m.attempt = run.id
     reserve(messages, run.id)
+    const events = promptEvents(messages, !!run.acp)
     const prompt = [
       instructions('Worker'),
       JSON.stringify({
@@ -386,9 +393,10 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
         ...guidance(s, t),
       }),
       cliPrefix(s),
-      'Before finish, inbox --take. Check redeliveries. Use ack ID after handling. Stop on timeout.',
+      'Before finish, inbox --take. Include --ack ID per handled message in that call. Check redeliveries. Otherwise batch with ack ID [ID ...]. Stop on timeout.',
       s.leader ? 'Use ask for decisions, send leader --note for milestones.' : 'Use ask --human for decisions.',
-      messages.length ? 'Messages: ' + JSON.stringify(agentMessages(messages)) : '',
+      events.some((event) => 'read' in event) ? pointerInstructions : '',
+      events.length ? 'Messages: ' + JSON.stringify(events) : '',
       t.transfer?.summary,
       verifyOnly ? 'Verify only. No edits.' : '',
     ]

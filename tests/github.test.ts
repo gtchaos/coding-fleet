@@ -157,7 +157,7 @@ for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
       startedAt: new Date().toISOString(),
     }
     state.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [run] }
-    fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(state))
+    r.replaceState(state)
     assert.match(leaderPrompt(state, [], ''), /pr notify .*--channel=CHANNEL --mention=aliases --request=review\|merge/)
     assert.doesNotMatch(leaderPrompt(state, [], '', true), /pr notify/)
     const args = ['pr', 'notify', '--channel=feishu', '--mention=小李', '--request=merge', '--json']
@@ -326,7 +326,7 @@ test('only a GitHub origin prompts the leader to publish a gated commit', async 
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   const state = r.call('history')
   state.leader = { id: 'leader', state: 'idle', agent: { tool: 'codex', vendor: 'openai' }, runs: [] }
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state))
+  r.replaceState(state)
   const check = async (expected?: string) => {
     for (const snapshot of [view(dir), (await pollView(dir)).next]) {
       assert.equal(snapshot.progress.nextAction, 'ready')
@@ -417,7 +417,7 @@ function managed(r: ReturnType<typeof repo>, code = '') {
     runs: [{ state: 'passed', id: 'prior', session: sid, evidence: 'observed' }],
   }
   state.mail = []
-  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(state))
+  r.replaceState(state)
 }
 
 test('grant wakes the original leader to publish one draft on the exact head', async (t) => {
@@ -431,7 +431,7 @@ test('grant wakes the original leader to publish one draft on the exact head', a
   let s
   const deadline = Date.now() + 45000
   while (Date.now() < deadline) {
-    s = JSON.parse(fs.readFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), 'utf8'))
+    s = r.history()
     if (s.leader.runs.length === 2 && s.leader.state !== 'running') break
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
@@ -475,7 +475,7 @@ test('leader needs a human one-shot grant bound to audit, head and draft', (t) =
   r.audit()
   const s = r.call('history')
   s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
-  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+  r.replaceState(s)
   Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
   const messages = mockFeishu(r)
   r.fail('pr', 'create')
@@ -536,7 +536,7 @@ for (const [mode, ready] of [
     const s = r.call('history')
     s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
     s.autoPublish = mode
-    fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+    r.replaceState(s)
     Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
     if (ready) assert.equal(r.call('pr', 'create').url, url)
     else {
@@ -604,13 +604,12 @@ test('merge needs current independent approval, complete discussions and positiv
 
 function automated(r: ReturnType<typeof fixture>, rounds?: string[]) {
   managed(r)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo'),
-    file = path.join(dir, 'state.json')
-  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const read = () => r.history()
   const s = read()
   s.autoPublish = 'merge'
   if (rounds) s.follow = { ...s.pr, audit: s.gated, startRepairs: 0, rounds, phase: 'review' }
-  fs.writeFileSync(file, JSON.stringify(s))
+  r.replaceState(s)
   const mod = new URL('../src/orchestration/follow-pr.ts', import.meta.url).href
   const poll = () =>
     execFileSync(

@@ -1,3 +1,4 @@
+import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { needsDesign } from '../store/rules.ts'
 import { originalHost } from '../agents/agents.ts'
 import { cli, references } from '../paths.ts'
@@ -67,7 +68,16 @@ export function nativeBrief(s: Fleet, t?: Task, rules?: string) {
             (!m.ack || (t.state !== 'claimed' && m.turn === t.runs.at(-1)?.id)) &&
             (!m.turn || m.required || m.ack),
         )
-        .map(({ id, body, required }) => ({ id, body, required }))
+        .sort(byPriority)
+        .map(({ id, body, required, subject, priority, threadId, payload }) => ({
+          id,
+          body,
+          required,
+          subject,
+          priority,
+          threadId,
+          payload,
+        }))
   const context = review
     ? needsDesign(s)
       ? { phase: 'design', commit: s.base, plan: designInput(s) }

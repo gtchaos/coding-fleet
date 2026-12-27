@@ -26,8 +26,8 @@ export const commands: Record<string, CommandSpec> = {
   attach: spec('Reconnect to a terminal, observe a turn or resume an idle session', '[TASK]'),
   logs: spec('Read worker output', 'TASK', 'follow tail stderr raw'),
   diff: spec('Patch and untracked names', 'TASK'),
-  send: spec('Send a message or passive note', 'TO', 'message note require-ack key'),
-  inbox: spec('Inspect or claim events', '', 'take pending limit'),
+  send: spec('Send a message or passive note', 'TO', 'message note require-ack key subject priority thread-id payload'),
+  inbox: spec('Inspect or claim events', '', 'take pending limit id ack'),
   stop: spec('Stop one managed attempt, or settle one whose process has exited', 'TASK', target),
   resume: spec(
     'Continue a worker or leader. May consume model quota.',
@@ -70,7 +70,7 @@ export const commands: Record<string, CommandSpec> = {
   }),
   history: spec('Private evidence and audit history'),
   report: spec('Show commit checks, review, authorization and blockers'),
-  ack: spec('Confirm event processing', 'ID'),
+  ack: spec('Confirm processed events together', 'ID [ID ...]'),
   ask: spec('Wait for a decision', 'TEXT', 'human approval option key timeout'),
   reply: spec('Answer a question', 'ID', 'message'),
   wake: spec('Drain pending leader events'),
@@ -115,8 +115,10 @@ const examples: Record<string, string[]> = {
     'fleet resume api --once   Grant one extra attempt as a human',
   ],
   inbox: [
+    'fleet inbox --id ID --json    Read one message without claiming or acknowledging it',
     'fleet inbox --limit 20    Newest history',
-    'fleet inbox --take --limit 8    Claim oldest eligible messages first',
+    'fleet inbox --take --ack ID --ack ID    Confirm processed messages and claim up to 50 more',
+    'fleet inbox --take --limit 8    Claim by priority, oldest first',
   ],
   logs: [
     'fleet logs api --follow',
@@ -301,8 +303,12 @@ export function parseCommand(tty: boolean) {
     if (cmd === 'pr' && sub === 'notify')
       need(a.channel && a.channel !== 'off' && Object.hasOwn(channels, a.channel), 'Use --channel=' + labels.channel)
     const count = positionals.length - (positionals.length ? 1 : 0) - (sub ? 1 : 0)
-    need(count === (c.arg ? 1 : 0) || (!count && c.arg.startsWith('[')), 'Use fleet ' + cmd + ' --help')
+    need(
+      (cmd === 'ack' && count > 0) || count === (c.arg ? 1 : 0) || (!count && c.arg.startsWith('[')),
+      'Use fleet ' + cmd + ' --help',
+    )
   }
+  if (cmd === 'ack') a.messageIds = positionals.slice(1)
   a.fleet = a.run
   a.tool = a.agent
   return {

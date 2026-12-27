@@ -1,10 +1,14 @@
-import type { Fields, Fleet } from '../types.ts'
+import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
+import type { Fields, Fleet, Message } from '../types.ts'
+import { attachImages, type DraftImage } from './images.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
+import { loadRun, runNames, writeRun } from './db/runs/run-store.ts'
+export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
-import { need, json, text } from '../governance/git.ts'
+import { need, text } from '../governance/git.ts'
 
 // Where a Run lives on disk, and the lock every writer takes. No rule about the work is decided here.
 export const id = (value: unknown) => {
@@ -19,10 +23,7 @@ export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return
-    for (const key of fs.readdirSync(home)) {
-      const dir = path.join(home, key)
-      if (!runs.has(key) && fs.existsSync(path.join(dir, 'state.json'))) runs.set(key, dir)
-    }
+    for (const name of runNames(home)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
   }
   collect(ws.home)
   // After git init, retain access to local conversations without copying or promoting their evidence.
@@ -31,11 +32,11 @@ export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
   return { ...ws, list: [...runs.keys()].sort(), runDir, dir: name ? runDir(id(name)) : null }
 }
 export function read(dir: string): Fleet {
-  return json(path.join(dir, 'state.json'))
+  return loadRun(dir).state
 }
-export function optionalRun(dir: string) {
+export function optionalRun(dir: string, mail: 'all' | 'none' = 'all') {
   try {
-    const s = read(dir)
+    const s = loadRun(dir, mail).state
     if (
       s.name === path.basename(dir) &&
       typeof s.updated === 'string' &&
@@ -53,31 +54,20 @@ export function optionalRun(dir: string) {
 
 export const receipt = (index: string, key: string) => path.join(index, createHash('sha256').update(key).digest('hex'))
 
-// Build once under the start lock. An unreadable legacy record may own the key.
-export function requestIndex(home: string) {
-  const index = path.join(home, '.requests')
-  if (fs.existsSync(index)) return index
-  const tmp = fs.mkdtempSync(path.join(home, '.index-'))
+export function save(dir: string, state: Fields, first?: Message, images?: DraftImage[]) {
+  fs.mkdirSync(dir, { mode: 0o700 })
   try {
-    for (const name of fs.readdirSync(home)) {
-      const dir = path.join(home, name)
-      if (!fs.existsSync(path.join(dir, 'state.json'))) continue
-      const s = optionalRun(dir)
-      need(s, 'Cannot verify old launch keys. Inspect run ' + name)
-      if (s.startRequest) fs.writeFileSync(receipt(tmp, s.startRequest.key), name, { flag: 'wx', mode: 0o600 })
-    }
-    fs.renameSync(tmp, index)
-    return index
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
+    if (first) attachImages(dir, first, images)
+    state.updated = new Date().toISOString()
+    writeRun(dir, state)
+  } catch (error) {
+    // Remove only this launch's attachments. Never recursively remove a Run.
+    try {
+      for (const image of first?.images ?? []) fs.unlinkSync(image.path)
+      fs.rmdirSync(dir)
+    } catch {}
+    throw error
   }
-}
-
-export function save(dir: string, state: Fields) {
-  const tmp = path.join(dir, randomUUID() + '.tmp')
-  state.updated = new Date().toISOString()
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx', flush: true })
-  fs.renameSync(tmp, path.join(dir, 'state.json'))
 }
 
 // Publish a nonempty directory atomically. A contender can replace only an empty
@@ -141,14 +131,28 @@ export function onChange(observer: Observer) {
     observers.delete(observer)
   }
 }
-export function edit<T>(dir: string, fn: (s: Fleet) => T) {
+export function edit<T>(dir: string, fn: (s: Fleet, prior?: Message) => T, operation?: RequestIdentity | 'pending') {
   let change: [Fleet, Fleet] | undefined
   const result = locked(dir, () => {
-    const state = read(dir),
-      before = observers.size ? structuredClone(state) : undefined
+    // Appends need only the leader queue indicator for notification policy.
+    // Replies also inspect the original question and any previous answer.
+    const request = operation === 'pending' ? undefined : operation
+    const mail = request
+      ? request.replyId
+        ? { question: request.replyId }
+        : { recipient: 'leader', queued: true, limit: 1 }
+      : operation === 'pending'
+        ? { pending: true }
+        : 'all'
+    const stored = loadRun(dir, mail, request)
+    // A replay still passes actor and input checks. It cannot write a partial snapshot.
+    if (stored.replay) return fn(stored.state, stored.state.mail[0])
+    const before = stored.state
+    const state = structuredClone(before)
     const result = fn(state)
-    save(dir, state)
-    if (before) change = [before, state]
+    state.updated = new Date().toISOString()
+    writeRun(dir, state, stored)
+    if (observers.size) change = [before, state]
     return result
   })
   // Observers run after the lock is released. What one of them does cannot undo or fail the write.
