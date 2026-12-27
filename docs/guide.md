@@ -63,7 +63,7 @@ If a task pauses for login, check the account in the native CLI before resuming.
 
 ## Work with agents
 
-Whoever's conversation is open gets what you type. At an empty prompt press **←** to browse the team in Command Center. **↑↓** previews each conversation, **Enter** opens the highlighted one with the cursor in its prompt, and **Esc** returns to the one you left. Each conversation keeps its own draft and reading position, and an unread mark stays until you open the conversation.
+Whoever's conversation is open gets what you type. At an empty prompt press **←** to browse the team in Command Center. **↑↓** previews each conversation, **Enter** opens the highlighted one with the cursor in its prompt, and **→** or **Esc** returns to the one you left. Use **Tab** or **Shift+Tab** to switch between **All** and **Needs you**. Each conversation keeps its own draft and reading position, and an unread mark stays until you open the conversation.
 
 The prompt names the recipient, such as `Message @backend…`. The line under it says what a message does: it starts a ready task, waits for a working agent's next checkpoint, or waits for a stopped agent to resume. Your message is marked **waiting** until the agent reads it. An agent that ends its turn without reading it does not pass, and resuming it delivers the message. A finished or reviewing task is read only.
 
@@ -94,7 +94,7 @@ Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s fil
 
 | Shortcut or command | Action |
 | --- | --- |
-| **←** at an empty prompt, or **Ctrl+X** then **A** | Focus the agent list. **Enter** opens a conversation. **Esc** returns to your draft. |
+| **←** at an empty prompt, or **Ctrl+X** then **A** | Focus the agent list. **Enter** opens a conversation. **→** or **Esc** returns to your draft. |
 | **Ctrl+G** in the list | Group tasks by status or agent. |
 | **F2** when shown | See who needs an answer or who's working. Use `/decide` to reopen a question. |
 | **Tab** while busy | Queue a follow-up once autocomplete closes. |
