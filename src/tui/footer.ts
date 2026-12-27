@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 import type { Fields } from '../types.ts'
-import type { TokenUsage } from '../orchestration/logs.ts'
+import type { TokenUsage } from '../agents/usage.ts'
 import { clean, fit, measure, prLink, prSummary, tokenCount, tokenLabel } from './format.ts'
 import { paint, type Role } from './theme.ts'
 

@@ -17,6 +17,7 @@ import fs, { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { claudeUsage } from './usage.ts'
 import { need } from '../governance/git.ts'
 import type { Adapter, Fields } from '../types.ts'
 
@@ -201,7 +202,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
       }
     } else if (msg.type === 'result') {
       const done = endTurn()
-      const tokens = extractTokens(msg.usage)
+      const tokens = extractTokens(claudeUsage(msg.usage))
       const ok = !msg.is_error
       // On failure the result is the CLI's error notice, not the model's reply.
       const answer = ok && typeof msg.result === 'string' && msg.result ? msg.result : done.streamed
@@ -327,16 +328,10 @@ export const claude: Adapter = {
   },
   event(e) {
     if (e.type === 'system' && e.subtype === 'init') return { sid: e.session_id, actual: e.model }
-    // Claude counts cached input apart from input_tokens. The other CLIs count it as input, so it is added here.
-    const u = e.usage,
-      usage = u && {
-        ...u,
-        input_tokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
-      }
     if (e.type === 'result')
       return {
         sid: e.session_id,
-        usage,
+        usage: claudeUsage(e.usage),
         answer: e.result,
         ok: e.is_error === false || (!e.is_error && e.subtype === 'success'),
         error: e.is_error ? e.error : undefined,

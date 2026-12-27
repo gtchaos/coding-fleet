@@ -5,6 +5,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
+import { participantUsage } from '../src/orchestration/logs.ts'
 import { execute } from '../src/agents/agents.ts'
 import { repo, task, cli, until } from './helpers.ts'
 
@@ -33,6 +34,7 @@ function server(t: Pick<import('node:test').TestContext, 'after'>, mode: string)
         if(method!=='session/new'){
           if(params.sessionId!==sessionId)process.exit(4)
           chunk('old content')
+          emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:600,size:10000}}})
         }
         return reply({sessionId,configOptions:[option]})
       }
@@ -86,7 +88,7 @@ test('ACP discovery is opt-in, probe never creates a session, login resumes the 
   const run = r.call('resume', 'api', '--session', 'agy-123')
   assert.equal(run.evidence, 'confirmed')
   assert.equal(run.tokens, 17)
-  assert.doesNotMatch(fs.readFileSync(run.log, 'utf8'), /old content/)
+  assert.doesNotMatch(fs.readFileSync(run.log, 'utf8'), /old content|usage_update/)
   const { worktree } = r.call('status').tasks[0]
   assert.equal(fs.readFileSync(worktree + '/api', 'utf8'), 'draft done')
   r.commit(worktree)
@@ -712,6 +714,10 @@ test('ACP usage_update context snapshots are not summed as turn tokens, while pr
   const second = r.call('dispatch', 'web', '--wait')
   assert.equal(second.state, 'passed')
   assert.equal(second.tokens, 150)
+  const snapshot = r.call('history')
+  const rows = r.call('status').tasks
+  for (const row of rows.slice(0, 2))
+    assert.deepEqual(participantUsage(snapshot, row).context, { used: 1234, window: 100000 })
 })
 
 for (const cancelled of [false, true])

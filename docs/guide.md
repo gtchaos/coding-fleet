@@ -57,7 +57,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/agents` | Switch conversations or choose an installed agent. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Choose Auto or set the leader, model and supported reasoning effort for a new chat. |
-| `/usage` | See each participant’s reported token use in this Run. |
+| `/usage` | Compare tokens, context, remaining quota and reset times by agent. Esc returns to chat. |
 | `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
 | `/help` | Show commands and keyboard shortcuts. |
 | `/quit` | Leave Fleet. Managed work can continue. Aliases include `/exit` and `/q`. |
@@ -70,6 +70,8 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
+
+`/usage` shows Run token counts and the latest attempt’s reported details. Context shows the last model call or a native context snapshot. Account limits can be shared by multiple agents. Reset times are local, with a countdown as of opening the page. Reopen it to read newer reports. A **?** means the value is unavailable. Fleet reads local events without sending prompts or checking credentials.
 
 Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. **Ready** means the provider can be used. It does not identify the active account. If the status is **Unknown**, check it in the native CLI. Use the native CLI directly to sign out, switch accounts or sign in with an unsupported version.
 

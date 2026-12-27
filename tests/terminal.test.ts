@@ -1449,6 +1449,7 @@ for (const width of [60, 120])
       [
         "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}))",
         "console.log(JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{inputTokens:1000,cachedInputTokens:500,outputTokens:234},total:{inputTokens:3200,cachedInputTokens:2000,outputTokens:456},modelContextWindow:10000}}}))",
+        "console.log(JSON.stringify({method:'account/rateLimits/updated',params:{rateLimits:{primary:{usedPercent:24,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+4500}}}}))",
         "for(const command of ['git status','npm test']) console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command}}))",
         'setTimeout(()=>{},20000)',
       ].join('\n'),
@@ -1463,7 +1464,16 @@ for (const width of [60, 120])
       r.invoke('stop', 'api')
     })
     await s.see('running')
-    s.type('m草稿')
+    s.type('m/usage\r')
+    const usage = await s.see('5h limit')
+    assert.match(usage, /api · codex/)
+    assert.match(usage, /Context  1,234 \/ 10,000 used · 87.7% left/)
+    assert.match(usage, /5h limit  76% left · resets in 1h 1[45]m/)
+    assert.match(usage, /review · native/)
+    s.type('\x1b')
+    await s.see('$ npm test')
+    s.type('草稿')
+    await s.see('❯ 草稿')
     const hint = width === 60 ? 'Ctrl+O +1' : '└ Tip: Press Ctrl+O to expand tool details.'
     const folded = await s.see(hint)
     if (width === 60) assert.doesNotMatch(folded, /Tip:/)
@@ -1700,6 +1710,64 @@ test('Pi message usage accumulates once and Codex session snapshots replace prev
   assert.equal(label(), '↑1.0M ↓12k R200k CH75.0% 25.0%/10k')
   run.state = 'passed'
   assert.equal(label(11), '↑1.0M ↓12k')
+})
+
+test('/usage keeps account windows, context and Run totals separate for each participant', async (t) => {
+  const { usageView } = await import('../src/tui/usage.ts')
+  const { tmp } = repo(t)
+  const now = Date.UTC(2026, 5, 2)
+  const log = (name: string, events: object[]) => {
+    const file = path.join(tmp, name)
+    fs.writeFileSync(file, events.map((e) => JSON.stringify(e)).join('\n'))
+    return { id: name, log: file, state: 'passed' }
+  }
+  const rate = (rateLimits: object) => ({ method: 'account/rateLimits/updated', params: { rateLimits } })
+  const leader = log('codex', [
+    rate({
+      primary: { usedPercent: 15, windowDurationMins: 300 },
+      secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: now / 1000 + 176400 },
+    }),
+    rate({ primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: now / 1000 + 120 } }),
+    rate({ limitId: 'other', primary: { usedPercent: -1, resetsAt: 'bad' } }),
+  ])
+  const worker = log('claude', [
+    {
+      type: 'rate_limit_event',
+      rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.35, resetsAt: now / 1000 + 5400 },
+    },
+    {
+      type: 'assistant',
+      message: { model: 'sonnet', usage: { input_tokens: 80, cache_read_input_tokens: 10, output_tokens: 10 } },
+    },
+    {
+      type: 'result',
+      modelUsage: { sonnet: { contextWindow: 1000 } },
+      usage: { input_tokens: 400, output_tokens: 500 },
+    },
+  ])
+  const snapshot = { leader: { runs: [leader] }, tasks: [{ id: 'api', runs: [worker] }], audits: [] } as any
+  const rows = [
+    { task: 'leader', tool: 'codex', attempt: leader.id, tokens: '15 (partial)' },
+    { task: 'api', tool: 'claude', attempt: worker.id, tokens: '900' },
+    { task: 'review', tool: 'native', tokens: '?' },
+  ]
+  const page = usageView(snapshot, rows, now)
+  assert.match(page, /Run tokens  15 \(partial\)\n  Context  \?\n  5h limit  0% left · resets in 2m/)
+  assert.match(page, /Weekly limit  100% left · resets in 2d 1h/)
+  assert.doesNotMatch(page, /85% left|other limit|NaN/)
+  assert.match(
+    page,
+    /api · claude\n  Run tokens  900[\s\S]*Context  100 \/ 1,000 used · 90% left\n  5h limit  65% left · resets in 1h 30m/,
+  )
+  assert.match(page, /review · native\n  Run tokens  \?\n  Context  \?\n  Account limits  \?/)
+  assert.match(usageView(snapshot, rows, now + 120000), /5h limit  \? · reset time passed/)
+  const handedOff = usageView(snapshot, [{ task: 'api', tool: 'pi', tokens: '900' }], now)
+  assert.match(handedOff, /api · pi\n  Run tokens  900\n  Context  \?\n  Account limits  \?/)
+  const mismatched = usageView(snapshot, [{ ...rows[1], evidence: 'mismatch' }], now)
+  assert.match(mismatched, /Run tokens  900\n  Context  \?\n  Account limits  \?/)
+  snapshot.audits.push({ state: 'superseded', run: worker })
+  const reassigned = usageView(snapshot, [{ ...rows[2], attempt: worker.id, state: 'design_superseded' }], now)
+  assert.match(reassigned, /review · native\n  Run tokens  \?\n  Context  \?\n  Account limits  \?/)
 })
 
 test('typing and status updates leave unchanged streaming Markdown cached', async (t) => {
@@ -2991,7 +3059,7 @@ test('login checks native status, redacts diagnostics and starts only the select
   s.type('\x1b')
   await s.see('Ask Fleet anything')
   s.type('/usage\r')
-  await s.see('Reported tokens')
+  assert.match(await s.see('Usage · snapshot at'), /Account limits  \?/)
   s.type('\x1b')
   await s.see('Ask Fleet anything')
   s.type('/model\r')

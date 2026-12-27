@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { adapters } from './adapters.ts'
 import { discover } from './agents.ts'
 import { need } from '../governance/git.ts'
-import { namedSession, permissionReply } from './acp.ts'
+import { contextUpdate, namedSession, permissionReply } from './acp.ts'
 import {
   killGroup,
   startAgent,
@@ -100,7 +100,9 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
       // An update names its session. One from another session is not part of this turn.
       else if (msg.method === 'session/update' && activeHooks && msg.params?.sessionId === sessionId) {
         const update = msg.params?.update
-        if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        const context = contextUpdate(update)
+        if (context) activeHooks.onLog?.(context)
+        else if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
           const text = String(update.content.text)
           const warned = adapter.notice?.(text)
           if (warned) noticeErr = warned

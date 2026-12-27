@@ -302,17 +302,6 @@ export function modelPicker(
   })
 }
 
-export function usageView(rows: Fields[]): Choice {
-  return {
-    id: 'usage',
-    title: 'Reported tokens · current run',
-    detail: '? = unreported · excludes subscription quotas',
-    hint,
-    items: rows.map((t) => ({ label: t.task + ' · ' + t.tool, description: t.tokens, value: t.task })),
-    pick: () => {},
-  }
-}
-
 export async function diagnostics(repo: string): Promise<Choice> {
   const report = await doctor(repo)
   const installed = report.agents.filter((c) => c.installed)
