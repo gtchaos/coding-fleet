@@ -21,7 +21,7 @@ export function welcome(
   const intro = agent
     ? 'Ask a question or describe a task.'
     : installed
-      ? 'Check installed agents with /doctor. Use /login to sign in and /model to choose a leader.'
+      ? 'Check installed agents with /doctor. Use /login to sign in and /agents to choose an agent.'
       : 'No coding agent found. Install a supported CLI and sign in, then restart Fleet. See /doctor.'
   return [
     {

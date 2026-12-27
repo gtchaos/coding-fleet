@@ -115,7 +115,7 @@ export function choose(repo: string, a: Fields, draft = false) {
       const models = nativeModels(repo, only, found[only])
       if (models.length === 1) return route({ ...a, tool: only, model: models[0].model })
     }
-    // A blank dashboard can offer /login and /model before a provider is configured.
+    // A blank dashboard can offer /login and /agents before a provider is configured.
     if (!best && draft && !a.provider && !a.model && !a.effort && !a.transport) return
     need(
       capabilities(found).some((c) => c.installed),

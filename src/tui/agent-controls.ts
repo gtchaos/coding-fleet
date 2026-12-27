@@ -1,9 +1,8 @@
 import type { Adapter, Fields, Route, Tool } from '../types.ts'
 import { adapters } from '../agents/adapters.ts'
-import { discover, capabilities, vendorList } from '../agents/agents.ts'
+import { discover, type capabilities } from '../agents/agents.ts'
 import { authStatus } from '../agents/auth.ts'
 import { doctor, nativeModels, checks, agentStatus } from '../agents/doctor.ts'
-import { choose } from '../orchestration/leader.ts'
 import { nextLabel } from './words.ts'
 import type { Choice } from './chat.ts'
 
@@ -33,29 +32,17 @@ function statuses(repo: string, draw: () => void) {
 
 interface AgentPicker {
   repo: string
-  options: Fields
   tasks: Fields[]
   index: number
   tools: ReturnType<typeof capabilities>
   participant: (task: string) => Route | undefined
   draw: () => void
-  model: (tool: string) => void
-  start: (agent: Route) => void
+  auto: boolean
+  select: (tool: Tool | 'auto', requiresModel: boolean) => void
   open: (task: string) => void
 }
 
-export function agentPicker({
-  repo,
-  options,
-  tasks,
-  index,
-  tools,
-  participant,
-  draw,
-  model,
-  start,
-  open,
-}: AgentPicker): Choice {
+export function agentPicker({ repo, tasks, index, tools, participant, draw, auto, select, open }: AgentPicker): Choice {
   const status = statuses(repo, draw)
   const tiers = new Map(tools.map((tool) => [tool.tool, tool.tier]))
   const items = tasks.map((t, i) => ({
@@ -71,36 +58,18 @@ export function agentPicker({
         .join(' · ')
     },
   }))
-  // Existing runs stay pinned to their leader. A different CLI starts with an empty prompt.
-  const routes = new Map<string, Route>()
   for (const c of tools) {
-    if (c.tool === tasks[0]?.tool) continue
-    if (
-      c.requiresModel ||
-      options.model ||
-      options.provider ||
-      (options.transport && !c.transports.includes(options.transport)) ||
-      (options.effort && !c.effort)
-    ) {
-      items.push({
-        value: 'model:' + c.tool,
-        label: c.tool,
-        get description() {
-          return '/model · ' + status(c.tool) + ' · ' + c.tier
-        },
-      })
-      continue
-    }
-    const key = 'new:' + c.tool
-    routes.set(key, choose(repo, { ...options, agent: c.tool }))
+    if (c.tool === tasks[0]?.tool && tasks[0].task === 'leader') continue
     items.push({
-      value: key,
+      value: 'tool:' + c.tool,
       label: c.tool,
       get description() {
-        return 'New chat · ' + c.vendor + ' · ' + status(c.tool) + ' · ' + c.tier
+        const action = c.requiresModel ? 'Choose model' : c.vendor
+        return 'New chat · ' + action + ' · ' + status(c.tool) + ' · ' + c.tier
       },
     })
   }
+  if (auto) items.push({ label: 'Auto', value: 'auto', description: 'Use Fleet routing' })
   return {
     id: 'agents',
     title: 'Switch agent',
@@ -109,10 +78,10 @@ export function agentPicker({
     search: 'Search agents',
     hint: '↑↓ select · Enter open · Esc cancel',
     pick(value) {
-      if (value.startsWith('model:')) return model(value.slice(6))
-      const route = routes.get(value)
-      if (route) start(route)
-      else open(value.slice('chat:'.length))
+      if (value.startsWith('chat:')) return open(value.slice('chat:'.length))
+      if (value === 'auto') return select('auto', false)
+      const tool = tools.find((c) => 'tool:' + c.tool === value)
+      if (tool) select(tool.tool as Tool, tool.requiresModel)
     },
   }
 }
@@ -193,112 +162,66 @@ export function authPicker(
 
 export function modelPicker(
   repo: string,
-  options: Fields,
+  tool: Tool,
   current: Route | undefined,
-  active: boolean,
   show: Show,
-  apply: (agent: Route) => void,
-  draw: () => void,
-  selected?: string,
+  select: (provider?: string, model?: string, effort?: string) => void,
 ) {
-  const tools = discover(),
-    allowed = vendorList(options.vendors),
-    status = statuses(repo, draw)
-  const candidates = capabilities(tools).filter(
-    (c) =>
-      c.installed &&
-      (!options.transport || c.transports.includes(options.transport)) &&
-      (!allowed.length || c.vendor === 'backend' || allowed.includes(c.vendor)),
-  )
-  function select(agent: string, provider?: string, model?: string, effort?: string) {
-    const route = choose(repo, { ...options, agent, provider, model, effort })
-    if (allowed.length && !allowed.includes(route.vendor)) throw Error('Provider outside authorized vendors')
-    if (active)
-      confirmAction(
-        show,
-        'Start a new chat?',
-        'The current run keeps its agent and can be reopened with /resume.',
-        'Use ' + route.tool + ' · ' + (model ?? 'default'),
-        () => apply(route),
-      )
-    else apply(route)
+  const binary = discover()[tool]
+  if (!binary) throw Error('Agent no longer installed · /agents')
+  const adapter = adapters[tool]
+  const catalog: ReturnType<NonNullable<Adapter['modelHints']>> =
+    adapter.modelHints?.(binary, repo) ?? nativeModels(repo, tool, binary)
+  const items = catalog.map(({ provider, model }, i) => ({ label: model, description: provider, value: String(i) }))
+  if (current?.model && !catalog.some((m) => m.model === current.model && m.provider === current.provider)) {
+    catalog.push({ provider: current.provider, model: current.model })
+    items.push({ label: current.model, description: current.provider, value: String(items.length) })
   }
-  function models(value: string) {
-    if (value === 'auto') return select(value)
-    const tool = value as Tool,
-      adapter = adapters[tool]
-    const catalog: ReturnType<NonNullable<Adapter['modelHints']>> =
-      adapter.modelHints?.(tools[tool], repo) ?? nativeModels(repo, tool, tools[tool])
-    const items = catalog.map(({ provider, model }, i) => ({ label: model, description: provider, value: String(i) }))
-    if (
-      current?.tool === tool &&
-      current.model &&
-      !catalog.some((m) => m.model === current.model && m.provider === current.provider)
-    ) {
-      catalog.push({ provider: current.provider, model: current.model })
-      items.push({ label: current.model, description: current.provider, value: String(items.length) })
-    }
-    if (adapter.vendor && !adapter.modelPattern)
-      items.unshift({ value: 'default', label: 'Native default', description: adapter.vendor })
-    items.push({ value: 'custom', label: 'Enter model ID…', description: adapter.vendor ?? 'provider/model' })
-    function effort(provider?: string, model?: string) {
-      if (!adapter.effort) return select(tool, provider, model)
-      const levels = catalog.find((m) => m.provider === provider && m.model === model)?.efforts
-      show({
-        id: 'effort',
-        title: 'Reasoning effort · ' + tool,
-        detail: 'Support depends on the selected model.',
-        hint,
-        items: ['Default', 'low', 'medium', 'high', 'xhigh']
-          .filter((l) => l === 'Default' || !levels || levels.includes(l))
-          .map((label) => ({ label, value: label === 'Default' ? '' : label })),
-        pick: (value) => select(tool, provider, model, value || undefined),
-      })
-    }
+  if (adapter.vendor && !adapter.modelPattern)
+    items.unshift({ value: 'default', label: 'Native default', description: adapter.vendor })
+  items.push({ value: 'custom', label: 'Enter model ID…', description: adapter.vendor ?? 'provider/model' })
+  function effort(provider?: string, model?: string) {
+    if (!adapter.effort) return select(provider, model)
+    const levels = catalog.find((m) => m.provider === provider && m.model === model)?.efforts
     show({
-      id: 'models',
-      detail: adapter.modelHints ? 'Suggestions only · access depends on your account' : undefined,
-      title: 'Model · ' + tool,
-      search: 'Search models',
-      items,
+      id: 'effort',
+      title: 'Reasoning effort · ' + tool,
+      detail: 'Support depends on the selected model.',
       hint,
-      pick: (key) => {
-        if (key === 'default') return effort()
-        if (key !== 'custom') return effort(catalog[Number(key)].provider, catalog[Number(key)].model)
-        show({
-          id: 'model-id',
-          title: 'Model ID · ' + tool,
-          items: [],
-          initial: '',
-          placeholder: adapter.vendor ? 'Model ID' : 'provider/model',
-          hint: 'Enter continue · Esc cancel',
-          pick: (value) => {
-            const id = value.trim(),
-              slash = id.indexOf('/')
-            if (!adapter.vendor && slash < 1) throw Error('Use provider/model')
-            effort(adapter.vendor ?? id.slice(0, slash), adapter.vendor ? id : id.slice(slash + 1))
-          },
-        })
-      },
+      items: ['Default', 'low', 'medium', 'high', 'xhigh']
+        .filter((l) => l === 'Default' || !levels || levels.includes(l))
+        .map((label) => ({ label, value: label === 'Default' ? '' : label })),
+      pick: (value) => select(provider, model, value || undefined),
     })
   }
-  if (selected && candidates.some((c) => c.tool === selected)) return models(selected)
   show({
-    id: 'model',
-    title: 'Leader for a new chat',
-    search: 'Search agents',
+    id: 'models',
+    detail: adapter.modelHints ? 'Suggestions only · access depends on your account' : undefined,
+    title: 'Model · ' + tool,
+    search: 'Search models',
+    current: current?.model
+      ? String(catalog.findIndex((m) => m.provider === current.provider && m.model === current.model))
+      : undefined,
+    items,
     hint,
-    pick: models,
-    items: [
-      { label: 'Auto', value: 'auto', description: 'Use Fleet routing' },
-      ...candidates.map((c) => ({
-        label: c.tool,
-        value: c.tool,
-        get description() {
-          return [c.vendor === 'backend' ? 'Choose provider and model' : c.vendor, status(c.tool), c.tier].join(' · ')
+    pick: (key) => {
+      if (key === 'default') return effort()
+      if (key !== 'custom') return effort(catalog[Number(key)].provider, catalog[Number(key)].model)
+      show({
+        id: 'model-id',
+        title: 'Model ID · ' + tool,
+        items: [],
+        initial: '',
+        placeholder: adapter.vendor ? 'Model ID' : 'provider/model',
+        hint: 'Enter continue · Esc cancel',
+        pick: (value) => {
+          const id = value.trim(),
+            slash = id.indexOf('/')
+          if (!adapter.vendor && slash < 1) throw Error('Use provider/model')
+          effort(adapter.vendor ?? id.slice(0, slash), adapter.vendor ? id : id.slice(slash + 1))
         },
-      })),
-    ],
+      })
+    },
   })
 }
 
