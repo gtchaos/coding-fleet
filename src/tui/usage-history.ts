@@ -165,62 +165,99 @@ export function usageHistory(
   let tab = 0,
     offset = 0
   const group = { project: 0, global: groups.indexOf('project') }
-  const ranges = [0, 7, 365]
-  const tabs = ['Overview', 'Statistics', 'Models']
-  const current = new Date(now)
-  const today = localDay(current)
-  const month = localDay(new Date(current.getFullYear(), current.getMonth(), 1))
-  const year = localDay(new Date(current.getFullYear(), 0, 1))
-  const week = today - ((current.getDay() + 6) % 7)
+  let days = 7
+  const tabs = ['Overview', 'Statistics']
+  let focused = false
+  let help = false
+  let model: string | undefined
   return {
     title(width: number) {
       return tabs
         .map((name, i) => {
-          const label = i + 1 + ' ' + (width < 38 ? name.slice(0, 4) : name)
+          const label = i + 1 + ' ' + (width < 28 ? name.slice(0, 4) : name)
           return i === tab ? paint('[' + label + ']', 'accent') : label
         })
         .join('  ')
     },
     hint() {
-      return (
-        'Esc back  Tab switch  ' +
-        (tab ? 's scope  r range  ' : '') +
-        (tab === 1 ? 'g group  ←→ day  ' : '') +
-        '↑↓ scroll'
-      )
+      if (help) return 'Esc/? close help'
+      if (!tab) return '←→/Tab tabs  ↑↓ scroll  ? help  Esc back'
+      return focused ? '←→ day  ? help  Esc unfocus' : '←→ tabs  Enter focus  s scope  r range  ? help  Esc back'
     },
     handle(key: string) {
-      if (key === 'tab' || key === 'shift+tab') tab = (tab + (key === 'tab' ? 1 : 2)) % 3
-      else if (['1', '2', '3'].includes(key)) tab = Number(key) - 1
-      else if (tab && key === 's') {
+      if (key === '?' || (help && key === 'escape')) {
+        help = !help
+        return true
+      }
+      if (help) return false
+      const prev = key === 'left' || key === 'h'
+      const next = key === 'right' || key === 'l'
+      if (key === 'tab' || key === 'shift+tab' || key === '1' || key === '2' || (!focused && (prev || next))) {
+        tab = key === '1' || key === '2' ? Number(key) - 1 : 1 - tab
+        focused = false
+      } else if (!tab) return false
+      else if (key === 'enter' || key === 'z' || (focused && key === 'escape')) focused = !focused
+      else if (key === 's') {
         scope = scope === 'project' ? 'global' : 'project'
-      } else if (tab && key === 'r') {
-        ranges[tab] = ranges[tab] === 7 ? 30 : tab === 2 && ranges[tab] === 30 ? 365 : 7
+        model = undefined
+      } else if (key === 'R' || key === 'shift+r') {
+        const entry = cache[scope]
+        if (entry && !entry.data && !entry.failed) return true
+        delete cache.project
+        delete cache.global
+        now = Date.now()
+        model = undefined
+      } else if (key === 'm') {
+        const options = [...new Set(cache[scope]?.data?.samples.map((row) => row.model))].sort()
+        model = options[model === undefined ? 0 : options.indexOf(model) + 1]
+      } else if (key === 'r') {
+        days = days === 7 ? 30 : days === 30 ? 365 : 7
         offset = 0
-      } else if (tab !== 1) return false
-      else if (key === 'g') group[scope] = (group[scope] + 1) % (scope === 'global' ? groups.length : groups.length - 1)
-      else if (key === 'left') offset = Math.min(ranges[1] - 1, offset + 1)
-      else if (key === 'right') offset = Math.max(0, offset - 1)
+      } else if (key === 'g')
+        group[scope] = (group[scope] + 1) % (scope === 'global' ? groups.length : groups.length - 1)
+      else if (key === '[' || prev) offset = Math.min(days - 1, offset + 1)
+      else if (key === ']' || next) offset = Math.max(0, offset - 1)
       else return false
       return true
     },
     render(width: number) {
+      if (help)
+        return [
+          'Usage shortcuts',
+          'Tab / Shift+Tab · switch tabs',
+          '1 Overview · 2 Statistics',
+          '← → or h l · switch tabs or select a focused day',
+          '↑ ↓ or k j · scroll',
+          'Statistics',
+          'Enter / z · toggle chart focus',
+          '[ ] · previous / next day',
+          's · project / global',
+          'r · range   g · group   m · model',
+          'R · refresh history and clear model filter',
+          'Esc · close help, leave focus or return to chat',
+        ].join('\n')
       if (!tab) return
+      const current = new Date(now)
+      const today = localDay(current)
+      const month = localDay(new Date(current.getFullYear(), current.getMonth(), 1))
+      const year = localDay(new Date(current.getFullYear(), 0, 1))
+      const week = today - ((current.getDay() + 6) % 7)
       const label = scope === 'global' ? 'Global' : 'Project'
       const { data, failed } = cache[scope] ?? history(scope)
       if (failed) return 'Cannot read ' + label.toLowerCase() + ' history. Reopen /usage to retry.'
       if (!data) return 'Loading ' + label.toLowerCase() + ' history…'
-      const days = ranges[tab]
-      const rows = data.samples.filter((r) => r.day > today - days && r.day <= today)
+      const samples = model === undefined ? data.samples : data.samples.filter((row) => row.model === model)
+      const rows = samples.filter((r) => r.day > today - days && r.day <= today)
       const lines = [
         paint(label + ' · ' + days + 'd · ' + total(rows).toLocaleString('en-US') + ' recorded tokens', 'strong'),
       ]
+      if (model !== undefined) lines.push('Model · ' + fit(model, Math.max(1, width - 8)))
       const sumSince = (start: number) =>
-        tokenCount(total(data.samples.filter((row) => row.day >= start && row.day <= today)))
+        tokenCount(total(samples.filter((row) => row.day >= start && row.day <= today)))
       const recent = 'Today ' + sumSince(today) + '  Week ' + sumSince(week)
       const longer = 'Month ' + sumSince(month) + '  Year ' + sumSince(year)
       lines.push(recent + (recent.length + longer.length + 2 > width ? '\n' : '  ') + longer)
-      if (tab === 1)
+      if (!focused)
         for (const report of data.reports ?? []) {
           lines.push(paint(report.agent + ' · last reported ' + new Date(report.time).toLocaleString(), 'muted'))
           for (const limit of report.limits) lines.push(quota(limit, now, width))
@@ -229,9 +266,8 @@ export function usageHistory(
       if (!rows.length) lines.push('No recorded usage in this range.')
       else
         lines.push(
-          ...(tab === 1
-            ? statistics(rows, groups[group[scope]], days, today, offset, width)
-            : models(rows, days, today, width)),
+          ...statistics(rows, groups[group[scope]], days, today, offset, width),
+          ...(focused ? [] : ['', ...models(rows, days, today, width)]),
         )
       return lines.join('\n')
     },
