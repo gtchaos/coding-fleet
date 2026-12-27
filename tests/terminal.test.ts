@@ -197,11 +197,13 @@ test('browsing agents previews each conversation, and whoever is opened gets wha
       for(const m of call('inbox','--take')){
         call('send','user','--message','answer '+m.body)
         call('ack',m.id)
-        if(++count===2){
-          clearInterval(timer)
-          fs.writeFileSync('api','updated')
-          console.log(JSON.stringify({type:'turn.completed'}))
-        }
+        count++
+      }
+      // The worker stays at work, and so in its place in the list, until the test lets it finish.
+      if(count>=2 && fs.existsSync(${JSON.stringify(path.join(r.tmp,'finish'))})){
+        clearInterval(timer)
+        fs.writeFileSync('api','updated')
+        console.log(JSON.stringify({type:'turn.completed'}))
       }
     },300)
   `)
@@ -263,7 +265,10 @@ test('browsing agents previews each conversation, and whoever is opened gets wha
   assert.match(await s.see('answer second'),/› • api/)
   s.type('\x1b')
   assert.match(await s.see('❯ 草稿二'),/• api/)
-  s.type('\x18a\x1b[A\r')
+  // Finished work moves below what is ready. Opening it there marks it read.
+  fs.writeFileSync(path.join(r.tmp,'finish'),'')
+  await s.see('Passed · codex')
+  s.type('\x18a\x1b[B\r')
   assert.doesNotMatch(await s.see('Read only'),/• api/)
   s.type('\x1b')
   await s.see('m chat')
