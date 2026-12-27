@@ -6,9 +6,11 @@ Ask one coding agent a question or let it split a task across your local agents.
 
 [Install](#install) · [Guide](docs/guide.md) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
 
-![Fleet startup screen with three blue jets in formation and an empty prompt on the main branch](docs/images/welcome.png)
+![Codex assigns two Claude Code tasks to fix duplicate orders. The first commit passes review. A follow-up fails review despite passing all 15 tests.](docs/images/checkout.svg)
 
-*Preview from main. The latest release may have a different interface. See [Unreleased](CHANGELOG.md#unreleased).*
+*Four moments from a local run on a development build. The first fix passed review. On the follow-up, all 15 tests passed, but Codex found a way to bypass the cart check. Nothing was published.*
+
+[Startup screen](docs/images/welcome.png) · [Unreleased changes](CHANGELOG.md#unreleased)
 
 ## Install
 

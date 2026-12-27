@@ -1,5 +1,6 @@
 import type { Run, Fields, Task, Fleet, Message } from '../types.ts'
 import { commit, need, pollCommit } from '../governance/git.ts'
+import { hasGithubOrigin, pollGithubOrigin } from '../integrations/github.ts'
 import { attached, observe, originalHost, recovery, stalled } from '../agents/agents.ts'
 import { read, optionalRun, type location } from './store.ts'
 import {
@@ -241,7 +242,12 @@ export function publicationHint(s: Fleet, head: string) {
 const asked = (q: Message) => q.body + (q.options?.length ? ' [' + q.options.join(' / ') + ']' : '')
 
 /** Why a row needs a person, if it does. Status, the dashboard and scripts all read this one answer. */
-function attention(s: Fleet, summary: ReturnType<typeof progress>, head: string, t: Fields): string | undefined {
+function attention(
+  s: Fleet,
+  summary: ReturnType<typeof progress>,
+  hint: string | undefined,
+  t: Fields,
+): string | undefined {
   if (t.gate) return t.question
   if (t.stale) return 'Process exited · fleet recover ' + t.task
   if (summary.login.includes(t.task)) return 'Sign in locally · /login ' + t.tool
@@ -256,7 +262,7 @@ function attention(s: Fleet, summary: ReturnType<typeof progress>, head: string,
   }
   if (t.task === 'leader' && summary.nextAction === 'pr_exhausted')
     return 'PR #' + s.pr.number + ' · Review manually · Repair limit reached'
-  if (t.task === 'leader' && summary.nextAction === 'ready') return publicationHint(s, head)
+  if (t.task === 'leader' && summary.nextAction === 'ready') return hint
   if (t.task === 'review' && summary.nextAction === 'approval_required') return 'Owner approval required'
 }
 
@@ -267,17 +273,20 @@ function current(dir: string, s: Fleet) {
 
 export function view(dir: string, selected?: string, s = read(dir)) {
   s = current(dir, s)
-  return project(s, s.ref ? commit(s.root, s.ref) : s.base, selected)
+  const head = s.ref ? commit(s.root, s.ref) : s.base
+  const hint = publicationHint(s, head)
+  return project(s, head, hint && hasGithubOrigin(s.root) ? hint : undefined, selected)
 }
 
 export async function pollView(dir: string) {
   const initial = read(dir)
   const head = initial.ref ? await pollCommit(initial.root, initial.ref) : initial.base
   const state = current(dir, initial)
-  return { state, next: project(state, head) }
+  const hint = publicationHint(state, head)
+  return { state, next: project(state, head, hint && (await pollGithubOrigin(state.root)) ? hint : undefined) }
 }
 
-function project(s: Fleet, head: string, selected?: string) {
+function project(s: Fleet, head: string, hint: string | undefined, selected?: string) {
   const summary = progress(s, head)
   const rows = s.tasks.map((t) => {
     const item = row(t)
@@ -328,7 +337,7 @@ function project(s: Fleet, head: string, selected?: string) {
       }),
     )
   for (const item of rows) {
-    const reason = attention(s, summary, head, item)
+    const reason = attention(s, summary, hint, item)
     if (reason) item.attention = reason
   }
   const tasks = rows.filter((r) => !selected || selected === r.task)

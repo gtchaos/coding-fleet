@@ -71,7 +71,9 @@ For a claimed external task run `fleet dispatch ui --wait` through an asynchrono
 
 ### Show task progress
 
-When launched by Fleet, its roster already shows every row beside your reply: say what changed, what you decided and what you need, without a table. Otherwise, after dispatch, every meaningful progress update, status request and final summary, show the full private table in the user's language. Include pending, finished, leader and review rows. Use separate Task, Vendor with icon, Model, Effort, Session ID / host reference, Tokens and State columns. Give the actual assignment and repository. Keep requested settings distinct from observations. Show full safe IDs and label host paths as host-only. Use ? for missing values and preserve partial labels. Never infer usage, effort or billing. Include `fleet --resume NAME` for interactive inspection. Do not poll agents to update progress.
+When Fleet launches you, leave the roster to Fleet. Say what changed, what you decided and what you need without repeating the task table.
+
+In other hosts, show the full private table in the user's language after dispatch, on meaningful progress updates, on status requests and in the final summary. Include pending, finished, leader and review rows. Use separate Task, Vendor with icon, Model, Effort, Session ID / host reference, Tokens and State columns. Give the actual assignment and repository. Keep requested settings distinct from observations. Show full safe IDs and label host paths as host-only. Use ? for missing values and preserve partial labels. Never infer usage, effort or billing. Include `fleet --resume NAME` for interactive inspection. Do not poll agents to update progress.
 
 ### Resume first
 

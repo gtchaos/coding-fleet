@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Command Center and `fleet status` only suggest authorizing a PR when the repository has a GitHub.com `origin`. Local runs can finish without asking for publication.
+
 - A leader that Fleet launched no longer repeats the task table in every reply. Command Center and `fleet status` already show it, and in a real run the seven-column table wrapped to four characters a cell in the chat pane.
 
 - Tell the leader how to ask before a plan exists, and that an agent you name is authorized for the work you name it for. A real Codex leader had used its own ask-user tool, which reaches nobody in a background turn, and reported a request that no one could answer.
