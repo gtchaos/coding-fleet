@@ -2,19 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawn} from 'node:child_process'
-import {once} from 'node:events'
-import {setTimeout as wait} from 'node:timers/promises'
-import {execute} from '../src/agents/agents.ts'
-import {repo,task,cli,until} from './helpers.ts'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { setTimeout as wait } from 'node:timers/promises'
+import { execute } from '../src/agents/agents.ts'
+import { repo, task, cli, until } from './helpers.ts'
 
 // No transport: ACP is agy's default.
-const agent={tool:'agy',model:'Gemini High'}
-function server(t:Pick<import('node:test').TestContext,'after'>,mode:string) {
-  const r=repo(t)
-  r.env.TRACE=r.tmp+'/trace'
-  r.env.MODE=mode
-  r.stub('agy',String.raw`
+const agent = { tool: 'agy', model: 'Gemini High' }
+function server(t: Pick<import('node:test').TestContext, 'after'>, mode: string) {
+  const r = repo(t)
+  r.env.TRACE = r.tmp + '/trace'
+  r.env.MODE = mode
+  r.stub(
+    'agy',
+    String.raw`
     const fs=require('fs'),mode=process.env.MODE
     if(process.argv.slice(2).join(' ')!=='acp')process.exit(2)
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
@@ -63,79 +65,82 @@ function server(t:Pick<import('node:test').TestContext,'after'>,mode:string) {
       }
       reply({stopReason:'end_turn',usage:{totalTokens:17}})
     })
-  `)
-  r.stub('codex','')
+  `,
+  )
+  r.stub('codex', '')
   return r
 }
-function plan(r:ReturnType<typeof repo>,route=agent){
-  r.init({tasks:[task('api',route)],reviewer:{tool:'codex'}})
-  r.call('claim','api')
+function plan(r: ReturnType<typeof repo>, route = agent) {
+  r.init({ tasks: [task('api', route)], reviewer: { tool: 'codex' } })
+  r.call('claim', 'api')
 }
-test('ACP discovery is opt-in, probe never creates a session, login resumes the pinned ID',t=>{
-  const r=server(t,'load')
-  const d=r.call('doctor')
-  assert.deepEqual(d.agents.find((a:Record<string,unknown>)=>a.tool==='agy').transports,['cli','acp'])
+test('ACP discovery is opt-in, probe never creates a session, login resumes the pinned ID', (t) => {
+  const r = server(t, 'load')
+  const d = r.call('doctor')
+  assert.deepEqual(d.agents.find((a: Record<string, unknown>) => a.tool === 'agy').transports, ['cli', 'acp'])
   assert.ok(!fs.existsSync(r.env.TRACE!))
-  assert.equal(r.call('doctor','--agent','agy','--transport','acp').acp.resume,'session/load')
-  assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\n')
+  assert.equal(r.call('doctor', '--agent', 'agy', '--transport', 'acp').acp.resume, 'session/load')
+  assert.equal(fs.readFileSync(r.env.TRACE!, 'utf8'), 'initialize\n')
   plan(r)
-  assert.equal(r.fail('dispatch','api','--wait').failure,'login_required')
-  const run=r.call('resume','api','--session','agy-123')
-  assert.equal(run.evidence,'confirmed')
-  assert.equal(run.tokens,17)
-  assert.doesNotMatch(fs.readFileSync(run.log,'utf8'),/old content/)
-  const {worktree}=r.call('status').tasks[0]
-  assert.equal(fs.readFileSync(worktree+'/api','utf8'),'draft done')
+  assert.equal(r.fail('dispatch', 'api', '--wait').failure, 'login_required')
+  const run = r.call('resume', 'api', '--session', 'agy-123')
+  assert.equal(run.evidence, 'confirmed')
+  assert.equal(run.tokens, 17)
+  assert.doesNotMatch(fs.readFileSync(run.log, 'utf8'), /old content/)
+  const { worktree } = r.call('status').tasks[0]
+  assert.equal(fs.readFileSync(worktree + '/api', 'utf8'), 'draft done')
   r.commit(worktree)
   r.integrate()
 })
-test('ACP independent reviewer through audit and gate',t=>{
-  const r=server(t,'review')
-  r.init({reviewer:agent})
+test('ACP independent reviewer through audit and gate', (t) => {
+  const r = server(t, 'review')
+  r.init({ reviewer: agent })
   r.develop()
-  assert.equal(r.call('audit').state,'pass')
+  assert.equal(r.call('audit').state, 'pass')
   r.call('gate')
 })
-for(const mode of ['permission','unsupported','wrong-model']) test('ACP fails closed on '+mode,t=>{
-  const r=server(t,mode)
-  plan(r,mode==='wrong-model'?{...agent,model:'Gemini Other'}:agent)
-  r.fail('dispatch','api','--wait')
-  if(mode==='unsupported')r.fail('resume','api')
-  const trace=fs.readFileSync(r.env.TRACE!,'utf8')
-  if(mode==='permission')assert.match(trace,/cancelled/)
-  if(mode==='wrong-model')assert.doesNotMatch(trace,/session\/prompt/)
-  assert.equal(trace.split('session/new').length,2)
-  r.fail('finish','api')
+for (const mode of ['permission', 'unsupported', 'wrong-model'])
+  test('ACP fails closed on ' + mode, (t) => {
+    const r = server(t, mode)
+    plan(r, mode === 'wrong-model' ? { ...agent, model: 'Gemini Other' } : agent)
+    r.fail('dispatch', 'api', '--wait')
+    if (mode === 'unsupported') r.fail('resume', 'api')
+    const trace = fs.readFileSync(r.env.TRACE!, 'utf8')
+    if (mode === 'permission') assert.match(trace, /cancelled/)
+    if (mode === 'wrong-model') assert.doesNotMatch(trace, /session\/prompt/)
+    assert.equal(trace.split('session/new').length, 2)
+    r.fail('finish', 'api')
+  })
+test('managed leader can use the registered ACP transport', (t) => {
+  const r = server(t, 'leader')
+  const start = r.call('run', 'test', '--agent', 'agy', '--transport', 'acp', '--model', agent.model)
+  assert.equal(start.answer, 'ready')
+  assert.equal(r.call('status', 'leader').tasks[0].transport, 'acp')
 })
-test('managed leader can use the registered ACP transport',t=>{
-  const r=server(t,'leader')
-  const start=r.call('run','test','--agent','agy','--transport','acp','--model',agent.model)
-  assert.equal(start.answer,'ready')
-  assert.equal(r.call('status','leader').tasks[0].transport,'acp')
-})
-test('prefer session/resume when advertised and reject unregistered transports',t=>{
-  const r=server(t,'resume')
-  assert.match(r.fail('run','test','--agent','codex','--transport','acp').message,/Unsupported transport/)
+test('prefer session/resume when advertised and reject unregistered transports', (t) => {
+  const r = server(t, 'resume')
+  assert.match(r.fail('run', 'test', '--agent', 'codex', '--transport', 'acp').message, /Unsupported transport/)
   plan(r)
-  r.fail('dispatch','api','--wait')
-  r.call('resume','api')
-  assert.match(fs.readFileSync(r.env.TRACE!,'utf8'),/session\/resume/)
+  r.fail('dispatch', 'api', '--wait')
+  r.call('resume', 'api')
+  assert.match(fs.readFileSync(r.env.TRACE!, 'utf8'), /session\/resume/)
 })
-if(process.env.FLEET_SMOKE_AGY==='1') test('installed agy negotiates ACP v1 without a prompt',t=>{
-  const r=repo(t)
-  assert.equal(r.call('doctor','--agent','agy','--transport','acp').acp.protocolVersion,1)
-})
+if (process.env.FLEET_SMOKE_AGY === '1')
+  test('installed agy negotiates ACP v1 without a prompt', (t) => {
+    const r = repo(t)
+    assert.equal(r.call('doctor', '--agent', 'agy', '--transport', 'acp').acp.protocolVersion, 1)
+  })
 
-test('explicit ACP catalog reads model names without submitting a prompt',t=>{
-  const r=server(t,'load')
-  const [row]=r.call('discover','--models','--agent','agy','--transport','acp')
-  assert.equal(row.source,'acp')
-  assert.deepEqual(row.models,[{provider:'google',model:'Gemini High'}])
-  assert.equal(fs.readFileSync(r.env.TRACE!,'utf8'),'initialize\nsession/new\n')
+test('explicit ACP catalog reads model names without submitting a prompt', (t) => {
+  const r = server(t, 'load')
+  const [row] = r.call('discover', '--models', '--agent', 'agy', '--transport', 'acp')
+  assert.equal(row.source, 'acp')
+  assert.deepEqual(row.models, [{ provider: 'google', model: 'Gemini High' }])
+  assert.equal(fs.readFileSync(r.env.TRACE!, 'utf8'), 'initialize\nsession/new\n')
 })
 
 // A minimal ACP v1 agent: one new or resumed session, one prompt, one text chunk.
-const minimal=(argv:string,guard='')=>String.raw`
+const minimal = (argv: string, guard = '') => String.raw`
   const fs=require('fs')
   if(process.argv.slice(2).join(' ')!==${JSON.stringify(argv)})process.exit(2)
   ${guard}
@@ -151,32 +156,41 @@ const minimal=(argv:string,guard='')=>String.raw`
     emit({id,result:{stopReason:'end_turn',usage:{totalTokens:5}}})
   })`
 
-for (const [tool,binary,argv,vendor,guard] of [
-  ['kimi','kimi','acp','moonshotai',"if(process.env.KIMI_CODE_NO_AUTO_UPDATE!=='1')process.exit(3)"],
-  ['qwen','qwen','--acp','alibaba',''],
-  ['cursor','cursor-agent','--disable-auto-update acp','cursor','']
-]) test(tool+' runs over ACP without a transport flag',t=>{
-  const r=repo(t)
-  r.stub(binary,minimal(argv,guard))
-  assert.equal(r.call('discover')[tool],r.bin+'/'+binary)
-  assert.deepEqual(r.call('doctor','--agent',tool).agents[0].transports,['acp'])
-  assert.equal(r.call('doctor','--agent',tool,'--transport','acp').acp.resume,'session/load')
-  assert.deepEqual(r.call('discover','--models','--agent',tool)[0].models,[{provider:vendor,model:'model-1'}])
-  r.init({tasks:[task('api',{tool})],reviewer:{tool:'native',provider:vendor}})
-  r.call('claim','api')
-  const first=r.call('dispatch','api','--wait')
-  assert.equal(first.state,'passed')
-  assert.equal(first.session,'session_1')
-  assert.equal(first.agent.transport,'acp')
-  assert.equal(first.agent.vendor,vendor)
-  assert.equal(first.tokens,5)
-  const trace=fs.readFileSync(r.tmp+'/trace','utf8').trim().split('\n')
-  assert.deepEqual(trace.slice(-3),['initialize','session/new','session/prompt'])
-})
+for (const [tool, binary, argv, vendor, guard] of [
+  ['kimi', 'kimi', 'acp', 'moonshotai', "if(process.env.KIMI_CODE_NO_AUTO_UPDATE!=='1')process.exit(3)"],
+  ['qwen', 'qwen', '--acp', 'alibaba', ''],
+  ['cursor', 'cursor-agent', '--disable-auto-update acp', 'cursor', ''],
+])
+  test(tool + ' runs over ACP without a transport flag', (t) => {
+    const r = repo(t)
+    r.stub(binary, minimal(argv, guard))
+    assert.equal(r.call('discover')[tool], r.bin + '/' + binary)
+    assert.deepEqual(r.call('doctor', '--agent', tool).agents[0].transports, ['acp'])
+    assert.equal(r.call('doctor', '--agent', tool, '--transport', 'acp').acp.resume, 'session/load')
+    assert.deepEqual(r.call('discover', '--models', '--agent', tool)[0].models, [
+      { provider: vendor, model: 'model-1' },
+    ])
+    r.init({ tasks: [task('api', { tool })], reviewer: { tool: 'native', provider: vendor } })
+    r.call('claim', 'api')
+    const first = r.call('dispatch', 'api', '--wait')
+    assert.equal(first.state, 'passed')
+    assert.equal(first.session, 'session_1')
+    assert.equal(first.agent.transport, 'acp')
+    assert.equal(first.agent.vendor, vendor)
+    assert.equal(first.tokens, 5)
+    const trace = fs
+      .readFileSync(r.tmp + '/trace', 'utf8')
+      .trim()
+      .split('\n')
+    assert.deepEqual(trace.slice(-3), ['initialize', 'session/new', 'session/prompt'])
+  })
 
-for (const action of ['allow','stop']) test('ACP worker permission · '+action,async t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+for (const action of ['allow', 'stop'])
+  test('ACP worker permission · ' + action, async (t) => {
+    const r = repo(t)
+    r.stub(
+      'kimi',
+      String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     let prompt
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -192,44 +206,71 @@ for (const action of ['allow','stop']) test('ACP worker permission · '+action,a
         if(result.outcome.outcome==='selected' && result.outcome.optionId==='yes') fs.writeFileSync('api','written')
         emit({id:prompt,result:{stopReason:'end_turn'}})
       }
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
-  r.call('claim','api')
-  // A two-second attempt clock must not run while the human decides.
-  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--timeout','2','--json'],{cwd:r.cwd,env:r.env})
-  let out=''
-  proc.stdout.on('data',chunk=>{out+=chunk})
-  const done=once(proc,'exit')
-  let gates:{id:string,body:string,options:string[]}[]=[]
-  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
-  assert.equal(gates[0].body,'Permission requested: Write api')
-  assert.deepEqual(gates[0].options,['Allow once','Reject'])
-  assert.equal(r.call('status','api').tasks[0].state,'input_required')
-  if (action==='stop') {
-    r.call('stop','api')
+    })`,
+    )
+    r.init(
+      { tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } },
+      '--permissions',
+      'ask',
+    )
+    r.call('claim', 'api')
+    // A two-second attempt clock must not run while the human decides.
+    const proc = spawn(process.execPath, [cli, 'dispatch', 'api', '--wait', '--timeout', '2', '--json'], {
+      cwd: r.cwd,
+      env: r.env,
+    })
+    let out = ''
+    proc.stdout.on('data', (chunk) => {
+      out += chunk
+    })
+    const done = once(proc, 'exit')
+    let gates: { id: string; body: string; options: string[] }[] = []
+    gates = await until(
+      () => r.call('gates'),
+      'a permission request',
+      (rows) => rows.length,
+    )
+    assert.equal(gates[0].body, 'Permission requested: Write api')
+    assert.deepEqual(gates[0].options, ['Allow once', 'Reject'])
+    assert.equal(r.call('status', 'api').tasks[0].state, 'input_required')
+    if (action === 'stop') {
+      r.call('stop', 'api')
+      await done
+      assert.equal(r.call('status', 'api').tasks[0].state, 'interrupted')
+      assert.deepEqual(r.call('gates'), [])
+      assert.equal(r.call('history').mail.find((m: { id: string }) => m.id === gates[0].id).status, 'cancelled')
+      r.fail('gates', 'resolve', gates[0].id, '--message', 'Allow once')
+      return
+    }
+    await wait(2500)
+    r.fail('gates', 'resolve', gates[0].id, '--message', 'Anything')
+    r.call('gates', 'resolve', gates[0].id, '--message', 'Allow once')
     await done
-    assert.equal(r.call('status','api').tasks[0].state,'interrupted')
-    assert.deepEqual(r.call('gates'),[])
-    assert.equal(r.call('history').mail.find((m:{id:string})=>m.id===gates[0].id).status,'cancelled')
-    r.fail('gates','resolve',gates[0].id,'--message','Allow once')
-    return
-  }
-  await wait(2500)
-  r.fail('gates','resolve',gates[0].id,'--message','Anything')
-  r.call('gates','resolve',gates[0].id,'--message','Allow once')
-  await done
-  assert.equal(JSON.parse(out).state,'passed')
-  assert.equal(r.call('gates').length,0)
-})
+    assert.equal(JSON.parse(out).state, 'passed')
+    assert.equal(r.call('gates').length, 0)
+  })
 
-for (const [name,chunk,state,failure] of [
-  ['quota','\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h30m0s.\n','failed','quota_exhausted'],
-  ['executor error','\u26a0 agent executor error: generating and executing: Error 400, Message: bad request, Status: INVALID_ARGUMENT','failed',undefined],
-  ['model prose','\u26a0 Individual quota reached is what the log said.\n\nI fixed the handler.','passed',undefined]
-] as const) test('agy ACP notice: '+name+' ends the attempt as '+state,t=>{
-  const r=repo(t)
-  r.env.CHUNK=chunk
-  r.stub('agy',String.raw`
+for (const [name, chunk, state, failure] of [
+  [
+    'quota',
+    '\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h30m0s.\n',
+    'failed',
+    'quota_exhausted',
+  ],
+  [
+    'executor error',
+    '\u26a0 agent executor error: generating and executing: Error 400, Message: bad request, Status: INVALID_ARGUMENT',
+    'failed',
+    undefined,
+  ],
+  ['model prose', '\u26a0 Individual quota reached is what the log said.\n\nI fixed the handler.', 'passed', undefined],
+] as const)
+  test('agy ACP notice: ' + name + ' ends the attempt as ' + state, (t) => {
+    const r = repo(t)
+    r.env.CHUNK = chunk
+    r.stub(
+      'agy',
+      String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='agy-9'
     const option={id:'model',category:'model',options:[{name:'Gemini High',value:'high'}],currentValue:'high'}
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -239,27 +280,34 @@ for (const [name,chunk,state,failure] of [
       fs.writeFileSync('api','partial')
       emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:process.env.CHUNK}}}})
       emit({id,result:{stopReason:'end_turn'}})
-    })`)
-  r.init({tasks:[task('api',agent)],reviewer:{tool:'native',provider:'google'}})
-  r.call('claim','api')
-  const run=state==='passed'?r.call('dispatch','api','--wait'):r.fail('dispatch','api','--wait')
-  assert.equal(run.state,state)
-  assert.equal(run.failure,failure)
-  if (state==='failed') assert.match(run.error,failure?/Quota exhausted/:/agent executor error/)
+    })`,
+    )
+    r.init({ tasks: [task('api', agent)], reviewer: { tool: 'native', provider: 'google' } })
+    r.call('claim', 'api')
+    const run = state === 'passed' ? r.call('dispatch', 'api', '--wait') : r.fail('dispatch', 'api', '--wait')
+    assert.equal(run.state, state)
+    assert.equal(run.failure, failure)
+    if (state === 'failed') assert.match(run.error, failure ? /Quota exhausted/ : /agent executor error/)
+  })
+
+test('agy routes default to ACP and keep an explicit CLI choice', (t) => {
+  const r = repo(t)
+  r.stub('agy', 'process.exit(1)')
+  r.init({
+    tasks: [task('api', agent), { ...task('web', { ...agent, transport: 'cli' }), after: ['api'] }],
+    reviewer: { tool: 'native', provider: 'google' },
+  })
+  const [api, web] = r.call('history').tasks
+  assert.equal(api.agent.transport, 'acp')
+  assert.equal(web.agent.transport, 'cli')
 })
 
-test('agy routes default to ACP and keep an explicit CLI choice',t=>{
-  const r=repo(t)
-  r.stub('agy','process.exit(1)')
-  r.init({tasks:[task('api',agent),{...task('web',{...agent,transport:'cli'}),after:['api']}],reviewer:{tool:'native',provider:'google'}})
-  const [api,web]=r.call('history').tasks
-  assert.equal(api.agent.transport,'acp')
-  assert.equal(web.agent.transport,'cli')
-})
-
-for (const action of ['answer','stop']) test('ACP leader permission · '+action,async t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+for (const action of ['answer', 'stop'])
+  test('ACP leader permission · ' + action, async (t) => {
+    const r = repo(t)
+    r.stub(
+      'kimi',
+      String.raw`
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     let prompt
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -275,44 +323,57 @@ for (const action of ['answer','stop']) test('ACP leader permission · '+action,
         emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'picked '+result.outcome.optionId}}}})
         emit({id:prompt,result:{stopReason:'end_turn'}})
       }
-    })`)
-  const proc=spawn(process.execPath,[cli,'run','Plan it','--agent','kimi','--run','demo','--permissions','ask','--json'],{cwd:r.cwd,env:r.env})
-  let out=''
-  proc.stdout.on('data',chunk=>{out+=chunk})
-  const done=once(proc,'exit')
-  let gates:{id:string,body:string,task:string}[]=[]
-  gates=await until(()=>{
-    const result=r.invoke('gates','--json')
-    return result.status===0?JSON.parse(result.stdout):[]
-  },'a permission request',rows=>rows.length)
-  assert.equal(gates[0].body,'Permission requested: Run fleet status')
-  assert.equal(gates[0].task,'leader')
-  const view=r.call('status')
-  assert.equal(view.tasks[0].state,'input_required')
-  assert.deepEqual(view.progress.input,['leader'])
-  if (action==='stop') {
-    r.call('stop','leader')
+    })`,
+    )
+    const proc = spawn(
+      process.execPath,
+      [cli, 'run', 'Plan it', '--agent', 'kimi', '--run', 'demo', '--permissions', 'ask', '--json'],
+      { cwd: r.cwd, env: r.env },
+    )
+    let out = ''
+    proc.stdout.on('data', (chunk) => {
+      out += chunk
+    })
+    const done = once(proc, 'exit')
+    let gates: { id: string; body: string; task: string }[] = []
+    gates = await until(
+      () => {
+        const result = r.invoke('gates', '--json')
+        return result.status === 0 ? JSON.parse(result.stdout) : []
+      },
+      'a permission request',
+      (rows) => rows.length,
+    )
+    assert.equal(gates[0].body, 'Permission requested: Run fleet status')
+    assert.equal(gates[0].task, 'leader')
+    const view = r.call('status')
+    assert.equal(view.tasks[0].state, 'input_required')
+    assert.deepEqual(view.progress.input, ['leader'])
+    if (action === 'stop') {
+      r.call('stop', 'leader')
+      await done
+      assert.deepEqual(r.call('gates'), [])
+      assert.equal(r.call('history').leader.runs.length, 1)
+      return
+    }
+    r.call('gates', 'resolve', gates[0].id, '--message', 'Reject')
     await done
-    assert.deepEqual(r.call('gates'),[])
-    assert.equal(r.call('history').leader.runs.length,1)
-    return
-  }
-  r.call('gates','resolve',gates[0].id,'--message','Reject')
-  await done
-  const result=JSON.parse(out)
-  assert.equal(result.lastTurn,'passed')
-  assert.equal(result.answer,'picked no')
-  await wait(1500)
-  const history=r.call('history')
-  assert.equal(history.leader.runs.length,1)
-  assert.equal(history.leader.gate,undefined)
-  assert.equal(r.call('gates').length,0)
-})
+    const result = JSON.parse(out)
+    assert.equal(result.lastTurn, 'passed')
+    assert.equal(result.answer, 'picked no')
+    await wait(1500)
+    const history = r.call('history')
+    assert.equal(history.leader.runs.length, 1)
+    assert.equal(history.leader.gate, undefined)
+    assert.equal(r.call('gates').length, 0)
+  })
 
-test('a leader request to run its own Fleet command is allowed once without a decision',t=>{
-  const r=repo(t)
-  r.env.OWN=process.execPath+' '+cli+' -f demo status --json'
-  r.stub('kimi',String.raw`
+test('a leader request to run its own Fleet command is allowed once without a decision', (t) => {
+  const r = repo(t)
+  r.env.OWN = process.execPath + ' ' + cli + ' -f demo status --json'
+  r.stub(
+    'kimi',
+    String.raw`
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     let prompt
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -328,28 +389,39 @@ test('a leader request to run its own Fleet command is allowed once without a de
         emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'picked '+result.outcome.optionId}}}})
         emit({id:prompt,result:{stopReason:'end_turn'}})
       }
-    })`)
-  const result=r.call('run','Plan it','--agent','kimi','--run','demo','--permissions','ask')
-  assert.equal(result.answer,'picked yes')
-  const history=r.call('history')
-  assert.equal(history.leader.runs[0].autoApproved,1)
-  assert.equal(history.mail.some((m:{kind:string})=>m.kind==='decision_gate'),false)
+    })`,
+  )
+  const result = r.call('run', 'Plan it', '--agent', 'kimi', '--run', 'demo', '--permissions', 'ask')
+  assert.equal(result.answer, 'picked yes')
+  const history = r.call('history')
+  assert.equal(history.leader.runs[0].autoApproved, 1)
+  assert.equal(
+    history.mail.some((m: { kind: string }) => m.kind === 'decision_gate'),
+    false,
+  )
 })
 
-test('gemini keeps its CLI path and runs over ACP only when asked',t=>{
-  const r=repo(t)
-  r.stub('gemini','process.exit(1)')
-  r.init({tasks:[task('api',{tool:'gemini'}),{...task('web',{tool:'gemini',transport:'acp'}),after:['api']}],reviewer:{tool:'native',provider:'google'}})
-  const [api,web]=r.call('history').tasks
-  assert.equal(api.agent.transport,undefined)
-  assert.equal(web.agent.transport,'acp')
-  assert.deepEqual(r.call('doctor').agents.find((a:{tool:string})=>a.tool==='gemini').transports,['cli','acp'])
+test('gemini keeps its CLI path and runs over ACP only when asked', (t) => {
+  const r = repo(t)
+  r.stub('gemini', 'process.exit(1)')
+  r.init({
+    tasks: [task('api', { tool: 'gemini' }), { ...task('web', { tool: 'gemini', transport: 'acp' }), after: ['api'] }],
+    reviewer: { tool: 'native', provider: 'google' },
+  })
+  const [api, web] = r.call('history').tasks
+  assert.equal(api.agent.transport, undefined)
+  assert.equal(web.agent.transport, 'acp')
+  assert.deepEqual(r.call('doctor').agents.find((a: { tool: string }) => a.tool === 'gemini').transports, [
+    'cli',
+    'acp',
+  ])
 })
 
 // Exercise the real stdio transport without a provider account.
-for (const mode of ['wrong-session','missing-session','human','automatic']) test('ACP permission budget and identity · '+mode,async t=>{
-  const r=repo(t)
-  const script=`
+for (const mode of ['wrong-session', 'missing-session', 'human', 'automatic'])
+  test('ACP permission budget and identity · ' + mode, async (t) => {
+    const r = repo(t)
+    const script = `
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
     const mode=process.argv[1], sid='current'
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -360,27 +432,40 @@ for (const mode of ['wrong-session','missing-session','human','automatic']) test
         params:{sessionId:mode==='wrong-session'?'other':mode==='missing-session'?undefined:sid}}),mode.endsWith('session')?0:1100)
       if(id===99) setTimeout(()=>emit({id:3,result:{stopReason:'end_turn'}}),1100)
     })`
-  let requests=0
-  const result=await execute([process.execPath,'-e',script,mode,'prompt'],r.cwd,r.tmp+'/budget',2,undefined,r.env,{},
-    async (_request,_signal,pause)=>{
-      requests++
-      if (mode==='human') {pause();await wait(300)}
-      return 'yes'
-    })
-  if (mode.endsWith('session')) {
-    assert.equal(requests,0)
-    assert.equal(result.state,'failed')
-    assert.ok('error' in result)
-    assert.match(result.error!,/session mismatch/)
-  } else {
-    assert.equal(requests,1)
-    assert.equal(result.state,'timed_out')
-  }
-})
+    let requests = 0
+    const result = await execute(
+      [process.execPath, '-e', script, mode, 'prompt'],
+      r.cwd,
+      r.tmp + '/budget',
+      2,
+      undefined,
+      r.env,
+      {},
+      async (_request, _signal, pause) => {
+        requests++
+        if (mode === 'human') {
+          pause()
+          await wait(300)
+        }
+        return 'yes'
+      },
+    )
+    if (mode.endsWith('session')) {
+      assert.equal(requests, 0)
+      assert.equal(result.state, 'failed')
+      assert.ok('error' in result)
+      assert.match(result.error!, /session mismatch/)
+    } else {
+      assert.equal(requests, 1)
+      assert.equal(result.state, 'timed_out')
+    }
+  })
 
-test('a permission request whose controller was killed shows stale and cannot be answered',async t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+test('a permission request whose controller was killed shows stale and cannot be answered', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'kimi',
+    String.raw`
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method}=JSON.parse(line)
@@ -388,31 +473,60 @@ test('a permission request whose controller was killed shows stale and cannot be
       if(method==='session/new') return emit({id,result:{sessionId}})
       if(method==='session/prompt') return emit({id:99,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c1',title:'Write api'},
         options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
-  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
-  const done=once(proc,'exit')
-  let gates:{id:string}[]=[]
-  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
-  assert.equal(gates.length,1)
-  const run=r.call('history').tasks[0].runs[0]
+    })`,
+  )
+  r.init(
+    { tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } },
+    '--permissions',
+    'ask',
+  )
+  const proc = spawn(process.execPath, [cli, 'dispatch', 'api', '--wait', '--json'], {
+    cwd: r.cwd,
+    env: r.env,
+    stdio: 'ignore',
+  })
+  const done = once(proc, 'exit')
+  let gates: { id: string }[] = []
+  gates = await until(
+    () => r.call('gates'),
+    'a permission request',
+    (rows) => rows.length,
+  )
+  assert.equal(gates.length, 1)
+  const run = r.call('history').tasks[0].runs[0]
   proc.kill('SIGKILL')
   await done
-  try {process.kill(-run.pid,'SIGKILL')} catch {}
-  for(let i=0;i<60;i++) {try {process.kill(-run.pid,0);await wait(50)} catch {break}}
-  const row=r.call('status','api').tasks[0]
-  assert.equal(row.state,'stale')
-  assert.match(r.fail('gates','resolve',gates[0].id,'--message','Allow once').message,/Expired permission/)
-  assert.equal(r.call('recover','api').state,'interrupted')
+  try {
+    process.kill(-run.pid, 'SIGKILL')
+  } catch {}
+  for (let i = 0; i < 60; i++) {
+    try {
+      process.kill(-run.pid, 0)
+      await wait(50)
+    } catch {
+      break
+    }
+  }
+  const row = r.call('status', 'api').tasks[0]
+  assert.equal(row.state, 'stale')
+  assert.match(r.fail('gates', 'resolve', gates[0].id, '--message', 'Allow once').message, /Expired permission/)
+  assert.equal(r.call('recover', 'api').state, 'interrupted')
 })
 
-for (const [label,error,failure] of [
-  ['HTTP 401',{code:401,message:'Unauthorized'},'login_required'],
-  ['a login hint only in the data',{code:-32603,message:'Internal error',data:{details:'UNAUTHENTICATED: token expired'}},'login_required'],
-  ['HTTP 429 quota',{code:429,message:'RESOURCE_EXHAUSTED: quota exceeded'},'quota_exhausted']
-] as const) test('an ACP agent that prints a banner and fails with '+label+' is classified',t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+for (const [label, error, failure] of [
+  ['HTTP 401', { code: 401, message: 'Unauthorized' }, 'login_required'],
+  [
+    'a login hint only in the data',
+    { code: -32603, message: 'Internal error', data: { details: 'UNAUTHENTICATED: token expired' } },
+    'login_required',
+  ],
+  ['HTTP 429 quota', { code: 429, message: 'RESOURCE_EXHAUSTED: quota exceeded' }, 'quota_exhausted'],
+] as const)
+  test('an ACP agent that prints a banner and fails with ' + label + ' is classified', (t) => {
+    const r = repo(t)
+    r.stub(
+      'kimi',
+      String.raw`
     console.log('Kimi Code 9.9.9 - checking for updates...')
     console.log('{"level":"warn","msg":"not a protocol frame"}')
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
@@ -421,16 +535,19 @@ for (const [label,error,failure] of [
       if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{}}})
       if(method==='session/new') return emit({id,result:{sessionId:'session_1'}})
       if(method==='session/prompt') return emit({id,error:${JSON.stringify(error)}})
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
-  const run=r.fail('dispatch','api','--wait')
-  assert.equal(run.session,'session_1')
-  assert.equal(run.failure,failure)
-})
+    })`,
+    )
+    r.init({ tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } })
+    const run = r.fail('dispatch', 'api', '--wait')
+    assert.equal(run.session, 'session_1')
+    assert.equal(run.failure, failure)
+  })
 
-test('a permission request shows the command when the title holds only the tool name',async t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+test('a permission request shows the command when the title holds only the tool name', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'kimi',
+    String.raw`
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method}=JSON.parse(line)
@@ -440,21 +557,36 @@ test('a permission request shows the command when the title holds only the tool 
         toolCall:{toolCallId:'c1',title:'Shell',content:[{type:'content',content:{type:'text',text:'rm -rf build'}}]},
         options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}})
       if(id===99) emit({id:3,result:{stopReason:'end_turn'}})
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
-  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
-  const done=once(proc,'exit')
-  let gates:{id:string,body:string}[]=[]
-  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
-  assert.equal(gates[0].body,'Permission requested: Shell: rm -rf build')
-  r.call('gates','resolve',gates[0].id,'--message','Reject')
+    })`,
+  )
+  r.init(
+    { tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } },
+    '--permissions',
+    'ask',
+  )
+  const proc = spawn(process.execPath, [cli, 'dispatch', 'api', '--wait', '--json'], {
+    cwd: r.cwd,
+    env: r.env,
+    stdio: 'ignore',
+  })
+  const done = once(proc, 'exit')
+  let gates: { id: string; body: string }[] = []
+  gates = await until(
+    () => r.call('gates'),
+    'a permission request',
+    (rows) => rows.length,
+  )
+  assert.equal(gates[0].body, 'Permission requested: Shell: rm -rf build')
+  r.call('gates', 'resolve', gates[0].id, '--message', 'Reject')
   await done
 })
 
-test('the automatic policy allows a worker request once and keeps Fleet-in-a-shell for a person',async t=>{
-  const r=repo(t)
-  r.env.ESCAPE='env -u FLEET_ROLE fleet approve --commit abc --reason ok'
-  r.stub('kimi',String.raw`
+test('the automatic policy allows a worker request once and keeps Fleet-in-a-shell for a person', async (t) => {
+  const r = repo(t)
+  r.env.ESCAPE = 'env -u FLEET_ROLE fleet approve --commit abc --reason ok'
+  r.stub(
+    'kimi',
+    String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     const options=[{optionId:'always',name:'Always',kind:'allow_always'},{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]
     const ask=(id,command)=>emit({id,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c'+id,title:'Shell',kind:'execute',rawInput:{command}},options}})
@@ -465,23 +597,34 @@ test('the automatic policy allows a worker request once and keeps Fleet-in-a-she
       if(method==='session/prompt') return ask(98,'npm test -- --coverage && echo done > /dev/null')
       if(id===98){ fs.writeFileSync('api',result.outcome.optionId); return ask(99,process.env.ESCAPE) }
       if(id===99) emit({id:3,result:{stopReason:'end_turn'}})
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
-  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env,stdio:'ignore'})
-  const done=once(proc,'exit')
-  let gates:{id:string,body:string}[]=[]
-  gates=await until(()=>r.call('gates'),'a permission request',rows=>rows.length)
-  assert.match(gates[0].body,/env -u FLEET_ROLE fleet approve/)
-  const t0=r.call('history').tasks[0]
-  assert.equal(t0.runs[0].autoApproved,1)
-  assert.equal(fs.readFileSync(path.join(t0.worktree,'api'),'utf8'),'yes')
-  r.call('gates','resolve',gates[0].id,'--message','Reject')
+    })`,
+  )
+  r.init({ tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } })
+  const proc = spawn(process.execPath, [cli, 'dispatch', 'api', '--wait', '--json'], {
+    cwd: r.cwd,
+    env: r.env,
+    stdio: 'ignore',
+  })
+  const done = once(proc, 'exit')
+  let gates: { id: string; body: string }[] = []
+  gates = await until(
+    () => r.call('gates'),
+    'a permission request',
+    (rows) => rows.length,
+  )
+  assert.match(gates[0].body, /env -u FLEET_ROLE fleet approve/)
+  const t0 = r.call('history').tasks[0]
+  assert.equal(t0.runs[0].autoApproved, 1)
+  assert.equal(fs.readFileSync(path.join(t0.worktree, 'api'), 'utf8'), 'yes')
+  r.call('gates', 'resolve', gates[0].id, '--message', 'Reject')
   await done
 })
 
-test('two permission requests sent together are answered in order, and a withdrawn one leaves no decision',async t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+test('two permission requests sent together are answered in order, and a withdrawn one leaves no decision', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'kimi',
+    String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     const options=[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]
     const ask=(id,title)=>emit({id,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'c'+id,title},options}})
@@ -500,36 +643,48 @@ test('two permission requests sent together are answered in order, and a withdra
         seen.push(id+':'+(error?error.code:result.outcome.optionId))
         if(seen.length===3){fs.writeFileSync('api',seen.join(' '));emit({id:prompt,result:{stopReason:'end_turn'}})}
       }
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
-  const proc=spawn(process.execPath,[cli,'dispatch','api','--wait','--json'],{cwd:r.cwd,env:r.env})
-  let out=''
-  proc.stdout.on('data',chunk=>{out+=chunk})
-  const done=once(proc,'exit')
-  const next=async(after?:string)=>{
-    const gates:{id:string,body:string}[]=await until(()=>r.call('gates'),'the next permission request',
-      rows=>rows.length && rows[0].id!==after)
+    })`,
+  )
+  r.init(
+    { tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } },
+    '--permissions',
+    'ask',
+  )
+  const proc = spawn(process.execPath, [cli, 'dispatch', 'api', '--wait', '--json'], { cwd: r.cwd, env: r.env })
+  let out = ''
+  proc.stdout.on('data', (chunk) => {
+    out += chunk
+  })
+  const done = once(proc, 'exit')
+  const next = async (after?: string) => {
+    const gates: { id: string; body: string }[] = await until(
+      () => r.call('gates'),
+      'the next permission request',
+      (rows) => rows.length && rows[0].id !== after,
+    )
     return gates
   }
-  const first=await next()
-  assert.equal(first.length,1)
-  assert.equal(first[0].body,'Permission requested: Write one')
-  r.call('gates','resolve',first[0].id,'--message','Allow once')
-  const second=await next(first[0].id)
-  assert.equal(second[0].body,'Permission requested: Write two')
-  r.call('gates','resolve',second[0].id,'--message','Allow once')
+  const first = await next()
+  assert.equal(first.length, 1)
+  assert.equal(first[0].body, 'Permission requested: Write one')
+  r.call('gates', 'resolve', first[0].id, '--message', 'Allow once')
+  const second = await next(first[0].id)
+  assert.equal(second[0].body, 'Permission requested: Write two')
+  r.call('gates', 'resolve', second[0].id, '--message', 'Allow once')
   await done
-  const run=JSON.parse(out)
-  assert.equal(run.state,'passed')
-  assert.deepEqual(r.call('gates'),[])
-  const {worktree}=r.call('history').tasks[0]
-  assert.equal(fs.readFileSync(path.join(worktree,'api'),'utf8'),'97:yes 98:yes 99:-32800')
-  assert.ok(!r.call('history').mail.some((m:{body:string})=>/Write three/.test(m.body)))
+  const run = JSON.parse(out)
+  assert.equal(run.state, 'passed')
+  assert.deepEqual(r.call('gates'), [])
+  const { worktree } = r.call('history').tasks[0]
+  assert.equal(fs.readFileSync(path.join(worktree, 'api'), 'utf8'), '97:yes 98:yes 99:-32800')
+  assert.ok(!r.call('history').mail.some((m: { body: string }) => /Write three/.test(m.body)))
 })
 
-test('ACP usage_update context snapshots are not summed as turn tokens, while prompt usage is reported',t=>{
-  const r=repo(t)
-  r.stub('kimi',String.raw`
+test('ACP usage_update context snapshots are not summed as turn tokens, while prompt usage is reported', (t) => {
+  const r = repo(t)
+  r.stub(
+    'kimi',
+    String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method}=JSON.parse(line)
@@ -542,23 +697,30 @@ test('ACP usage_update context snapshots are not summed as turn tokens, while pr
         const usage=process.env.PROMPT_USAGE?JSON.parse(process.env.PROMPT_USAGE):undefined
         emit({id,result:{stopReason:'end_turn',...(usage?{usage}:{})}})
       }
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'}),task('web',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}})
-  const first=r.call('dispatch','api','--wait')
-  assert.equal(first.state,'passed')
-  assert.equal(first.tokens,undefined)
-  assert.equal(r.call('status','api').tasks[0].tokens,'?')
-  r.env.OUT='web'
-  r.env.PROMPT_USAGE=JSON.stringify({inputTokens:120,outputTokens:30})
-  const second=r.call('dispatch','web','--wait')
-  assert.equal(second.state,'passed')
-  assert.equal(second.tokens,150)
+    })`,
+  )
+  r.init({
+    tasks: [task('api', { tool: 'kimi' }), task('web', { tool: 'kimi' })],
+    reviewer: { tool: 'native', provider: 'moonshotai' },
+  })
+  const first = r.call('dispatch', 'api', '--wait')
+  assert.equal(first.state, 'passed')
+  assert.equal(first.tokens, undefined)
+  assert.equal(r.call('status', 'api').tasks[0].tokens, '?')
+  r.env.OUT = 'web'
+  r.env.PROMPT_USAGE = JSON.stringify({ inputTokens: 120, outputTokens: 30 })
+  const second = r.call('dispatch', 'web', '--wait')
+  assert.equal(second.state, 'passed')
+  assert.equal(second.tokens, 150)
 })
 
-for (const cancelled of [false,true]) test('ACP early prompt reply with pending permission · cancelled='+cancelled,t=>{
-  const r=repo(t)
-  r.env.CANCELLED=cancelled?'1':''
-  r.stub('kimi',String.raw`
+for (const cancelled of [false, true])
+  test('ACP early prompt reply with pending permission · cancelled=' + cancelled, (t) => {
+    const r = repo(t)
+    r.env.CANCELLED = cancelled ? '1' : ''
+    r.stub(
+      'kimi',
+      String.raw`
     const fs=require('fs'), emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m})), sessionId='session_1'
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method}=JSON.parse(line)
@@ -573,10 +735,15 @@ for (const cancelled of [false,true]) test('ACP early prompt reply with pending 
           emit({id,result:{stopReason:'end_turn'}})
         },50)
       }
-    })`)
-  r.init({tasks:[task('api',{tool:'kimi'})],reviewer:{tool:'native',provider:'moonshotai'}},'--permissions','ask')
-  const run=cancelled?r.call('dispatch','api','--wait'):r.fail('dispatch','api','--wait')
-  assert.equal(run.state,cancelled?'passed':'failed')
-  if (!cancelled) assert.match(run.error,/pending permission requests/)
-  assert.deepEqual(r.call('gates'),[])
-})
+    })`,
+    )
+    r.init(
+      { tasks: [task('api', { tool: 'kimi' })], reviewer: { tool: 'native', provider: 'moonshotai' } },
+      '--permissions',
+      'ask',
+    )
+    const run = cancelled ? r.call('dispatch', 'api', '--wait') : r.fail('dispatch', 'api', '--wait')
+    assert.equal(run.state, cancelled ? 'passed' : 'failed')
+    if (!cancelled) assert.match(run.error, /pending permission requests/)
+    assert.deepEqual(r.call('gates'), [])
+  })

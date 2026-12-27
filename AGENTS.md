@@ -72,6 +72,12 @@ Keep delivery checks in `src/governance` and `src/orchestration/delivery.ts`. Ve
 
 Prefer deleting duplicate logic and reusing existing modules before adding abstractions or dependencies. Consult [Orca](https://github.com/stablyai/orca) for interaction and runtime design and adapt useful patterns to the terminal.
 
+## Code style
+
+Biome formats and lints `bin`, `src`, `scripts` and `tests`. Run `npm run format` on a change before committing it. `npm run lint` fails on unformatted code, and so does a release.
+
+Leave layout to the formatter. Never align code by hand or switch the formatter off for a passage. Put the effort where a formatter cannot help. Name a value for what it holds and a function for what it answers. Give a function one job and a table one row per case. Comment the reason and the constraint, and let the code say what it does. Split an expression that needs a second read into named steps.
+
 ## Verification
 
 ### Choose tests by impact

@@ -6,6 +6,7 @@
 
 v0.4.0 was prepared and never published. This release holds its changes too.
 
+- Format the code with Biome. `npm run format` applies the style, and `npm run lint` and the release workflow check it. No behaviour changes.
 - Refuse a live ACP session that loads as another one than Fleet asked for, as live Codex and Claude sessions already are. The requested ID used to hide the one the agent named.
 - Keep a stop the user asked for when Fleet died before recording it. The attempt's stop marker now counts wherever a worker or leader attempt is settled, so no agent starts the task again.
 - Take a running CLI for a resume only where its resume word puts the session: a flag's own value, or a subcommand's first argument after its options. A prompt that mentioned `resume` and the session ID used to block the session.
