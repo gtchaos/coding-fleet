@@ -28,7 +28,7 @@ export const pi: Adapter = {
       const status = JSON.parse(out).status
       return code === 0 && status === 'ready' ? 'Ready' : code === 1 && status === 'not_ready' ? 'Not ready' : 'Unknown'
     },
-    args: (action, provider) => ['auth', action, provider],
+    login: (provider) => ['auth', 'login', provider],
   },
   session: {
     attach: '--session',

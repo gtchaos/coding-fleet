@@ -4,12 +4,28 @@ import { need } from '../governance/git.ts'
 import { adapters } from './adapters.ts'
 import { discover } from './agents.ts'
 
-// Status output can contain account details and partial keys. Never surface output or child errors.
-export async function authStatus(repo: string, tool: Tool, provider = ''): Promise<AuthState> {
+function authTarget(repo: string, tool: Tool, provider: string) {
   const auth = adapters[tool].auth,
     binary = discover()[tool]
-  if (!binary || !auth || (auth.provider && !validProvider(provider))) return 'Unknown'
-  if (auth.supported && !auth.supported(binary, repo)) return 'Unknown'
+  need(binary && auth, 'Native authentication unavailable')
+  need(!auth.supported || auth.supported(binary, repo), 'Native auth unavailable · use the ' + tool + ' CLI directly')
+  need(!auth.provider || validProvider(provider), 'Choose a provider ID')
+  return { auth, binary }
+}
+
+// Passive status hints must not interrupt a picker when native auth is unavailable.
+export async function authStatus(repo: string, tool: Tool, provider = ''): Promise<AuthState> {
+  try {
+    return await accountStatus(repo, tool, provider)
+  } catch {
+    return 'Unknown'
+  }
+}
+
+// An explicit account request distinguishes an unsupported CLI from an inconclusive status check.
+// Status output can contain account details and partial keys. Never surface output or child errors.
+export function accountStatus(repo: string, tool: Tool, provider: string): Promise<AuthState> {
+  const { auth, binary } = authTarget(repo, tool, provider)
   return new Promise((resolve) => {
     execFile(
       binary,
@@ -30,13 +46,9 @@ export async function authStatus(repo: string, tool: Tool, provider = ''): Promi
 const validProvider = (value: string) => /^[a-z0-9][a-z0-9_.-]{0,80}$/.test(value)
 
 // Run on the user's own terminal. No transcript, shell, credential arguments or Fleet PTY history.
-export function authenticate(repo: string, tool: Tool, action: 'login' | 'logout', provider = '') {
-  const auth = adapters[tool].auth,
-    binary = discover()[tool]
+export function authenticate(repo: string, tool: Tool, provider = '') {
   need(!process.env.FLEET_ROLE && process.stdin.isTTY && process.stdout.isTTY, 'Sign in from a local terminal')
-  need(binary && auth, 'Native authentication unavailable')
-  need(!auth.supported || auth.supported(binary, repo), 'Native auth unavailable · use /' + action + ' inside ' + tool)
-  need(!auth.provider || validProvider(provider), 'Choose a provider ID')
-  const result = spawnSync(binary, auth.args(action, provider), { cwd: repo, stdio: 'inherit' })
+  const { auth, binary } = authTarget(repo, tool, provider)
+  const result = spawnSync(binary, auth.login(provider), { cwd: repo, stdio: 'inherit' })
   return result.status === 0
 }

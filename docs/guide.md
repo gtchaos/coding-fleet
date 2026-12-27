@@ -55,7 +55,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/resume` | Search this repository’s saved Runs by title, goal or ID. |
 | `/agents` | Switch conversations or choose an installed agent. |
-| `/login claude`, `/logout claude` | Start native sign-in or sign-out. Omit the agent to pick one. |
+| `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Choose Auto or set the leader, model and supported reasoning effort for a new chat. |
 | `/usage` | See each participant’s reported token use in this Run. |
 | `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
@@ -69,12 +69,11 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/notify` | Show the active channel, settings source and [events](#notifications). |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
-| `/ps` | View a background terminal or local shell command. |
-| `/stop` | Choose a terminal or local command to stop. For a managed worker, select it in Command Center and press **s**. |
+| `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
 
-Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. Use the native CLI directly for other agents or older versions. An unknown status means Fleet could not verify sign-in.
+Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. **Ready** means the provider can be used. It does not identify the active account. If the status is **Unknown**, check it in the native CLI. Use the native CLI directly to sign out, switch accounts or sign in with an unsupported version.
 
-If a task pauses for login, check the account in the native CLI before resuming. Fleet checks the saved attempt and session. If they don’t match, [inspect recovery options](../skills/fleet/references/fleet.md#recover-and-resume).
+Signing in leaves paused tasks untouched. To resume, check the account in the native CLI, select the task in Command Center and press **r**. Fleet checks the saved attempt and session. If they don’t match, [inspect recovery options](../skills/fleet/references/fleet.md#recover-and-resume).
 
 ## Work with agents
 
@@ -114,7 +113,7 @@ Press **Ctrl+X J** in a worker chat to enter a supported native CLI session or s
 
 To explore an alternative with the saved conversation, use `/fork` or `/fork backend` (from a shell, `fleet fork backend --run NAME`). Codex, Claude and Pi open an independent terminal at the source checkout’s committed HEAD. Uncommitted edits stay behind. Press **Ctrl+X F** to return and use `/ps` in the same Run to reconnect.
 
-Exit the CLI or use `/stop` to close a terminal. Fleet checks the worker’s files on release and flags changes for inspection. Find retained fork checkouts with `git worktree list`.
+Exit the CLI or use `/ps` and press **s** to close a terminal. To stop a managed task, select it in Command Center and press **s**. Fleet checks the worker’s files on release and flags changes for inspection. Find retained fork checkouts with `git worktree list`.
 
 ## Shortcuts
 

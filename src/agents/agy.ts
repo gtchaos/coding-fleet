@@ -32,7 +32,7 @@ export const agy: Adapter = {
     check: () => ['login', '--status'],
     // agy documents the exit code. The output may identify the account.
     parse: (code) => (code === 0 ? 'Signed in' : code === 1 ? 'Signed out' : 'Unknown'),
-    args: (action) => [action],
+    login: () => ['login'],
   },
   session: { attach: '--conversation', aliases: ['--resume', '-r'] },
   catalog: ['models'],

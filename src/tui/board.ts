@@ -36,6 +36,11 @@ interface BoardState {
   rows: number
 }
 
+function confirmation(action: string, row: Fields) {
+  const account = action === 'resume' && row.failure === 'login_required' ? 'Same account? ' : ''
+  return account + action + ' ' + row.task + '? y confirm / n cancel'
+}
+
 const attention = (row: Fields) => row.attention
 const describe = (m: Fields) => m.body + (m.options?.length ? ' [' + m.options.join(' / ') + ']' : '')
 
@@ -181,7 +186,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
           : paint(
               fit(
                 confirm
-                  ? `${confirm} ${row.task}? y confirm / n cancel`
+                  ? confirmation(confirm, row)
                   : notice || (!page && row.gate && cmd === 'tui' ? 'g decide  ' : '') + keys,
                 w,
               ),
@@ -226,8 +231,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
         component: panel((width) => {
           const { input, confirm, data, index } = state()
           if (input) return input.field.render(width)
-          if (confirm)
-            return [paint(fit(confirm + ' ' + data.tasks[index].task + '? y confirm / n cancel', width), 'warn')]
+          if (confirm) return [paint(fit(confirmation(confirm, data.tasks[index]), width), 'warn')]
           return [paint('Esc back   ↑↓ scroll   q quit', 'strong')]
         }),
       },

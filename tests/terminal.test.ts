@@ -1879,7 +1879,7 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   assert.equal(s.cursor().col, before.col + 1)
   assert.doesNotMatch(
     popup,
-    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|usage|ps|stop|fork)\b/,
+    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|usage|ps|stop|logout|fork)\b/,
   )
   s.type('\x1b[6~')
   await s.see('› /quit')
@@ -2383,7 +2383,7 @@ test('a Claude worker keeps its exclusive PTY across quit, reconnect and abrupt 
   assert.equal(await third.exited, 0)
 })
 
-test('a detached worker belongs to its Run and releases unchanged on /stop', {
+test('a detached worker belongs to its Run and releases unchanged after confirmed /ps stop', {
   skip: !typesKeys,
   timeout: 35000,
 }, async (t) => {
@@ -2421,8 +2421,11 @@ test('a detached worker belongs to its Run and releases unchanged on /stop', {
   await s.see('Open a run')
   s.type('\r')
   await s.see('Command Center')
-  s.type('/stop\r')
+  s.type('/ps\r')
   await s.see('Worker terminal · reconnect')
+  s.type('s')
+  await s.see('Stop @api?')
+  assert.ok(r.call('history').tasks[1].attachment)
   s.type('\x1b[B\r')
   await s.see('@api · native terminal closed')
   const after = r.call('history').tasks[1]
@@ -2555,8 +2558,10 @@ test('standalone panes survive quit and terminal loss with one writer, the origi
   fourth.type('\x04')
   assert.equal(await fourth.exited, 0)
   const last = await start()
-  last.type('/stop\r')
+  last.type('/ps\r')
   await last.see('Native CLI · reconnect')
+  last.type('s')
+  await last.see('Stop @codex?')
   last.type('\x1b[B\r')
   await last.see('@codex · native terminal closed')
   last.type('/ps\r')
@@ -2619,18 +2624,24 @@ test('installed @tools open native panes without a Run and reuse their original 
   s.type('\x18a\x1b[A\r')
   assert.match(await s.see('codex native ' + pid), /中文草稿/)
   s.type('\x18f')
-  await s.see('2 background terminals running · /ps to view · /stop to close')
+  await s.see('2 background terminals running · /ps to view or stop')
   s.type('@codex\r')
   await s.see('codex native ' + pid)
   s.type('\x18f')
   await s.see('2 background terminals running')
-  s.type('/stop\r')
-  await s.see('Keep all terminals running')
+  s.type('/ps\r')
+  await s.see('Enter view · s stop')
+  s.type('s')
+  await s.see('Stop @codex?')
   s.type('\r')
   await s.see('2 background terminals running')
-  s.type('/stop\r')
-  await s.see('Close a background terminal')
-  s.type('\x1b[B\x1b[B\r')
+  s.type('/ps\r')
+  await s.see('Background terminals')
+  s.type('\x1b[Bs')
+  await s.see('Stop @claude?')
+  s.type('2')
+  assert.match(await s.see('→ 2. Stop'), /Stop @claude\?/)
+  s.type('\r')
   await s.see('@claude · native terminal closed')
   s.type('/ps\r')
   assert.doesNotMatch(await s.see('Background terminals'), /@claude/)
@@ -2900,7 +2911,7 @@ test('the rename tip disappears after naming a busy thread without interrupting 
   assert.equal(await s.exited, 0)
 })
 
-test('native account controls redact status, confirm logout and keep Pi provider selection local', {
+test('login checks native status, redacts diagnostics and starts only the selected unready provider', {
   skip: !typesKeys,
   timeout: 35000,
 }, async (t) => {
@@ -2913,8 +2924,13 @@ test('native account controls redact status, confirm logout and keep Pi provider
     'codex',
     track +
       `
-    if (args==='login status') console.error('Logged in using an API key - redaction-probe')
-    else if (args!=='logout') process.exit(1)
+    if (args==='login status') {
+      if (fs.existsSync(process.env.HOME+'/broken-status')) {
+        console.error('redaction-probe')
+        process.exit(2)
+      }
+      console.error('Logged in using an API key - redaction-probe')
+    } else process.exit(1)
   `,
   )
   r.stub('claude', track + `console.log(JSON.stringify({loggedIn:false,email:'redaction-probe'}));process.exit(1)`)
@@ -2925,7 +2941,13 @@ test('native account controls redact status, confirm logout and keep Pi provider
     if (args==='--help') console.log('  pi auth <command>')
     else if (args==='--list-models') console.log('Provider Model\\nopenai-codex sample-id')
     else if (args==='auth check --provider openai-codex --no-refresh --json') console.log('{"status":"ready"}')
-    else if (args!=='auth login openai-codex'||!process.stdin.isTTY) process.exit(1)
+    else if (args==='auth check --provider expired --no-refresh --json') {
+      if (fs.existsSync(process.env.HOME+'/pi-ready')) return console.log('{"status":"ready"}')
+      console.log('{"status":"not_ready"}')
+      process.exit(1)
+    }
+    else if (args==='auth login expired' && process.stdin.isTTY) fs.writeFileSync(process.env.HOME+'/pi-ready','')
+    else process.exit(1)
   `,
   )
   const calls = () => fs.readFileSync(r.env.HOME + '/calls', 'utf8')
@@ -2941,17 +2963,26 @@ test('native account controls redact status, confirm logout and keep Pi provider
   s.type('pi\r')
   await s.see('openai-codex')
   s.type('\r')
-  await s.see('pi · Ready')
-  s.type('/logout codex\r')
-  await s.see('Sign out of codex?')
-  s.type('\r')
-  await s.see('Ask Fleet anything')
-  assert.doesNotMatch(calls(), /^logout$/m)
-  s.type('/logout codex\r')
-  await s.see('Sign out of codex?')
+  await s.see('pi · openai-codex · Ready')
+  assert.doesNotMatch(calls(), /^auth login /m)
+  s.type('/login pi\r')
+  await s.see('Enter provider ID')
   s.type('\x1b[B\r')
-  await s.see('codex · Signed in')
-  assert.match(calls(), /^logout$/m)
+  await s.see('Provider ID only')
+  s.type('expired\r')
+  await s.see('pi · expired · Ready')
+  assert.match(calls(), /^auth login expired$/m)
+  s.type('/login\r')
+  await s.see('Check status or sign in')
+  s.type('codex\r')
+  assert.match(await s.see('codex · Signed in'), /Ask Fleet anything/)
+  const broken = r.env.HOME + '/broken-status'
+  fs.writeFileSync(broken, '')
+  s.type('/login codex\r')
+  await s.see('codex · Unknown')
+  fs.unlinkSync(broken)
+  assert.doesNotMatch(calls(), /^login$|logout/m)
+  assert.doesNotMatch(s.raw(), /Sign out|Use current sign-in/)
   s.type('/doctor\r')
   await s.see('Installed · Signed in')
   // Each agent says how far a real CLI has exercised its adapter, here and where a leader is chosen.
@@ -2981,7 +3012,7 @@ test('native account controls redact status, confirm logout and keep Pi provider
 })
 
 for (const owner of ['leader', 'api'])
-  test('expired login offers only an explicit resume of the pinned ' + owner + ' session', {
+  test('login leaves the pinned ' + owner + ' session paused until Command Center resumes it', {
     skip: !typesKeys,
     timeout: 30000,
   }, async (t) => {
@@ -3000,6 +3031,7 @@ for (const owner of ['leader', 'api'])
       emit({type:'thread.started',thread_id:'${sid}'})
       if (!fs.existsSync(marker)) emit({type:'turn.failed',error:{code:'login_expired'}})
       else if (process.argv.includes('resume') && process.argv.includes('${sid}')) {
+        if (process.env.FLEET_ROLE==='api') fs.writeFileSync('api','done')
         emit({type:'item.completed',item:{type:'agent_message',text:'confirmed resume'}})
         emit({type:'turn.completed'})
       }
@@ -3023,9 +3055,18 @@ for (const owner of ['leader', 'api'])
     }
     await s.see('/login codex')
     s.type('/login codex\r')
-    await s.see('Resume ' + owner)
+    assert.doesNotMatch(await s.see('codex · Signed in'), /Resume |Confirm the same account/)
     assert.equal(r.call('status', owner).tasks[0].attempts, 1)
-    s.type('2')
+    s.type('\x18ar')
+    await s.see('Same account? resume ' + owner + '?')
+    s.type('n')
+    await s.see('enter open · → back')
+    assert.equal(r.call('status', owner).tasks[0].attempts, 1)
+    s.type('r')
+    await s.see('Same account? resume ' + owner + '?')
+    s.type('y')
+    await s.see(owner + ' returned')
+    s.type('\r')
     await s.see('confirmed resume')
     if (owner === 'api') assert.equal(r.call('history').tasks[1].runs.length, 0)
     assert.equal(r.call('status', owner).tasks[0].attempts, 2)
@@ -3067,7 +3108,7 @@ test('a Pi-only installation can configure a model without sending auth commands
   assert.deepEqual(r.call('list'), [])
 })
 
-test('agy reuses local sign-in without opening OAuth and checks status again after native login and logout', {
+test('agy reuses local sign-in without opening OAuth and checks status again after native login', {
   skip: !typesKeys,
   timeout: 25000,
 }, async (t) => {
@@ -3082,7 +3123,6 @@ test('agy reuses local sign-in without opening OAuth and checks status again aft
       console.log('private-account-probe')
       if (fs.existsSync(home+'/logged-out')) process.exit(1)
     } else if (!process.stdin.isTTY) process.exit(2)
-    else if (args==='logout') fs.writeFileSync(home+'/logged-out','')
     else if (args==='login') fs.unlinkSync(home+'/logged-out')
     else process.exit(2)
   `,
@@ -3105,15 +3145,12 @@ test('agy reuses local sign-in without opening OAuth and checks status again aft
   s.type('/login agy\r')
   await s.see('agy · Signed in')
   assert.deepEqual(actions(), [])
-  s.type('/logout agy\r')
-  await s.see('Sign out of agy?')
-  s.type('2')
-  await s.see('agy · Signed out')
+  fs.writeFileSync(r.env.HOME + '/logged-out', '')
   s.type('/login\r')
   await s.see('Signed out')
   s.type('\r')
   await s.see('agy · Signed in')
-  assert.deepEqual(actions(), ['logout', 'login'])
+  assert.deepEqual(actions(), ['login'])
   assert.doesNotMatch(s.raw(), /private-account-probe/)
   s.type('\x04')
   assert.equal(await s.exited, 0)
@@ -3135,7 +3172,7 @@ test('a line that names a chat command runs it, and any other line is a message'
   assert.deepEqual(ran, ['rename:Checkout retries', 'quit:', 'quit:', 'new:fix /tmp\nthen stop'])
   for (const line of ['/tmp is full', '/home/me/notes', 'say /quit', ' /quit', '/', '/quit2'])
     assert.equal(runCommand(line, handlers), false, line)
-  for (const retired of ['/team', '/sidebar']) {
+  for (const retired of ['/team', '/sidebar', '/stop', '/logout']) {
     assert.equal(parseCommand(retired), undefined)
     assert.equal(runCommand(retired + ' now', handlers), false)
   }
@@ -3145,7 +3182,7 @@ test('a line that names a chat command runs it, and any other line is a message'
   assert.equal(ran.length, 4)
   assert.deepEqual(
     slashCommands.filter((c) => parseCommand('/' + c.name)!.command.unrecalled).map((c) => c.name),
-    ['rename', 'login', 'logout'],
+    ['rename', 'login'],
   )
   // Help and the guide list what completion offers.
   const guide = fs.readFileSync(new URL('../docs/guide.md', import.meta.url), 'utf8')

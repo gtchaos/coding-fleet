@@ -36,7 +36,7 @@ export interface Adapter {
     supported?: (binary: string, cwd: string) => boolean
     check: (provider: string) => string[]
     parse: (code: number, output: string) => AuthState
-    args: (action: 'login' | 'logout', provider: string) => string[]
+    login: (provider: string) => string[]
   }
   openLive?: import('./agents/stream.ts').OpenLive
   /** Arguments that print the CLI's version and nothing else. Declare them once the real CLI is seen to honour them. */

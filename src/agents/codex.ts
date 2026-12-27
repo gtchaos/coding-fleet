@@ -364,7 +364,7 @@ export const codex: Adapter = {
         : code === 1 && /^Not logged in\b/im.test(out)
           ? 'Signed out'
           : 'Unknown',
-    args: (action) => [action],
+    login: () => ['login'],
   },
   // Bundled suggestions only. No server refresh or claim about account entitlement.
   modelHints(binary, cwd) {

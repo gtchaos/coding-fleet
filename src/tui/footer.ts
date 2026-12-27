@@ -20,9 +20,8 @@ export function jobLabel(count: number, room: number) {
   const label = count + ' terminal' + (count === 1 ? '' : 's')
   return (
     [
-      count + ' background terminal' + (count === 1 ? '' : 's') + ' running · /ps to view · /stop to close',
-      label + ' · /ps · /stop',
-      '/ps · /stop',
+      count + ' background terminal' + (count === 1 ? '' : 's') + ' running · /ps to view or stop',
+      label + ' · /ps',
       '/ps',
     ].find((text) => text.length <= room) ?? ''
   )
