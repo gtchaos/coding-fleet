@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util'
 import test from 'node:test'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
@@ -1481,9 +1482,18 @@ for (const width of [60, 120])
     s.type('m/usage\r')
     const usage = await s.see('5h limit')
     assert.match(usage, /api · codex/)
-    assert.match(usage, /Context  1,234 \/ 10,000 used · 87.7% left/)
-    assert.match(usage, /5h limit  76% left · resets in 1h 1[45]m/)
+    assert.match(usage, /Context +[█░]+  1,234 \/ 10,000 used · 87.7% left/)
+    assert.match(usage, /5h limit +[█░]+  24% used · 76% left[\s·]+resets in 1h 1[45]m/)
     assert.match(usage, /review · native/)
+    assert.doesNotMatch(usage, /Run tokens/)
+    s.type('\t')
+    await s.see('[2 Statistics]')
+    s.type('r')
+    await s.see('30d')
+    s.type('3')
+    await s.see('[3 Models]')
+    s.type('1')
+    await s.see('5h limit')
     s.type('\x1b')
     await s.see('$ npm test')
     s.type('草稿')
@@ -1726,8 +1736,9 @@ test('Pi message usage accumulates once and Codex session snapshots replace prev
   assert.equal(label(11), '↑1.0M ↓12k')
 })
 
-test('/usage keeps account windows, context and Run totals separate for each participant', async (t) => {
+test('/usage shows only native account windows, context and usage for each participant', async (t) => {
   const { usageView } = await import('../src/tui/usage.ts')
+  const render = (rows: typeof participants, at = now) => stripVTControlCharacters(usageView(snapshot, rows, at)(120))
   const { tmp } = repo(t)
   const now = Date.UTC(2026, 5, 2)
   const log = (name: string, events: object[]) => {
@@ -1760,28 +1771,42 @@ test('/usage keeps account windows, context and Run totals separate for each par
     },
   ])
   const snapshot = { leader: { runs: [leader] }, tasks: [{ id: 'api', runs: [worker] }], audits: [] } as any
-  const rows = [
+  const participants: Record<string, any>[] = [
     { task: 'leader', tool: 'codex', attempt: leader.id, tokens: '15 (partial)' },
     { task: 'api', tool: 'claude', attempt: worker.id, tokens: '900' },
     { task: 'review', tool: 'native', tokens: '?' },
   ]
-  const page = usageView(snapshot, rows, now)
-  assert.match(page, /Run tokens  15 \(partial\)\n  Context  \?\n  5h limit  0% left · resets in 2m/)
-  assert.match(page, /Weekly limit  100% left · resets in 2d 1h/)
-  assert.doesNotMatch(page, /85% left|other limit|NaN/)
+  const piMessage = { type: 'message_end', message: { role: 'assistant', usage: { input: 12345, output: 10 } } }
+  const pi = log('pi', [piMessage, piMessage])
+  snapshot.tasks.push({ id: 'docs', runs: [pi] })
+  assert.match(render([{ task: 'docs', tool: 'pi', attempt: pi.id }]), /Last call  12,355 tokens · 12,345 in · 10 out/)
+  const update = (modelContextWindow?: number) => ({
+    method: 'thread/tokenUsage/updated',
+    params: { tokenUsage: { last: { totalTokens: 125 }, modelContextWindow } },
+  })
+  const changed = log('changed', [update(1000), update()])
+  snapshot.tasks.push({ id: 'changed', runs: [changed] })
+  assert.match(
+    render([{ task: 'changed', tool: 'codex', attempt: changed.id }]),
+    /Last call  125 tokens\n  Context  \?/,
+  )
+  const page = render(participants)
+  assert.match(page, /leader · codex\n  Context  \?\n  5h limit +█+  100% used · 0% left · resets in 2m/)
+  assert.match(page, /Weekly limit  ░+  0% used · 100% left · resets in 2d 1h/)
+  assert.doesNotMatch(page, /Run tokens|partial|85% left|other limit|NaN/)
   assert.match(
     page,
-    /api · claude\n  Run tokens  900[\s\S]*Context  100 \/ 1,000 used · 90% left\n  5h limit  65% left · resets in 1h 30m/,
+    /api · claude\n  Turn  900 tokens · 400 in · 500 out\n  Context +[█░]+  100 \/ 1,000 used · 90% left\n  5h limit +[█░]+  35% used · 65% left · resets in 1h 30m/,
   )
-  assert.match(page, /review · native\n  Run tokens  \?\n  Context  \?\n  Account limits  \?/)
-  assert.match(usageView(snapshot, rows, now + 120000), /5h limit  \? · reset time passed/)
-  const handedOff = usageView(snapshot, [{ task: 'api', tool: 'pi', tokens: '900' }], now)
-  assert.match(handedOff, /api · pi\n  Run tokens  900\n  Context  \?\n  Account limits  \?/)
-  const mismatched = usageView(snapshot, [{ ...rows[1], evidence: 'mismatch' }], now)
-  assert.match(mismatched, /Run tokens  900\n  Context  \?\n  Account limits  \?/)
+  assert.match(page, /review · native\n  Context  \?\n  Account limits  \?/)
+  assert.match(render(participants, now + 120000), /5h limit  \? · reset time passed/)
+  const handedOff = render([{ task: 'api', tool: 'pi', tokens: '900' }])
+  assert.match(handedOff, /api · pi\n  Context  \?\n  Account limits  \?/)
+  const mismatched = render([{ ...participants[1], evidence: 'mismatch' }])
+  assert.match(mismatched, /Context  \?\n  Account limits  \?/)
   snapshot.audits.push({ state: 'superseded', run: worker })
-  const reassigned = usageView(snapshot, [{ ...rows[2], attempt: worker.id, state: 'design_superseded' }], now)
-  assert.match(reassigned, /review · native\n  Run tokens  \?\n  Context  \?\n  Account limits  \?/)
+  const reassigned = render([{ ...participants[2], attempt: worker.id, state: 'design_superseded' }])
+  assert.match(reassigned, /review · native\n  Context  \?\n  Account limits  \?/)
 })
 
 test('typing and status updates leave unchanged streaming Markdown cached', async (t) => {

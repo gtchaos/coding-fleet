@@ -30,7 +30,7 @@ const specs = {
     unrecalled: true,
   },
   model: { description: 'Set the selected agent’s model and reasoning effort' },
-  usage: { description: 'Tokens, context and account limits by agent' },
+  usage: { description: 'Agent limits, context and workspace token history' },
   doctor: { description: 'Check local tools, sign-in and workspace access' },
   ps: { description: 'View or stop a background terminal or local command' },
   quit: { description: 'Leave the dashboard', aliases: ['exit', 'q'] },
