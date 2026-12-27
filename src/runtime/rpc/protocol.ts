@@ -12,6 +12,7 @@ export type DashboardMethod =
   | 'inspect'
   | 'markRead'
   | 'chat'
+  | 'access'
   | 'catalog'
   | 'create'
   | 'snapshot'
@@ -22,6 +23,7 @@ export type DashboardMethod =
   | 'stop'
   | 'dispatch'
 export interface RuntimeRequest {
+  runId?: string
   method: MailboxMethod | DashboardMethod | 'answer'
   workspace: ReturnType<typeof workspace>
   fleet?: string
@@ -32,6 +34,7 @@ export interface RuntimeRequest {
   wakeEnv?: NodeJS.ProcessEnv
 }
 export interface RuntimeResult {
+  runId?: string
   value: unknown
   wake?: string
   notice?: { title: string; body: string; run: string; root: string }
@@ -84,16 +87,19 @@ export type Operation = {
   args: Fields
 }
 export type OperationRequest = Operation & { method: 'operation'; cwd: string; env: NodeJS.ProcessEnv }
-export type SessionRequest = { dir: string; env: NodeJS.ProcessEnv } & (
+export type SessionRequest = { runId?: string; dir: string; env: NodeJS.ProcessEnv } & (
   | { method: 'leaderStream' }
   | { method: 'attachSession'; name: string; attempt?: string | null }
 )
-export type HostRequest =
+export type HostRequest = { runId?: string } & (
   | { method: 'terminal'; dir: string; env: NodeJS.ProcessEnv; name: string; attempt?: string }
   | OperationRequest
   | { method: 'prMonitor'; dir: string; pid: number; action: FollowAction }
   | {
       method: 'control'
+      role?: string
+      turn?: string
+      fleet?: string
       dir: string
       pid: number
       name: string
@@ -112,6 +118,7 @@ export type HostRequest =
       result: Fields
       wakeEnv?: NodeJS.ProcessEnv
     }
+)
 
 // Both endpoints project the receipt. Launch arguments, environment and
 // session ownership always come from the reservation, never from the result.

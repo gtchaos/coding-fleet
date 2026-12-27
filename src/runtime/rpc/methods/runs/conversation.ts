@@ -1,4 +1,4 @@
-import { stateAccess } from '../../../../agents/doctor.ts'
+import { stateAccess, workspaceAccess } from '../../../../agents/doctor.ts'
 import { chatPermissions, update } from '../../../../store/settings.ts'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../../../../governance/git.ts'
@@ -7,35 +7,41 @@ import { resolveGate } from '../../../../orchestration/protocol.ts'
 import { control } from '../../../../orchestration/workers.ts'
 import { changedRun, markRead } from '../../../../store/db/runs/activity.ts'
 import { watch, leave } from '../../../../store/presence.ts'
+import { runId } from '../../../../store/db/runs/run-store.ts'
 import { renameRun, savedRuns } from '../../../../store/store.ts'
 import { workspaceUsage } from '../../../../store/usage.ts'
-import { summaries } from '../../../../store/view.ts'
+import { listRuns } from '../worker/dispatch.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
-export function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequest): RuntimeResult {
+export async function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequest): Promise<RuntimeResult> {
+  if (method === 'access') return { value: workspaceAccess(ws, a.committed) }
   if (method === 'catalog')
     return { value: { ...runCatalog(savedRuns(ws)), permissions: chatPermissions(), access: stateAccess(ws.home) } }
   if (method === 'usage') return { value: workspaceUsage(ws) }
   if (method === 'list') {
     const location = savedRuns(ws)
-    return { value: summaries(location).map((row) => ({ ...row, dir: location.runDir(row.fleet) })) }
+    return { value: (await listRuns(location)).map((row) => ({ ...row, dir: location.runDir(row.fleet) })) }
   }
   need(method === 'create' && ['auto', 'ask'].includes(a.permissions), 'Invalid conversation request')
   if (a.defaultPermissions) need(a.permissions === chatPermissions(), 'Permissions changed. Send again to review them.')
+  const timeout = a.timeout ?? 900
+  need(Number.isInteger(timeout) && timeout > 0 && timeout <= 3600, 'Timeout must be 1–3600 seconds')
+  const access = stateAccess(ws.home)
+  need(access === 'ok', access + '. Run fleet doctor.')
   if (a.remember)
     update((settings) => {
       settings.chatPermissions = a.permissions
     })
   const dir = createRun(
     ws.root,
-    { permissions: a.permissions, timeout: a.timeout, publish: a.publish, vendors: a.vendors, multiline: true },
+    { permissions: a.permissions, timeout, publish: a.publish, vendors: a.vendors, multiline: true },
     a.message,
     a.agent,
     undefined,
     images(a.images),
     ws.home,
   )
-  return { value: dir }
+  return { value: dir, runId: runId(dir) }
 }
 
 export function dashboardRequest(

@@ -22,21 +22,26 @@ export function location(repo: string, name?: string) {
 }
 
 export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
+  const runs = selectRuns(ws)
+  return { ...runs, dir: name ? runs.runDir(id(name)) : null }
+}
+
+export function selectRuns(ws: ReturnType<typeof workspace>, only?: string) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return
-    for (const name of runNames(home)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
+    for (const name of runNames(home, only)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
   }
   collect(ws.home)
   // After git init, retain access to local conversations without copying or promoting their evidence.
   if (ws.repository) collect(folderHome(ws.root))
   const runDir = (key: string) => runs.get(key) ?? path.join(ws.home, key)
-  return { ...ws, list: [...runs.keys()].sort(), runDir, dir: name ? runDir(id(name)) : null }
+  return { ...ws, list: [...runs.keys()].sort(), runDir }
 }
 export function read(dir: string): Fleet {
   return loadRun(dir).state
 }
-export function optionalRun(dir: string, mail: 'all' | 'none' = 'all') {
+export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true } = 'all') {
   try {
     const s = loadRun(dir, mail).state
     if (

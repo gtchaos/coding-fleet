@@ -1,6 +1,7 @@
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import fs from 'node:fs'
+import { checkBinding } from './binding.ts'
+import { directory, homeKey } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
 import type { Fields, Fleet } from '../../../types.ts'
@@ -10,29 +11,32 @@ import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
-export function runNames(home: string) {
+export function runNames(home: string, only?: string) {
   return (
-    query((db) =>
-      db
+    query((db) => {
+      const key = homeKey(db, home)
+      if (only !== undefined)
+        return db.prepare('SELECT 1 FROM runs WHERE home=? AND name=?').get(key, only) ? [only] : []
+      return db
         .prepare('SELECT name FROM runs WHERE home=?')
-        .all(fs.realpathSync(home))
-        .map((r) => String(r.name)),
-    ) ?? []
+        .all(key)
+        .map((row) => String(row.name))
+    }) ?? []
   )
 }
 
-// Recreating a directory must never restore an earlier checkout's publication authority.
-function directory(dir: string) {
-  const stat = fs.lstatSync(dir, { bigint: true })
-  need(stat.isDirectory(), 'Invalid Run directory')
-  return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+export function runId(dir: string) {
+  const id = query((db) => runIdentity(db, dir).id)
+  need(id, 'Unknown Run')
+  return id
 }
 
 export function runIdentity(db: DatabaseSync, dir: string) {
   const row = db
     .prepare('SELECT id,revision,directory FROM runs WHERE home=? AND name=?')
-    .get(fs.realpathSync(path.dirname(dir)), path.basename(dir))
+    .get(homeKey(db, path.dirname(dir)), path.basename(dir))
   need(row && row.directory === directory(dir), 'Unknown or replaced Run')
+  checkBinding(dir, row.id)
   return { id: String(row.id), version: String(row.id) + '/' + row.revision }
 }
 
@@ -40,9 +44,10 @@ type Projection = 'all' | 'none' | MailFilter
 export function snapshot(db: DatabaseSync, dir: string, mail: Projection, request?: RequestIdentity) {
   const row: Fields | undefined = db
     .prepare('SELECT * FROM runs WHERE home=? AND name=?')
-    .get(fs.realpathSync(path.dirname(dir)), path.basename(dir))
+    .get(homeKey(db, path.dirname(dir)), path.basename(dir))
   need(row, 'Unknown Run')
   need(row.directory === directory(dir), 'Run directory changed')
+  checkBinding(dir, row.id)
   const state: Fleet = {
     ...JSON.parse(row.metadata),
     name: row.name,
@@ -67,7 +72,6 @@ export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeo
   need(name === path.basename(dir), 'Run identity changed')
   const metadata = JSON.stringify(rest)
   const run = previous?.id ?? generateId('run')
-  const home = fs.realpathSync(path.dirname(dir))
   const binding = directory(dir)
   transaction((db) => {
     if (previous) {
@@ -80,7 +84,7 @@ export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeo
       db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,updated_at,launch_key,launch_request)
         VALUES(?,?,?,?,?,?,?,?)`).run(
         run,
-        home,
+        homeKey(db, path.dirname(dir)),
         name,
         binding,
         metadata,

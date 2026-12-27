@@ -64,28 +64,31 @@ export function sessionChannel(request: SessionRequest, receive: (message: Field
 
 // Only the client has the real terminal descriptors. Ownership stays with
 // the host through child exit and the final checkout inspection.
-export async function attach(dir: string, name: string, attempt?: string | null) {
+export async function attach(dir: string, name: string, attempt?: string | null, runId?: string) {
   let child: ChildProcess | undefined,
     tool = '',
     failure: Error | undefined
-  const channel = sessionChannel({ method: 'attachSession', dir, name, attempt, env: process.env }, ({ target }) => {
-    need(!child && target, 'Unexpected attachment')
-    tool = target.tool
-    const release = (error?: Error) => {
-      failure = error
-      channel.send('release')
-    }
-    try {
-      child = spawn(target.argv[0], target.argv.slice(1), { cwd: target.cwd, stdio: 'inherit' })
-      if (child.pid) channel.send(String(child.pid))
-      child.once('error', release)
-      child.once('exit', (code, signal) =>
-        release(code === 0 ? undefined : Error(tool + ' exited with ' + (signal ?? code))),
-      )
-    } catch (error) {
-      release(error as Error)
-    }
-  })
+  const channel = sessionChannel(
+    { method: 'attachSession', dir, runId, name, attempt, env: process.env },
+    ({ target }) => {
+      need(!child && target, 'Unexpected attachment')
+      tool = target.tool
+      const release = (error?: Error) => {
+        failure = error
+        channel.send('release')
+      }
+      try {
+        child = spawn(target.argv[0], target.argv.slice(1), { cwd: target.cwd, stdio: 'inherit' })
+        if (child.pid) channel.send(String(child.pid))
+        child.once('error', release)
+        child.once('exit', (code, signal) =>
+          release(code === 0 ? undefined : Error(tool + ' exited with ' + (signal ?? code))),
+        )
+      } catch (error) {
+        release(error as Error)
+      }
+    },
+  )
   try {
     await channel.done
     if (failure) throw failure

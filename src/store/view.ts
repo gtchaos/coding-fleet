@@ -278,12 +278,20 @@ export function view(dir: string, selected?: string, s = read(dir)) {
   return project(s, head, hint && hasGithubOrigin(s.root) ? hint : undefined, selected)
 }
 
-export async function pollView(dir: string, load = async (dir: string) => read(dir), gitPath?: string) {
+export async function pollView(
+  dir: string,
+  load = async (dir: string) => read(dir),
+  gitPath?: string,
+  selected?: string,
+) {
   const initial = await load(dir)
   const head = initial.ref ? await pollCommit(initial.root, initial.ref, gitPath) : initial.base
   const state = [initial.leader, ...initial.tasks].some((t) => t && stalled(t)) ? await load(dir) : initial
   const hint = publicationHint(state, head)
-  return { state, next: project(state, head, hint && (await pollGithubOrigin(state.root, gitPath)) ? hint : undefined) }
+  return {
+    state,
+    next: project(state, head, hint && (await pollGithubOrigin(state.root, gitPath)) ? hint : undefined, selected),
+  }
 }
 
 function project(s: Fleet, head: string, hint: string | undefined, selected?: string) {
@@ -351,12 +359,12 @@ function tokenCounts(runs: Partial<Run>[]) {
 }
 
 // A local overview uses persisted evidence only. Do not tail every live log or query GitHub.
-export function summaries({ list, runDir }: ReturnType<typeof location>) {
+export function summaries({ list, runDir }: Pick<ReturnType<typeof location>, 'list' | 'runDir'>) {
   return list
     .map((name) => {
-      let s = optionalRun(runDir(name))
+      let s = optionalRun(runDir(name), { pending: true })
       const gone = (x: typeof s) => !!x?.leader && stalled(x.leader)
-      if (gone(s)) s = optionalRun(runDir(name))
+      if (gone(s)) s = optionalRun(runDir(name), { pending: true })
       if (!s)
         return {
           fleet: name,

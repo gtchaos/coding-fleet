@@ -6,11 +6,12 @@ import { updateUsage, type UsageHistory } from '../agents/usage.ts'
 import { adapters } from '../agents/adapters.ts'
 import { toolLabel } from '../agents/claude.ts'
 import { need } from '../governance/git.ts'
-import { read, task } from '../store/store.ts'
+import { loadRun } from '../store/db/runs/run-store.ts'
+import { task } from '../store/store.ts'
 import { clean } from '../tui/format.ts'
 
 function attempt(dir: string, name: string) {
-  const s = read(dir)
+  const s = loadRun(dir, 'none').state
   const owner = name === 'review' ? s.audits.at(-1) : name === 'leader' ? s.leader : task(s, name)
   const run: Run | undefined = name === 'review' ? owner?.run : owner?.runs.at(-1)
   need(run?.log, 'No managed log')
@@ -157,7 +158,7 @@ function trail(run: Run | undefined): Trail {
         const bytes = Buffer.concat([seen.rest, chunk.subarray(0, n)]),
           end = bytes.lastIndexOf(10) + 1
         for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) add(seen, line, run)
-        seen.rest = bytes.subarray(end)
+        seen.rest = end ? Buffer.from(bytes.subarray(end)) : bytes
       }
       // The last line may still be being written. It counts once it reads as a whole event, and is read again
       // next time unless the run is over.
@@ -214,7 +215,7 @@ async function awaitSource(dir: string, name: string, a: Fields, signal?: AbortS
   const until = Date.now() + 5000
   let expected: string | undefined = a.attempt
   for (;;) {
-    const s = read(dir)
+    const s = loadRun(dir, 'none').state
     const owner = name === 'review' ? s.audits.at(-1) : name === 'leader' ? s.leader : task(s, name)
     const run = name === 'review' ? owner?.run : owner?.runs.at(-1)
     const id = owner?.dispatch?.id ?? (name === 'review' ? owner?.id : run?.id)

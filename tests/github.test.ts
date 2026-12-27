@@ -619,7 +619,8 @@ function automated(r: ReturnType<typeof fixture>, rounds?: string[]) {
     execFileSync(
       process.execPath,
       ['--input-type=module', '-e', 'import {pollPR} from ' + JSON.stringify(mod) + '; pollPR(process.argv[1])', dir],
-      { env: r.env, cwd: r.cwd, stdio: 'pipe', timeout: 15000 },
+      // A repair poll runs the full publication gate and a Git push. Use the same limit as a CLI invocation.
+      { env: r.env, cwd: r.cwd, stdio: 'pipe', timeout: 30000 },
     )
   return { read, poll }
 }

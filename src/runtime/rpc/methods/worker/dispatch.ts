@@ -1,4 +1,7 @@
 import { Worker, workerData, parentPort } from 'node:worker_threads'
+import { binding } from '../../../../store/db/runs/binding.ts'
+import { summaries } from '../../../../store/view.ts'
+import type { selectRuns } from '../../../../store/store.ts'
 import { need, text } from '../../../../governance/git.ts'
 import { callers } from '../../../../orchestration/caller.ts'
 import { dispatch, failStart } from '../../../../orchestration/dispatch.ts'
@@ -12,8 +15,17 @@ export function dispatchWorker(
   dir: string,
   request: RuntimeRequest | Extract<HostRequest, { method: 'finishWorker' | 'control' }>,
 ) {
-  return new Promise<RuntimeResult>((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { dir, request } })
+  return offload<RuntimeResult>({ dir, request })
+}
+
+// A list may need several Git ancestry checks per Run. Keep the shared
+// socket responsive even if one repository has a slow filesystem.
+export function listRuns({ list, runDir }: ReturnType<typeof selectRuns>) {
+  return offload<ReturnType<typeof summaries>>({ dirs: new Map(list.map((name) => [name, runDir(name)])) })
+}
+function offload<T>(data: object) {
+  return new Promise<T>((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: data })
     worker.once('message', ({ result, error }) => (error ? reject(Error(error)) : resolve(result)))
     worker.once('error', reject)
     worker.once('exit', () => reject(Error('Worker dispatch interrupted')))
@@ -29,9 +41,13 @@ function start(dir: string, { name, args: a, role, turn }: RuntimeRequest) {
   )
 }
 
-if (parentPort && workerData?.request) {
+if (parentPort && workerData?.dirs) {
+  const dirs: Map<string, string> = workerData.dirs
+  parentPort.postMessage({ result: summaries({ list: [...dirs.keys()], runDir: (name) => dirs.get(name)! }) })
+} else if (parentPort && workerData?.request) {
   try {
     const { dir, request: req } = workerData
+    if (req.runId) binding.enterWith({ dir, id: req.runId })
     const result = captureNotice(() => {
       if (req.method === 'finishWorker') {
         const { name, attempt, pid, result } = req
@@ -39,7 +55,11 @@ if (parentPort && workerData?.request) {
           ? failStart(dir, name, attempt, pid, result.error)
           : finishWorker(dir, name, attempt, pid, result)
       }
-      if (req.method === 'control') return { value: control(dir, req.name, req, req.command) }
+      if (req.method === 'control') {
+        const { role, turn, fleet } = req
+        need((!role && !turn) || (role === 'leader' && text(fleet) && text(turn)), 'Invalid task controller')
+        return callers.run({ role, turn }, () => ({ value: control(dir, req.name, req, req.command) }))
+      }
       return start(dir, req)
     })
     parentPort.postMessage({ result })
