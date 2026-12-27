@@ -50,10 +50,14 @@ function sandboxResult(output: string, paths: Record<string, string>) {
     : 'sandbox probe unavailable'
 }
 
+export function stateAccess(home: string) {
+  return probe({ 'Fleet state': home }, fs, path)
+}
+
 // Startup only needs the Run store and the selected agent. Never poll accounts or load a PTY here.
 export function checkStart(repo: string, agent: Route, auto = true) {
   const { root, home } = workspace(repo)
-  const local = probe({ 'Fleet state': home }, fs, path)
+  const local = stateAccess(home)
   need(local === 'ok', local + '. Run fleet doctor.')
   if (agent.tool === 'codex' && !auto) {
     const paths = { Workspace: root }

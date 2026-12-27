@@ -12,16 +12,24 @@ interface ThreadState {
   head: string
 }
 
-export function welcome(agent?: Route, publish?: string): Block[] {
+export function welcome(
+  agent: Route | undefined,
+  publish: string | undefined,
+  access: string,
+  installed: number,
+): Block[] {
+  const intro = agent
+    ? 'Ask a question or describe a task.'
+    : installed
+      ? 'Check installed agents with /doctor. Use /login to sign in and /model to choose a leader.'
+      : 'No coding agent found. Install a supported CLI and sign in, then restart Fleet. See /doctor.'
   return [
     {
       id: 'welcome',
       head: 'Coding Fleet v' + version(),
-      body:
-        (agent
-          ? 'Ask a question or describe a task.'
-          : 'Check installed agents with /doctor. Use /login to sign in and /model to choose a leader.') +
-        (publish ? '\nPR publication enabled · ' + publish : ''),
+      body: [intro, access !== 'ok' && access + ' · /doctor', publish && 'PR publication enabled · ' + publish]
+        .filter(Boolean)
+        .join('\n'),
     },
   ]
 }

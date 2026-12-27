@@ -18,7 +18,6 @@ Install with Node.js 24+, curl and tar on macOS or Linux. Open Fleet in any trus
 
 ```sh
 curl -fsSL https://github.com/gtchaos/coding-fleet/releases/latest/download/install.sh | sh
-fleet doctor
 fleet
 ```
 
@@ -26,7 +25,7 @@ The installer links the [Fleet skill](skills/fleet/SKILL.md) into each installed
 
 The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). To try the interface shown above, [run from source](#development).
 
-**Before sending a task**, review [permissions](docs/guide.md#permissions). Fleet defaults to `--permissions auto`. Agents can run commands, edit files and use paid quota. Use trusted code and agents. See [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
+**Permissions.** Agents can run commands, edit files and use paid quota. The development build asks you to choose **Ask me** or **Auto** before sending your first chat message. On v0.5.0, start with `fleet --permissions ask` to review requests. Use trusted code and agents. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
 
 ## Work with your team
 

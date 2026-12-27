@@ -16,11 +16,13 @@ import { conversation, panel, type Block, type Choice, type Conversation } from 
 import { adopt } from './theme.ts'
 import { clean, prLink } from './format.ts'
 import { alive, capabilities, vendorList } from '../agents/agents.ts'
+import { stateAccess } from '../agents/doctor.ts'
+import { chatPermissions, update } from '../store/settings.ts'
 import { authStatus, authenticate } from '../agents/auth.ts'
 import { authPicker, diagnostics, usageView, modelPicker, agentPicker } from './agent-controls.ts'
 import { directWorker, startsOnMessage } from '../orchestration/dispatch.ts'
 import { terminalPanes } from './panes.ts'
-import { attach, attachMode, newFork } from '../orchestration/attach.ts'
+import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
@@ -30,7 +32,7 @@ import { historyBlocks, updateLive, welcome } from './conversation-view.ts'
 import { cli } from '../paths.ts'
 import { stdin, stdout } from 'node:process'
 import { liveActivity, type TokenUsage } from '../orchestration/logs.ts'
-import { control } from '../orchestration/workers.ts'
+import { canDiff, control } from '../orchestration/workers.ts'
 import {
   choose,
   bootstrap,
@@ -47,11 +49,11 @@ import { lastSeen, watch } from '../store/presence.ts'
 import { Sidebar, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 import { monitorRun } from '../orchestration/run-monitor.ts'
-import { location, read, renameRun } from '../store/store.ts'
+import { location, optionalRun, read, renameRun, savedRuns } from '../store/store.ts'
 import { summaries, view } from '../store/view.ts'
 import { footerLines, jobLabel } from './footer.ts'
 import { teamBoard, type View } from './board.ts'
-import { parseCommand, runCommand, type CommandHandlers } from './commands.ts'
+import { parseCommand, runCommand, slashCommands, type CommandHandlers, type CommandName } from './commands.ts'
 import { teamAction, type TeamActions } from './keyboard.ts'
 
 interface DashboardOptions {
@@ -187,6 +189,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   const root = resolve(snapshot.root ?? repo)
   const directory = root.startsWith(homedir() + '/') ? '~' + root.slice(homedir().length) : root
   const ws = workspace(repo)
+  const access = dir ? 'ok' : stateAccess(ws.home)
   const branch = workspaceHead(ws) ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim() : 'Folder mode'
   const chatWidth = () => Math.max(1, stdout.columns - (stdout.columns >= parts.splitAt ? sideWidth : 0))
   const panes = terminalPanes({
@@ -417,7 +420,48 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       })
     )
   }
+  // A lost terminal directory or unreadable history must not disable the rest of completion.
+  function canSuggest(probe: () => boolean) {
+    try {
+      return probe()
+    } catch {
+      return false
+    }
+  }
+  function currentWorker() {
+    if (!dir || changed()) return
+    return snapshot.tasks.find((t) => t.id === data.tasks[index].task)
+  }
+  function availableCommands() {
+    const row = data.tasks[index]
+    const session = dir && !changed() ? sessionActions(snapshot, row.task) : undefined
+    const jobs =
+      runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(false, openChat).length > 0)
+    const ready: Partial<Record<CommandName, boolean>> = {
+      team: !!dir,
+      rename: !!dir,
+      usage: !!dir,
+      attach: !!session?.attach,
+      fork: !!session?.fork,
+      diff: canDiff(currentWorker()),
+      decide: decisions().length > 0,
+      resume: canSuggest(() => {
+        const { list, runDir } = savedRuns(ws)
+        return list.some((name) => (!dir || name !== data.fleet) && optionalRun(runDir(name)))
+      }),
+      ps: jobs,
+      stop: jobs,
+      login: installed.length > 0,
+      logout: installed.length > 0,
+      model: installed.length > 0,
+      agents: !!dir || localTools().length > 0,
+    }
+    const commands = slashCommands.filter((c) => ready[c.name] !== false)
+    if (ready.decide) commands.sort((a, b) => Number(b.name === 'decide') - Number(a.name === 'decide'))
+    return commands
+  }
   const parts = {
+    commands: availableCommands,
     sideWidth,
     get splitAt() {
       return showSidebar() || side.focused ? sidebarMin : Infinity
@@ -506,7 +550,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       talk.sync(
         dir
           ? historyBlocks({ snapshot, row, head: data.head }, talk.expanded, absent)
-          : welcome(draftAgent, options.publish),
+          : welcome(draftAgent, options.publish, access, installed.length),
       )
       renderedRow = row
     }
@@ -773,7 +817,35 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       ? { ...options, fleet: undefined, publish: undefined, key: undefined }
       : { ...options, fleet: undefined }
     const draft = !dir && !fresh ? conversations.get(chat) : undefined
-    return openRun(bootstrap(repo, { ...opts, multiline: true }, goal, agent, undefined, images), draft)
+    function start(permissions: 'ask' | 'auto') {
+      const next = bootstrap(repo, { ...opts, permissions, multiline: true }, goal, agent, undefined, images)
+      openRun(next, draft)
+    }
+    const permissions = options.permissions ?? chatPermissions()
+    if (permissions) return start(permissions)
+
+    // Keep the resolved recipient and attachments. A confirmation must not route the text a second time.
+    show({
+      id: 'permissions',
+      title: 'Agent permissions for new chats',
+      detail: 'Agents can edit files, run commands and use paid quota. This choice applies across projects.',
+      items: [
+        { value: 'ask', label: 'Ask me', description: 'Review permission requests' },
+        { value: 'auto', label: 'Auto', description: 'Allow without asking · full access' },
+      ],
+      hint: '↑↓ choose · Enter save and send · Esc edit',
+      pick(mode) {
+        if (mode !== 'ask' && mode !== 'auto') return
+        update((s) => {
+          s.chatPermissions = mode
+        })
+        start(mode)
+        if (draft) {
+          draft.editor.setText('')
+          draft.editor.addToHistory(goal)
+        }
+      },
+    })
   }
   function clearRun(draft?: Conversation) {
     monitor.close()
@@ -987,7 +1059,10 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         renderedRow = undefined
         talk.scroll.scrollToEnd()
       } else if (text) sendChat(text, images)
-      if (text && chat && !recipient.test(text) && !parseCommand(text)?.command.unrecalled)
+      // Keep the original command, recipient and attachments until the user confirms the first send.
+      if (menu?.id === 'permissions') {
+        thisChat().editor.setText(text)
+      } else if (text && chat && !recipient.test(text) && !parseCommand(text)?.command.unrecalled)
         thisChat().editor.addToHistory(text)
     } catch (e) {
       if (!(e instanceof Error)) throw e
@@ -1077,6 +1152,12 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     },
     quit: () => quit(),
     team: () => leaveChat(),
+    diff() {
+      if (!canDiff(currentWorker())) throw Error('Open a worker with an active worktree to view its changes')
+      board.output(true, index)
+      chat = ''
+      refresh()
+    },
     agents: () => switchAgent(),
     sidebar: () => toggleSidebar(),
     decide() {
@@ -1288,7 +1369,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         open.id !== 'history' && !talk.filtering && /^[1-9]$/.test(raw) ? open.items[Number(raw) - 1] : undefined
       if (picked) {
         // A decision may have appeared between keystrokes. Only Enter commits it.
-        if (!menu) talk.highlight(Number(raw) - 1)
+        if (!menu || open.id === 'permissions') talk.highlight(Number(raw) - 1)
         else open.pick(picked.value)
         return true
       }

@@ -29,7 +29,7 @@ import { imageMarker, readPaste } from './clipboard.ts'
 import type { DraftImage } from '../store/images.ts'
 import { clean, prose } from './format.ts'
 import { fleetBadge, roles, surface, subdued, selectedCommand } from './theme.ts'
-import { slashCommands } from './commands.ts'
+import { parseCommand, slashCommands } from './commands.ts'
 
 const plain = (text: string) => text,
   { strong, muted, accent, warn } = roles
@@ -193,6 +193,7 @@ export interface Parts {
   terminalHint?: (room: number) => string
   canInterrupt?: () => boolean
   agents?: () => SelectItem[]
+  commands?: () => typeof slashCommands
   editable: () => boolean
   submit: (text: string) => void
 }
@@ -281,6 +282,8 @@ class Composer extends Editor {
   placeholder = 'Ask Fleet anything'
   fitsBelow?: (width: number, rows: number) => boolean
   agents?: () => SelectItem[]
+  commandsForChat?: Parts['commands']
+  private available?: typeof slashCommands
   private commands?: SelectList
   private confirmQuit = false
   override onChange = (text: string) => {
@@ -291,15 +294,22 @@ class Composer extends Editor {
       })
     this.commands = undefined
     if (this.literal) return
+    const slash = /^\/[a-z]*$/i.test(text)
+    if (!slash) this.available = undefined
     const token = text.slice(1).toLowerCase()
     this.confirmQuit = false
     let items: SelectItem[]
     if (this.agents && /^@[a-z0-9-]*$/i.test(text)) {
       items = this.agents().filter((item) => item.value.startsWith('@' + token))
       items.sort((a, b) => Number(b.value === '@' + token) - Number(a.value === '@' + token))
-    } else if (/^\/[a-z]*$/i.test(text)) {
-      let matches = slashCommands.filter((c) => c.name.startsWith(token))
-      if (!matches.length) matches = fuzzyFilter(slashCommands, token, (c) => c.name)
+    } else if (slash) {
+      // Discover saved runs and terminals once per menu, never on each keystroke.
+      const available = (this.available ??= this.commandsForChat?.() ?? slashCommands)
+      const exact = parseCommand(text)
+      // A fully typed command must reach its own handler, even when hidden from suggestions.
+      if (exact && !available.includes(exact.command)) return
+      let matches = available.filter((c) => c.name.startsWith(token))
+      if (!matches.length) matches = fuzzyFilter(available, token, (c) => c.name)
       this.confirmQuit = matches[0]?.name === 'quit' && token !== 'quit'
       items = matches.map((c) => ({ value: '/' + c.name, label: '/' + c.name, description: c.description }))
     } else return
@@ -464,6 +474,7 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
     }
     field.setAutocompleteMaxVisible(5)
     field.agents = agents
+    field.commandsForChat = parts.commands
     const files = new CombinedAutocompleteProvider([], cwd)
     // Only a leading recipient is Fleet syntax. Leave inline @files and paths to Pi.
     field.setAutocompleteProvider(

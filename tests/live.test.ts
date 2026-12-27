@@ -16,6 +16,7 @@ import { control } from '../src/orchestration/workers.ts'
 import { edit, read } from '../src/store/store.ts'
 import { view } from '../src/store/view.ts'
 
+const autoChat = 'node "' + cli + '" --permissions auto'
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 test('codex app-server live session stays warm across two turns and streams token deltas', async (t) => {
@@ -510,6 +511,12 @@ test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace rem
   s.type(' 对比\x16')
   await s.see('对比[Image #2]')
   s.type('\r')
+  await s.see('Agent permissions for new chats')
+  s.type('\x1b')
+  await s.see('对比[Image #2]')
+  s.type('\r')
+  await s.see('Enter save and send')
+  s.type('\x1b[B\r')
   await s.see('working on it')
   const turns = () =>
     fs
@@ -554,7 +561,10 @@ test('a cold start keeps the first message above progress on the same row throug
     ready = path.join(r.tmp, 'ready'),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go, ready))
-  const screen = openScreen('node "' + cli + '"', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const screen = openScreen(autoChat, 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
   screen.type('hello\r')
@@ -598,7 +608,10 @@ test('short replies stay anchored when a small terminal fills and history stays 
   const r = repo(t),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const screen = openScreen('node "' + cli + '"', 80, 16, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const screen = openScreen(autoChat, 80, 16, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
   for (let i = 1; i <= 5; i++) {
@@ -645,7 +658,10 @@ test('a one-line streamed greeting replaces the loader without moving the editor
     go = path.join(r.tmp, 'go'),
     ready = path.join(r.tmp, 'ready')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go, ready, 'Hello! 👋'))
-  const screen = openScreen('node "' + cli + '"', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const screen = openScreen(autoChat, 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
   screen.type('hello\r')
@@ -678,7 +694,7 @@ test('a long streamed answer settles on the same row and transcript navigation p
   // Fill the last line exactly. A decoration appended to the Markdown would wrap onto another row.
   const answer = Array.from({ length: 32 }, (_, i) => '段落 ' + (i + 1)).join('\n\n') + 'x'.repeat(69)
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go, '', answer))
-  const screen = openScreen('node "' + cli + '"', 80, 16, {
+  const screen = openScreen(autoChat, 80, 16, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color', NO_COLOR: undefined },
   })
@@ -747,7 +763,7 @@ test('local shell Tab, /ps, /stop and Ctrl+C leave a live leader turn and its ma
   const r = repo(t),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const screen = openScreen('node "' + cli + '"', 120, 25, {
+  const screen = openScreen(autoChat, 120, 25, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color', SHELL: '/bin/sh' },
   })
@@ -798,7 +814,10 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   const r = repo(t),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const screen = openScreen('node "' + cli + '"', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const screen = openScreen(autoChat, 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
   screen.type('hello\r')
@@ -834,7 +853,10 @@ test('live commentary gives way to one reply in the same chat', { skip: !typesKe
   const r = repo(t),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const screen = openScreen('node "' + cli + '"', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const screen = openScreen(autoChat, 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
   screen.type('check it\r')
@@ -856,7 +878,10 @@ test('closing the dashboard leaves the leader working through its turn and the m
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(starts, go))
   const open = (args = '') =>
-    openScreen('node "' + cli + '"' + args, 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+    openScreen(autoChat + args, 120, 24, {
+      cwd: r.cwd,
+      env: { ...r.env, TERM: 'xterm-256color' },
+    })
   const first = open()
   t.after(() => first.child.kill())
   await first.see('Ask a question')
@@ -958,7 +983,10 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   const r = repo(t),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const s = openScreen('node "' + cli + '"', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const s = openScreen(autoChat, 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
   s.type('build it\r')
@@ -983,7 +1011,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   const r = repo(t),
     starts = path.join(r.tmp, 'starts')
   r.stub('codex', slowCodex(starts, path.join(r.tmp, 'go')))
-  const s = openScreen('node "' + cli + '"', 120, 24, {
+  const s = openScreen(autoChat, 120, 24, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color', NO_COLOR: '1' },
   })
@@ -1041,7 +1069,10 @@ test('attach observes the current turn and leaves its only writer running', {
 }, async (t) => {
   const r = repo(t)
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), path.join(r.tmp, 'go')))
-  const s = openScreen('node "' + cli + '"', 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  const s = openScreen(autoChat, 120, 24, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
+  })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
   s.type('build it\r')

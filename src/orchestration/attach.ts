@@ -172,10 +172,34 @@ export function workerTerminal(dir: string, name: string, attempt: string, cols:
 // A fork reads the original history once. It never reserves or resumes the original writer.
 function forkSource(s: Fleet, target: string, expected?: string) {
   requireGitRun(s)
+  return forkSession(s, target, expected)
+}
+
+function forkSession(s: Fleet, target: string, expected?: string) {
   const owner = participant(s, target)
   need(!owner.dispatch, 'Wait for a confirmed session')
   const { run, cwd, session } = confirmed(owner, target, s, expected)
   return { ...forkArgs(owner.agent, session), attempt: run.id, cwd }
+}
+
+// Menu availability is a snapshot. Attach and fork repeat these checks on the current assignment.
+export function sessionActions(s: Fleet, name: string) {
+  let attach = false
+  try {
+    const { mode } = attachMode(s, name)
+    if (mode === 'resume') attachTarget(s, name)
+    attach = true
+  } catch {
+    // An active session can still support a native fork.
+  }
+  // Only a real fork needs to start Git and verify its version.
+  if (!s.base) return { attach, fork: false }
+  try {
+    forkSession(s, name)
+    return { attach, fork: true }
+  } catch {
+    return { attach, fork: false }
+  }
 }
 
 export const forkName = /^fork:([a-z0-9][a-z0-9-]{0,47})-[a-f0-9]{8}$/
