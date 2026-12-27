@@ -192,8 +192,9 @@ export function participantUsage(s: Fleet, row: Fields) {
   const run = latest(s, row.task)
   const superseded = row.task === 'review' && s.audits.at(-1)?.state === 'superseded'
   const matches = run && run.id === row.attempt && run.evidence !== 'mismatch' && row.evidence !== 'mismatch'
-  const { stats, context, limits } = matches && !superseded ? trail(run) : none
-  return { stats, context, limits: Object.values(limits ?? {}) }
+  const { stats, piLast, context, limits } = matches && !superseded ? trail(run) : none
+  // Pi reports individual calls. The chat footer separately tracks the turn sum.
+  return { stats: row.tool === 'pi' ? piLast : stats, context, limits: Object.values(limits ?? {}) }
 }
 /** The latest steps of whatever a participant ran last. */
 export const liveActivity = (s: Fleet, name: string, limit = 8) =>

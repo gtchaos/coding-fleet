@@ -57,7 +57,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
-| `/usage` | Compare tokens, context, remaining quota and reset times by agent. Esc returns to chat. |
+| `/usage` | Compare agent limits and workspace token history. Esc returns to chat. |
 | `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
 | `/help` | Show commands and keyboard shortcuts. |
 | `/quit` | Leave Fleet. Managed work can continue. Aliases include `/exit` and `/q`. |
@@ -71,7 +71,13 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
 
-`/usage` shows Run token counts and the latest attempt’s reported details. Context shows the last model call or a native context snapshot. Account limits can be shared by multiple agents. Reset times are local, with a countdown as of opening the page. Reopen it to read newer reports. A **?** means the value is unavailable. Fleet reads local events without sending prompts or checking credentials.
+Switch `/usage` tabs with **Tab** or **1–3**. **Esc** returns to chat.
+
+- **Overview** shows what each agent reported on its latest attempt. Token details cover the last call, turn or session as labeled. Bars show context and account usage. Agents can share limits. Reset times are local, with a countdown at page opening. **?** means unavailable.
+- **Statistics** charts saved Fleet tokens for this workspace. Press **r** to switch between 7 and 30 days, **g** to group by agent, model, role or Run, and **←/→** to inspect a day. The four largest groups have distinct marks. Smaller groups share a mark and remain separate in the list.
+- **Models** shows activity, streaks and model shares. Press **r** for 365, 7 or 30 days. Narrow terminals show the latest weeks of the heatmap. Totals cover the full range. **~** marks a configured model when the agent did not report the actual model.
+
+Opening a history tab reads existing Run state once per visit. Reopen `/usage` for newer data. History counts each saved attempt on its local start date, including retries and reviews. Missing counts, undated attempts, mismatched sessions and unreadable Runs are skipped. In-progress work may lag behind Overview. Fleet does not query providers, access credentials or save a separate usage database.
 
 Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. **Ready** means the provider can be used. It does not identify the active account. If the status is **Unknown**, check it in the native CLI. Use the native CLI directly to sign out, switch accounts or sign in with an unsupported version.
 

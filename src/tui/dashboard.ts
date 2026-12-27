@@ -51,6 +51,7 @@ import { lastSeen, watch } from '../store/presence.ts'
 import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 import { monitorRun } from '../orchestration/run-monitor.ts'
+import { workspaceUsage } from '../store/usage.ts'
 import { location, optionalRun, read, renameRun, savedRuns } from '../store/store.ts'
 import { summaries, view } from '../store/view.ts'
 import { footerLines, jobLabel } from './footer.ts'
@@ -448,17 +449,18 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     const row = data.tasks[index]
     const session = dir && !changed() ? sessionActions(snapshot, row.task) : undefined
     const jobs = runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(openChat).length > 0)
+    const resume = canSuggest(() => {
+      const { list, runDir } = savedRuns(ws)
+      return list.some((name) => (!dir || name !== data.fleet) && optionalRun(runDir(name)))
+    })
     const ready: Partial<Record<CommandName, boolean>> = {
       rename: !!dir,
-      usage: !!dir,
+      usage: !!dir || resume,
       attach: !!session?.attach,
       fork: !!session?.fork,
       diff: canDiff(currentWorker()),
       decide: decisions().length > 0,
-      resume: canSuggest(() => {
-        const { list, runDir } = savedRuns(ws)
-        return list.some((name) => (!dir || name !== data.fleet) && optionalRun(runDir(name)))
-      }),
+      resume,
       ps: jobs,
       login: installed.length > 0,
       model: !dir && !!draftAgent,
@@ -1085,9 +1087,10 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       selectAgentTool(draftAgent.tool, true)
     },
     usage() {
-      board.usage()
-      chat = ''
       refresh()
+      board.usage(() => workspaceUsage(ws))
+      chat = ''
+      draw()
     },
     doctor() {
       const request = inputSequence

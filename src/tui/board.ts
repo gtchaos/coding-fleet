@@ -18,6 +18,7 @@ import { clean, fit, format, prLink, prSummary, roster } from './format.ts'
 import { paint, type Role } from './theme.ts'
 import { channel, outcome, thread } from './thread.ts'
 import { sidebarMin, sideWidth } from './sidebar.ts'
+import { usageHistory } from './usage-history.ts'
 import { usageView } from './usage.ts'
 import { nextLabel } from './words.ts'
 
@@ -202,18 +203,18 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
     handleInput,
   }
 
-  let content = '',
+  let usage: ReturnType<typeof usageHistory> | undefined
+  let content: string | ReturnType<typeof usageView> = '',
     patch = false
-  function show(text: string, key?: string, isPatch = false) {
+  function show(text: typeof content, key?: string, isPatch = false) {
     content = text
     patch = isPatch
     scroll =
       (key && details.get(key)) ||
       new ScrollView(
         panel((width) =>
-          content
-            .split('\n')
-            .flatMap((line) => wrapTextWithAnsi(clean(line), width))
+          (typeof content === 'string' ? content.split('\n').map(clean) : content(width).split('\n'))
+            .flatMap((line) => wrapTextWithAnsi(line, width))
             .map((line) => (patch ? tint(line) : line)),
         ),
         { primary: true, scrollbar: 'hidden' },
@@ -224,7 +225,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       {
         component: panel((width) => {
           const { data, rows } = state()
-          return titleLines(data, width, rows, false)
+          return usage ? [usage.title(width)] : titleLines(data, width, rows, false)
         }),
       },
       { component: scroll, basis: 0, grow: 1 },
@@ -233,7 +234,7 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
           const { input, confirm, data, index } = state()
           if (input) return input.field.render(width)
           if (confirm) return [paint(fit(confirmation(confirm, data.tasks[index]), width), 'warn')]
-          return [paint('Esc back   ↑↓ scroll   q quit', 'strong')]
+          return [paint(usage?.hint() ?? 'Esc back   ↑↓ scroll   q quit', 'strong')]
         }),
       },
     ])
@@ -271,12 +272,18 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
     },
     close() {
       const from = resume
+      usage = undefined
       resume = page = scroll = undefined
       content = ''
       return from
     },
     navigate(raw: string, key: string) {
       const { index, data } = state()
+      if (usage?.handle(key)) {
+        scroll?.invalidate()
+        scroll?.scrollToStart()
+        return index
+      }
       const count = folded ? 1 : data.tasks.length
       // Pi handles viewport paging and search on detail pages, selection paging on the roster.
       if (!scroll) {
@@ -296,9 +303,12 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       scroll.scrollBy(delta)
       return index
     },
-    usage() {
+    usage(load: Parameters<typeof usageHistory>[0]) {
       const { snapshot, data, index } = state()
-      show(usageView(snapshot, data.tasks))
+      const now = Date.now()
+      const overview = usageView(snapshot, data.tasks, now)
+      usage = usageHistory(load, now)
+      show((width) => usage?.render(width) ?? overview(width))
       resume = index
     },
     commands(index: number) {

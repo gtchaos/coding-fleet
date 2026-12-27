@@ -1,8 +1,10 @@
 import type { Fields, Fleet } from '../types.ts'
 import type { UsageLimit } from '../agents/usage.ts'
 import { participantUsage } from '../orchestration/logs.ts'
-import { clean, tokenCount } from './format.ts'
+import { paint } from './theme.ts'
+import { clean } from './format.ts'
 
+const exact = (n: number) => n.toLocaleString('en-US')
 const remaining = (used: number) => Number(Math.max(0, 100 - used).toFixed(1)) + '% left'
 function period(minutes: number) {
   if (minutes === 10080) return 'Weekly'
@@ -30,40 +32,58 @@ function resetTime(reset: number, now: number) {
   return 'resets in ' + duration + ' (' + time + ')'
 }
 
-function quota({ name, minutes, usedPercent, resetsAt }: UsageLimit, now: number) {
+function meter(used: number, width: number) {
+  const size = Math.min(20, Math.max(6, Math.floor(width / 6)))
+  const fill = Math.min(size, Math.round((size * used) / 100))
+  const role = used >= 90 ? 'bad' : used >= 70 ? 'warn' : 'ok'
+  return paint('█'.repeat(fill), role) + paint('░'.repeat(size - fill), 'muted')
+}
+
+function quota({ name, minutes, usedPercent, resetsAt }: UsageLimit, now: number, width: number) {
   const label = [clean(name), minutes && period(minutes), 'limit'].filter(Boolean).join(' ')
   if (resetsAt && resetsAt <= now) return label + '  ? · reset time passed'
-  const left = usedPercent === undefined ? '?' : remaining(usedPercent)
-  return label + '  ' + left + ' · ' + (resetsAt ? resetTime(resetsAt, now) : 'reset unknown')
+  const usage =
+    usedPercent === undefined
+      ? '?'
+      : meter(usedPercent, width) + '  ' + Number(usedPercent.toFixed(1)) + '% used · ' + remaining(usedPercent)
+  const reset = resetsAt ? resetTime(resetsAt, now) : 'reset unknown'
+  return label.padEnd(12) + '  ' + usage + (width < 90 ? '\n                ' : ' · ') + paint(reset, 'muted')
 }
 
 /** One read-only snapshot. Account limits can be shared by several participants. */
 export function usageView(snapshot: Fleet, rows: Fields[], now = Date.now()) {
-  const time = new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-  const lines = ['Usage · snapshot at ' + time + ' · ? = unavailable', 'Account limits may be shared across agents.']
-  for (const row of rows) {
-    const { context, limits, stats } = participantUsage(snapshot, row)
-    const title = [row.task, row.tool, row.model !== '?' && row.model].filter(Boolean).map(clean).join(' · ')
-    lines.push('', title, '  Run tokens  ' + row.tokens)
-    if (stats) {
-      const scope = { last: 'Last call', turn: 'Turn', session: 'Session' }[stats.scope]
-      const detail = [tokenCount(stats.total) + ' tokens']
-      if (stats.input !== undefined && stats.output !== undefined)
-        detail.push(tokenCount(stats.input) + ' in', tokenCount(stats.output) + ' out')
-      if (stats.read) detail.push(tokenCount(stats.read) + ' cache read')
-      if (stats.write) detail.push(tokenCount(stats.write) + ' cache write')
-      lines.push('  ' + scope + '  ' + detail.join(' · '))
+  const entries = rows.map((row) => ({ row, ...participantUsage(snapshot, row) }))
+  return (width: number) => {
+    const time = new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    const lines = [
+      paint('Usage · snapshot at ' + time + ' · ? = unavailable', 'muted'),
+      paint('Account limits may be shared.', 'muted'),
+    ]
+    for (const { row, context, limits, stats } of entries) {
+      const title = [row.task, row.tool, row.model !== '?' && row.model].filter(Boolean).map(clean).join(' · ')
+      lines.push('', paint(title, 'strong'))
+      if (stats) {
+        const scope = { last: 'Last call', turn: 'Turn', session: 'Session' }[stats.scope]
+        const detail = [exact(stats.total) + ' tokens']
+        if (stats.input !== undefined && stats.output !== undefined)
+          detail.push(exact(stats.input) + ' in', exact(stats.output) + ' out')
+        if (stats.read) detail.push(exact(stats.read) + ' cache read')
+        if (stats.write) detail.push(exact(stats.write) + ' cache write')
+        lines.push('  ' + scope + '  ' + detail.join(' · '))
+      }
+      const usage = context
+        ? meter((100 * context.used) / context.window, width) +
+          '  ' +
+          exact(context.used) +
+          ' / ' +
+          exact(context.window) +
+          ' used · ' +
+          remaining((100 * context.used) / context.window)
+        : '?'
+      lines.push((context ? '  Context       ' : '  Context  ') + usage)
+      if (!limits.length) lines.push('  Account limits  ?')
+      for (const limit of limits) lines.push('  ' + quota(limit, now, width))
     }
-    const usage = context
-      ? context.used.toLocaleString('en-US') +
-        ' / ' +
-        context.window.toLocaleString('en-US') +
-        ' used · ' +
-        remaining((100 * context.used) / context.window)
-      : '?'
-    lines.push('  Context  ' + usage)
-    if (!limits.length) lines.push('  Account limits  ?')
-    for (const limit of limits) lines.push('  ' + quota(limit, now))
+    return lines.join('\n')
   }
-  return lines.join('\n')
 }

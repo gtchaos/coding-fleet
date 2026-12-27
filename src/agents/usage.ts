@@ -14,6 +14,7 @@ export interface TokenUsage {
 export interface UsageHistory {
   tokens?: number
   stats?: TokenUsage
+  piLast?: TokenUsage
   context?: { used: number; window: number }
   limits?: Record<string, UsageLimit>
   usage?: Fields
@@ -112,7 +113,7 @@ export function updateUsage(history: UsageHistory, e: Fields) {
     const total = snapshot(reported?.total, 'session')
     history.tokens = last?.total
     const window = reported?.modelContextWindow
-    if (last && count(window) && window > 0) history.context = { used: last.total, window }
+    history.context = last && count(window) && window > 0 ? { used: last.total, window } : undefined
     const stats = total ?? last
     if (stats)
       history.stats = { ...stats, hit: last?.hit, used: last?.total, window: count(window) ? window : undefined }
@@ -131,6 +132,7 @@ export function updateUsage(history: UsageHistory, e: Fields) {
   }
   if (e.type === 'message_end' && e.message?.role === 'assistant') {
     const last = snapshot(e.message.usage, 'last')
+    history.piLast = last
     if (!last) return
     history.tokens = last.total
     const prev = history.stats
