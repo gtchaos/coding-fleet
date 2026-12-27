@@ -597,6 +597,25 @@ test('dashboard refreshes log activity even when the conversation revision is un
   assert.equal(second.state, first.state)
   const stats = (frame: typeof first) => rowDetail(frame.next.tasks.find((r) => r.task === 'api')!)?.current.stats
   assert.notDeepEqual(stats(first), stats(second))
+  const observe = async () =>
+    (
+      await callRuntime({
+        method: 'inspect',
+        workspace: workspace(r.cwd),
+        args: { op: 'observe', selected: client.runId(dir) },
+      })
+    ).value as Awaited<ReturnType<typeof import('../src/runtime/rpc/methods/runs/observe.ts').observe>>
+  const item = { id: 'tool', type: 'command_execution', command: 'echo private-argument' }
+  fs.appendFileSync(log, JSON.stringify({ type: 'item.started', item }) + '\n')
+  assert.deepEqual((await observe()).current?.participants[0].recent, ['started'])
+  fs.appendFileSync(
+    log,
+    JSON.stringify({ type: 'item.completed', item: { ...item, exit_code: 1, aggregated_output: 'private-output' } }) +
+      '\n',
+  )
+  const snapshot = await observe()
+  assert.deepEqual(snapshot.current?.participants[0].recent, ['exit 1'])
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-argument|private-output|activity.log/)
   edit(dir, (s) => post(s, 'api', 'user', 'new activity'))
   assert.equal((await client.screen(dir)).state.mail.at(-1)?.body, 'new activity')
 })

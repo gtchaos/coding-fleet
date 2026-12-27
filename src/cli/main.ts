@@ -37,6 +37,11 @@ function overview(rows: ReturnType<typeof summaries>) {
 type Command = ReturnType<typeof parseCommand> & { panel: boolean; filters: ('ready' | 'blocked' | 'running')[] }
 export async function runCommand(parsed: Command, tty: boolean) {
   const { a, cmd, name, sub, chatFirst, panel, filters } = parsed
+  if (cmd === 'remote') {
+    need(!process.env.FLEET_ROLE, 'Only a user can manage remote access')
+    const { remote } = await import('../remote/control.ts')
+    return remote(sub, name, a)
+  }
   if (cmd === 'update') {
     need(!process.env.FLEET_ROLE, 'Updates must be initiated by the user')
     execFileSync('sh', ['install.sh', '--update'], {

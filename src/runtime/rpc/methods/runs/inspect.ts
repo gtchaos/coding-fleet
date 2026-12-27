@@ -1,3 +1,4 @@
+import { observe } from './observe.ts'
 import { actor } from '../../../../orchestration/protocol.ts'
 import { callers } from '../../../../orchestration/caller.ts'
 import { loadRun } from '../../../../store/db/runs/run-store.ts'
@@ -101,6 +102,10 @@ export async function inspect(
   const ws = selectRuns(workspace, a.op === 'list' || a.resume ? undefined : fleet)
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
+  if (a.op === 'observe') {
+    need(!role, 'Only a user can observe Runs')
+    return observe(ws, a.selected, signal)
+  }
   if (a.op === 'list') {
     need(!role, 'Only a user can list Runs')
     return listRuns(ws)

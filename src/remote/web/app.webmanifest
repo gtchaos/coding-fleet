@@ -1,0 +1,9 @@
+{
+  "name": "Fleet Remote",
+  "short_name": "Fleet",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#102924",
+  "background_color": "#f6f8f6",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
