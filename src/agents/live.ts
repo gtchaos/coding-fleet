@@ -1,12 +1,11 @@
 import {readFileSync} from 'node:fs'
 import type {Fields,Route,Tool} from '../types.ts'
-import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {adapters} from './adapters.ts'
 import {discover} from './agents.ts'
 import {need} from '../governance/git.ts'
 import {permissionReply} from './acp.ts'
-import {killGroup,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveHooks,type LiveSession,type LiveOptions} from './stream.ts'
+import {killGroup,startAgent,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveHooks,type LiveSession,type LiveOptions} from './stream.ts'
 export type {LiveSession} from './stream.ts'
 
 export function supportsLive(agent?:Route) {
@@ -16,9 +15,7 @@ export function supportsLive(agent?:Route) {
 async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:LiveOptions):Promise<LiveSession> {
   const adapter=adapters[agent.tool as Tool], binary=discover()[agent.tool]
   need(binary && adapter?.acp && (!agent.binary || binary===agent.binary),'ACP CLI unavailable')
-  const child=spawn(binary,adapter.acp,{cwd,env:adapter.env?{...env,...adapter.env}:env,detached:true,stdio:['pipe','pipe','ignore']})
-  const onAbort=()=>killGroup(child.pid)
-  opts.signal?.addEventListener('abort',onAbort,{once:true})
+  const {child,end}=startAgent(binary,adapter.acp,cwd,adapter.env?{...env,...adapter.env}:env,opts.signal)
   let closed=false, seq=0, sessionId:string|undefined, acceptsImages=false
   const pending=new Map<number,{resolve:(v:Fields)=>void,reject:(e:Error)=>void,timer?:NodeJS.Timeout}>()
   let activeHooks:LiveHooks|undefined, clock:ReturnType<typeof turnClock>|undefined, streamed='', noticeErr:unknown
@@ -54,7 +51,8 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
           else send(permissionReply(msg.id,{withdrawn:false}))
         } else send({id:msg.id,error:{code:-32601,message:'Unsupported client method'}})
       } else if (msg.method==='$/cancel_request') requests.withdraw(msg.params?.requestId)
-      else if (msg.method==='session/update' && activeHooks) {
+      // An update names its session. One from another session is not part of this turn.
+      else if (msg.method==='session/update' && activeHooks && msg.params?.sessionId===sessionId) {
         const update=msg.params?.update
         if (update?.sessionUpdate==='agent_message_chunk' && update.content?.type==='text') {
           const text=String(update.content.text)
@@ -145,7 +143,8 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
       }
     },
     interrupt() {killGroup(child.pid)},
-    close() {closed=true;opts.signal?.removeEventListener('abort',onAbort);lines.close();try{child.stdin.end()}catch{};killGroup(child.pid)}
+    // Whoever closes the session ends the turn in it too. Nothing is left that could.
+    close() {cleanup('ACP live session closed');lines.close();end()}
   }
 }
 

@@ -97,6 +97,16 @@ export function identified(run:Partial<Run>|undefined) {
     : run.evidence==='observed' && (!run.requested || run.requested===run.session))
 }
 
+/** Record the session an agent names for an attempt. Any other than the one asked for is a conflict, and stays one. */
+export function witness(run:Partial<Run>,sid:string) {
+  if (run.evidence==='mismatch' || run.requested && sid!==run.requested) run.evidence='mismatch'
+  else {
+    run.session=sid
+    run.evidence=run.resuming?'confirmed':'observed'
+  }
+  return run.evidence!=='mismatch'
+}
+
 // A failed login retry may retain the prior target, never proof of completion.
 export function resumable(run:Partial<Run>|undefined) {
   return identified(run) || !!(run?.resuming && run.failure==='login_required' &&
@@ -229,11 +239,9 @@ function parse(tool:string,run:Partial<Run>) {
     }
   }
   run.tokens=total
-  if (seen.size>1 || (seen.size && run.requested && !seen.has(run.requested))) run.evidence='mismatch'
-  else if (seen.size) {
-    run.session=[...seen][0]
-    run.evidence=run.resuming?'confirmed':'observed'
-  } else if (run.resuming) run.evidence='unverified'
+  if (seen.size>1) run.evidence='mismatch'
+  else if (seen.size) witness(run,[...seen][0])
+  else if (run.resuming) run.evidence='unverified'
   if (tool==='pi' && (!run.actual || run.unexpectedModel)) {
     failed=true
     run.error='Unconfirmed Pi route: '+(run.unexpectedModel??'unverified')
@@ -280,7 +288,7 @@ export async function execute(argv:string[],cwd:string,log:string,seconds:number
       child.once('exit',code=>resolve({code,state:reason??(code===0?'passed':'failed')}))
     })
     if (child.pid) {
-      keeper=guard(child.pid,log,seconds)
+      keeper=guard(child.pid,{log,seconds})
       onStart(child.pid,keeper.pid)
     }
     for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,interrupt)

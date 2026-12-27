@@ -35,9 +35,11 @@ A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in mem
 
 The process that starts an agent keeps its time limit and reads its stop request. If that process is killed, a small [guard](../src/agents/guard.ts) takes over both, so `fleet stop` still ends the agent and the limit still applies. The attempt then waits for `fleet recover` like any other that ended without reporting.
 
+A live session is different. Its agent talks only to the process that started it, over that process's pipes. If that process is killed, nobody can reach the agent, so the guard ends it at once. The session is then free, and `fleet stop leader` or the next message settles the interrupted turn. Closing the dashboard is not that: the leader's host keeps running, and so does the turn.
+
 A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
 
-To continue a stopped task, Fleet checks the native session ID. If it cannot confirm the session, it pauses for inspection. A handoff copies the changes allowed for that task to a new worktree and keeps the original checkout intact.
+To continue a stopped task, Fleet checks the native session ID. If it cannot confirm the session, it pauses for inspection. The same holds while a live session runs. A CLI that is asked to resume one session and opens another gets no message, and an agent that answers under another session ID ends its turn. Either way the leader waits with a session conflict, and no other process takes the turn instead. A handoff copies the changes allowed for that task to a new worktree and keeps the original checkout intact.
 
 ## Who controls a session?
 
@@ -45,7 +47,9 @@ Fleet allows multiple observers and [one local writer](../src/orchestration/sess
 
 Each [CLI adapter](../src/agents/adapters.ts) declares its own interactive capabilities. Pi hosts providers such as DeepSeek and MiniMax. ACP sessions use the server’s advertised recovery method. A native fork creates a separate session and worktree without copying Fleet tasks, checks, review results or publication grants.
 
-External programs can bypass this lock. Before resuming, Fleet checks known CLI resume arguments and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. Another machine or a later in-app session switch can escape detection.
+Within a live session, only its own thread and the turn in progress can reach that turn. Events from a thread the agent opened for itself, or from a turn that already ended, are dropped. A thread that did not accept a turn is closed and resumed in a new process for the next one.
+
+Fleet guarantees one writer among its own processes. For programs outside Fleet it can only look for a conflict. Before resuming, it checks running CLIs for the resume words each adapter declares, with the session ID anywhere after one, and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. Another machine or a later in-app session switch can escape detection.
 
 ## Why check the commit again?
 

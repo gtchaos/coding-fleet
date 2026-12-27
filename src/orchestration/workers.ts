@@ -1,6 +1,6 @@
 import {requirePlan} from '../store/workspace.ts'
 import type {Fields,Route,Phase,Run,Launched,Task,Fleet} from '../types.ts'
-import {claimSession} from './session.ts'
+import {claiming} from './session.ts'
 import {instructions,nativeBrief,cliPrefix} from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -147,6 +147,12 @@ function recovered(t:Fields,run:Run) {
     next:(run.failure==='login_required'?'Sign in locally first. ':'')+next}
 }
 
+// Leave the marker an attempt's controller, or its guard, watches for. Asking again is the same request.
+function requestStop(run:Run) {
+  try {fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})}
+  catch(e) {if ((e as NodeJS.ErrnoException).code!=='EEXIST') throw e}
+}
+
 export function control(dir:string,name:string,a:Fields,command:string) {
   return edit(dir,s=>{
     if (name==='leader') {
@@ -154,7 +160,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       need(c?.state==='running','No active leader. Inspect fleet status leader before fleet resume leader.')
       const run=selected(c,a)
       if (command==='stop' && supervised(run)) {
-        fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
+        requestStop(run)
         c.userStopped=true
         return 'Leader stop requested. Workers are independent.'
       }
@@ -196,7 +202,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
     const run=selected(t,a)
     need(t.state==='running' && run.log,'No running CLI. Inspect fleet status '+name+' or use the original native host.')
     if (command==='stop' && supervised(run)) {
-      fs.writeFileSync(run.log+'.stop','',{flag:'wx',mode:0o600})
+      requestStop(run)
       t.userStopped=true
       return 'Stop requested for '+name
     }
@@ -217,7 +223,7 @@ function authorizeAttempt(t:Task,a:Fields) {
 }
 
 export async function launch(dir:string,name:string,a:Fields,command:string) {
-  const {run,t,prompt,fleet,writer}=edit(dir,s=>{
+  const {run,t,prompt,fleet,writer}=claiming(dir,(s,claim)=>{
     available(s)
     const t=ready(s,name)
     if (a.dispatch) need(t.dispatch && t.dispatch.id===a.dispatch && t.dispatch.pid===process.pid,'Stale dispatcher')
@@ -264,7 +270,7 @@ export async function launch(dir:string,name:string,a:Fields,command:string) {
     delete t.dispatchFailures
     t.runs.push(run)
     t.state='running'
-    const writer=claimSession(dir,name,t.agent,run.session,{fresh:!run.resuming})
+    const writer=claim(name,t.agent,run.session,{fresh:!run.resuming})
     return {run,t:claimed(t),prompt,fleet:s.name,writer}
   })
   let result

@@ -1,4 +1,6 @@
 import type {Fields,ImageFile,Installed} from '../types.ts'
+import {spawn} from 'node:child_process'
+import {guard} from './guard.ts'
 
 /** What tells Fleet that a command comes from an agent's turn, and from which one. */
 export const turnEnv=['FLEET_ROLE','FLEET_TURN','FLEET_NAME'] as const
@@ -119,4 +121,19 @@ export function killGroup(pid?:number) {
   if (!pid) return
   try {process.kill(-pid,'SIGTERM')} catch {}
   setTimeout(()=>{try {process.kill(-pid,'SIGKILL')} catch {}},400).unref()
+}
+
+/** Start the agent of a protocol session in a process group of its own. This process alone reaches it, over
+ *  its pipes, so a guard ends the group should this process die first. `end` ends it now. */
+export function startAgent(binary:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,signal?:AbortSignal) {
+  const child=spawn(binary,args,{cwd,env,detached:true,stdio:['pipe','pipe','ignore']})
+  const keeper=child.pid?guard(child.pid):undefined
+  child.once('exit',()=>keeper?.dismiss())
+  const kill=()=>killGroup(child.pid)
+  signal?.addEventListener('abort',kill,{once:true})
+  return {child,end() {
+    signal?.removeEventListener('abort',kill)
+    try {child.stdin.end()} catch { /* Already closed. */ }
+    kill()
+  }}
 }
