@@ -1,75 +1,89 @@
-import type {Fields,Task,Fleet} from '../types.ts'
-import {git,ancestor} from '../governance/git.ts'
-import {task} from './store.ts'
+import type { Fields, Task, Fleet } from '../types.ts'
+import { git, ancestor } from '../governance/git.ts'
+import { task } from './store.ts'
 
 // The rules that read a Run's state: what is integrated, what blocks a task, and when a budget is spent.
 // One listing answers every task and dependency edge of a status. Asking Git per task and per edge
 // cost 128 processes for 50 tasks. A SHA names its history, so the cached listing cannot go stale.
-let reach:{key:string,commits:Set<string>}|undefined
-function reachable(root:string,base:string,head:string) {
-  const key=root+'\0'+base+'\0'+head
-  if (reach?.key!==key) {
-    const commits=ancestor(root,base,head)
-      ? new Set([base,...git(root,'rev-list','--end-of-options',base+'..'+head).split('\n').filter(Boolean)])
+let reach: { key: string; commits: Set<string> } | undefined
+function reachable(root: string, base: string, head: string) {
+  const key = root + '\0' + base + '\0' + head
+  if (reach?.key !== key) {
+    const commits = ancestor(root, base, head)
+      ? new Set([
+          base,
+          ...git(root, 'rev-list', '--end-of-options', base + '..' + head)
+            .split('\n')
+            .filter(Boolean),
+        ])
       : new Set<string>()
-    reach={key,commits}
+    reach = { key, commits }
   }
   return reach.commits
 }
-export function integrated(state:Fleet,t:Task,head:string) {
-  if (t.state!=='done' || !t.commit) return false
+export function integrated(state: Fleet, t: Task, head: string) {
+  if (t.state !== 'done' || !t.commit) return false
   // Everything a Run accepts descends from its pinned base, so the listing is exact. A name instead of a SHA is asked directly.
-  return /^[0-9a-f]{40,64}$/.test(head)?reachable(state.root,state.base,head).has(t.commit):ancestor(state.root,t.commit,head)
+  return /^[0-9a-f]{40,64}$/.test(head)
+    ? reachable(state.root, state.base, head).has(t.commit)
+    : ancestor(state.root, t.commit, head)
 }
 // Post-publication feedback has its own budget. Re-audits and restarts never reset it.
-export const prRepairLimit=3
-export const repairsLeft=(s:Fleet)=>s.follow?prRepairLimit+s.follow.startRepairs-(s.repairs??0):2-(s.repairs??0)
-export const needsDesign=(s:Fleet)=>!!s.design && !s.designApproval
-export const designExhausted=(s:Fleet)=>s.audits.filter(a=>a.plan).length>=2
-export const blockers=(s:Fleet,t:Task,head:string)=>t.after.filter(k=>!integrated(s,task(s,k),head))
-export const turnLimit=(leader:Fields):number=>leader.turnLimit??8
+export const prRepairLimit = 3
+export const repairsLeft = (s: Fleet) =>
+  s.follow ? prRepairLimit + s.follow.startRepairs - (s.repairs ?? 0) : 2 - (s.repairs ?? 0)
+export const needsDesign = (s: Fleet) => !!s.design && !s.designApproval
+export const designExhausted = (s: Fleet) => s.audits.filter((a) => a.plan).length >= 2
+export const blockers = (s: Fleet, t: Task, head: string) => t.after.filter((k) => !integrated(s, task(s, k), head))
+export const turnLimit = (leader: Fields): number => leader.turnLimit ?? 8
 // The leader's limit counts turns in a row that nobody asked for and that changed nothing. A person's message or
 // any change to the work clears it, so it bounds what the leader does by itself and never a conversation.
-export function idleTurns(leader:Fields):number {
-  let n=0
-  for (let i=leader.runs.length-1;i>=0 && !leader.runs[i].progressed && !leader.runs[i].asked;i--) n++
+export function idleTurns(leader: Fields): number {
+  let n = 0
+  for (let i = leader.runs.length - 1; i >= 0 && !leader.runs[i].progressed && !leader.runs[i].asked; i--) n++
   return n
 }
 // What a person sends the leader in their own words or as their own decision. The notes Fleet writes for a
 // resume or a handoff are not among them, so an extra turn granted with --once stays exactly one turn.
-const personal=new Set(['objective','message','decision_resolved','publication_allowed'])
-type Event={from:string,kind:string}
+const personal = new Set(['objective', 'message', 'decision_resolved', 'publication_allowed'])
+type Event = { from: string; kind: string }
 /** Whether a person is behind any of these events. */
-export const asked=(batch:Event[])=>batch.some(m=>m.from==='user' && personal.has(m.kind))
+export const asked = (batch: Event[]) => batch.some((m) => m.from === 'user' && personal.has(m.kind))
 /** Whether the leader may take another turn: it has turns left, or a person is among those waiting for it. */
-export const mayTurn=(leader:Fields,waiting:Event[])=>asked(waiting) || idleTurns(leader)<turnLimit(leader)
+export const mayTurn = (leader: Fields, waiting: Event[]) => asked(waiting) || idleTurns(leader) < turnLimit(leader)
 // Commands by which a leader moves the work. Reading, acknowledging, asking and chatting with the user are not among them.
-export const leaderWork=(cmd:string,sub?:string,target?:string)=>
-  ['init','repair','claim','dispatch','finish','cleanup','bind','handoff','audit','gate','reply'].includes(cmd) ||
-  (cmd==='send' && target!=='user') || (cmd==='gates' && sub==='create') || (cmd==='pr' && sub==='create')
-export const runLimit=(t:Fields)=>t.runLimit??3
+export const leaderWork = (cmd: string, sub?: string, target?: string) =>
+  ['init', 'repair', 'claim', 'dispatch', 'finish', 'cleanup', 'bind', 'handoff', 'audit', 'gate', 'reply'].includes(
+    cmd,
+  ) ||
+  (cmd === 'send' && target !== 'user') ||
+  (cmd === 'gates' && sub === 'create') ||
+  (cmd === 'pr' && sub === 'create')
+export const runLimit = (t: Fields) => t.runLimit ?? 3
 // The breaker counts failures in a row: failed starts since the last attempt began, then attempts that
 // ended without a usable result. A completed attempt clears it. A user stop is not a failure.
-const struck=['failed','timed_out','no_output','interrupted','inspection_required','modified','mismatch']
-export function strikes(t:Fields):number {
-  let n=t.dispatchFailures??0
-  for (let i=t.runs.length-1;i>=0 && struck.includes(t.runs[i].state);i--) if (!t.runs[i].userStopped) n++
+const struck = ['failed', 'timed_out', 'no_output', 'interrupted', 'inspection_required', 'modified', 'mismatch']
+export function strikes(t: Fields): number {
+  let n = t.dispatchFailures ?? 0
+  for (let i = t.runs.length - 1; i >= 0 && struck.includes(t.runs[i].state); i--) if (!t.runs[i].userStopped) n++
   return n
 }
-export function independent(tasks:Task[],reviewer:{vendor:string}) {
-  const authors=tasks.filter(t=>t.type==='implement')
-  return (authors.length?authors:tasks).some(t=>t.agent.vendor!==reviewer.vendor)
+export function independent(tasks: Task[], reviewer: { vendor: string }) {
+  const authors = tasks.filter((t) => t.type === 'implement')
+  return (authors.length ? authors : tasks).some((t) => t.agent.vendor !== reviewer.vendor)
 }
 
 /** A task or review in one of these states has work under way. */
-export const inProgress=(state:unknown)=>['running','checking','queued','dispatching'].includes(state as string)
+export const inProgress = (state: unknown) => ['running', 'checking', 'queued', 'dispatching'].includes(state as string)
 /** Nothing is under way and nothing waits for the leader, so the next move is the user's. */
 /** Whether a task has work under way: an attempt, or the checks that follow one. */
-export const busy=(t:Fields)=>!!t.checking || inProgress(t.state)
-export const quiet=(s:Fleet)=>s.leader?.state!=='running' && !s.tasks.some(busy) &&
-  s.audits.at(-1)?.state!=='running' && !(s.mail??[]).some(m=>m.to==='leader' && m.status==='queued' && !m.turn && !m.ack)
-export const slots=(s:Fleet)=>s.limit-s.tasks.filter(t=>t.worktree && t.state!=='done').length
-export function budgetExhausted(t:Fields) {
-  return !!t.type && strikes(t)>=runLimit(t) &&
-    [...struck,'dispatch_failed'].includes(t.state)
+export const busy = (t: Fields) => !!t.checking || inProgress(t.state)
+export const quiet = (s: Fleet) =>
+  s.leader?.state !== 'running' &&
+  !s.tasks.some(busy) &&
+  s.audits.at(-1)?.state !== 'running' &&
+  !(s.mail ?? []).some((m) => m.to === 'leader' && m.status === 'queued' && !m.turn && !m.ack)
+export const slots = (s: Fleet) => s.limit - s.tasks.filter((t) => t.worktree && t.state !== 'done').length
+export function budgetExhausted(t: Fields) {
+  return !!t.type && strikes(t) >= runLimit(t) && [...struck, 'dispatch_failed'].includes(t.state)
 }

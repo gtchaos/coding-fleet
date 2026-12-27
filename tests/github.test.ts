@@ -2,481 +2,578 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {execFileSync} from 'node:child_process'
-import {repo,cli,sid,openTerminal,typesKeys,task,until} from './helpers.ts'
-import {reviewAction} from '../src/orchestration/follow-pr.ts'
-import {checks} from '../src/integrations/github.ts'
+import { execFileSync } from 'node:child_process'
+import { repo, cli, sid, openTerminal, typesKeys, task, until } from './helpers.ts'
+import { reviewAction } from '../src/orchestration/follow-pr.ts'
+import { checks } from '../src/integrations/github.ts'
 
-const url='https://github.com/Acme/Example/pull/42'
-function fixture(t:Pick<import('node:test').TestContext,'after'>) {
-  const r=repo(t)
-  const bare=path.join(r.tmp,'remote.git')
-  r.git(r.cwd,'init','--bare','-b','main',bare)
-  r.git(r.cwd,'remote','add','origin',bare)
-  r.git(r.cwd,'push','origin','HEAD:main')
-  Object.assign(r.env,{BASE:r.base,PR:path.join(r.tmp,'pr'),CALLS:path.join(r.tmp,'calls')})
+const url = 'https://github.com/Acme/Example/pull/42'
+function fixture(t: Pick<import('node:test').TestContext, 'after'>) {
+  const r = repo(t)
+  const bare = path.join(r.tmp, 'remote.git')
+  r.git(r.cwd, 'init', '--bare', '-b', 'main', bare)
+  r.git(r.cwd, 'remote', 'add', 'origin', bare)
+  r.git(r.cwd, 'push', 'origin', 'HEAD:main')
+  Object.assign(r.env, { BASE: r.base, PR: path.join(r.tmp, 'pr'), CALLS: path.join(r.tmp, 'calls') })
   // Keep real git pushes and refs local. Only remote URL discovery is simulated.
-  const git=execFileSync('sh',['-c','command -v git'],{encoding:'utf8'}).trim()
-  fs.writeFileSync(path.join(r.bin,'git'),[
-    '#!/bin/sh',
-    'case " $* " in',
-    '  *" remote get-url --push "*) echo "git@github.com:$PUSH.git";;',
-    '  *" remote get-url "*) echo https://github.com/Acme/Example.git;;',
-    '  *) exec "'+git+'" "$@";;',
-    'esac'
-  ].join('\n'),{mode:0o755})
-  r.env.PUSH='Acme/Example'
-  r.stub('gh',[
-    "const fs=require('fs'),a=process.argv.slice(2),file=process.env.PR",
-    "fs.appendFileSync(process.env.CALLS,JSON.stringify(a)+'\\n')",
-    "const print=x=>console.log(JSON.stringify(x)), get=k=>a[a.indexOf(k)+1]",
-    "const p=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):null",
-    "if(p&&process.env.TRACK_PUSH&&a[1]==='view'){",
-    "p.headRefOid=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+p.headRefName],{encoding:'utf8'}).split('\\t')[0]",
-    "fs.writeFileSync(file,JSON.stringify(p))}",
-    "if(a[1]==='graphql')return print({data:{repository:{pullRequest:{...p,...JSON.parse(process.env.REVIEW_DATA||'{}')}}}})",
-    "if(get('--method')==='PUT'){",
-    "if(!a.includes('sha='+p.headRefOid)||!a.includes('merge_method=squash'))process.exit(1)",
-    "fs.writeFileSync(file,JSON.stringify({...p,state:'MERGED'}))",
-    "if(process.env.LOSTMERGE)process.exit(1);return print({merged:true})}",
-    "if(get('--method')==='POST')return print({ok:true})",
-    "if(a[0]==='repo')print({defaultBranchRef:{name:'main'}})",
-    "else if(a[0]==='api') console.log(process.env.BASE)",
-    "else if(get('--repo')!=='github.com/acme/example')process.exit(9)",
-    "else if(a[1]==='list')print(p?[p]:[])",
-    "else if(a[1]==='view' && a[2]==='42')print(p)",
-    "else if(a[1]==='create'){",
-    "const sha=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+get('--head')],{encoding:'utf8'}).split('\\t')[0]",
-    "fs.writeFileSync(file,JSON.stringify({number:42,url:'"+url+"',headRefName:get('--head'),baseRefName:get('--base'),isCrossRepository:false,state:'OPEN',headRefOid:sha,isDraft:a.includes('--draft'),statusCheckRollup:[]}))",
-    "if(process.env.LOST)process.exit(1);console.log('"+url+"')",
-    "}else process.exit(7)"
-  ].join('\n'))
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  fs.writeFileSync(
+    path.join(r.bin, 'git'),
+    [
+      '#!/bin/sh',
+      'case " $* " in',
+      '  *" remote get-url --push "*) echo "git@github.com:$PUSH.git";;',
+      '  *" remote get-url "*) echo https://github.com/Acme/Example.git;;',
+      '  *) exec "' + git + '" "$@";;',
+      'esac',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+  r.env.PUSH = 'Acme/Example'
+  r.stub(
+    'gh',
+    [
+      "const fs=require('fs'),a=process.argv.slice(2),file=process.env.PR",
+      "fs.appendFileSync(process.env.CALLS,JSON.stringify(a)+'\\n')",
+      'const print=x=>console.log(JSON.stringify(x)), get=k=>a[a.indexOf(k)+1]',
+      'const p=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):null',
+      "if(p&&process.env.TRACK_PUSH&&a[1]==='view'){",
+      "p.headRefOid=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+p.headRefName],{encoding:'utf8'}).split('\\t')[0]",
+      'fs.writeFileSync(file,JSON.stringify(p))}',
+      "if(a[1]==='graphql')return print({data:{repository:{pullRequest:{...p,...JSON.parse(process.env.REVIEW_DATA||'{}')}}}})",
+      "if(get('--method')==='PUT'){",
+      "if(!a.includes('sha='+p.headRefOid)||!a.includes('merge_method=squash'))process.exit(1)",
+      "fs.writeFileSync(file,JSON.stringify({...p,state:'MERGED'}))",
+      'if(process.env.LOSTMERGE)process.exit(1);return print({merged:true})}',
+      "if(get('--method')==='POST')return print({ok:true})",
+      "if(a[0]==='repo')print({defaultBranchRef:{name:'main'}})",
+      "else if(a[0]==='api') console.log(process.env.BASE)",
+      "else if(get('--repo')!=='github.com/acme/example')process.exit(9)",
+      "else if(a[1]==='list')print(p?[p]:[])",
+      "else if(a[1]==='view' && a[2]==='42')print(p)",
+      "else if(a[1]==='create'){",
+      "const sha=require('child_process').execFileSync('git',['ls-remote','--refs','origin','refs/heads/'+get('--head')],{encoding:'utf8'}).split('\\t')[0]",
+      "fs.writeFileSync(file,JSON.stringify({number:42,url:'" +
+        url +
+        "',headRefName:get('--head'),baseRefName:get('--base'),isCrossRepository:false,state:'OPEN',headRefOid:sha,isDraft:a.includes('--draft'),statusCheckRollup:[]}))",
+      "if(process.env.LOST)process.exit(1);console.log('" + url + "')",
+      '}else process.exit(7)',
+    ].join('\n'),
+  )
   r.init()
-  const head=r.develop()
-  const audit=()=>r.call('audit','--review',r.review(head))
-  const patch=(fields:object)=>fs.writeFileSync(r.env.PR!,JSON.stringify({...JSON.parse(fs.readFileSync(r.env.PR!,'utf8')),...fields}))
-  const calls=()=>fs.readFileSync(r.env.CALLS!,'utf8').trim().split('\n').map(line=>JSON.parse(line))
-  return {...r,bare,head,audit,patch,calls}
+  const head = r.develop()
+  const audit = () => r.call('audit', '--review', r.review(head))
+  const patch = (fields: object) =>
+    fs.writeFileSync(r.env.PR!, JSON.stringify({ ...JSON.parse(fs.readFileSync(r.env.PR!, 'utf8')), ...fields }))
+  const calls = () =>
+    fs
+      .readFileSync(r.env.CALLS!, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+  return { ...r, bare, head, audit, patch, calls }
 }
 
-function mockFeishu(r:ReturnType<typeof fixture>) {
-  const mock=path.join(r.bin,'fetch.cjs'), log=path.join(r.tmp,'messages')
-  fs.writeFileSync(mock,`
+function mockFeishu(r: ReturnType<typeof fixture>) {
+  const mock = path.join(r.bin, 'fetch.cjs'),
+    log = path.join(r.tmp, 'messages')
+  fs.writeFileSync(
+    mock,
+    `
     global.fetch=async (hook,options)=>{
       require('fs').appendFileSync(process.env.MESSAGES,options.body+'\\n')
       if (process.env.LOST_REPLY) throw Error(hook)
       return Response.json({code:0})
     }
-  `)
-  Object.assign(r.env,{NODE_OPTIONS:'--require "'+mock+'"',MESSAGES:log,
-    FLEET_FEISHU_WEBHOOK:'https://open.feishu.cn/open-apis/bot/v2/hook/private-token'})
-  return ()=>fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)):[]
+  `,
+  )
+  Object.assign(r.env, {
+    NODE_OPTIONS: '--require "' + mock + '"',
+    MESSAGES: log,
+    FLEET_FEISHU_WEBHOOK: 'https://open.feishu.cn/open-apis/bot/v2/hook/private-token',
+  })
+  return () =>
+    fs.existsSync(log)
+      ? fs
+          .readFileSync(log, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+      : []
 }
 
-test('Feishu review requires a gate and confirmed creation, then sends the submitted title and verified URL once',t=>{
-  const r=fixture(t), messages=mockFeishu(r)
-  const args=['pr','create','--notify-feishu','all','--title','Requested title']
+test('Feishu review requires a gate and confirmed creation, then sends the submitted title and verified URL once', (t) => {
+  const r = fixture(t),
+    messages = mockFeishu(r)
+  const args = ['pr', 'create', '--notify-feishu', 'all', '--title', 'Requested title']
   r.fail(...args)
-  r.fail('pr','checks','--notify-feishu','all')
-  assert.deepEqual(messages(),[])
+  r.fail('pr', 'checks', '--notify-feishu', 'all')
+  assert.deepEqual(messages(), [])
   r.audit()
-  const pr=r.call(...args)
-  assert.equal(pr.url,url)
-  assert.equal(pr.feishu,'sent')
-  assert.match(r.call(...args).feishu,/skipped/)
-  assert.equal(r.call('pr').feishu,undefined)
-  assert.deepEqual(messages(),[{msg_type:'text',content:{text:'<at user_id="all">All</at>\nPR review requested: Requested title\n'+url}}])
+  const pr = r.call(...args)
+  assert.equal(pr.url, url)
+  assert.equal(pr.feishu, 'sent')
+  assert.match(r.call(...args).feishu, /skipped/)
+  assert.equal(r.call('pr').feishu, undefined)
+  assert.deepEqual(messages(), [
+    { msg_type: 'text', content: { text: '<at user_id="all">All</at>\nPR review requested: Requested title\n' + url } },
+  ])
 })
 
-test('uncertain Feishu delivery preserves successful publication and never retries',t=>{
-  const r=fixture(t), messages=mockFeishu(r)
+test('uncertain Feishu delivery preserves successful publication and never retries', (t) => {
+  const r = fixture(t),
+    messages = mockFeishu(r)
   r.audit()
-  r.env.LOST_REPLY='1'
-  const result=r.invoke('pr','create','--notify-feishu','none')
-  assert.equal(result.status,0)
-  assert.match(result.stdout,/Feishu review notification: unconfirmed/)
-  assert.equal(result.stdout.trim().split('\n').at(-1),url)
-  assert.doesNotMatch(result.stdout+result.stderr,/private-token/)
-  assert.equal(r.call('pr','create','--notify-feishu','all').url,url)
-  assert.equal(messages().length,1)
+  r.env.LOST_REPLY = '1'
+  const result = r.invoke('pr', 'create', '--notify-feishu', 'none')
+  assert.equal(result.status, 0)
+  assert.match(result.stdout, /Feishu review notification: unconfirmed/)
+  assert.equal(result.stdout.trim().split('\n').at(-1), url)
+  assert.doesNotMatch(result.stdout + result.stderr, /private-token/)
+  assert.equal(r.call('pr', 'create', '--notify-feishu', 'all').url, url)
+  assert.equal(messages().length, 1)
 })
 
-test('gate → exact Git push → draft PR → reuse → clickable URL → checks and repair',t=>{
-  const r=fixture(t)
-  r.fail('pr','create')
+test('gate → exact Git push → draft PR → reuse → clickable URL → checks and repair', (t) => {
+  const r = fixture(t)
+  r.fail('pr', 'create')
   assert.ok(!fs.existsSync(r.env.CALLS!))
   r.audit()
-  const messages=mockFeishu(r)
-  r.env.LOST='1'
-  const p=r.call('pr','create','--draft','--title','My change','--notify-feishu','all')
-  assert.match(p.feishu,/skipped/)
-  assert.deepEqual(messages(),[])
-  assert.equal(p.url,url)
-  assert.equal(p.draft,true)
-  assert.equal(p.ci,'none')
-  assert.equal(r.call('pr','checks').ci,'none')
-  assert.equal(r.git(r.bare,'rev-parse','integration'),r.head)
-  assert.equal(r.call('pr','create').number,42)
-  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
-  assert.equal(r.invoke('pr').stdout.trim().split('\n').at(-1),url)
-  assert.equal(r.invoke('status').stdout.trim().split('\n').at(-1),url)
-  r.call('pr','open')
+  const messages = mockFeishu(r)
+  r.env.LOST = '1'
+  const p = r.call('pr', 'create', '--draft', '--title', 'My change', '--notify-feishu', 'all')
+  assert.match(p.feishu, /skipped/)
+  assert.deepEqual(messages(), [])
+  assert.equal(p.url, url)
+  assert.equal(p.draft, true)
+  assert.equal(p.ci, 'none')
+  assert.equal(r.call('pr', 'checks').ci, 'none')
+  assert.equal(r.git(r.bare, 'rev-parse', 'integration'), r.head)
+  assert.equal(r.call('pr', 'create').number, 42)
+  assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
+  assert.equal(r.invoke('pr').stdout.trim().split('\n').at(-1), url)
+  assert.equal(r.invoke('status').stdout.trim().split('\n').at(-1), url)
+  r.call('pr', 'open')
   assert.ok(r.calls().at(-1).includes('--web'))
-  r.fail('pr','fix')
-  r.patch({statusCheckRollup:[{name:'unit',conclusion:'FAILURE'}]})
-  assert.equal(r.fail('pr','checks').ci,'failed')
-  assert.equal(r.call('status').progress.nextAction,'ci_failed')
-  r.patch({statusCheckRollup:[{name:'unit',status:'QUEUED'}]})
-  assert.equal(r.invoke('pr','checks').status,8)
-  r.patch({statusCheckRollup:null})
-  assert.equal(r.invoke('pr','checks').status,2)
-  r.patch({statusCheckRollup:[{name:'unit',conclusion:'FAILURE'}]})
-  assert.match(r.call('pr','fix').action,/original host/)
-  r.patch({statusCheckRollup:[],reviewDecision:'CHANGES_REQUESTED'})
-  assert.match(r.call('pr','fix').action,/repair/)
-  assert.equal(r.call('status').progress.nextAction,'changes_requested')
-  assert.equal(r.call('status').pr.review,'CHANGES_REQUESTED')
-  r.patch({headRefOid:r.base})
-  assert.equal(r.call('pr').stale,true)
-  assert.equal(r.invoke('pr','checks').status,2)
-  r.fail('pr','fix')
-  r.fail('pr','create')
-  assert.ok(!r.calls().some(a=>a.includes('merge')))
+  r.fail('pr', 'fix')
+  r.patch({ statusCheckRollup: [{ name: 'unit', conclusion: 'FAILURE' }] })
+  assert.equal(r.fail('pr', 'checks').ci, 'failed')
+  assert.equal(r.call('status').progress.nextAction, 'ci_failed')
+  r.patch({ statusCheckRollup: [{ name: 'unit', status: 'QUEUED' }] })
+  assert.equal(r.invoke('pr', 'checks').status, 8)
+  r.patch({ statusCheckRollup: null })
+  assert.equal(r.invoke('pr', 'checks').status, 2)
+  r.patch({ statusCheckRollup: [{ name: 'unit', conclusion: 'FAILURE' }] })
+  assert.match(r.call('pr', 'fix').action, /original host/)
+  r.patch({ statusCheckRollup: [], reviewDecision: 'CHANGES_REQUESTED' })
+  assert.match(r.call('pr', 'fix').action, /repair/)
+  assert.equal(r.call('status').progress.nextAction, 'changes_requested')
+  assert.equal(r.call('status').pr.review, 'CHANGES_REQUESTED')
+  r.patch({ headRefOid: r.base })
+  assert.equal(r.call('pr').stale, true)
+  assert.equal(r.invoke('pr', 'checks').status, 2)
+  r.fail('pr', 'fix')
+  r.fail('pr', 'create')
+  assert.ok(!r.calls().some((a) => a.includes('merge')))
 })
 
-test('wrong target, mismatched remote and changed integration block publication',t=>{
-  const r=fixture(t)
+test('wrong target, mismatched remote and changed integration block publication', (t) => {
+  const r = fixture(t)
   r.audit()
-  r.fail('pr','create','--base','integration')
-  r.env.PUSH='Acme/Elsewhere'
-  assert.match(r.fail('pr','create').message,/destination/)
-  assert.equal(r.git(r.cwd,'ls-remote','--refs','origin','refs/heads/integration'),'')
-  r.env.PUSH='Acme/Example'
-  fs.writeFileSync(path.join(r.cwd,'api'),'after audit')
+  r.fail('pr', 'create', '--base', 'integration')
+  r.env.PUSH = 'Acme/Elsewhere'
+  assert.match(r.fail('pr', 'create').message, /destination/)
+  assert.equal(r.git(r.cwd, 'ls-remote', '--refs', 'origin', 'refs/heads/integration'), '')
+  r.env.PUSH = 'Acme/Example'
+  fs.writeFileSync(path.join(r.cwd, 'api'), 'after audit')
   r.commit(r.cwd)
-  r.fail('pr','create')
-  assert.equal(r.git(r.cwd,'ls-remote','--refs','origin','refs/heads/integration'),'')
+  r.fail('pr', 'create')
+  assert.equal(r.git(r.cwd, 'ls-remote', '--refs', 'origin', 'refs/heads/integration'), '')
 })
 
-test('missing gh does not block the local gate, and worker cannot publish',t=>{
-  const r=fixture(t)
+test('missing gh does not block the local gate, and worker cannot publish', (t) => {
+  const r = fixture(t)
   r.audit()
-  r.env.FLEET_ROLE='api'
-  r.env.FLEET_NAME='demo'
-  r.fail('pr','create')
+  r.env.FLEET_ROLE = 'api'
+  r.env.FLEET_NAME = 'demo'
+  r.fail('pr', 'create')
   delete r.env.FLEET_ROLE
-  fs.unlinkSync(path.join(r.bin,'gh'))
-  r.env.PATH=r.bin
-  assert.equal(r.call('gate').state,'pass')
-  assert.match(r.fail('pr').message,/gh auth login/)
+  fs.unlinkSync(path.join(r.bin, 'gh'))
+  r.env.PATH = r.bin
+  assert.equal(r.call('gate').state, 'pass')
+  assert.match(r.fail('pr').message, /gh auth login/)
 })
 
-test('CI distinguishes absent, unknown, pending and failing contexts',()=>{
-  assert.equal(checks([]).ci,'none')
-  assert.equal(checks(null).ci,'unknown')
-  assert.equal(checks([{status:'COMPLETED'}]).ci,'unknown')
-  assert.equal(checks([{state:'SUCCESS'},{conclusion:'SKIPPED'}]).ci,'passed')
-  assert.equal(checks([{status:'IN_PROGRESS'}]).ci,'pending')
-  assert.equal(checks([{state:'PENDING'},{conclusion:'CANCELLED'}]).ci,'failed')
+test('CI distinguishes absent, unknown, pending and failing contexts', () => {
+  assert.equal(checks([]).ci, 'none')
+  assert.equal(checks(null).ci, 'unknown')
+  assert.equal(checks([{ status: 'COMPLETED' }]).ci, 'unknown')
+  assert.equal(checks([{ state: 'SUCCESS' }, { conclusion: 'SKIPPED' }]).ci, 'passed')
+  assert.equal(checks([{ status: 'IN_PROGRESS' }]).ci, 'pending')
+  assert.equal(checks([{ state: 'PENDING' }, { conclusion: 'CANCELLED' }]).ci, 'failed')
 })
 
-test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p',
-  {skip:!typesKeys,timeout:60000},async t=>{
-  const r=fixture(t)
+test('TUI renders a verified OSC 8 link, refreshes with u and opens it with p', {
+  skip: !typesKeys,
+  timeout: 60000,
+}, async (t) => {
+  const r = fixture(t)
   r.audit()
-  r.call('pr','create')
-  r.patch({reviewDecision:'APPROVED'})
-  const child=openTerminal('stty rows 26 cols 120; node "'+cli+'" tui',
-    {cwd:r.cwd,env:{...r.env,TERM:'xterm-256color'}})
-  t.after(()=>{if(child.exitCode===null)child.kill()})
-  let out='',step=0
-  await new Promise<void>((resolve,reject)=>{
-    child.stdout.on('data',chunk=>{
-      out+=chunk
-      if (!step && out.includes('\x1b]8;;'+url+'\x1b\\PR #42')) {step++;child.stdin.write('u')}
-      if(step===1 && out.includes('Review APPROVED')) {step++;child.stdin.write('p')}
-      if (step===2 && out.includes('Opening '+url)) {step++; child.stdin.write('q')}
-    })
-    child.on('exit',code=>code===0?resolve():reject(Error(out)))
+  r.call('pr', 'create')
+  r.patch({ reviewDecision: 'APPROVED' })
+  const child = openTerminal('stty rows 26 cols 120; node "' + cli + '" tui', {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm-256color' },
   })
-  assert.equal(step,3)
+  t.after(() => {
+    if (child.exitCode === null) child.kill()
+  })
+  let out = '',
+    step = 0
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+      if (!step && out.includes('\x1b]8;;' + url + '\x1b\\PR #42')) {
+        step++
+        child.stdin.write('u')
+      }
+      if (step === 1 && out.includes('Review APPROVED')) {
+        step++
+        child.stdin.write('p')
+      }
+      if (step === 2 && out.includes('Opening ' + url)) {
+        step++
+        child.stdin.write('q')
+      }
+    })
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(Error(out))))
+  })
+  assert.equal(step, 3)
   assert.ok(out.split('\x1b[?1049l').at(-1)?.includes(url))
-  for(let n=0;n<60&&!r.calls().some(a=>a.includes('--web'));n++) await new Promise(resolve=>setTimeout(resolve,100))
-  assert.ok(r.calls().some(a=>a.includes('--web')))
+  for (let n = 0; n < 60 && !r.calls().some((a) => a.includes('--web')); n++)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.ok(r.calls().some((a) => a.includes('--web')))
 })
 
-function managed(r:ReturnType<typeof repo>,code='') {
-  r.stub('codex',"console.log(JSON.stringify({type:'thread.started',thread_id:'"+sid+"'}))\n"+code+"\nconsole.log(JSON.stringify({type:'turn.completed'}))")
-  const state=r.call('history')
-  state.leader={id:'leader',state:'idle',timeout:35,
-    agent:{tool:'codex',vendor:'openai',binary:path.join(r.bin,'codex')},
-    runs:[{state:'passed',id:'prior',session:sid,evidence:'observed'}]}
-  state.mail=[]
-  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(state))
+function managed(r: ReturnType<typeof repo>, code = '') {
+  r.stub(
+    'codex',
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'" +
+      sid +
+      "'}))\n" +
+      code +
+      "\nconsole.log(JSON.stringify({type:'turn.completed'}))",
+  )
+  const state = r.call('history')
+  state.leader = {
+    id: 'leader',
+    state: 'idle',
+    timeout: 35,
+    agent: { tool: 'codex', vendor: 'openai', binary: path.join(r.bin, 'codex') },
+    runs: [{ state: 'passed', id: 'prior', session: sid, evidence: 'observed' }],
+  }
+  state.mail = []
+  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(state))
 }
 
-test('grant wakes the original leader to publish one draft on the exact head',async t=>{
-  const r=fixture(t)
+test('grant wakes the original leader to publish one draft on the exact head', async (t) => {
+  const r = fixture(t)
   r.audit()
-  managed(r,"require('child_process').execFileSync(process.execPath,["+JSON.stringify(cli)+",'pr','create','--draft'])")
-  assert.equal(r.call('pr','allow','--draft').allowed.head,r.head)
+  managed(
+    r,
+    "require('child_process').execFileSync(process.execPath,[" + JSON.stringify(cli) + ",'pr','create','--draft'])",
+  )
+  assert.equal(r.call('pr', 'allow', '--draft').allowed.head, r.head)
   let s
-  const deadline=Date.now()+45000
-  while(Date.now()<deadline) {
-    s=JSON.parse(fs.readFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),'utf8'))
-    if(s.leader.runs.length===2 && s.leader.state!=='running') break
-    await new Promise(resolve=>setTimeout(resolve,100))
+  const deadline = Date.now() + 45000
+  while (Date.now() < deadline) {
+    s = JSON.parse(fs.readFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), 'utf8'))
+    if (s.leader.runs.length === 2 && s.leader.state !== 'running') break
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  assert.equal(s.leader.state,'idle')
-  assert.equal(s.publication,undefined)
-  assert.equal(s.pr.url,url)
-  assert.equal(s.pr.draft,true)
-  assert.equal(r.git(r.bare,'rev-parse','integration'),r.head)
-  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+  assert.equal(s.leader.state, 'idle')
+  assert.equal(s.publication, undefined)
+  assert.equal(s.pr.url, url)
+  assert.equal(s.pr.draft, true)
+  assert.equal(r.git(r.bare, 'rev-parse', 'integration'), r.head)
+  assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
-test('fix wakes the original managed session once per PR head and does not publish',async t=>{
-  const r=fixture(t)
+test('fix wakes the original managed session once per PR head and does not publish', async (t) => {
+  const r = fixture(t)
   r.audit()
-  r.call('pr','create')
-  r.patch({reviewDecision:'CHANGES_REQUESTED'})
+  r.call('pr', 'create')
+  r.patch({ reviewDecision: 'CHANGES_REQUESTED' })
   managed(r)
-  assert.equal(r.call('pr','fix').action,'queued')
-  assert.equal(r.call('pr','fix').action,'already requested')
-  for(let n=0;n<40;n++){
-    const c=r.call('history').leader
-    if(c.runs.length===2 && c.state==='idle') break
-    await new Promise(resolve=>setTimeout(resolve,100))
+  assert.equal(r.call('pr', 'fix').action, 'queued')
+  assert.equal(r.call('pr', 'fix').action, 'already requested')
+  for (let n = 0; n < 40; n++) {
+    const c = r.call('history').leader
+    if (c.runs.length === 2 && c.state === 'idle') break
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  const c=r.call('history').leader
-  assert.equal(c.runs.length,2)
-  assert.equal(c.runs[1].evidence,'confirmed')
-  assert.equal(r.call('pr','fix','--retry').action,'queued')
-  for(let n=0;n<40;n++){
-    const c=r.call('history').leader
-    if(c.runs.length===3 && c.state==='idle') break
-    await new Promise(resolve=>setTimeout(resolve,100))
+  const c = r.call('history').leader
+  assert.equal(c.runs.length, 2)
+  assert.equal(c.runs[1].evidence, 'confirmed')
+  assert.equal(r.call('pr', 'fix', '--retry').action, 'queued')
+  for (let n = 0; n < 40; n++) {
+    const c = r.call('history').leader
+    if (c.runs.length === 3 && c.state === 'idle') break
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  assert.equal(r.call('pr','fix','--retry').action,'already requested')
-  assert.equal(r.call('history').leader.runs.length,3)
-  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+  assert.equal(r.call('pr', 'fix', '--retry').action, 'already requested')
+  assert.equal(r.call('history').leader.runs.length, 3)
+  assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
-test('leader needs a human one-shot grant bound to audit, head and draft',t=>{
-  const r=fixture(t)
+test('leader needs a human one-shot grant bound to audit, head and draft', (t) => {
+  const r = fixture(t)
   r.audit()
-  const s=r.call('history')
-  s.leader={state:'running',id:'leader',agent:{tool:'codex',vendor:'openai'},runs:[{id:'turn'}]}
-  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
-  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_TURN:'turn',FLEET_NAME:'demo'})
-  const messages=mockFeishu(r)
-  r.env.FLEET_FEISHU_DEFAULT_MENTION='all'
-  r.fail('pr','create','--notify-feishu','all')
-  r.fail('pr','allow')
+  const s = r.call('history')
+  s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
+  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
+  const messages = mockFeishu(r)
+  r.env.FLEET_FEISHU_DEFAULT_MENTION = 'all'
+  r.fail('pr', 'create', '--notify-feishu', 'all')
+  r.fail('pr', 'allow')
   delete r.env.FLEET_ROLE
-  r.call('pr','allow','--draft')
+  r.call('pr', 'allow', '--draft')
   r.audit()
-  r.env.FLEET_ROLE='leader'
-  r.fail('pr','create','--draft')
+  r.env.FLEET_ROLE = 'leader'
+  r.fail('pr', 'create', '--draft')
   delete r.env.FLEET_ROLE
-  r.call('pr','allow','--draft')
-  r.env.FLEET_ROLE='leader'
-  r.fail('pr','create')
-  assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
-  assert.equal(r.call('pr','create','--draft').url,url)
-  assert.deepEqual(messages(),[])
-  r.fail('pr','create','--draft')
+  r.call('pr', 'allow', '--draft')
+  r.env.FLEET_ROLE = 'leader'
+  r.fail('pr', 'create')
+  assert.equal(r.git(r.cwd, 'ls-remote', 'origin', 'refs/heads/integration'), '')
+  assert.equal(r.call('pr', 'create', '--draft').url, url)
+  assert.deepEqual(messages(), [])
+  r.fail('pr', 'create', '--draft')
 })
 
-test('a reverted out-of-scope file in a merged side branch blocks publication',t=>{
-  const r=fixture(t)
-  r.git(r.cwd,'switch','-c','side')
-  const f=path.join(r.cwd,'outside')
-  fs.writeFileSync(f,'private')
+test('a reverted out-of-scope file in a merged side branch blocks publication', (t) => {
+  const r = fixture(t)
+  r.git(r.cwd, 'switch', '-c', 'side')
+  const f = path.join(r.cwd, 'outside')
+  fs.writeFileSync(f, 'private')
   r.commit(r.cwd)
   fs.unlinkSync(f)
   r.commit(r.cwd)
-  r.git(r.cwd,'switch','integration')
-  r.git(r.cwd,'merge','--no-ff','side','-m','merge')
-  const head=r.git(r.cwd,'rev-parse','HEAD')
-  assert.match(r.fail('audit','--review',r.review(head)).error,/history/)
-  r.fail('pr','create')
-  assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
+  r.git(r.cwd, 'switch', 'integration')
+  r.git(r.cwd, 'merge', '--no-ff', 'side', '-m', 'merge')
+  const head = r.git(r.cwd, 'rev-parse', 'HEAD')
+  assert.match(r.fail('audit', '--review', r.review(head)).error, /history/)
+  r.fail('pr', 'create')
+  assert.equal(r.git(r.cwd, 'ls-remote', 'origin', 'refs/heads/integration'), '')
 })
 
-test('PR refresh distinguishes pending review, closed and merged on the same commit',t=>{
-  const r=fixture(t)
+test('PR refresh distinguishes pending review, closed and merged on the same commit', (t) => {
+  const r = fixture(t)
   r.audit()
-  r.call('pr','create')
-  for(const [state,expected] of [['OPEN','awaiting_review'],['CLOSED','pr_closed'],['MERGED','merged']]){
-    r.patch({state,reviewDecision:'',statusCheckRollup:[]})
+  r.call('pr', 'create')
+  for (const [state, expected] of [
+    ['OPEN', 'awaiting_review'],
+    ['CLOSED', 'pr_closed'],
+    ['MERGED', 'merged'],
+  ]) {
+    r.patch({ state, reviewDecision: '', statusCheckRollup: [] })
     r.call('pr')
-    assert.equal(r.call('status').progress.nextAction,expected)
+    assert.equal(r.call('status').progress.nextAction, expected)
   }
 })
 
-for (const [mode,ready] of [['draft',false],['ready',true]] as const) test('--publish '+mode+' at startup lets the leader publish without a separate grant',t=>{
-  const r=fixture(t)
+for (const [mode, ready] of [
+  ['draft', false],
+  ['ready', true],
+] as const)
+  test('--publish ' + mode + ' at startup lets the leader publish without a separate grant', (t) => {
+    const r = fixture(t)
+    r.audit()
+    const s = r.call('history')
+    s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
+    s.autoPublish = mode
+    fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+    Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
+    if (ready) assert.equal(r.call('pr', 'create').url, url)
+    else {
+      assert.match(r.invoke('pr', 'create').stderr, /draft PRs only/)
+      assert.equal(r.git(r.cwd, 'ls-remote', 'origin', 'refs/heads/integration'), '')
+      assert.equal(r.call('pr', 'create', '--draft').url, url)
+    }
+  })
+
+test('edits outside Fleet revoke the audit before a push even when the integration SHA is unchanged', (t) => {
+  const r = fixture(t)
   r.audit()
-  const s=r.call('history')
-  s.leader={state:'running',id:'leader',agent:{tool:'codex',vendor:'openai'},runs:[{id:'turn'}]}
-  s.autoPublish=mode
-  fs.writeFileSync(path.join(r.cwd,'.git/fleet-node/demo/state.json'),JSON.stringify(s))
-  Object.assign(r.env,{FLEET_ROLE:'leader',FLEET_TURN:'turn',FLEET_NAME:'demo'})
-  if (ready) assert.equal(r.call('pr','create').url,url)
-  else {
-    assert.match(r.invoke('pr','create').stderr,/draft PRs only/)
-    assert.equal(r.git(r.cwd,'ls-remote','origin','refs/heads/integration'),'')
-    assert.equal(r.call('pr','create','--draft').url,url)
+  const worker = r.call('history').tasks[0]
+  const file = path.join(worker.worktree, 'api')
+  const source = fs.readFileSync(file)
+  fs.writeFileSync(file, 'manual edit')
+  assert.match(r.fail('pr', 'create').message, /Worker checkout changed/)
+  assert.equal(fs.existsSync(r.env.CALLS!), false)
+  fs.writeFileSync(file, source)
+  assert.equal(r.call('history').audits.at(-1).state, 'superseded')
+  assert.match(r.fail('gate').message, /stale or failed audit/)
+  r.audit()
+  assert.equal(r.call('gate').state, 'pass')
+  fs.writeFileSync(path.join(r.cwd, 'api'), 'another edit')
+  assert.match(r.fail('pr', 'create').message, /Integration checkout changed/)
+  assert.equal(fs.existsSync(r.env.CALLS!), false)
+})
+
+const page = (...nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } })
+function reviewed(oid: string, ci = 'SUCCESS') {
+  return {
+    author: { login: 'author' },
+    assignees: page({ login: 'owner' }),
+    reviewDecision: 'APPROVED',
+    latestOpinionatedReviews: page({ state: 'APPROVED', commit: { oid }, author: { login: 'peer' } }),
+    reviewRequests: { totalCount: 0 },
+    reviewThreads: page(),
+    mergeStateStatus: 'CLEAN',
+    commits: page({ commit: { oid, statusCheckRollup: { state: ci } } }),
   }
-})
-
-test('edits outside Fleet revoke the audit before a push even when the integration SHA is unchanged',t=>{
-  const r=fixture(t)
-  r.audit()
-  const worker=r.call('history').tasks[0]
-  const file=path.join(worker.worktree,'api')
-  const source=fs.readFileSync(file)
-  fs.writeFileSync(file,'manual edit')
-  assert.match(r.fail('pr','create').message,/Worker checkout changed/)
-  assert.equal(fs.existsSync(r.env.CALLS!),false)
-  fs.writeFileSync(file,source)
-  assert.equal(r.call('history').audits.at(-1).state,'superseded')
-  assert.match(r.fail('gate').message,/stale or failed audit/)
-  r.audit()
-  assert.equal(r.call('gate').state,'pass')
-  fs.writeFileSync(path.join(r.cwd,'api'),'another edit')
-  assert.match(r.fail('pr','create').message,/Integration checkout changed/)
-  assert.equal(fs.existsSync(r.env.CALLS!),false)
-})
-
-const page=(...nodes:object[])=>({nodes,pageInfo:{hasNextPage:false}})
-function reviewed(oid:string,ci='SUCCESS') {
-  return {author:{login:'author'},assignees:page({login:'owner'}),reviewDecision:'APPROVED',
-    latestOpinionatedReviews:page({state:'APPROVED',commit:{oid},author:{login:'peer'}}),
-    reviewRequests:{totalCount:0},reviewThreads:page(),mergeStateStatus:'CLEAN',
-    commits:page({commit:{oid,statusCheckRollup:{state:ci}}})}
 }
 
-test('merge needs current independent approval, complete discussions and positive checks',()=>{
-  const p={headRefOid:'new',isDraft:false,...reviewed('new')}
-  const decide=(patch:object)=>reviewAction({...p,...patch},'new')
-  assert.equal(decide({}),'merge')
-  assert.equal(decide({latestOpinionatedReviews:reviewed('old').latestOpinionatedReviews}),'review')
-  assert.equal(decide({author:{login:'peer'}}),'review')
-  assert.equal(decide({reviewRequests:{totalCount:1}}),'review')
-  assert.equal(decide({mergeStateStatus:'BLOCKED'}),'blocked')
-  assert.equal(decide({isDraft:true}),'blocked')
-  for (const ci of ['PENDING','EXPECTED','']) assert.equal(decide(reviewed('new',ci)),'checks')
-  assert.equal(decide(reviewed('new','FAILURE')),'repair')
-  for (const oid of ['old','new']) {
-    const action=oid==='new'?'repair':'unresolved'
-    assert.equal(decide({latestOpinionatedReviews:page({state:'CHANGES_REQUESTED',commit:{oid}})}),action)
-    assert.equal(decide({reviewThreads:page({isResolved:false,comments:page({originalCommit:{oid}})})}),action)
+test('merge needs current independent approval, complete discussions and positive checks', () => {
+  const p = { headRefOid: 'new', isDraft: false, ...reviewed('new') }
+  const decide = (patch: object) => reviewAction({ ...p, ...patch }, 'new')
+  assert.equal(decide({}), 'merge')
+  assert.equal(decide({ latestOpinionatedReviews: reviewed('old').latestOpinionatedReviews }), 'review')
+  assert.equal(decide({ author: { login: 'peer' } }), 'review')
+  assert.equal(decide({ reviewRequests: { totalCount: 1 } }), 'review')
+  assert.equal(decide({ mergeStateStatus: 'BLOCKED' }), 'blocked')
+  assert.equal(decide({ isDraft: true }), 'blocked')
+  for (const ci of ['PENDING', 'EXPECTED', '']) assert.equal(decide(reviewed('new', ci)), 'checks')
+  assert.equal(decide(reviewed('new', 'FAILURE')), 'repair')
+  for (const oid of ['old', 'new']) {
+    const action = oid === 'new' ? 'repair' : 'unresolved'
+    assert.equal(decide({ latestOpinionatedReviews: page({ state: 'CHANGES_REQUESTED', commit: { oid } }) }), action)
+    assert.equal(
+      decide({ reviewThreads: page({ isResolved: false, comments: page({ originalCommit: { oid } }) }) }),
+      action,
+    )
   }
-  assert.throws(()=>decide({reviewThreads:{nodes:[],pageInfo:{hasNextPage:true}}}),/Incomplete/)
-  assert.throws(()=>decide({headRefOid:'unexpected'}),/head changed/)
+  assert.throws(() => decide({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } }), /Incomplete/)
+  assert.throws(() => decide({ headRefOid: 'unexpected' }), /head changed/)
 })
 
-function automated(r:ReturnType<typeof fixture>,rounds?:string[]) {
+function automated(r: ReturnType<typeof fixture>, rounds?: string[]) {
   managed(r)
-  const dir=path.join(r.cwd,'.git/fleet-node/demo'),file=path.join(dir,'state.json')
-  const read=()=>JSON.parse(fs.readFileSync(file,'utf8'))
-  const s=read()
-  s.autoPublish='merge'
-  if (rounds) s.follow={...s.pr,audit:s.gated,startRepairs:0,rounds,phase:'review'}
-  fs.writeFileSync(file,JSON.stringify(s))
-  const mod=new URL('../src/orchestration/follow-pr.ts',import.meta.url).href
-  const poll=()=>execFileSync(process.execPath,['--input-type=module','-e',
-    'import {pollPR} from '+JSON.stringify(mod)+'; pollPR(process.argv[1])',dir],
-    {env:r.env,cwd:r.cwd,stdio:'pipe',timeout:15000})
-  return {read,poll}
+  const dir = path.join(r.cwd, '.git/fleet-node/demo'),
+    file = path.join(dir, 'state.json')
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  const s = read()
+  s.autoPublish = 'merge'
+  if (rounds) s.follow = { ...s.pr, audit: s.gated, startRepairs: 0, rounds, phase: 'review' }
+  fs.writeFileSync(file, JSON.stringify(s))
+  const mod = new URL('../src/orchestration/follow-pr.ts', import.meta.url).href
+  const poll = () =>
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', 'import {pollPR} from ' + JSON.stringify(mod) + '; pollPR(process.argv[1])', dir],
+      { env: r.env, cwd: r.cwd, stdio: 'pipe', timeout: 15000 },
+    )
+  return { read, poll }
 }
 
-test('opt-in publication starts a monitor, reconciles a lost merge reply and mentions the owner once',async t=>{
-  const r=fixture(t)
+test('opt-in publication starts a monitor, reconciles a lost merge reply and mentions the owner once', async (t) => {
+  const r = fixture(t)
   r.audit()
-  const {read,poll}=automated(r)
-  r.env.REVIEW_DATA=JSON.stringify(reviewed(r.head))
-  r.env.LOSTMERGE='1'
-  r.fail('pr','create','--draft')
-  r.call('pr','create')
-  await until(read,'the follow-up to finish',s=>s.follow.phase==='failed' || s.follow.notification)
-  const f=read().follow
-  assert.equal(f.phase,'merged',JSON.stringify(f))
-  assert.equal(f.notification,'sent')
-  assert.equal(read().pr.ci,'passed')
+  const { read, poll } = automated(r)
+  r.env.REVIEW_DATA = JSON.stringify(reviewed(r.head))
+  r.env.LOSTMERGE = '1'
+  r.fail('pr', 'create', '--draft')
+  r.call('pr', 'create')
+  await until(read, 'the follow-up to finish', (s) => s.follow.phase === 'failed' || s.follow.notification)
+  const f = read().follow
+  assert.equal(f.phase, 'merged', JSON.stringify(f))
+  assert.equal(f.notification, 'sent')
+  assert.equal(read().pr.ci, 'passed')
   poll()
-  const writes=r.calls().filter(a=>a.includes('--method'))
-  assert.equal(writes.length,2)
-  assert.ok(writes[0].includes('sha='+r.head))
+  const writes = r.calls().filter((a) => a.includes('--method'))
+  assert.equal(writes.length, 2)
+  assert.ok(writes[0].includes('sha=' + r.head))
   assert.ok(writes[1].includes('POST') && writes[1].at(-1).includes('@owner'))
 })
 
-test('third repair wakes once per head and never merges with outstanding feedback',async t=>{
-  const r=fixture(t)
+test('third repair wakes once per head and never merges with outstanding feedback', async (t) => {
+  const r = fixture(t)
   r.audit()
-  r.call('pr','create')
-  const {poll,read}=automated(r,['one','two'])
-  r.patch(reviewed(r.head,'FAILURE'))
+  r.call('pr', 'create')
+  const { poll, read } = automated(r, ['one', 'two'])
+  r.patch(reviewed(r.head, 'FAILURE'))
   poll()
-  await until(read,'the second leader turn to finish',s=>s.leader.runs.length>=2 && s.leader.state!=='running')
+  await until(
+    read,
+    'the second leader turn to finish',
+    (s) => s.leader.runs.length >= 2 && s.leader.state !== 'running',
+  )
   poll()
-  assert.equal(read().leader.runs.length,2)
-  assert.equal(read().follow.phase,'repairing')
-  assert.equal(read().pr.ci,'failed')
-  assert.deepEqual(read().follow.rounds,['one','two',r.head])
-  assert.equal(read().mail.filter((m:{kind:string})=>m.kind==='pr_feedback').length,1)
-  assert.ok(!r.calls().some(a=>a.includes('--method')))
+  assert.equal(read().leader.runs.length, 2)
+  assert.equal(read().follow.phase, 'repairing')
+  assert.equal(read().pr.ci, 'failed')
+  assert.deepEqual(read().follow.rounds, ['one', 'two', r.head])
+  assert.equal(read().mail.filter((m: { kind: string }) => m.kind === 'pr_feedback').length, 1)
+  assert.ok(!r.calls().some((a) => a.includes('--method')))
   // A new gate publishes on the same branch. Approval on the old commit cannot authorize the fix.
-  r.env.TRACK_PUSH='1'
-  r.call('repair','--plan',r.file({tasks:[{...task('fix'),paths:['api']}]}),'--reason','boundary','--commit',r.head)
-  const {worktree,brief}=r.call('claim','fix')
-  r.call('bind','fix','--brief',brief.id,'--session','fix-session')
-  fs.writeFileSync(path.join(worktree,'api'),'fixed\n')
+  r.env.TRACK_PUSH = '1'
+  r.call(
+    'repair',
+    '--plan',
+    r.file({ tasks: [{ ...task('fix'), paths: ['api'] }] }),
+    '--reason',
+    'boundary',
+    '--commit',
+    r.head,
+  )
+  const { worktree, brief } = r.call('claim', 'fix')
+  r.call('bind', 'fix', '--brief', brief.id, '--session', 'fix-session')
+  fs.writeFileSync(path.join(worktree, 'api'), 'fixed\n')
   r.commit(worktree)
-  const next=r.integrate('fix','--session','fix-session')
-  r.call('audit','--review',r.review(next))
+  const next = r.integrate('fix', '--session', 'fix-session')
+  r.call('audit', '--review', r.review(next))
   r.call('gate')
   poll()
-  assert.equal(read().follow.head,next)
-  assert.equal(r.git(r.bare,'rev-parse','integration'),next)
-  r.patch({...reviewed(next),latestOpinionatedReviews:reviewed(r.head).latestOpinionatedReviews})
+  assert.equal(read().follow.head, next)
+  assert.equal(r.git(r.bare, 'rev-parse', 'integration'), next)
+  r.patch({ ...reviewed(next), latestOpinionatedReviews: reviewed(r.head).latestOpinionatedReviews })
   poll()
-  assert.equal(read().follow.phase,'review')
+  assert.equal(read().follow.phase, 'review')
   r.patch(reviewed(next))
   poll()
-  assert.equal(read().follow.phase,'merged')
-  assert.equal(r.calls().filter(a=>a[1]==='create').length,1)
+  assert.equal(read().follow.phase, 'merged')
+  assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
-test('a fourth repair is refused and the author is notified once when no assignee exists',t=>{
-  const r=fixture(t)
+test('a fourth repair is refused and the author is notified once when no assignee exists', (t) => {
+  const r = fixture(t)
   r.audit()
-  r.call('pr','create')
-  const {poll,read}=automated(r,['one','two','three'])
-  r.patch({...reviewed(r.head,'FAILURE'),assignees:page()})
+  r.call('pr', 'create')
+  const { poll, read } = automated(r, ['one', 'two', 'three'])
+  r.patch({ ...reviewed(r.head, 'FAILURE'), assignees: page() })
   poll()
   poll()
-  assert.equal(read().follow.phase,'exhausted')
-  const writes=r.calls().filter(a=>a.includes('--method'))
-  assert.equal(writes.length,1)
+  assert.equal(read().follow.phase, 'exhausted')
+  const writes = r.calls().filter((a) => a.includes('--method'))
+  assert.equal(writes.length, 1)
   assert.ok(writes[0].includes('POST') && writes[0].at(-1).includes('@author'))
-  r.fail('pr','follow','--retry')
+  r.fail('pr', 'follow', '--retry')
 })
 
-test('follow-up rejects a replaced PR head and invalidated local evidence, and respects pause',t=>{
-  const r=fixture(t)
+test('follow-up rejects a replaced PR head and invalidated local evidence, and respects pause', (t) => {
+  const r = fixture(t)
   r.audit()
-  r.call('pr','create')
-  const {poll,read}=automated(r,[])
-  r.patch({...reviewed(r.head),headRefOid:r.base})
-  assert.throws(poll,/identity changed/)
-  r.patch({headRefOid:r.head})
-  fs.writeFileSync(path.join(r.cwd,'api'),'changed')
-  assert.throws(poll,/checkout changed/)
-  r.call('pr','pause')
+  r.call('pr', 'create')
+  const { poll, read } = automated(r, [])
+  r.patch({ ...reviewed(r.head), headRefOid: r.base })
+  assert.throws(poll, /identity changed/)
+  r.patch({ headRefOid: r.head })
+  fs.writeFileSync(path.join(r.cwd, 'api'), 'changed')
+  assert.throws(poll, /checkout changed/)
+  r.call('pr', 'pause')
   poll()
-  assert.equal(read().follow.phase,'paused')
-  assert.ok(!r.calls().some(a=>a.includes('--method')))
+  assert.equal(read().follow.phase, 'paused')
+  assert.ok(!r.calls().some((a) => a.includes('--method')))
 })
