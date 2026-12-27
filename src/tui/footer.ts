@@ -71,11 +71,11 @@ export function footerLines(w: number, info: Footer) {
   if (mode === 'shortcuts')
     return [
       '@agent open chat or CLI · @agent message assign work',
-      'Ctrl+X A focus Command Center · → back · /sidebar toggle',
+      'Ctrl+X A focus Command Center · → back · ? actions',
       'Ctrl+X J worker terminal / chat · Ctrl+X F Fleet',
       '← focus Command Center · Alt+←/→ switch at empty prompt',
       '!command run locally · Ctrl+C interrupt',
-      'Tab to queue message while busy · / commands · /team team view',
+      'Tab to queue message while busy · / commands',
       'Ctrl+T transcript · F3 find · F4 activity',
       'Ctrl+V paste image · Ctrl+R search prompts · ↑↓ history · PgUp/PgDn scroll',
       'F2 view Needs You or active agents when shown',

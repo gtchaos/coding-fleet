@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { repo, cli, task, sid, waitForMail, openTerminal, openScreen, typesKeys, until } from './helpers.ts'
+import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
 import { edit } from '../src/store/store.ts'
 import { post, openGate, resolveGate } from '../src/orchestration/protocol.ts'
 import { chatSendLeader, beginLeaderTurn, finishLeaderTurn } from '../src/orchestration/leader.ts'
@@ -177,43 +177,23 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
     'codex',
     "if(!prompt.includes('reply directly') || process.env.FLEET_ROLE!=='leader')process.exit(12);emit({type:'thread.started',thread_id:sid});answer('echo '+events()[0].body)",
   )
-  const child = openTerminal('stty rows 26 cols 124; node "' + cli + '" --permissions auto', {
+  const s = openScreen('node "' + cli + '" --permissions auto', 124, 26, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color' },
   })
-  t.after(() => {
-    if (child.exitCode === null) child.kill()
-  })
-  let out = '',
-    step = 0
-  await new Promise<void>((resolve, reject) => {
-    child.stdout.on('data', (chunk) => {
-      out += chunk
-      if (step === 0 && out.includes('Ask a question')) {
-        step++
-        child.stdin.write('what is a queue?\r')
-      }
-      if (step === 1 && out.includes('echo what is a queue?')) {
-        step++
-        child.stdin.write('question 2\r')
-      }
-      if (step === 2 && out.includes('echo question 2')) {
-        step++
-        child.stdin.write('question 3\r')
-      }
-      if (step === 3 && out.includes('echo question 3')) {
-        step++
-        child.stdin.write('/team\r')
-      }
-      if (step === 4 && out.slice(out.lastIndexOf('CODING FLEET')).includes('m chat')) {
-        step++
-        child.stdin.write('q')
-      }
-    })
-    child.on('exit', (code) => (code === 0 ? resolve() : reject(Error(out))))
-  })
-  assert.equal(step, 5)
-  assert.doesNotMatch(out, /TEAM \(Tab switch/)
+  t.after(() => s.child.kill())
+  await s.see('Ask a question')
+  for (const question of ['what is a queue?', 'question 2', 'question 3']) {
+    s.type(question + '\r')
+    await s.see('echo ' + question)
+  }
+  s.type('\x18a')
+  assert.match(await s.see('enter open · → back'), /Command Center/)
+  s.type('\x1b')
+  await s.see(/^(?![\s\S]*Command Center)[\s\S]*echo question 3/)
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
+  assert.doesNotMatch(s.raw(), /TEAM \(Tab switch/)
   assert.deepEqual(
     r
       .call('history')
