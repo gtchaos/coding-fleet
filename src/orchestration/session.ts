@@ -24,9 +24,26 @@ function storage(tool:string) {
   return fs.existsSync(root)?fs.realpathSync(root):path.resolve(root)
 }
 
-// External CLIs need not honor Fleet locks, so this is a best effort: the resume words each adapter declares,
-// with the ID anywhere after one, and optional native activity reports. A session a CLI switches to from
-// inside its own interface cannot be seen. The command line is never logged.
+// Whether a command line resumes the session, by the resume words its adapter declares. A flag names the
+// session in its own value. A subcommand names it in its first argument, after its options. `ps` loses the
+// quoting, so the words of a prompt look like arguments, and one that reads as a resume is taken for one.
+function resumes(args:string[],words:string[],id:string) {
+  return args.some((arg,at)=>{
+    if (words.some(word=>arg===word+'='+id)) return true
+    if (!words.includes(arg)) return false
+    if (arg.startsWith('-')) return args[at+1]===id
+    for (let i=at+1;i<args.length;i++) {
+      if (args[i]===id) return true
+      // Neither an option nor an option's value: the first argument, and it is something else.
+      if (!args[i].startsWith('-') && !args[i-1].startsWith('-')) return false
+    }
+    return false
+  })
+}
+
+// External CLIs need not honor Fleet locks, so this is a best effort: running CLIs that resume the session,
+// and optional native activity reports. A session a CLI switches to from inside its own interface cannot be
+// seen. The command line is never logged.
 function checkExternal(agent:Route,root:string,id:string) {
   const {tool}=agent, session=nativeSession(tool,agent.transport)
   if (!session) return
@@ -51,8 +68,7 @@ function checkExternal(agent:Route,root:string,id:string) {
     if (command===argv) continue
     const args=argv.trim().split(/\s+/)
     if (session.fork?.(id).every(arg=>args.includes(arg))) continue
-    const resumed=args.findIndex(arg=>flags.includes(arg))
-    need(!(resumed>=0 && args.includes(id,resumed+1)) && !args.some(arg=>flags.some(f=>arg===f+'='+id)),conflict)
+    need(!resumes(args,flags,id),conflict)
   }
 }
 

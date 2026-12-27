@@ -33,7 +33,7 @@ Repositories share Run records across worktrees under `fleet-node/` in Git’s c
 
 A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 
-The process that starts an agent keeps its time limit and reads its stop request. If that process is killed, a small [guard](../src/agents/guard.ts) takes over both, so `fleet stop` still ends the agent and the limit still applies. The attempt then waits for `fleet recover` like any other that ended without reporting.
+The process that starts an agent keeps its time limit and reads its stop request. The request is a marker left beside the attempt's log before the Run records it, so a stop still counts as the user's when that record was never written. If that process is killed, a small [guard](../src/agents/guard.ts) takes over both, so `fleet stop` still ends the agent and the limit still applies. The attempt then waits for `fleet recover` like any other that ended without reporting.
 
 A live session is different. Its agent talks only to the process that started it, over that process's pipes. If that process is killed, nobody can reach the agent, so the guard ends it at once. The session is then free, and `fleet stop leader` or the next message settles the interrupted turn. Closing the dashboard is not that: the leader's host keeps running, and so does the turn.
 
@@ -49,7 +49,7 @@ Each [CLI adapter](../src/agents/adapters.ts) declares its own interactive capab
 
 Within a live session, only its own thread and the turn in progress can reach that turn. Events from a thread the agent opened for itself, or from a turn that already ended, are dropped. A thread that did not accept a turn is closed and resumed in a new process for the next one.
 
-Fleet guarantees one writer among its own processes. For programs outside Fleet it can only look for a conflict. Before resuming, it checks running CLIs for the resume words each adapter declares, with the session ID anywhere after one, and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. Another machine or a later in-app session switch can escape detection.
+Fleet guarantees one writer among its own processes. For programs outside Fleet it can only look for a conflict. Before resuming, it checks running CLIs for the resume words each adapter declares and consults [Claude’s session list](https://code.claude.com/docs/en/agent-view) when local session records are available. A flag such as `--resume` names the session in its own value, and a subcommand such as `codex exec resume` in its first argument after its options. The process list does not keep quoting, so a prompt whose words read as a resume is taken for one. Another machine or a later in-app session switch can escape detection.
 
 ## Why check the commit again?
 

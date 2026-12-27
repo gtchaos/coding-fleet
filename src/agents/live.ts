@@ -4,7 +4,7 @@ import {createInterface} from 'node:readline'
 import {adapters} from './adapters.ts'
 import {discover} from './agents.ts'
 import {need} from '../governance/git.ts'
-import {permissionReply} from './acp.ts'
+import {namedSession,permissionReply} from './acp.ts'
 import {killGroup,startAgent,classifyFailure,extractTokens,permissionQueue,turnClock,turnPermit,stopGrace,type LiveHooks,type LiveSession,type LiveOptions} from './stream.ts'
 export type {LiveSession} from './stream.ts'
 
@@ -82,8 +82,8 @@ async function openAcpLive(agent:Route,cwd:string,env:NodeJS.ProcessEnv,opts:Liv
     const resume=caps?.sessionCapabilities?.resume?'session/resume':caps?.loadSession?'session/load':null
     need(!opts.old || resume,'ACP resume unavailable')
     const session=await request(opts.old?resume!:'session/new',{cwd,mcpServers:[],sessionId:opts.old},10000)
-    sessionId=opts.old??session?.sessionId
-    need(typeof sessionId==='string' && sessionId.length>0,'Invalid ACP session')
+    // Another session than the one asked for is reported as it is. Whoever opened this one refuses it.
+    sessionId=namedSession(opts.old,session?.sessionId)
     let config=session.configOptions
     const choices=(category:string)=>{
       const opt=config?.find((x:Fields)=>x.category===category || x.id===category)

@@ -91,6 +91,38 @@ test('a Claude turn that answers under another session ID is not accepted',{time
   await until(()=>!writers(r).length,'the session to be free')
 })
 
+test('a live ACP session that loads as another one takes no turn either',{timeout:60000},async t=>{
+  const r=repo(t), calls=path.join(r.tmp,'calls')
+  r.stub('agy',String.raw`
+    const fs=require('fs'), send=m=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n')
+    const options=[{id:'model',category:'model',currentValue:'m',options:[{value:'m',name:'Gemini High'}]}]
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.method) fs.appendFileSync(${JSON.stringify(calls)},msg.method+'\n')
+      if(msg.method==='initialize') return send({id:msg.id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}})
+      if(msg.method==='session/new') return send({id:msg.id,result:{sessionId:'first',configOptions:options}})
+      // Asked to load one session, the agent names another.
+      if(msg.method==='session/load') return send({id:msg.id,result:{sessionId:'second',configOptions:options}})
+      if(msg.method!=='session/prompt') return
+      const {sessionId}=msg.params
+      send({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'started'}}}})
+      send({id:msg.id,result:{stopReason:'end_turn'}})
+    })`)
+  r.call('run','start goal','--agent','agy','--transport','acp','--model','Gemini High','-f','demo')
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  assert.equal(read(dir).leader.runs[0].session,'first')
+  chatSendLeader(dir,'build it')
+  const child=spawn(process.execPath,[host,dir],{env:r.env,stdio:'ignore'})
+  t.after(()=>child.kill('SIGKILL'))
+  await once(child,'exit')
+  const {leader,mail}=read(dir), run=leader.runs.at(-1)!
+  assert.deepEqual([leader.state,run.state,run.evidence,run.requested,run.session],['blocked','failed','mismatch','first','first'])
+  assert.match(String(leader.error),/Session conflict. The CLI opened second/)
+  // The other session got no prompt, from this process or from a background turn in its place.
+  assert.equal(fs.readFileSync(calls,'utf8').split('\n').filter(method=>method==='session/prompt').length,1)
+  assert.deepEqual(mail.filter(m=>m.from==='leader').map(m=>m.body),['started'])
+})
+
 test('only its own thread and turn can reach a live turn, and a thread that refused one is not asked again',async t=>{
   const r=repo(t)
   r.stub('codex',String.raw`
@@ -244,7 +276,8 @@ test('a CLI resuming the session elsewhere is found wherever the ID follows the 
   for (const args of [['resume',sid],['exec','resume','--json',sid],['resume','--model','gpt-5',sid],['exec','resume',sid,'go on']])
     await outside(args,()=>assert.match(r.invoke('attach').stderr,/active outside Fleet/,args.join(' ')))
   // A fork writes elsewhere, and a prompt that merely names the session resumes nothing.
-  for (const args of [['fork',sid,'--worktree'],['exec','--json','look at '+sid]])
+  for (const args of [['fork',sid,'--worktree'],['exec','--json','look at '+sid],['exec','--json','explain resume for '+sid],
+    ['resume',other,'compare with '+sid]])
     await outside(args,()=>assert.equal(r.invoke('attach').status,0,args.join(' ')))
 })
 
@@ -315,6 +348,34 @@ test('a session claimed for a change that was never saved is free for the next t
   assert.deepEqual([read(lead).leader.runs.length,writers(r)],[1,[]])
   await wake(lead)
   assert.deepEqual([read(lead).leader.state,read(lead).leader.runs.length],['idle',2])
+})
+
+test('a stop that was asked for is kept when the record of it was lost',{timeout:60000},async t=>{
+  const r=repo(t)
+  r.stub('codex',`
+    console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(sid)}}))
+    setTimeout(()=>process.exit(8),40000)`)
+  r.init({singleVendorReason:'offline test',tasks:[task('api',{tool:'codex'}),task('web',{tool:'codex'})],reviewer:{tool:'codex'}})
+  const dir=path.join(r.cwd,'.git/fleet-node/demo')
+  const attempt=(name:string)=>read(dir).tasks.find(task=>task.id===name)!.runs.at(-1)
+  for (const name of ['api','web']) {
+    r.call('claim',name)
+    r.call('dispatch',name,'--timeout','50')
+    await until(()=>attempt(name)?.pid,name+' to start')
+  }
+  // The marker is written first. Here whatever was to record the stop in the Run never did.
+  const api=attempt('api')!, web=attempt('web')!
+  // One controller is gone as well, and its guard reads the marker. The other reads it itself.
+  process.kill(api.owner!,'SIGKILL')
+  for (const run of [api,web]) fs.writeFileSync(run.log+'.stop','')
+  await until(()=>!running(api.pid!) && read(dir).tasks[1].state!=='running','both agents to end')
+  assert.equal(r.call('recover','api').state,'interrupted')
+  const {tasks,mail}=read(dir)
+  assert.deepEqual(tasks.map(task=>[task.state,task.userStopped]),[['interrupted',true],['interrupted',true]])
+  // A stop is the user's. No completion is reported, and only the user may start either task again.
+  assert.deepEqual((mail??[]).filter(m=>m.kind==='worker_done'),[])
+  r.env.FLEET_ROLE='leader'
+  for (const name of ['api','web']) assert.match(r.fail('resume',name).message,/Stopped by user/)
 })
 
 test('asking twice to stop the same attempt is one request',t=>{

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refuse a live ACP session that loads as another one than Fleet asked for, as live Codex and Claude sessions already are. The requested ID used to hide the one the agent named.
+- Keep a stop the user asked for when Fleet died before recording it. The attempt's stop marker now counts wherever a worker or leader attempt is settled, so no agent starts the task again.
+- Take a running CLI for a resume only where its resume word puts the session: a flag's own value, or a subcommand's first argument after its options. A prompt that mentioned `resume` and the session ID used to block the session.
+
 ## v0.4.0 — 2026-12-27
 
 - Refuse a live session that is not the one Fleet asked for. A CLI that resumes another thread gets no message, and a Claude turn that answers under another session ID is not accepted. The leader waits with `Session conflict` and no background turn runs instead. Fleet used to continue in the other session while holding the lock of the first.

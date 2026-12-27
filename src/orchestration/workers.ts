@@ -11,7 +11,7 @@ import {git,gitResult,commit,ancestor,need,text,snapshot,claimed,safeWorkspace,h
 import {needsDesign,independent,runLimit,strikes,turnLimit,idleTurns,slots,blockers} from '../store/rules.ts'
 import {task,edit,read} from '../store/store.ts'
 import {agentMessages,report as tidy,post,reserve,settle,owedMail,failedDispatch,transferMail,guidance,confirm,permission} from './protocol.ts'
-import {attached,alive,exited,supervised,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
+import {attached,alive,exited,supervised,stopRequested,identified,originalHost,recovery,invocation,execute,observe,route} from '../agents/agents.ts'
 
 export function ready(s:Fleet,name:string) {
   need(!needsDesign(s),'Design review required. Run fleet audit --design')
@@ -100,6 +100,7 @@ function selected(t:Task,a:Fields) {
 }
 function collect(t:Task,run:Run,state:Phase,s:Fleet) {
   const answer=observe(t.agent.tool,run)
+  if (stopRequested(run)) t.userStopped=true
   if (t.userStopped) {state='interrupted';run.userStopped=true}
   else if (run.evidence==='mismatch') state='mismatch'
   else if (state==='passed' && run.incomplete) {
@@ -170,7 +171,7 @@ export function control(dir:string,name:string,a:Fields,command:string) {
       observe(c.agent.tool,run)
       run.state='interrupted'
       settle(s,run)
-      if (fs.existsSync(run.log+'.stop')) c.userStopped=true
+      if (stopRequested(run)) c.userStopped=true
       const policy=recovery(run,c.userStopped)
       c.state='blocked'
       c.error=policy.pause??(policy.canResume?'Interrupted. Resume leader manually.':'Interrupted without confirmed session')
