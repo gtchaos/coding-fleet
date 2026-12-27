@@ -9,7 +9,7 @@ import type { Fields, Fleet, Task, Route } from '../../types.ts'
 import { workspace } from '../../store/workspace.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { summaries } from '../../store/view.ts'
-import type { workspaceUsage } from '../../store/usage.ts'
+import type { UsageScope, workspaceUsage } from '../../store/usage.ts'
 import { startsOnMessage } from '../../orchestration/dispatch.ts'
 import { checkSandbox } from '../../agents/doctor.ts'
 import { callRuntime, watchRuntime } from './client.ts'
@@ -99,8 +99,8 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     async list() {
       return (await call('list', '')).value as Summary[]
     },
-    async usage() {
-      return (await call('usage', '')).value as ReturnType<typeof workspaceUsage>
+    async usage(scope: UsageScope = 'project') {
+      return (await call('usage', '', { scope })).value as ReturnType<typeof workspaceUsage>
     },
     async create(message: string, agent: Route, a: Fields, files?: DraftImage[]) {
       ws = workspace(ws.root)

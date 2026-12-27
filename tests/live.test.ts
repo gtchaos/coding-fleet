@@ -33,12 +33,17 @@ test('codex app-server live session stays warm across two turns and streams toke
     fs.appendFileSync(${JSON.stringify(starts)},String(process.pid)+'\n')
     if(process.argv[2]!=='app-server') process.exit(9)
     const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
-    let turn=0
+    let turn=0, base=0
     rl.createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') {
         if(msg.params.clientInfo.version!==${JSON.stringify(version())}) process.exit(10)
         return send({id:msg.id,result:{userAgent:'codex-test'}})
+      }
+      if(msg.method==='thread/resume') {
+        base=1000
+        send({method:'thread/tokenUsage/updated',params:{turnId:'before-resume',tokenUsage:{total:{totalTokens:base}}}})
+        return send({id:msg.id,result:{thread:{id:msg.params.threadId}}})
       }
       if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start'){
@@ -60,7 +65,18 @@ test('codex app-server live session stays warm across two turns and streams toke
         send({method:'item/agentMessage/delta',params:{turnId:id,delta:'Re:'}})
         send({method:'item/agentMessage/delta',params:{turnId:id,delta:' '+text}})
         if(turn===2) send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'Re: '+text}}})
-        send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:42*turn}}}})
+        const counts=n=>({inputTokens:n-5,outputTokens:5,totalTokens:n})
+        const usage=(total,last)=>send({method:'thread/tokenUsage/updated',params:{turnId:id,tokenUsage:{total:counts(total),last:counts(last)}}})
+        if(turn===1){
+          usage(base+20,20)
+          usage(base+42,22)
+          usage(base+42,22)
+        }else{
+          usage(base+72,30)
+          const full={inputTokens:0,outputTokens:0,totalTokens:128000}
+          send({method:'thread/tokenUsage/updated',params:{turnId:id,tokenUsage:{total:full,last:full}}})
+          usage(54,54)
+        }
         send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
       }
     })`,
@@ -101,6 +117,14 @@ test('codex app-server live session stays warm across two turns and streams toke
   assert.equal(r2.tokens, 84)
   // Both turns ran inside the exact same warm process (zero cold restart).
   assert.equal(fs.readFileSync(starts, 'utf8').trim().split('\n').length, 1)
+  session.close()
+  const resumed = await openLiveSession(route({ tool: 'codex' }), r.cwd, r.env, {
+    old: sid,
+    auto: true,
+    token: 'resumed',
+  })
+  t.after(() => resumed.close())
+  assert.equal((await resumed.turn('again', {}, 5000)).tokens, 42)
 })
 
 test('claude stream-json live session stays warm across two turns and streams partial text deltas', async (t) => {

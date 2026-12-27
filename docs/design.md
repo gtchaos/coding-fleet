@@ -92,7 +92,7 @@ The [core schema](../src/store/db/schema/create-core-tables-sql.ts) and [task gr
 - Global IDs identify Runs, tasks, messages and deliveries. The CLI resolves a short Run name in the current project and a task name within that Run. Dependencies refer to task IDs. A unique claim reserves a task during dispatch.
 - A sequence orders messages. Taking mail checks the active recipient in the same transaction as the claim. Each redelivery fences the prior consumer. Confirming the same delivery again returns its original receipt.
 - A request key belongs to its caller and Run. Permission requests also include the attempt in the caller identity. A message and its idempotency receipt commit together. Keyed launches store the request on the Run itself.
-- SQLite serializes writes with `BEGIN IMMEDIATE` and uses savepoints for nested changes. A per-Run lock protects work that also involves Git or child processes. A revision check rejects stale snapshots. Notifications run after commit. Dashboard visits to usage history read saved attempts without loading message bodies or maintaining another database.
+- SQLite serializes writes with `BEGIN IMMEDIATE` and uses savepoints for nested changes. A per-Run lock protects work that also involves Git or child processes. A revision check rejects stale snapshots. Notifications run after commit. A Runtime worker reads native histories on demand and caches file checkpoints and usage metadata in a private JSON file. It prefers Codex per-response records over snapshots for the same turn and deduplicates copied responses. Existing SQLite Run records supply session attribution and fallback counts. Reading history never writes Fleet orchestration data or native transcripts.
 
 ### SQLite schema choices
 

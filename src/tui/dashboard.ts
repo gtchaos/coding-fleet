@@ -471,7 +471,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     const resume = catalog.names.some((name) => !dir || name !== data.fleet)
     const ready: Partial<Record<CommandName, boolean>> = {
       rename: !!dir,
-      usage: !!dir || resume,
       attach: !!session?.attach,
       fork: !!session?.fork,
       diff: canDiff(currentWorker()),

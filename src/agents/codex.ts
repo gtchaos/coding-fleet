@@ -57,6 +57,17 @@ function approvalRequest(method: string, params: Fields): Fields | undefined {
   }
 }
 
+// Codex can fill totalTokens with the context limit during compaction.
+// Match codex exec by differencing input and output independently.
+function counters(usage?: Fields) {
+  if (!usage) return
+  const { inputTokens: input, outputTokens: output } = usage
+  if (Number.isSafeInteger(input) && input >= 0 && Number.isSafeInteger(output) && output >= 0)
+    return { input: Number(input), output: Number(output) }
+  const total = extractTokens(usage)
+  if (total !== undefined) return { input: total, output: 0 }
+}
+
 const openLive: OpenLive = async (agent, cwd, env, opts) => {
   const { binary } = agent
   const args = [
@@ -69,6 +80,9 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     seq = 0,
     threadId: string | undefined,
     activeTurnId: string | undefined
+  // A resumed thread includes work from before this process. Its first
+  // reported call is the only known increment until we have a baseline.
+  let previousTotal = opts.old ? undefined : { input: 0, output: 0 }
   const pending = new Map<number, { resolve: (v: Fields) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
   let activeTurn:
     | {
@@ -240,8 +254,17 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
       activeTurn.ended = true
       if (!activeTurn.streamed) activeTurn.hooks.onDelta?.(params.item.text)
     } else if (method === 'thread/tokenUsage/updated') {
-      const count = extractTokens(params.tokenUsage?.last ?? params.tokenUsage?.total ?? params.usage)
-      if (count !== undefined) activeTurn.tokens = count
+      const total = counters(params.tokenUsage?.total)
+      const last = counters(params.tokenUsage?.last ?? params.usage)
+      if (total && previousTotal) {
+        const input = Math.max(0, total.input - previousTotal.input)
+        const output = Math.max(0, total.output - previousTotal.output)
+        activeTurn.tokens = (activeTurn.tokens ?? 0) + input + output
+      } else if (last) {
+        // Last-only snapshots have no unique call ID. Never sum their replays.
+        activeTurn.tokens = last.input + last.output
+      }
+      previousTotal = total
     } else if (method === 'turn/completed') {
       const done = endTurn()
       if (done.expired) return done.resolve(timedOut(done))
