@@ -410,12 +410,19 @@ export function gates(dir: string) {
   return owners.map((t) => s.mail.find((m) => m.id === t.gate))
 }
 
-export function resolveGate(dir: string, id: string, body: string, wake: () => void) {
+export function resolveGate(
+  dir: string,
+  id: string,
+  body: string,
+  wake: () => void,
+  source: 'local' | 'remote' = 'local',
+) {
   let notify = false
   const result = edit(dir, (s) => {
     need(actor(s) === 'user', 'Human decision required')
     const q = s.mail?.find((m) => m.id === id && m.kind === 'decision_gate')
     need(q?.task, 'Unknown decision')
+    if (source === 'remote') need(!q.permission && !q.approval, 'Review on host')
     const t: Fields = q.task === 'leader' ? s.leader : task(s, q.task)
     need(t, 'Unknown decision')
     if (q.ack) {

@@ -235,6 +235,8 @@ export interface Message {
   /** The attempt it belongs to, and the task it concerns. */
   attempt?: string
   task?: string
+  /** Stable target at submission, even if delivery later moves to a new attempt. */
+  remoteTarget?: string
   /** The sender's idempotency key. */
   key?: string
   /** The message this one answers. */

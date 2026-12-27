@@ -1,3 +1,4 @@
+import { remoteTargets } from './remote.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../store/workspace.ts'
@@ -235,6 +236,13 @@ export function control(dir: string, name: string, a: Fields, command: string) {
   return edit(dir, (s) => {
     const who = actor(s)
     need(who === 'user' || (who === 'leader' && a.fleet === s.name), 'Wrong controller')
+    if (a.remote) {
+      const owner = name === 'leader' ? s.leader : s.tasks.find((t) => t.id === name)
+      need(
+        command === 'stop' && a.attempt && remoteTargets(name, owner).attempt === a.attempt,
+        'Attempt changed. Refresh first',
+      )
+    }
     if (name === 'leader') {
       const c = s.leader
       need(c?.state === 'running', 'No active leader. Inspect fleet status leader before fleet resume leader.')

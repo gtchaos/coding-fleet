@@ -1,0 +1,72 @@
+import { createHash } from 'node:crypto'
+import { need } from '../../../../governance/git.ts'
+import { send } from '../../../../orchestration/leader.ts'
+import { control } from '../../../../orchestration/workers.ts'
+import { resolveGate } from '../../../../orchestration/protocol.ts'
+import { isAction, methods, valid } from '../../../../remote/access.ts'
+import { registry, scope, deviceDirectory } from '../../../../remote/devices.ts'
+import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
+import { binding } from '../../../../store/db/runs/binding.ts'
+import { selectRuns } from '../../../../store/store.ts'
+import { withWriteSlot } from '../../../../store/lock.ts'
+import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
+
+export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): Promise<RuntimeResult> {
+  const { action, input: a, device, origin } = req.args
+  need(
+    !req.role && !req.turn && isAction(action) && valid(action, a) && req.runId === a.runId,
+    'Invalid remote request',
+  )
+  const ws = selectRuns(req.workspace)
+  const dir = ws.list.map(ws.runDir).find((path) => {
+    try {
+      return runId(path) === req.runId
+    } catch {
+      return false
+    }
+  })
+  need(dir, 'Unknown Run')
+  const id = a.runId
+  return binding.run({ dir, id }, () =>
+    withWriteSlot(
+      dir,
+      () => {
+        // Recheck after waiting for the writer. Revocation must fence queued requests.
+        const devices = registry(deviceDirectory(), scope(req.workspace, origin))
+        need(devices.permissions(device).includes(methods[action].permission), 'Access revoked')
+        if (action === 'decision') {
+          let wake
+          const answer = resolveGate(
+            dir,
+            a.gate,
+            a.message,
+            () => {
+              wake = dir
+            },
+            'remote',
+          )
+          return { value: { status: 'recorded', duplicate: !!answer.duplicate }, wake }
+        }
+        if (action === 'stop') {
+          control(dir, a.name, { attempt: a.attempt, remote: true }, 'stop')
+          return { value: { status: 'requested' } }
+        }
+        // Device identity comes from the gateway. Run identity is part of the
+        // existing SQLite receipt fingerprint. Lookup never submits a new message.
+        const key =
+          'remote.' +
+          createHash('sha256')
+            .update(JSON.stringify([device, a.requestId]))
+            .digest('hex')
+        if (action === 'receipt') {
+          const { replay } = loadRun(dir, { limit: 1 }, { from: 'user', key })
+          return { value: replay ? { status: 'queued', id: replay } : { status: 'unknown' } }
+        }
+        const message = send(dir, a.name, a.message, { key, multiline: true, remoteTarget: a.expected })
+        const wake = a.name === 'leader' && !message.duplicate ? dir : undefined
+        return { value: { status: 'queued', id: message.id, duplicate: !!message.duplicate }, wake }
+      },
+      signal,
+    ),
+  )
+}

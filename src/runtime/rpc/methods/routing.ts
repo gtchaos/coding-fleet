@@ -1,3 +1,4 @@
+import { remoteRequest } from './runs/remote.ts'
 import { inspect, screen } from './runs/inspect.ts'
 import { scheduleJob } from '../../jobs/scheduler.ts'
 import { hostRequest } from './jobs.ts'
@@ -41,6 +42,11 @@ export async function dispatch(
 ): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
+  if (req.method === 'remote') {
+    const result = await remoteRequest(req, signal)
+    if (result.wake && req.runId && wakeEnv) ensureWake(result.wake, req.runId, wakeEnv)
+    return { value: result.value }
+  }
   if (req.method === 'inspect') return { value: await inspect(req, signal, emit) }
   const result: RuntimeResult = await route(req, signal)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {

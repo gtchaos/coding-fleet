@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
-import os from 'node:os'
+import { grants } from './access.ts'
 import path from 'node:path'
 import net from 'node:net'
 import { once } from 'node:events'
@@ -9,7 +9,7 @@ import { need } from '../governance/git.ts'
 import { acquire } from '../store/lock.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
-import { registry, scope } from './devices.ts'
+import { deviceDirectory, registry, scope } from './devices.ts'
 import { gateway } from './server.ts'
 
 function privateDir(dir: string) {
@@ -18,10 +18,10 @@ function privateDir(dir: string) {
   need(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o077), 'Unsafe remote directory')
   return dir
 }
-async function command(socket: string, action: string, id?: string) {
+async function command(socket: string, action: string, id?: string, allow?: string) {
   const peer = net.createConnection(socket)
   peer.setTimeout(4000, () => peer.destroy(Error('Gateway timed out')))
-  peer.write(JSON.stringify({ action, id }) + '\n')
+  peer.write(JSON.stringify({ action, id, allow }) + '\n')
   let text = ''
   try {
     for await (const chunk of peer) text += chunk
@@ -35,11 +35,12 @@ async function command(socket: string, action: string, id?: string) {
 
 export async function remote(action: string | undefined, id: string | undefined, a: Fields) {
   need(action, 'Use fleet remote --help')
-  const dir = privateDir(path.join(os.homedir(), '.coding-fleet', 'remote'))
+  const dir = privateDir(deviceDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
-  if (action !== 'serve') return command(socket, action, id)
+  if (action === 'pair') grants(a.allow)
+  if (action !== 'serve') return command(socket, action, id, a.allow)
   const ws = workspace(a.workspace ?? '.')
   const port = Number(a.port ?? 8765)
   need(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid port')
@@ -59,22 +60,29 @@ export async function remote(action: string | undefined, id: string | undefined,
         if (frame.length > 1024) return peer.destroy()
         if (!frame.includes('\n') || peer.writableEnded) return
         try {
-          const { action, id } = JSON.parse(frame)
+          const { action, id, allow } = JSON.parse(frame)
           let result: string
           switch (action) {
-            case 'pair':
+            case 'pair': {
+              const access = grants(allow)
               result =
                 origin.origin +
                 ' · ' +
                 clean(path.basename(ws.root)) +
-                ' · Observe\nPairing code (5 min)  ' +
-                devices.invite()
+                ' · Observe ' +
+                access.join(' ') +
+                (access.includes('chat')
+                  ? '\nChat can trigger commands and file changes. Pair trusted browsers only.'
+                  : '') +
+                '\nPairing code (5 min)  ' +
+                devices.invite(access)
               break
+            }
             case 'devices':
               result =
                 devices
                   .list()
-                  .map((d) => d.id + '  Observe  ' + d.paired)
+                  .map((d) => d.id + '  Observe ' + d.allow.join(' ') + '  ' + d.paired)
                   .join('\n') || 'No paired devices'
               break
             case 'revoke':
@@ -107,7 +115,7 @@ export async function remote(action: string | undefined, id: string | undefined,
       await once(control, 'listening')
       process.once('SIGINT', shutdown)
       process.once('SIGTERM', shutdown)
-      console.log('Fleet Remote · Observe · ' + origin.origin + '\nRun fleet remote pair in another terminal.')
+      console.log('Fleet Remote · ' + origin.origin + '\nRun fleet remote pair in another terminal.')
       await once(control, 'close')
     } finally {
       process.off('SIGINT', shutdown)

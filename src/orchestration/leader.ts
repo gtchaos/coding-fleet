@@ -1,3 +1,4 @@
+import { remoteTargets } from './remote.ts'
 import { caller } from './caller.ts'
 import { readInbox } from '../store/db/messages/message-inbox.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -316,7 +317,18 @@ export function send(
   dir: string,
   to: string,
   body: string,
-  { asking, expected, transferId, replyId, key, required = false, multiline = false, images, ...metadata }: Fields = {},
+  {
+    asking,
+    expected,
+    transferId,
+    replyId,
+    key,
+    remoteTarget,
+    required = false,
+    multiline = false,
+    images,
+    ...metadata
+  }: Fields = {},
 ) {
   return editMessage(
     dir,
@@ -331,6 +343,15 @@ export function send(
           ['leader', 'user'].includes(from) && target === to && kind === 'message',
           'Require ACK only for worker instructions',
         )
+      if (remoteTarget !== undefined) {
+        need(from === 'user' && key && kind === 'message', 'Invalid remote chat')
+        if (receipt)
+          need(receipt.remoteTarget === remoteTarget && receipt.to === to && receipt.body === body, 'Request changed')
+        else {
+          const owner = to === 'leader' ? s.leader : s.tasks.find((t) => t.id === to)
+          need(remoteTargets(to, owner).expected === remoteTarget, 'Recipient changed')
+        }
+      }
       const prior = duplicate(receipt, from, to, kind, body, target)
       if (prior) {
         need(
@@ -395,7 +416,16 @@ export function send(
       if (from === 'leader' && to !== 'user') s.leader.actions = (s.leader.actions ?? 0) + 1
       return attachImages(
         dir,
-        post(s, from, to, body, attempt, kind, { ...fields, key, reply: replyId, required }, multiline),
+        post(
+          s,
+          from,
+          to,
+          body,
+          attempt,
+          kind,
+          { ...fields, key, ...(remoteTarget ? { remoteTarget } : {}), reply: replyId, required },
+          multiline,
+        ),
         images,
       )
     },
