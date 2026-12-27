@@ -3,7 +3,7 @@
   "short_name": "Fleet",
   "start_url": "/",
   "display": "standalone",
-  "theme_color": "#102924",
-  "background_color": "#f6f8f6",
+  "theme_color": "#6254ce",
+  "background_color": "#f9f8f7",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

@@ -1,28 +1,43 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#102924">
-<title>Fleet Remote</title>
-<link rel="icon" href="/icon.svg">
-<link rel="manifest" href="/app.webmanifest">
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
-</head>
-<body>
-<header><div><img src="/icon.svg" width="36" alt="">Fleet <span>Remote</span><small id="status" role="status">Connecting</small></div></header>
-<main>
-<form hidden>
-<img src="/icon.svg" width="60" alt="">
-<h1>Pair this device</h1>
-<p>On your host, run <code>fleet remote pair</code> and enter the one-time code below.</p>
-<label for="code">Pairing code</label>
-<input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" required>
-<button type="submit">Connect to Fleet</button>
-<p id="error" role="alert"></p>
-</form>
-<div id="content"></div>
-</main>
-<nav hidden><button type="button">Runs</button><button type="button">Needs you</button><button type="button">Device</button></nav>
-</body></html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#191b21" media="(prefers-color-scheme: dark)">
+    <title>Fleet Remote</title>
+    <link rel="icon" href="/icon.svg">
+    <link rel="manifest" href="/app.webmanifest">
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div>
+        <button type="button" id="back" aria-label="Back to list" hidden></button>
+        <img src="/icon.svg" alt="" width="30" height="30">
+        <strong>Fleet <span>Remote</span></strong>
+        <small id="status" role="status">Connecting</small>
+        <button type="button" id="search" aria-label="Search runs" hidden></button>
+      </div>
+    </header>
+    <main>
+      <form hidden>
+        <img src="/icon.svg" alt="" width="56" height="56">
+        <h1>Pair this device</h1>
+        <p>Run <code>fleet remote pair</code> on your computer. Enter the code within five minutes.</p>
+        <label for="code">Pairing code</label>
+        <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" required>
+        <button type="submit">Connect to Fleet</button>
+        <p id="error" role="alert"></p>
+      </form>
+      <input id="filter" type="search" enterkeyhint="search" placeholder="Search runs" aria-label="Filter runs" hidden>
+      <div id="content"></div>
+    </main>
+    <nav aria-label="Fleet" hidden>
+      <button type="button">Runs</button>
+      <button type="button">Needs you</button>
+      <button type="button">Device</button>
+    </nav>
+  </body>
+</html>
