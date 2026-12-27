@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+## v0.5.0 — 2026-12-27
+
+- **Upgrade from v0.4.1** — Publish first, then request review with `fleet pr notify --channel=feishu --mention=Ada`. Remove `--notify-feishu`, `--notify` and `--mention` from `fleet pr create` in scripts.
+- After automatic PR repairs run out, **Needs you** flags the leader once. Press **F2** to see which PR needs manual review.
+- In the sidebar, press **→** to return to your original conversation and draft. **Tab** and **Shift+Tab** switch between All and Needs you.
 - Select the alert destination with `fleet notify --channel=feishu URL` or `/notify --channel=feishu URL`. Existing settings and positional commands still work.
 - Ask the leader to request review or merge of an open PR in Feishu, Slack, Telegram, DingTalk or WeCom. Local desktop and saved script reminders are also supported.
-- `fleet pr create` no longer sends notifications. Replace the old `--notify` or `--notify-feishu` option with a separate `fleet pr notify --channel=feishu --mention=Ada` after publication.
 
 ## v0.4.1 — 2026-12-27
 

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { leaderPrompt } from '../src/orchestration/leader.ts'
 import { execFile, execFileSync } from 'node:child_process'
-import { repo, cli, sid, openTerminal, typesKeys, task, until } from './helpers.ts'
+import { repo, cli, sid, openScreen, openTerminal, typesKeys, task, until } from './helpers.ts'
 import { reviewAction } from '../src/orchestration/follow-pr.ts'
 import { checks } from '../src/integrations/github.ts'
 
@@ -663,7 +663,9 @@ test('third repair wakes once per head and never merges with outstanding feedbac
   assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
-test('a fourth repair is refused and the author is notified once when no assignee exists', (t) => {
+test('a fourth repair is refused and the author is notified once when no assignee exists', {
+  timeout: 90000,
+}, async (t) => {
   const r = fixture(t)
   r.audit()
   r.call('pr', 'create')
@@ -672,10 +674,32 @@ test('a fourth repair is refused and the author is notified once when no assigne
   poll()
   poll()
   assert.equal(read().follow.phase, 'exhausted')
+  const pending = () => r.call('status').tasks.filter((row: { attention?: string }) => row.attention)
+  const [leader, ...others] = pending()
+  assert.equal(leader?.task, 'leader')
+  assert.match(leader.attention, /PR #42.*repair limit/i)
+  assert.equal(others.length, 0)
+  if (typesKeys) {
+    const screen = openScreen('node "' + cli + '" --resume demo', 130, 24, {
+      cwd: r.cwd,
+      env: { ...r.env, TERM: 'xterm-256color' },
+    })
+    t.after(() => {
+      if (screen.child.exitCode === null) screen.child.kill()
+    })
+    await screen.see('Needs You 1 · F2 to view')
+    screen.type('\x1bOQ')
+    await screen.see(/Needs you 1[\s\S]*leader[\s\S]*PR #42 · Review manually/)
+    screen.type('\x1b[C\x04')
+    assert.equal(await screen.exited, 0)
+  }
   const writes = r.calls().filter((a) => a.includes('--method'))
   assert.equal(writes.length, 1)
   assert.ok(writes[0].includes('POST') && writes[0].at(-1).includes('@author'))
   r.fail('pr', 'follow', '--retry')
+  r.patch({ state: 'CLOSED' })
+  r.call('pr')
+  assert.deepEqual(pending(), [])
 })
 
 test('follow-up rejects a replaced PR head and invalidated local evidence, and respects pause', (t) => {

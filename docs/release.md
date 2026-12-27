@@ -1,35 +1,27 @@
-## Your agents. One terminal.
+## Coding Fleet v0.5.0
 
-Coordinate workers, switch between native agent terminals and pick up where you left off, all from Fleet.
+### Publish a PR, then ask a colleague to review or merge it
 
-**Upgrading from v0.3.1?** Running `fleet` now opens a fresh chat. Your saved work is still there. Type `/resume` to search by title or goal, or run `fleet list` and `fleet --resume ID` from your shell. Use `/team` in place of `/roster`.
+**Upgrading from v0.4.1** — Remove `--notify-feishu` from `fleet pr create`. Publish first, then run `fleet pr notify` for the open PR. Scripts using an interim build should also remove `--notify` and `--mention` from `pr create`.
 
-Three more things behave differently:
+In Fleet, ask “请在飞书上让老王帮忙合入这个 PR”. Check the channel, recipients and PR link, then choose **Send** or **Cancel**.
 
-- **Plans no longer add a testing agent.** Each developer writes and runs the tests for its own change. A leader adds a `verify` task only when the work needs dedicated testing. Independent review and the pinned checks on the final commit are still required.
-- **Checks can install their dependencies.** Add a `setup` object to the plan or to `.coding-fleet.json`, such as `{"dependencies": ["npm", "ci"]}`. Fleet runs it in the audit checkout before the pinned checks. Update Fleet everywhere before you commit one, because v0.3.1 rejects a policy file that has `setup`.
-- **`--permissions ask` asks.** A request from a live Codex, Claude Code or ACP leader appears as a pending decision with **Allow once** and **Reject**. The turn waits for you and its time limit stops meanwhile.
+In a shell, this command **sends immediately** to the configured group for the current Run’s PR.
 
-### Try it in Fleet
+```sh
+fleet pr notify --channel=feishu --mention=Ada,Lin --request=review
+```
 
-- Check installed agents with `/agents`, sign in through a supported CLI with `/login` and choose a model for a new chat with `/model`.
-- Press **←** at an empty prompt to see who’s working and who needs you. Browse with **↑↓** to preview each conversation and press **Enter** to open one. Its prompt names who you’re writing to, such as `Message @backend…`, and what you type goes to that agent.
-- Type `@backend Test checkout retries` from anywhere to message an existing worker, then `@leader` to return. A message sent while a worker is busy is delivered before its task can finish.
-- Type `@claude` to open Claude Code. Press **Ctrl+X** then **F** to return to Fleet. Reopen Fleet in the same checkout and type `@claude` to reconnect while the terminal is running.
-- Use `/attach` to observe a busy worker. Use `/fork` with Codex, Claude or Pi to explore another approach in a separate worktree at committed HEAD.
-- Run `!git status` locally. Its output stays out of the model’s context. Press **Ctrl+R** to search history or **Ctrl+O** to inspect a turn’s tool calls.
+Use `--request=merge` to ask a colleague to merge. The request leaves GitHub approvals and merge status unchanged. [Configure member aliases and a group endpoint](https://github.com/gtchaos/coding-fleet/blob/v0.5.0/docs/guide.md#existing-pr-requests) for Feishu/Lark, Slack, Telegram, DingTalk or WeCom. Choose a channel for routine alerts with `/notify --channel=NAME`.
 
-### Optional PR follow-up
+### Return to your draft and find stalled PRs
 
-Only use `fleet run "Fix checkout retries" --publish merge` if you want Fleet to publish a PR and squash merge it automatically. Fleet can request up to three repair rounds. The latest commit must pass the local gate and CI, earn independent approval and have no unresolved review threads.
-
-After publication, use `fleet pr notify --channel=feishu --mention=Ada,Lin` to request review. [Configure the group bot](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#existing-pr-requests) first. A notification never changes publication status.
-
-Run `fleet pr pause` to pause follow-up. The new `delivery` notification event reports the outcome while you’re away.
+- Press **←** at an empty prompt to browse agents. **Tab** and **Shift+Tab** switch between **All** and **Needs you**. **Enter** opens the highlighted agent. **→** or **Esc** returns to your original conversation and draft.
+- When automatic PR follow-up exhausts its three repair rounds, **Needs you** now flags the leader once. Press **F2** to find the PR that needs manual review. The repair limit and merge checks stay in place.
 
 ### Install or update
 
-Existing release users can run `fleet update`. For a first install on macOS or Linux, you’ll need Node.js 24+, curl and tar. Sign in to a coding agent for chat. Team worktrees and delivery require Git 2.38+ and a first commit.
+Run `fleet update` for an existing installation. For a first install on macOS or Linux, use Node.js 24+, curl and tar.
 
 ```sh
 curl -fsSL https://github.com/gtchaos/coding-fleet/releases/latest/download/install.sh | sh
@@ -37,15 +29,4 @@ fleet --version
 fleet doctor
 ```
 
-Open a trusted folder and run `fleet --permissions ask` to decide on each request yourself. A background turn that cannot ask refuses instead. Bare `fleet` defaults to automatic permissions.
-
-Run `fleet doctor` to see each agent CLI’s version and how far Fleet was checked against it. The installer links the Fleet skill for the agents it finds and names them. Install with `FLEET_SKILLS=skip` to decline, or run `fleet skills remove` later.
-
-### Fixed
-
-- An agent no longer runs on when the process controlling it is killed. `fleet stop` and its time limit keep working, and a live leader’s agent ends with its host.
-- A CLI or ACP agent that resumes a different session than the one Fleet asked for gets no message. The leader waits with `Session conflict`.
-- A live turn can no longer be ended by an earlier turn’s late events, and a turn that runs out of time is over before the next one starts.
-- `fleet stop` twice, a failed state write and a host stopped during a turn no longer leave a session locked. A stop stays yours even if Fleet died before recording it.
-
-[Commands and shortcuts](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#chat-commands) · [Notification channels](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#notifications) · [PR follow-up](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#open-a-pull-request)
+[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.5.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.5.0/CHANGELOG.md)
