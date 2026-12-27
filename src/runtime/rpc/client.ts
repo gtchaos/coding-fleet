@@ -22,7 +22,7 @@ function connect(path: string) {
 }
 
 // Retry only discovery. A disconnected request may have committed.
-async function open() {
+export async function openRuntime() {
   const { socket, dir } = endpoint()
   const deadline = Date.now() + 10000
   let release: (() => void) | undefined
@@ -53,7 +53,7 @@ async function open() {
 
 // A dashboard holds a lease without keeping its own event loop alive.
 export async function attachRuntime() {
-  const socket = await open()
+  const socket = await openRuntime()
   socket.on('error', () => {})
   socket.write('attach\n')
   socket.unref()
@@ -68,7 +68,7 @@ async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: str
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
-  const socket = await open()
+  const socket = await openRuntime()
   const uncertain = new UncertainDelivery()
   const response = await new Promise<string>((resolve, reject) => {
     let text = ''

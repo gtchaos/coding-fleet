@@ -26,23 +26,26 @@ Opening `fleet` starts or joins the local runtime. The first message creates a R
 ```mermaid
 flowchart TD
     UI["Fleet chat windows"] -->|Unix socket| RPC["Runtime RPC"]
-    CLI["Fleet CLI · mailbox, decisions and task control"] -->|Unix socket| RPC
-    RPC --> Methods["Runs · Messaging · Jobs"]
+    CLI["Fleet CLI"] -->|Unix socket| RPC
+    RPC --> Methods["Runs · Messaging · Jobs · Sessions"]
     Methods --> Rules["Orchestration rules"]
     Rules --> Store["Store · orchestration.db"]
-    UI -->|Local IPC| Live["Live leader host"]
-    Methods --> Scheduler["Background scheduler"]
+    RPC <-->|Session stream| Live["Live leader host"]
+    Methods --> Terminals["PTY hosts"]
+    UI <-->|Screen and input| Terminals
+    Methods --> Scheduler["Runtime scheduler"]
     Scheduler --> Hosts["Worker, leader and PR hosts"]
     Hosts -->|Reservations and results| RPC
     Live -->|Turn results| RPC
     Live --> Adapters
+    Terminals --> Adapters
     Hosts --> Adapters["Native agent adapters"]
     Adapters --> Agents["Codex · Claude · Gemini · Pi"]
 ```
 
 The [client](../src/runtime/rpc/client.ts) connects to a Unix socket under a private directory in `/tmp`. It retries discovery before sending. Once a request leaves the client, losing the reply means the outcome may be unknown. Check the saved conversation before repeating a command. Requests are limited to 48 MiB including encoded attachments. Native authentication stays with the agent. The socket trusts processes running as the same OS user.
 
-The [router](../src/runtime/rpc/methods/routing.ts) separates [conversation operations](../src/runtime/rpc/methods/runs/conversation.ts), [mailbox operations](../src/runtime/rpc/methods/messaging/mailbox.ts) and [host requests](../src/runtime/rpc/methods/jobs.ts). Chat uses RPC to create and rename Runs, send instructions, resolve decisions, stop attempts and read snapshots and usage history. The CLI uses the same mailbox for questions, replies and human decisions. A worker waiting for an answer reads indexed replies without holding the Run lock. Stop and recovery requests target the selected attempt. Native session claims, process tracking, Git checks and publication still use shared orchestration code and can open their own database connections.
+The [router](../src/runtime/rpc/methods/routing.ts) separates [conversation operations](../src/runtime/rpc/methods/runs/conversation.ts), [mailbox operations](../src/runtime/rpc/methods/messaging/mailbox.ts) and [host requests](../src/runtime/rpc/methods/jobs.ts). Chat uses RPC to create and rename Runs, send instructions, resolve decisions, stop attempts and read snapshots and usage history. The CLI uses the same mailbox for questions, replies and human decisions. A worker waiting for an answer reads indexed replies without holding the Run lock. Stop and recovery requests target the selected attempt. The CLI and dashboard never need to open SQLite. The server reuses connections, and isolated Runtime hosts can open their own connections under the same locking and transaction rules.
 
 The [inspection handlers](../src/runtime/rpc/methods/runs/inspect.ts) resolve Run names and assemble status, log and history views. Dashboard polls reuse a conversation revision while refreshing native activity and read positions. A log subscription sends ordered lines over its request socket. Closing the socket cancels that reader, leaving the native turn alone.
 
@@ -50,7 +53,9 @@ Foreground commands send [structured operations](../src/runtime/jobs/operations.
 
 The [scheduler](../src/runtime/jobs/scheduler.ts) starts detached hosts for worker dispatch, leader wake-ups, dashboard resumes and PR operations. After a message or worker result commits, the runtime can submit the wake even if the sender disconnects. Concurrent automatic wakes for a Run share one active host. The runtime checks again on exit when another wake arrived during startup or shutdown. PR monitors claim their work through RPC. A release must match both the process and its start time.
 
-Launch and wake requests carry the invoking shell environment over the local socket. Fleet removes the previous turn identity and pins the host home directory to the runtime profile. Each host gets its own environment. The runtime does not install those values in its own environment or save them in SQLite. This differs from Orca's [daemon environment plus overrides](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/daemon/pty-subprocess/spawn-environment.ts#L156-L208).
+[Session streams](../src/runtime/rpc/methods/sessions.ts) carry live progress and release requests. Closing a dashboard detaches its stream. The live host drains queued work before exiting. A full-screen attachment leaves the terminal descriptors in the caller while a Runtime host reserves the session, tracks its child and checks the checkout on release. Embedded terminals keep their own screen and input sockets after Runtime starts them. See Orca's [terminal lifecycle](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/terminal/terminal-lifecycle-methods.ts) and [stream cleanup](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/terminal/terminal-multiplex-cleanup.ts).
+
+Launch and foreground requests carry the invoking shell environment over the local socket. Foreground jobs preserve the invoking turn identity for authorization. Background launches remove it. Fleet pins the host home directory to the runtime profile. Each host gets its own environment. The runtime does not install those values in its own environment or save them in SQLite. This differs from Orca's [daemon environment plus overrides](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/daemon/pty-subprocess/spawn-environment.ts#L156-L208).
 
 A short command leaves the server running. Dashboards and managed hosts hold connections while active. After the last connection closes, the server waits 60 seconds before exiting. A new installation gets a separate socket. Old clients can continue using their original installation while it remains in place and both versions support the database schema. An unknown schema stops access.
 

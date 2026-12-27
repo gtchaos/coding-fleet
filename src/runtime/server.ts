@@ -22,6 +22,7 @@ export async function serve(idleMs = 60000) {
     }
   })
   process.umask(0o077)
+  const { serveSession } = await import('./rpc/methods/sessions.ts')
   const { dispatch } = await import('./rpc/methods/routing.ts')
   const { retainConnections } = await import('../store/db/orchestration-connection.ts')
   const close = retainConnections()
@@ -72,15 +73,18 @@ export async function serve(idleMs = 60000) {
       try {
         const parsed = JSON.parse(frame)
         id = parsed.id
-        peer.setTimeout(requestTimeout(parsed.request))
+        const streaming = parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
+        peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()
         peer.once('close', () => disconnected.abort())
         peer.once('end', () => disconnected.abort())
         const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
-        const result = await dispatch(parsed.request, signal, async (line) => {
-          signal.throwIfAborted()
-          if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
-        })
+        const result = streaming
+          ? await serveSession(parsed.request, peer, id, signal)
+          : await dispatch(parsed.request, signal, async (line) => {
+              signal.throwIfAborted()
+              if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
+            })
         if (peer.writableEnded) return
         const reply = JSON.stringify({ id, result }) + '\n'
         if (parsed.request.method === 'watch') {

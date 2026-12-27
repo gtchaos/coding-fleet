@@ -1,5 +1,5 @@
 /** Owns the live leader outside the dashboard. Closing the dashboard ends the view, never the turn. */
-import { spawn } from 'node:child_process'
+import { sessionChannel } from '../runtime/rpc/session.ts'
 import { fileURLToPath } from 'node:url'
 import type { Fields } from '../types.ts'
 import { background } from '../runtime/jobs/client.ts'
@@ -12,6 +12,7 @@ const releaseWait = 5000
 
 export interface LeaderConnection {
   readonly stream: LiveStreamState
+  readonly admitted: Promise<void>
   /** False once the host is gone. Wake the leader in the background instead. */
   readonly connected: boolean
   pump(): void
@@ -22,33 +23,21 @@ export interface LeaderConnection {
   release(): Promise<boolean>
 }
 
-export function connectLeader(dir: string, root: string, onStream: () => void, onState: () => void): LeaderConnection {
+export function connectLeader(dir: string, _root: string, onStream: () => void, onState: () => void): LeaderConnection {
   const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
-  // Its own process group, so a signal to the terminal does not reach it.
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), dir], {
-    cwd: root,
-    env: cleanEnv(),
-    detached: true,
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-  })
   let watching = true,
     handover = false,
     refused: (() => void) | undefined
-  const exited = new Promise<void>((resolve) => {
-    const gone = () => {
-      resolve()
-      // A released host is expected to go. Nothing is left for it to do.
-      if (handover) watching = false
-      if (!watching) return
-      watching = false
-      stream.streaming = false
-      background(dir, 'wake')
-      onState()
-    }
-    child.once('exit', gone)
-    child.once('error', gone)
-  })
-  child.on('message', (message: Fields) => {
+  const gone = () => {
+    // A released host is expected to go. Nothing is left for it to do.
+    if (handover) watching = false
+    if (!watching) return
+    watching = false
+    stream.streaming = false
+    background(dir, 'wake')
+    onState()
+  }
+  const channel = sessionChannel({ method: 'leaderStream', dir, env: cleanEnv() }, (message: Fields) => {
     if (!watching) return
     if (message.busy) return refused?.()
     if (message.stream) {
@@ -59,11 +48,21 @@ export function connectLeader(dir: string, root: string, onStream: () => void, o
     if (message.changed) onState()
     else onStream()
   })
-  const tell = (command: string) => {
-    if (watching && child.connected) child.send(command, () => {})
-  }
+  const exited = channel.done.then(
+    () => {
+      gone()
+      return true
+    },
+    () => {
+      handover = false
+      gone()
+      return false
+    },
+  )
+  const tell = channel.send
   return {
     stream,
+    admitted: channel.admitted,
     get connected() {
       return watching
     },
@@ -73,8 +72,7 @@ export function connectLeader(dir: string, root: string, onStream: () => void, o
     detach() {
       if (!watching) return
       watching = false
-      if (child.connected) child.disconnect()
-      child.unref()
+      channel.detach()
     },
     async release() {
       if (!watching) return true
@@ -85,7 +83,7 @@ export function connectLeader(dir: string, root: string, onStream: () => void, o
         timer = setTimeout(refused, releaseWait)
       })
       tell('release')
-      const released = await Promise.race([exited.then(() => true), kept])
+      const released = await Promise.race([exited, kept])
       clearTimeout(timer)
       refused = undefined
       handover = released
@@ -142,6 +140,9 @@ async function host(dir: string) {
   })
   // The dashboard may have closed while this process was starting.
   if (!process.connected) return leave()
+  // A release arriving while Node is still draining pre-listener IPC can
+  // disconnect that queue mid-delivery. Admit commands only after binding.
+  process.send?.({ ready: true }, undefined, undefined, () => {})
   live.warm()
   live.pump()
 }

@@ -1,3 +1,4 @@
+import { stateAccess } from '../../../../agents/doctor.ts'
 import { chatPermissions, update } from '../../../../store/settings.ts'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../../../../governance/git.ts'
@@ -12,7 +13,8 @@ import { summaries } from '../../../../store/view.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
 export function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequest): RuntimeResult {
-  if (method === 'catalog') return { value: { ...runCatalog(savedRuns(ws)), permissions: chatPermissions() } }
+  if (method === 'catalog')
+    return { value: { ...runCatalog(savedRuns(ws)), permissions: chatPermissions(), access: stateAccess(ws.home) } }
   if (method === 'usage') return { value: workspaceUsage(ws) }
   if (method === 'list') {
     const location = savedRuns(ws)

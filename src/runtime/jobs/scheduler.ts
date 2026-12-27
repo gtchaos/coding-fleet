@@ -53,7 +53,6 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
     return { value: { pid: pending.pid, coalesced: true } }
   }
   for (const key of turnEnv) delete env[key]
-  env.HOME = process.env.HOME
   const worker = job.kind === 'worker'
   const entry = worker ? '../../orchestration/worker-host.ts' : './host.ts'
   const host = startHost(entry, root, env)
@@ -71,10 +70,10 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
   return submit(host, worker ? { ...job.worker, dir } : { dir, job }, wait)
 }
 
-function startHost(entry: string, root: string, env: NodeJS.ProcessEnv) {
-  return fork(new URL(entry, import.meta.url), [], {
+export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, args: string[] = []) {
+  return fork(new URL(entry, import.meta.url), args, {
     cwd: root,
-    env,
+    env: { ...env, HOME: process.env.HOME },
     execArgv: [],
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -84,7 +83,7 @@ function startHost(entry: string, root: string, env: NodeJS.ProcessEnv) {
 export function foreground({ env, cwd, method, ...operation }: OperationRequest, signal: AbortSignal) {
   signal.throwIfAborted()
   need(operations.includes(operation.op), 'Unknown runtime operation')
-  const host = startHost('./host.ts', cwd, { ...env, HOME: process.env.HOME })
+  const host = startHost('./host.ts', cwd, env)
   // Disconnect tells a controller to stop at the next event-loop boundary.
   // Never kill a synchronous checkout between creating and recording it.
   const cancel = () => {

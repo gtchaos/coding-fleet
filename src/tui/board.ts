@@ -211,7 +211,9 @@ export function teamBoard(
   let usage: ReturnType<typeof usageHistory> | undefined
   let content: string | ReturnType<typeof usageView> = '',
     patch = false
+  let loading = false
   function show(text: typeof content, key?: string, isPatch = false) {
+    loading = false
     content = text
     patch = isPatch
     scroll =
@@ -239,6 +241,7 @@ export function teamBoard(
           const { input, confirm, data, index } = state()
           if (input) return input.field.render(width)
           if (confirm) return [paint(fit(confirmation(confirm, data.tasks[index]), width), 'warn')]
+          if (loading) return [paint('Esc back   q quit', 'strong')]
           return [paint(usage?.hint() ?? 'Esc back   ↑↓ scroll   q quit', 'strong')]
         }),
       },
@@ -364,6 +367,7 @@ export function teamBoard(
     output(patch: boolean, returnToChat?: number) {
       const { data, index } = state()
       show('Loading…', undefined, patch)
+      loading = true
       resume = returnToChat
       const pending = page
       void loadOutput(patch, data.tasks[index].task)
@@ -374,6 +378,8 @@ export function teamBoard(
         .then((text) => {
           if (page !== pending) return
           content = text
+          loading = false
+          scroll?.invalidate()
           redraw()
         })
     },

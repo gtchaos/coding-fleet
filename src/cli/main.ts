@@ -5,13 +5,13 @@ import { fileURLToPath } from 'node:url'
 import { stdin, stdout } from 'node:process'
 import { need, verify } from '../governance/git.ts'
 import { inspector } from '../runtime/rpc/inspect.ts'
-import type { Fleet } from '../types.ts'
 import { requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
 import { type view, type summaries, filtered } from '../store/view.ts'
 import { type deliveryReport, reportMarkdown } from '../store/report.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { doctor, checks, agentStatus, probeAcp, catalogs, type Diagnosis } from '../agents/doctor.ts'
-import { attach, attachTarget, attachMode, newFork } from '../orchestration/attach.ts'
+import { attach } from '../runtime/rpc/session.ts'
+import type { attachMode, newFork } from '../orchestration/attach.ts'
 import { discover } from '../agents/agents.ts'
 import { startWorker, operate } from '../runtime/jobs/client.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
@@ -264,15 +264,14 @@ export async function runCommand(parsed: Command, tty: boolean) {
     }
     if (cmd === 'fork') {
       need(tty, 'Fork requires an interactive terminal')
-      const fork = newFork(await inspect<Fleet>('session', name, { dir }), name ?? 'leader')
+      const fork = await operate<ReturnType<typeof newFork>>('fork', dir, {}, name ?? 'leader')
       const { dashboard } = await import('../tui/dashboard.ts')
       return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: fork })
     }
     if (cmd === 'attach') {
       const target = name ?? 'leader'
-      const session = await inspect<Fleet>('session', target, { dir })
-      if (a.json) return output(attachTarget(session, target))
-      const { mode, attempt } = attachMode(session, target)
+      if (a.json) return output(await operate('attachTarget', dir, {}, target))
+      const { mode, attempt } = await inspect<ReturnType<typeof attachMode>>('session', target, { dir })
       if (tty && mode === 'observe') {
         console.log('Observing ' + target + ' · Ctrl+C to leave the task running')
         return void (await inspect('logs', target, { dir, attempt, follow: true }, (line) => console.log(line)))
@@ -281,7 +280,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
         const { dashboard } = await import('../tui/dashboard.ts')
         return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: { target, attempt } })
       }
-      attach(dir, target, attempt)
+      await attach(dir, target, attempt)
       return
     }
     if (cmd === 'stop' || cmd === 'recover')
