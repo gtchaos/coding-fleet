@@ -39,7 +39,23 @@ if (process.connected) {
   const [request] = await once(process, 'message')
   let reply
   try {
-    reply = await execute(request.dir, request.job)
+    if (request.operation) {
+      const lost = () => process.exit(1)
+      const { op, sub, name } = request.operation
+      const controlsAgent =
+        ['wake', 'resume', 'dispatch', 'audit'].includes(op) ||
+        (op === 'handoff' && name === 'leader') ||
+        (op === 'pr' && ['follow', 'notify'].includes(sub))
+      if (controlsAgent) process.once('disconnect', lost)
+      try {
+        listen()
+        const { perform } = await import('./operations.ts')
+        if (!process.connected) lost()
+        reply = { result: await perform(request.operation) }
+      } finally {
+        process.off('disconnect', lost)
+      }
+    } else reply = await execute(request.dir, request.job)
   } catch (error) {
     reply = { error: (error as Error).message, uncertain: error instanceof UncertainDelivery }
     process.exitCode = 1

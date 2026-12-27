@@ -68,7 +68,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       return watchRuntime({ method: 'watch', workspace: ws, fleet: basename(dir), args: { dir } })
     },
     async catalog() {
-      return (await call('catalog', '')).value as ReturnType<typeof runCatalog>
+      return (await call('catalog', '')).value as ReturnType<typeof runCatalog> & { permissions?: 'ask' | 'auto' }
     },
     async list() {
       return (await call('list', '')).value as Summary[]
@@ -81,7 +81,17 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       checkStart(ws.root, agent, a.permissions !== 'ask')
       const { permissions, timeout, publish, vendors } = a
       return (
-        await call('create', '', { agent, message, permissions, timeout, publish, vendors, images: encode(files) })
+        await call('create', '', {
+          agent,
+          message,
+          permissions,
+          remember: a.remember,
+          defaultPermissions: a.defaultPermissions,
+          timeout,
+          publish,
+          vendors,
+          images: encode(files),
+        })
       ).value as string
     },
     async rename(dir: string, title: string) {

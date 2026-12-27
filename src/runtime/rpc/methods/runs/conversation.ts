@@ -1,3 +1,4 @@
+import { chatPermissions, update } from '../../../../store/settings.ts'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../../../../governance/git.ts'
 import { runCatalog, createRun, chatSendLeader, send } from '../../../../orchestration/leader.ts'
@@ -11,13 +12,18 @@ import { summaries } from '../../../../store/view.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
 export function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequest): RuntimeResult {
-  if (method === 'catalog') return { value: runCatalog(savedRuns(ws)) }
+  if (method === 'catalog') return { value: { ...runCatalog(savedRuns(ws)), permissions: chatPermissions() } }
   if (method === 'usage') return { value: workspaceUsage(ws) }
   if (method === 'list') {
     const location = savedRuns(ws)
     return { value: summaries(location).map((row) => ({ ...row, dir: location.runDir(row.fleet) })) }
   }
   need(method === 'create' && ['auto', 'ask'].includes(a.permissions), 'Invalid conversation request')
+  if (a.defaultPermissions) need(a.permissions === chatPermissions(), 'Permissions changed. Send again to review them.')
+  if (a.remember)
+    update((settings) => {
+      settings.chatPermissions = a.permissions
+    })
   const dir = createRun(
     ws.root,
     { permissions: a.permissions, timeout: a.timeout, publish: a.publish, vendors: a.vendors, multiline: true },

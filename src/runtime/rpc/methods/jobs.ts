@@ -1,4 +1,4 @@
-import { scheduleJob } from '../../jobs/scheduler.ts'
+import { scheduleJob, foreground } from '../../jobs/scheduler.ts'
 import { need, text } from '../../../governance/git.ts'
 import { monitorAction } from '../../../orchestration/follow-pr.ts'
 import { finishLeaderTurn } from '../../../orchestration/leader.ts'
@@ -9,6 +9,7 @@ import { leaderResult, type HostRequest, type RuntimeResult } from '../protocol.
 import { captureNotice } from './messaging/mailbox.ts'
 
 export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResult | Promise<RuntimeResult> {
+  if (req.method === 'operation') return foreground(req, signal)
   need(text(req.dir), 'Missing Run directory')
   if (req.method === 'job') return scheduleJob(req.dir, req.job, req.env)
   const { dir, pid } = req

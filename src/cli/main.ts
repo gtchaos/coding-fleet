@@ -1,35 +1,22 @@
-/** Terminal client. Host commands and human-readable inspection share the same local state. */
+/** Terminal client. Keep input, output and terminal controls here. Runtime owns Run state. */
 import type { Fields } from '../types.ts'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { stdin, stdout } from 'node:process'
-import { json, need, verify } from '../governance/git.ts'
+import { need, verify } from '../governance/git.ts'
 import { inspector } from '../runtime/rpc/inspect.ts'
 import type { Fleet } from '../types.ts'
-import { location, read, edit, task } from '../store/store.ts'
-import { init } from '../store/plan.ts'
 import { requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
 import { type view, type summaries, filtered } from '../store/view.ts'
 import { type deliveryReport, reportMarkdown } from '../store/report.ts'
-import { leaderWork } from '../store/rules.ts'
-import { dispatchedRun } from '../orchestration/dispatch.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
-import { claim, bind, launch, handoff, finish, cleanup } from '../orchestration/workers.ts'
 import { doctor, checks, agentStatus, probeAcp, catalogs, type Diagnosis } from '../agents/doctor.ts'
 import { attach, attachTarget, attachMode, newFork } from '../orchestration/attach.ts'
-import { discover, vendorList } from '../agents/agents.ts'
-import { startWorker } from '../runtime/jobs/client.ts'
-import { start, wake } from '../orchestration/leader.ts'
-import { followPR, pausePR } from '../orchestration/follow-pr.ts'
-import { requestPrHelp } from '../orchestration/pr-notify.ts'
-import { delivery } from '../orchestration/delivery.ts'
+import { discover } from '../agents/agents.ts'
+import { startWorker, operate } from '../runtime/jobs/client.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
-import { audit, gate, amend } from '../governance/audit.ts'
 
 import type { parseCommand } from '../cli/help.ts'
-import { configure, listen } from '../orchestration/notify.ts'
-
-listen()
 
 function overview(rows: ReturnType<typeof summaries>) {
   return [
@@ -47,10 +34,8 @@ function overview(rows: ReturnType<typeof summaries>) {
   ].join('\n')
 }
 
-// Set once a Run is selected, to credit a leader's successful work command to its turn.
-let acted: { dir: string; cmd: string; sub?: string; name?: string } | undefined
 type Command = ReturnType<typeof parseCommand> & { panel: boolean; filters: ('ready' | 'blocked' | 'running')[] }
-async function execute(parsed: Command, tty: boolean) {
+export async function runCommand(parsed: Command, tty: boolean) {
   const { a, cmd, name, sub, chatFirst, panel, filters } = parsed
   if (cmd === 'update') {
     need(!process.env.FLEET_ROLE, 'Updates must be initiated by the user')
@@ -70,7 +55,7 @@ async function execute(parsed: Command, tty: boolean) {
     return
   }
   // The user's own settings. They apply to every repository, so no repository is needed.
-  if (cmd === 'notify') return console.log(await configure([sub, name].filter((word): word is string => !!word)))
+  if (cmd === 'notify') return console.log(await operate<string>('notify', '', { words: [sub, name].filter(Boolean) }))
   const repo = a.repo ?? '.'
   const output = (data: unknown) =>
     console.log(a.json || typeof data === 'object' ? JSON.stringify(data, null, 2) : format(data))
@@ -126,14 +111,7 @@ async function execute(parsed: Command, tty: boolean) {
     process.exitCode = data.code
     return output(data)
   }
-  if (cmd === 'init') {
-    need(name, 'Supply a plan file')
-    const plan = json(name)
-    need(!a.fleet || a.fleet === plan.name, 'Fleet name mismatch')
-    const pinned = init(repo, plan, vendorList(a.vendors), { permissions: a.permissions, autoPublish: a.publish })
-    acted = { dir: location(repo, plan.name).dir!, cmd }
-    return output(pinned)
-  }
+  if (cmd === 'init') return output(await operate(cmd, '', a, name))
   const inspect = inspector(repo, a.fleet)
   async function runLeader(dir: string, resume?: Fields) {
     const live = !a.json && process.stderr.isTTY
@@ -181,7 +159,7 @@ async function execute(parsed: Command, tty: boolean) {
     }
     let result: Fields
     try {
-      result = await wake(dir, resume, cmd === 'handoff')
+      result = await operate(resume ? cmd : 'wake', dir, resume ?? {}, 'leader')
     } finally {
       clearInterval(timer)
       timer = undefined
@@ -210,7 +188,7 @@ async function execute(parsed: Command, tty: boolean) {
     return
   }
   if (cmd === 'run') {
-    const { dir, duplicate } = start(repo, a, name)
+    const { dir, duplicate } = await operate('start', '', a, name)
     if (!a.json && stdin.isTTY && stdout.isTTY) {
       const { dashboard } = await import('../tui/dashboard.ts')
       return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true })
@@ -255,14 +233,10 @@ async function execute(parsed: Command, tty: boolean) {
     cmd === 'tui' && chatFirst && !a.resume && !a.fleet
       ? ''
       : await inspect<string>('locate', name, { cmd, chatFirst, resume: a.resume })
-  acted = { dir, cmd, sub, name }
   if (!panel) {
     if (cmd === 'pr') {
-      if (sub === 'notify') return output(await requestPrHelp(dir, name, a))
-      if (sub === 'follow') return output(await followPR(dir, a.retry))
-      if (sub === 'pause') return output(await pausePR(dir))
-      const pr: Fields = await delivery(dir, sub ?? 'view', a)
-      if (sub === 'allow') return output(pr)
+      const pr = await operate(cmd, dir, a, name, sub)
+      if (sub && ['notify', 'follow', 'pause', 'allow'].includes(sub)) return output(pr)
       if (sub === 'checks')
         process.exitCode = pr.stale
           ? 2
@@ -273,30 +247,7 @@ async function execute(parsed: Command, tty: boolean) {
       if (pr.action) console.log(clean(pr.action))
       return console.log(prLink(pr))
     }
-    if (cmd === 'resume') {
-      need(
-        name !== 'review',
-        'Review cannot resume. Use fleet recover review for an abandoned audit, then inspect before fleet audit.',
-      )
-      const s = read(dir),
-        target = name === 'leader' ? s.leader : task(s, name)
-      need(
-        !target?.checking && !target?.dispatch && target?.state !== 'running',
-        'Check fleet status ' +
-          name +
-          '. If the controller and process group exited, run fleet recover ' +
-          name +
-          ' first.',
-      )
-    }
-    if (name === 'leader' && (cmd === 'resume' || cmd === 'handoff')) {
-      if (cmd === 'handoff')
-        need(
-          a.agent && a.agent !== 'auto' && a.agent !== 'native' && !a.reviewer && !a['native-stopped'],
-          'Select an explicit CLI leader',
-        )
-      return runLeader(dir, a)
-    }
+    if (name === 'leader' && (cmd === 'resume' || cmd === 'handoff')) return runLeader(dir, a)
     if (cmd === 'wake') return runLeader(dir)
     if (cmd === 'dispatch' && !a.wait) {
       const { task, pid, id } = await startWorker({
@@ -309,7 +260,6 @@ async function execute(parsed: Command, tty: boolean) {
         'verify-only': a['verify-only'],
         once: a.once,
       })
-      acted = undefined // The reservation already counted the leader action.
       return output({ task, pid, id })
     }
     if (cmd === 'fork') {
@@ -348,24 +298,9 @@ async function execute(parsed: Command, tty: boolean) {
           })
         ).value,
       )
-    if (cmd === 'approve' || cmd === 'repair') return output(amend(dir, cmd, a))
-    if (['claim', 'finish', 'cleanup', 'bind', 'handoff'].includes(cmd))
-      return output(
-        await { claim, finish, cleanup, bind, handoff }[cmd as 'claim' | 'finish' | 'cleanup' | 'bind' | 'handoff'](
-          dir,
-          name,
-          a,
-        ),
-      )
-    const result: Fields =
-      cmd === 'gate'
-        ? gate(dir)
-        : cmd === 'audit'
-          ? await audit(dir, a)
-          : a.dispatch
-            ? await dispatchedRun(dir, name, a)
-            : await launch(dir, name, a, cmd)
-    if (!['pass', 'passed'].includes(result.state ?? '')) process.exitCode = result.state === 'review_required' ? 3 : 1
+    const result = await operate(cmd, dir, a, name, sub)
+    if (['gate', 'audit', 'dispatch', 'resume'].includes(cmd) && !['pass', 'passed'].includes(result.state ?? ''))
+      process.exitCode = result.state === 'review_required' ? 3 : 1
     return output(result)
   }
 
@@ -378,18 +313,4 @@ async function execute(parsed: Command, tty: boolean) {
     options: a,
     startInChat: !dir || (chatFirst && 'leader'),
   })
-}
-
-export async function runCommand(parsed: Command, tty: boolean) {
-  await execute(parsed, tty)
-  if (acted && process.env.FLEET_ROLE === 'leader' && !process.exitCode && leaderWork(acted.cmd, acted.sub, acted.name))
-    edit(acted.dir, (s) => {
-      const last = s.leader?.runs.at(-1)
-      if (
-        s.leader?.state === 'running' &&
-        process.env.FLEET_TURN &&
-        (last?.id === process.env.FLEET_TURN || last?.live === process.env.FLEET_TURN)
-      )
-        s.leader.actions = (s.leader.actions ?? 0) + 1
-    })
 }
