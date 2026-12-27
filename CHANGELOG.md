@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A leader that Fleet launched no longer repeats the task table in every reply. Command Center and `fleet status` already show it, and in a real run the seven-column table wrapped to four characters a cell in the chat pane.
+
 - Tell the leader how to ask before a plan exists, and that an agent you name is authorized for the work you name it for. A real Codex leader had used its own ask-user tool, which reaches nobody in a background turn, and reported a request that no one could answer.
 
 - Add a delivery report for the branch commit: the checks that ran, who reviewed it and with what verdict, who developed each task, whether the reviewer is from another vendor, how publication was authorized and what still blocks it. `fleet report` prints it as Markdown, `fleet status review` and the review conversation show it, and `fleet pr create` opens the PR with it unless you pass `--body`. Evidence recorded for an earlier commit is marked stale.
