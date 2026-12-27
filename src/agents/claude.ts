@@ -294,7 +294,7 @@ export const claude: Adapter = {
       const status = JSON.parse(out)
       return code === 0 && status.loggedIn === true ? 'Signed in' : status.loggedIn === false ? 'Signed out' : 'Unknown'
     },
-    args: (action) => ['auth', action],
+    login: () => ['auth', 'login'],
   },
   modelHints: () => ['sonnet', 'opus', 'haiku'].map((model) => ({ provider: 'anthropic', model })),
   openLive,

@@ -184,6 +184,8 @@ export interface Choice {
   items: SelectItem[]
   hint: string
   pick: (value: string) => void
+  stop?: (value: string) => void
+  requireEnter?: true
 }
 export interface Parts {
   side: Component
@@ -583,6 +585,9 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
     /** The list of choices, while one is shown. It takes the keyboard. */
     get choices() {
       return choices
+    },
+    get selectedValue() {
+      return choices instanceof SelectList ? choices.getSelectedItem()?.value : undefined
     },
     highlight(index: number) {
       if (choices instanceof SelectList) choices.setSelectedIndex(index)

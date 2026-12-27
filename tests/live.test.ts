@@ -756,7 +756,7 @@ test('a long streamed answer settles on the same row and transcript navigation p
   assert.ok(screen.raw().includes('\x1b[?1006l') && screen.raw().includes('\x1b[?1000l'))
 })
 
-test('local shell Tab, /ps, /stop and Ctrl+C leave a live leader turn and its mailbox alone', {
+test('local shell Tab, /ps and Ctrl+C leave a live leader turn and its mailbox alone', {
   skip: !typesKeys,
   timeout: 25000,
 }, async (t) => {
@@ -777,18 +777,29 @@ test('local shell Tab, /ps, /stop and Ctrl+C leave a live leader turn and its ma
   screen.type('\r')
   assert.match(
     await screen.see('private_output'),
-    /Local · Running[\s\S]*Working \(.*1 background terminal running · \/ps to view · \/stop to close/,
+    /Local · Running[\s\S]*Working \(.*1 background terminal running · \/ps to view or stop/,
   )
   screen.type('/ps\r')
   assert.match(await screen.see('Background terminals'), /! @leader.*printf/)
   screen.type('\r')
   await screen.see('Ask Fleet anything')
-  screen.type('/stop\r')
-  await screen.see('Close a background terminal')
+  screen.type('/ps\r')
+  await screen.see('Enter view · s stop')
+  screen.type('s')
+  assert.match(await screen.see('Stop ! @leader?'), /printf/)
   screen.type('\x1b[B\r')
   const stopped = await screen.see('Local · Interrupted')
   assert.match(stopped, /working on it/)
   assert.doesNotMatch(stopped, /\/ps to view/)
+  // A stop confirmation stays bound to the selected command, even if it exits while the menu is open.
+  screen.type('!for n in 1 2 3 4 5; do [ -f done ] && break; sleep 1; done\r')
+  await screen.see('Local · Running')
+  screen.type('/ps\rs')
+  await screen.see('Stop ! @leader?')
+  fs.writeFileSync(path.join(r.cwd, 'done'), '')
+  await screen.see('Local · exit 0')
+  screen.type('\x1b[B\r')
+  assert.match(await screen.see('Command already finished'), /working on it/)
   screen.type('!sleep 15\r')
   await screen.see('Local · Running')
   screen.type('\x03')

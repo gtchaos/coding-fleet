@@ -8,7 +8,6 @@ import { nextLabel } from './words.ts'
 import type { Choice } from './chat.ts'
 
 type Show = (choice: Choice) => void
-type Action = 'login' | 'logout'
 const hint = '↑↓ choose · Enter select · Esc cancel'
 
 // Only probe on demand. Keep the selected row and any search text while results arrive.
@@ -118,9 +117,10 @@ export function agentPicker({
   }
 }
 
-function confirmAction(show: Show, title: string, detail: string, label: string, run: () => void) {
+export function confirmAction(show: Show, title: string, detail: string, label: string, run: () => void) {
   show({
     id: 'confirm-' + title,
+    requireEnter: true,
     title,
     detail,
     hint,
@@ -136,7 +136,6 @@ function confirmAction(show: Show, title: string, detail: string, label: string,
 
 export function authPicker(
   repo: string,
-  action: Action,
   arg: string,
   routes: Route[],
   show: Show,
@@ -146,26 +145,17 @@ export function authPicker(
   const tools = discover(),
     status = statuses(repo, draw)
   function select(value: string) {
-    if (!Object.hasOwn(tools, value)) throw Error('Choose an installed agent with /' + action)
+    if (!Object.hasOwn(tools, value)) throw Error('Choose an installed agent with /login')
     const tool = value as Tool,
       auth = adapters[tool].auth
     if (!auth) throw Error('Use the native ' + tool + ' CLI for authentication')
-    function proceed(provider: string) {
-      if (action === 'login') return run(tool, provider)
-      confirmAction(
-        show,
-        'Sign out of ' + tool + (provider ? ' · ' + provider : '') + '?',
-        'This can affect other tasks and terminals using the same credentials.',
-        'Sign out',
-        () => run(tool, provider),
-      )
-    }
+    const proceed = (provider: string) => run(tool, provider)
     if (!auth.provider) return proceed('')
     const providers = routes.filter((r) => r.tool === tool).map((r) => r.provider)
     const ids = new Set([...providers, ...nativeModels(repo, tool, tools[tool]).map((m) => m.provider)])
     show({
       id: 'providers',
-      title: tool + ' · ' + action,
+      title: tool + ' · choose provider',
       search: 'Search providers',
       hint,
       items: [...[...ids].map((id) => ({ value: id, label: id })), { label: 'Enter provider ID…', value: '' }],
@@ -186,8 +176,8 @@ export function authPicker(
   if (arg) return select(arg.toLowerCase())
   if (!Object.keys(tools).length) throw Error('No installed agent · /doctor')
   show({
-    id: action,
-    title: action === 'login' ? 'Sign in to an agent' : 'Sign out of an agent',
+    id: 'login',
+    title: 'Check status or sign in',
     search: 'Search agents',
     hint,
     items: (Object.keys(tools) as Tool[]).map((tool) => ({

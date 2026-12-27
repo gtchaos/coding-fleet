@@ -15,11 +15,11 @@ import {
 import { conversation, panel, type Block, type Choice, type Conversation } from './chat.ts'
 import { adopt } from './theme.ts'
 import { clean, prLink } from './format.ts'
-import { alive, capabilities, vendorList } from '../agents/agents.ts'
+import { capabilities, vendorList } from '../agents/agents.ts'
 import { stateAccess } from '../agents/doctor.ts'
 import { chatPermissions, update } from '../store/settings.ts'
-import { authStatus, authenticate } from '../agents/auth.ts'
-import { authPicker, diagnostics, usageView, modelPicker, agentPicker } from './agent-controls.ts'
+import { accountStatus, authenticate } from '../agents/auth.ts'
+import { authPicker, confirmAction, diagnostics, usageView, modelPicker, agentPicker } from './agent-controls.ts'
 import { directWorker, startsOnMessage } from '../orchestration/dispatch.ts'
 import { terminalPanes } from './panes.ts'
 import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
@@ -333,7 +333,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
             : row.interactive
               ? 'Interactive in another terminal'
               : needsLogin()
-                ? '/login ' + row.tool + ' to sign in'
+                ? '/login ' + row.tool + ' to sign in' + (row.resumable ? ' · Ctrl+X A then r to resume' : '')
                 : readOnly(row)
                   ? (row.task === 'leader' && leaderBlockReason(row)) || 'Read only'
                   : row.type
@@ -438,8 +438,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   function availableCommands() {
     const row = data.tasks[index]
     const session = dir && !changed() ? sessionActions(snapshot, row.task) : undefined
-    const jobs =
-      runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(false, openChat).length > 0)
+    const jobs = runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(openChat).length > 0)
     const ready: Partial<Record<CommandName, boolean>> = {
       rename: !!dir,
       usage: !!dir,
@@ -452,9 +451,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         return list.some((name) => (!dir || name !== data.fleet) && optionalRun(runDir(name)))
       }),
       ps: jobs,
-      stop: jobs,
       login: installed.length > 0,
-      logout: installed.length > 0,
       model: installed.length > 0,
       agents: !!dir || localTools().length > 0,
     }
@@ -672,7 +669,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     }
   }
   const nudge = monitor.wake
-  let resuming: { dir: string; task: string; attempt: string; session: string; pid: number } | undefined
   function stale(error: unknown) {
     notice = 'Stale: ' + clean(error)
     draw()
@@ -700,28 +696,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     data = next
     preview()
     if (notice.startsWith('Stale:')) notice = ''
-    if (resuming && resuming.dir !== dir) resuming = undefined
-    if (resuming) {
-      const { task, attempt, session, pid } = resuming
-      const target = next.tasks.find((t) => t.task === task)
-      if (target?.attempt !== attempt || !alive(pid)) {
-        resuming = undefined
-        if (notice === 'Resume requested · ' + task)
-          notice = target?.attempt === attempt ? 'Still paused · inspect fleet status ' + task : ''
-        // Follow only the confirmed continuation, never a replacement assignment.
-        const run = state.tasks.find((t) => t.id === task)?.runs.at(-1)
-        if (
-          chat &&
-          !panes.active &&
-          target === next.tasks[index] &&
-          run?.resuming &&
-          run.requested === session &&
-          run.id !== attempt &&
-          !thisChat().editor.getText()
-        )
-          openChat(index)
-      }
-    }
     monitor.observed(next.tasks)
     draw()
   }
@@ -759,7 +733,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     const local = panes.standalone()
     if (local.length)
       stdout.write(
-        'Still running · ' + local.join(', ') + ' · reopen Fleet here and use /ps to return or /stop to close.\n',
+        'Still running · ' + local.join(', ') + ' · reopen Fleet here and use /ps to view or stop terminals.\n',
       )
     const workers = panes.workers()
     if (workers.length)
@@ -769,7 +743,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
           workers.join(', ') +
           ' · fleet --resume ' +
           data.fleet +
-          ' then /ps to return or /stop to close.\n',
+          ' then /ps to view or stop terminals.\n',
       )
     if (data.pr) stdout.write(prLink(data.pr) + '\n')
   }
@@ -842,6 +816,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     // Keep the resolved recipient and attachments. A confirmation must not route the text a second time.
     show({
       id: 'permissions',
+      requireEnter: true,
       title: 'Agent permissions for new chats',
       detail: 'Agents can edit files, run commands and use paid quota. This choice applies across projects.',
       items: [
@@ -873,7 +848,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     conversations.clear()
     board.reset()
     unread.clear()
-    resuming = undefined
     index = 0
   }
   /** Keep the current dashboard intact if the requested Run cannot be read. */
@@ -890,18 +864,18 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     bindLive()
     applyView(state, nextView)
   }
-  function terminalMenu(stop: boolean) {
-    const targets = panes.targets(stop, openChat)
+  function terminalMenu() {
+    const targets = panes.targets(openChat)
     for (const { key, talk, task } of runningShells()) {
       const entry = talk.shell.history.at(-1)!
       targets.push({
         label: '! @' + task,
         description: clean(entry.body.slice(1).trim()),
-        select() {
+        select(action) {
           const next = data.tasks.findIndex((row) => channel(row) === key)
           if (next < 0 || !talk.shell.running || talk.shell.history.at(-1) !== entry)
             throw Error('Command already finished')
-          if (stop) return talk.shell.stop()
+          if (action === 'stop') return talk.shell.stop()
           openChat(next)
           talk.scroll.scrollToEnd()
         },
@@ -911,15 +885,16 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       notice = 'No background terminals'
       return
     }
-    const items = targets.map(({ label, description }, i) => ({ value: String(i), label, description }))
-    if (stop) items.unshift({ value: 'cancel', label: 'Cancel', description: 'Keep all terminals running' })
     show({
-      id: stop ? 'stop' : 'ps',
-      title: stop ? 'Close a background terminal' : 'Background terminals',
-      items,
-      hint: stop ? '↑↓ select · Enter close selected · Esc cancel' : '↑↓ select · Enter view · Esc cancel',
-      pick: (value) => {
-        if (value !== 'cancel') targets[Number(value)].select()
+      id: 'ps',
+      title: 'Background terminals',
+      items: targets.map(({ label, description }, i) => ({ value: String(i), label, description })),
+      hint: '↑↓ select · Enter view · s stop · Esc cancel',
+      pick: (value) => targets[Number(value)].select('view'),
+      stop(value) {
+        const target = targets[Number(value)]
+        const detail = truncateToWidth(target.description, Math.max(12, chatWidth() - 6), '…')
+        confirmAction(show, 'Stop ' + target.label + '?', detail, 'Stop', () => target.select('stop'))
       },
     })
   }
@@ -940,55 +915,31 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         : snapshot.tasks.find((t) => t.id === task)?.agent
   }
   let inputSequence = 0
-  function signIn(action: 'login' | 'logout', tool: Tool, provider: string) {
-    const pending = data.tasks.filter(
-      (t) =>
-        t.failure === 'login_required' &&
-        t.tool === tool &&
-        (!provider || participant(t.task)?.provider === provider) &&
-        t.task !== 'review' &&
-        !t.budgetExhausted &&
-        t.attempt &&
-        t.session &&
-        t.resumable &&
-        !t.stale &&
-        !t.interactive,
-    )
+  function signIn(tool: Tool, provider: string) {
+    const name = provider ? tool + ' · ' + provider : tool
     const original = dir,
-      conversation = chat,
-      request = inputSequence
-    const current = () =>
-      request === inputSequence && dir === original && !menu && chat === conversation && chat && !panes.active
-    const complete = guard((state: AuthState) => {
-      if (!current()) return
-      notice = tool + ' · ' + state
-      if (action !== 'login' || !pending.length || !['Signed in', 'Ready'].includes(state)) return
-      show({
-        id: 'signed-in',
-        title: 'Confirm the same account before resuming',
-        hint: 'Enter select · Esc leave paused',
-        detail: 'Fleet cannot verify account identity. Only continue if the original account is active.',
-        items: [
-          { label: 'Leave paused', value: '' },
-          ...pending.map((t) => ({ label: 'Resume ' + t.task, value: t.task, description: tool + ' · ' + t.session })),
-        ],
-        pick: (name) => {
-          const target = pending.find((t) => t.task === name)
-          if (!target) return
-          const pid = background(original, 'resume', name, '--attempt', target.attempt, '--session', target.session)
-          if (!pid) throw Error('Cannot start resume')
-          resuming = { dir: original, task: name, attempt: target.attempt, session: target.session, pid }
-          notice = 'Resume requested · ' + name
-        },
-      })
-    })
+      conversation = chat
+    // Status probes can finish after the person has already moved on.
+    function check(done: (state: AuthState) => void) {
+      const request = inputSequence
+      notice = name + ' · checking credentials…'
+      void accountStatus(repo, tool, provider).then(
+        guard((state) => {
+          if (request === inputSequence && dir === original && !menu && chat === conversation && chat && !panes.active)
+            done(state)
+        }),
+      )
+    }
+    function report(state: AuthState) {
+      notice = name + ' · ' + state
+    }
     function handOff() {
       attaching = true
       monitor.pause()
       tui.stop({ preserveScreen: true })
       let ok = false
       try {
-        ok = authenticate(repo, tool, action, provider)
+        ok = authenticate(repo, tool, provider)
       } finally {
         attaching = false
         tui.start()
@@ -996,22 +947,15 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         monitor.schedule()
       }
       if (!ok) {
-        notice = tool + ' · ' + action + ' cancelled or failed'
+        notice = name + ' · Login cancelled or failed'
         return
       }
-      notice = tool + ' · checking credentials…'
-      void authStatus(repo, tool, provider).then(complete)
+      check(report)
     }
-    if (action === 'logout') return handOff()
-    // Reuse an existing login, including one completed outside Fleet. Any input cancels the pending handoff.
-    notice = tool + ' · checking credentials…'
-    void authStatus(repo, tool, provider).then(
-      guard((state) => {
-        if (!current()) return
-        if (state === 'Signed in') complete(state)
-        else handOff()
-      }),
-    )
+    check((state) => {
+      if (state === 'Signed out' || state === 'Not ready') handOff()
+      else report(state)
+    })
   }
   function useAgent(agent: Route) {
     checkDrafts()
@@ -1086,20 +1030,18 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     }
     draw()
   }
-  const auth = (action: 'login' | 'logout') => (arg: string) =>
-    authPicker(
-      repo,
-      action,
-      arg,
-      data.tasks.flatMap((t) => participant(t.task) ?? []),
-      show,
-      draw,
-      (tool, provider) => signIn(action, tool, provider),
-    )
   /** What each chat command does here. The registry requires an entry for every command it declares. */
   const handlers: CommandHandlers = {
-    login: auth('login'),
-    logout: auth('logout'),
+    login(arg) {
+      authPicker(
+        repo,
+        arg,
+        data.tasks.flatMap((t) => participant(t.task) ?? []),
+        show,
+        draw,
+        signIn,
+      )
+    },
     model: () => pickModel(),
     usage: () => show(usageView(data.tasks)),
     doctor() {
@@ -1120,8 +1062,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         },
       )
     },
-    ps: () => terminalMenu(false),
-    stop: () => terminalMenu(true),
+    ps: terminalMenu,
     rename(arg) {
       if (!dir) throw Error('Start or resume a thread before renaming it')
       const save = (value: string) => {
@@ -1382,13 +1323,17 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       }
       return true
     }
-    if (open && thisChat().choices) {
+    if (open && talk.choices) {
+      if (k === 's' && open.stop && talk.selectedValue !== undefined) {
+        open.stop(talk.selectedValue)
+        return true
+      }
       if (k === 'tab' || k === 'shift+tab') return true
       const picked =
         open.id !== 'history' && !talk.filtering && /^[1-9]$/.test(raw) ? open.items[Number(raw) - 1] : undefined
       if (picked) {
-        // A decision may have appeared between keystrokes. Only Enter commits it.
-        if (!menu || open.id === 'permissions') talk.highlight(Number(raw) - 1)
+        // A number can highlight a decision or confirmation. Only Enter commits it.
+        if (!menu || open.requireEnter) talk.highlight(Number(raw) - 1)
         else open.pick(picked.value)
         return true
       }
@@ -1675,6 +1620,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       if (k !== 'y' || !row.attempt) return
       if (action === 'stop') return stop(row, 'confirmed')
       const args = [cli, action, row.task, '--repo', repo, '-f', data.fleet, '--attempt', row.attempt]
+      if (row.session) args.push('--session', row.session)
       const child = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
       let error = ''
       child.stderr.on('data', (b) => {

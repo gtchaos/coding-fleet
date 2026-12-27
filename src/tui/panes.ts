@@ -7,6 +7,12 @@ import { panel, type Parts } from './chat.ts'
 import { channel } from './thread.ts'
 import { paint } from './theme.ts'
 
+interface TerminalTarget {
+  label: string
+  description: string
+  select(action: 'view' | 'stop'): void
+}
+
 interface Workspace {
   root: string
   tools: () => string[]
@@ -101,14 +107,14 @@ export function terminalPanes(ui: Workspace) {
       }
   }
 
-  function targets(stop: boolean, openChat: (index: number) => void) {
+  function targets(openChat: (index: number) => void) {
     // Bind each choice to the original process. A terminal can exit while the picker is open.
-    const targets = [...terminals].map(([key, screen]) => ({
+    const targets = [...terminals].map<TerminalTarget>(([key, screen]) => ({
       label: '@' + screen.task,
       description: key.startsWith('@fork:') ? 'Isolated fork' : key.startsWith('@') ? 'Native CLI' : 'Worker terminal',
-      select() {
+      select(action) {
         if (terminals.get(key) !== screen) throw Error('Terminal already closed')
-        if (stop) return screen.stop()
+        if (action === 'stop') return screen.stop()
         if (!key.startsWith('@')) {
           const next = ui.state().tasks.findIndex((row) => channel(row) === key)
           if (next >= 0) openChat(next)
@@ -123,10 +129,10 @@ export function terminalPanes(ui: Workspace) {
         targets.push({
           label: '@' + row.task,
           description: 'Worker terminal · reconnect',
-          select() {
+          select(action) {
             const next = ui.state().tasks.findIndex((t) => channel(t) === channel(row))
             if (next < 0) throw Error('Worker changed. Reopen the conversation.')
-            if (stop) {
+            if (action === 'stop') {
               // Close the original terminal without leaving the current conversation.
               const screen = connectTerminal(
                 workerTarget(row),
@@ -149,9 +155,9 @@ export function terminalPanes(ui: Workspace) {
       targets.push({
         label: key,
         description: key.startsWith('@fork:') ? 'Isolated fork · reconnect' : 'Native CLI · reconnect',
-        select() {
+        select(action) {
           enterTerminal(key.slice(1), address)
-          if (stop) {
+          if (action === 'stop') {
             native = ''
             terminals.get(key)?.stop()
           }
