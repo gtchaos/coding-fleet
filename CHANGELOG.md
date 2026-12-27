@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.4.0 — 2026-12-27
+
 - Refuse a live session that is not the one Fleet asked for. A CLI that resumes another thread gets no message, and a Claude turn that answers under another session ID is not accepted. The leader waits with `Session conflict` and no background turn runs instead. Fleet used to continue in the other session while holding the lock of the first.
 - Let only its own thread and turn reach a live Codex or ACP turn. An earlier turn's late completion or a thread the agent opened for itself could end the turn in progress or add to its answer.
 - End a live agent when the leader's host is killed. The agent could stay alive with nobody able to reach it, and `fleet stop leader` and recovery were refused until it went.

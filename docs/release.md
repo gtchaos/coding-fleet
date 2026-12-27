@@ -4,10 +4,17 @@ Coordinate workers, switch between native agent terminals and pick up where you 
 
 **Upgrading from v0.3.1?** Running `fleet` now opens a fresh chat. Your saved work is still there. Type `/resume` to search by title or goal, or run `fleet list` and `fleet --resume ID` from your shell. Use `/team` in place of `/roster`.
 
+Three more things behave differently:
+
+- **Plans no longer add a testing agent.** Each developer writes and runs the tests for its own change. A leader adds a `verify` task only when the work needs dedicated testing. Independent review and the pinned checks on the final commit are still required.
+- **Checks can install their dependencies.** Add a `setup` object to the plan or to `.coding-fleet.json`, such as `{"dependencies": ["npm", "ci"]}`. Fleet runs it in the audit checkout before the pinned checks. Update Fleet everywhere before you commit one, because v0.3.1 rejects a policy file that has `setup`.
+- **`--permissions ask` asks.** A request from a live Codex, Claude Code or ACP leader appears as a pending decision with **Allow once** and **Reject**. The turn waits for you and its time limit stops meanwhile.
+
 ### Try it in Fleet
 
 - Check installed agents with `/agents`, sign in through a supported CLI with `/login` and choose a model for a new chat with `/model`.
-- Press **←** at an empty prompt to see who’s working and who needs you. Type `@backend Test checkout retries` to message an existing worker, then `@leader` to return.
+- Press **←** at an empty prompt to see who’s working and who needs you. Browse with **↑↓** to preview each conversation and press **Enter** to open one. Its prompt names who you’re writing to, such as `Message @backend…`, and what you type goes to that agent.
+- Type `@backend Test checkout retries` from anywhere to message an existing worker, then `@leader` to return. A message sent while a worker is busy is delivered before its task can finish.
 - Type `@claude` to open Claude Code. Press **Ctrl+X** then **F** to return to Fleet. Reopen Fleet in the same checkout and type `@claude` to reconnect while the terminal is running.
 - Use `/attach` to observe a busy worker. Use `/fork` with Codex, Claude or Pi to explore another approach in a separate worktree at committed HEAD.
 - Run `!git status` locally. Its output stays out of the model’s context. Press **Ctrl+R** to search history or **Ctrl+O** to inspect a turn’s tool calls.
@@ -28,6 +35,15 @@ fleet --version
 fleet doctor
 ```
 
-Open a trusted folder and run `fleet --permissions ask` to limit automatic approval. Some agents decline requests without a prompt. Bare `fleet` defaults to automatic permissions.
+Open a trusted folder and run `fleet --permissions ask` to decide on each request yourself. A background turn that cannot ask refuses instead. Bare `fleet` defaults to automatic permissions.
+
+Run `fleet doctor` to see each agent CLI’s version and how far Fleet was checked against it. The installer links the Fleet skill for the agents it finds and names them. Install with `FLEET_SKILLS=skip` to decline, or run `fleet skills remove` later.
+
+### Fixed
+
+- An agent no longer runs on when the process controlling it is killed. `fleet stop` and its time limit keep working, and a live leader’s agent ends with its host.
+- A CLI that resumes a different session than the one Fleet asked for gets no message. The leader waits with `Session conflict`.
+- A live turn can no longer be ended by an earlier turn’s late events, and a turn that runs out of time is over before the next one starts.
+- `fleet stop` twice, a failed state write and a host stopped during a turn no longer leave a session locked.
 
 [Commands and shortcuts](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#chat-commands) · [Notification channels](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#notifications) · [PR follow-up](https://github.com/gtchaos/coding-fleet/blob/main/docs/guide.md#open-a-pull-request)
