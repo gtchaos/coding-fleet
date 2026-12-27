@@ -10,7 +10,7 @@ import { attached, cleanEnv, identified, stalled, witness } from '../agents/agen
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
 import { background, checkTurnBudget, beginLeaderTurn, finishLeaderTurn } from './leader.ts'
 import { claimSession, SessionBusy } from './session.ts'
-import { settle, waiting, noteStalled, permission } from './protocol.ts'
+import { settle, waiting, noteStalled, permission, promptBatch } from './protocol.ts'
 
 export interface LiveStreamState {
   streaming: boolean
@@ -28,7 +28,6 @@ export interface LiveLeaderController {
   readonly working: boolean
   warm(): void
   pump(): void
-  interrupt(): void
   /** Finish the current turn and every waiting event. */
   drain(): Promise<void>
   close(): void
@@ -223,7 +222,7 @@ export function createLiveLeader(
           if (!leader || leader.state === 'running' || leader.state === 'blocked' || attached(leader)) return
           const due = waiting(s)
           if (!due.length || !checkTurnBudget(leader, due)) return
-          const batch = due.slice(0, 8)
+          const batch = promptBatch(due, 8)
           const old = latestSession(leader)
           if (opened && leader.runs.at(-1)?.id !== lastRun) return
           const sid = old ?? opened?.sessionId ?? null
@@ -406,9 +405,6 @@ export function createLiveLeader(
       await loop
       pump()
       await loop
-    },
-    interrupt() {
-      session?.interrupt()
     },
     close() {
       if (closed) return

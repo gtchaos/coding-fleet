@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { git, commit, inside, text, need, unique, pinnedChecks, pinnedSetup, gitResult } from '../governance/git.ts'
 import { route, capabilities, discover } from '../agents/agents.ts'
-import { id, location, requestIndex, save, edit, read } from './store.ts'
+import { id, location, save, edit, read } from './store.ts'
 import { requireProject } from './workspace.ts'
 import { independent } from './rules.ts'
 
@@ -78,7 +78,7 @@ export function init(
   const { root, dir } = ws
   need(dir, 'Missing fleet directory')
   need(
-    path.dirname(dir) === ws.home && (!fs.existsSync(path.join(dir, 'state.json')) || read(dir).base),
+    path.dirname(dir) === ws.home && (!ws.list.includes(name) || read(dir).base),
     'This Run started in folder mode. Start a new Run for team work.',
   )
   need(text(branch) && text(base), 'Supply a trusted base and integration branch')
@@ -191,8 +191,6 @@ export function init(
   } else {
     authorize(vendors)
     Object.assign(state, { permissions: policy.permissions ?? 'auto', autoPublish: policy.autoPublish })
-    if (!location(repo).list.length) requestIndex(path.dirname(dir))
-    fs.mkdirSync(dir, { mode: 0o700 })
     save(dir, state)
   }
   return { fleet: name, base: sha, tasks: tasks.map((t) => t.id), ...(complex ? { next: 'fleet audit --design' } : {}) }

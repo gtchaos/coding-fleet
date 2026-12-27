@@ -16,7 +16,6 @@ export interface LeaderConnection {
   /** False once the host is gone. Wake the leader in the background instead. */
   readonly connected: boolean
   pump(): void
-  interrupt(): void
   /** Stop watching. The host finishes the turn and any waiting events, then exits. */
   detach(): void
   /** Hand an idle session over. False when a turn is starting or running, or the host does not answer:
@@ -74,9 +73,6 @@ export function connectLeader(dir: string, onStream: () => void, onState: () => 
     },
     pump() {
       tell('pump')
-    },
-    interrupt() {
-      tell('interrupt')
     },
     detach() {
       if (!watching) return
@@ -139,7 +135,6 @@ async function host(dir: string) {
   process.on('disconnect', leave)
   process.on('message', (command) => {
     if (command === 'pump') live.pump()
-    else if (command === 'interrupt') live.interrupt()
     // A turn in progress keeps its only writer. The dashboard goes on watching it.
     else if (command === 'release') {
       if (live.working) process.send!({ busy: true }, undefined, undefined, () => {})
@@ -157,5 +152,7 @@ async function host(dir: string) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   listen()
+  const { attachRuntime } = await import('../runtime/rpc/client.ts')
+  await attachRuntime()
   await host(process.argv[2])
 }

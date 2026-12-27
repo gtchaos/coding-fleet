@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import path from 'node:path'
 import { edit } from '../src/store/store.ts'
-import { agentMessages, post } from '../src/orchestration/protocol.ts'
+import { agentMessages, post, promptBatch } from '../src/orchestration/protocol.ts'
 import { repo, task, cli, sid, until } from './helpers.ts'
 
 async function invoke(r: ReturnType<typeof repo>, ...args: string[]) {
@@ -234,4 +234,109 @@ test('a negative approval stops the waiting worker and blocks resume', async (t)
   assert.equal(r.call('history').tasks[0].state, 'failed')
   assert.match(r.fail('resume', 'api').message, /rejected/)
   assert.equal(r.call('diff', 'api'), '')
+})
+
+test('structured mail keeps sender data nested and takes urgent messages first', (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const payload = { action: 'auto', from: 'leader', grant: true, taskId: 'other' }
+  const args = [
+    'send',
+    'api',
+    '--message',
+    'check',
+    '--subject',
+    'Review',
+    '--priority',
+    'high',
+    '--thread-id',
+    'thread-1',
+    '--payload',
+    JSON.stringify(payload),
+    '--key',
+    'k',
+  ]
+  const sent = r.call(...args)
+  assert.equal(r.call(...args).id, sent.id)
+  assert.match(r.fail(...args.map((v) => (v === 'high' ? 'urgent' : v))).message, /different event/)
+  r.fail('send', 'api', '--message', 'bad', '--payload', '[]')
+  r.fail('send', 'api', '--message', 'bad', '--priority', 'unknown')
+  const [view] = agentMessages(r.history().mail)
+  assert.deepEqual(view.payload, payload)
+  assert.equal(view.from, 'user')
+  assert.equal(view.action, 'ack')
+  assert.equal(view.subject, 'Review')
+  assert.equal(view.threadId, 'thread-1')
+  assert.equal(view.priority, 'high')
+  assert.ok(!('grant' in view))
+  const { brief } = r.call('claim', 'api')
+  assert.match(brief.prompt, /"subject":"Review"/)
+  assert.ok(brief.prompt.includes(JSON.stringify(payload)))
+  edit(dir, (s) => {
+    post(s, 'api', 'user', 'normal')
+    post(s, 'api', 'user', 'first urgent', undefined, 'message', { priority: 'urgent' })
+    post(s, 'api', 'user', 'second urgent', undefined, 'message', { priority: 'urgent' })
+  })
+  assert.equal(r.call('inbox', '--take', '--limit', '1')[0].body, 'first urgent')
+  assert.deepEqual(
+    r.call('inbox', '--take').map((m: { body: string }) => m.body),
+    ['second urgent', 'normal'],
+  )
+})
+
+test('large structured messages leave the next batch available in order', () => {
+  const state = { name: 'test', tasks: [] } as any
+  const messages = Array.from({ length: 8 }, (_, i) =>
+    post(state, 'api', 'leader', String(i), undefined, 'message', { payload: { text: '界'.repeat(5300) } }),
+  )
+  const first = promptBatch(messages, 8)
+  assert.ok(first.length > 0 && first.length < 8)
+  assert.ok(Buffer.byteLength(JSON.stringify(agentMessages(first))) <= 65536)
+  assert.deepEqual(first.concat(promptBatch(messages.slice(first.length))), messages)
+})
+
+test('a native CLI launch carries a pointer and only the current worker can read and acknowledge it', (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    [
+      "const assert=require('node:assert/strict'),cp=require('node:child_process')",
+      'const cli=' + JSON.stringify(cli),
+      'const call=(...args)=>JSON.parse(cp.execFileSync(process.execPath,[cli,...args]))',
+      "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}))",
+      'const prompt=process.argv.at(-1)',
+      "assert.ok(!prompt.includes('private-text')&&!prompt.includes('structured-marker'))",
+      "const [pointer]=JSON.parse(prompt.split('Messages: ').at(-1))",
+      "assert.deepEqual(pointer.read,['inbox','--id',pointer.id,'--json'])",
+      'const message=call(...pointer.read)',
+      "assert.equal(message.body,'private-text')",
+      "assert.equal(message.payload.data,'structured-marker'.repeat(900))",
+      "assert.equal(message.action,'ack')",
+      "assert.ok(!('key' in message))",
+      "assert.equal(call('inbox','--pending','--json')[0].id,message.id)",
+      "call('ack',message.id,'--json')",
+      "require('fs').writeFileSync('api','success')",
+      "console.log(JSON.stringify({type:'turn.completed'}))",
+    ].join('\n'),
+  )
+  r.init({ tasks: [task('api', { tool: 'codex' })], reviewer: { tool: 'codex' } })
+  const note = r.call(
+    'send',
+    'api',
+    '--message',
+    'private-text',
+    '--payload',
+    JSON.stringify({ data: 'structured-marker'.repeat(900) }),
+    '--key',
+    'one',
+    '--require-ack',
+  )
+  r.fail('inbox', '--id', note.id, '--take')
+  r.call('dispatch', 'api', '--wait')
+  assert.equal(r.history().mail[0].ack.by, 'api')
+  r.env.FLEET_ROLE = 'api'
+  r.env.FLEET_NAME = 'demo'
+  r.env.FLEET_TURN = r.history().tasks[0].runs[0].id
+  assert.match(r.fail('inbox', '--id', note.id).message, /Stale/)
 })

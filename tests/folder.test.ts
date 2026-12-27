@@ -218,7 +218,7 @@ test('the first commit enables new plans without converting existing chats into 
   assert.equal(r.call('run', 'hi', '-f', 'solo', '--agent', 'claude').answer, 'Hello')
   const chat = r.call('history')
   assert.equal(chat.base, '')
-  assert.ok(fs.existsSync(path.join(r.cwd, '.git/fleet-node/solo/state.json')))
+  assert.ok(fs.existsSync(path.join(r.tmp, '.coding-fleet/orchestration.db')))
   for (const args of [
     ['audit'],
     ['gate'],

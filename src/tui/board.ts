@@ -303,11 +303,11 @@ export function teamBoard(cmd: string, state: () => BoardState, handleInput: (ra
       scroll.scrollBy(delta)
       return index
     },
-    usage(load: Parameters<typeof usageHistory>[0]) {
+    usage(load: Parameters<typeof usageHistory>[0], redraw: () => void) {
       const { snapshot, data, index } = state()
       const now = Date.now()
       const overview = usageView(snapshot, data.tasks, now)
-      usage = usageHistory(load, now)
+      usage = usageHistory(load, now, redraw)
       show((width) => usage?.render(width) ?? overview(width))
       resume = index
     },

@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
@@ -181,7 +182,9 @@ test('an unreadable run is isolated but its exact key cannot be reused', (t) => 
   const r = repo(t)
   r.stub('codex', begin + end)
   r.call('run', 'first', '--key', 'one', '--run', 'broken')
-  fs.writeFileSync(r.cwd + '/.git/fleet-node/broken/state.json', '{')
+  const db = new DatabaseSync(r.tmp + '/.coding-fleet/orchestration.db')
+  db.exec("UPDATE runs SET metadata='{' WHERE name='broken'")
+  db.close()
   assert.match(r.fail('run', 'first', '--key', 'one', '--run', 'broken').message, /receipt unavailable/)
   const args = ['run', 'second', '--key', 'two', '--run', 'healthy']
   r.call(...args)
@@ -220,12 +223,12 @@ test('follow binds to the dispatch immediately and consistently tails an untermi
   assert.doesNotMatch(r.call('logs', 'api'), /private-output/)
 })
 
-test('rebuild the key index once without replaying a previous request', (t) => {
+test('launch receipts survive restart without a file index', (t) => {
   const r = repo(t)
   r.stub('codex', begin + end)
   const args = ['run', 'first', '--key', 'one', '--run', 'original']
   r.call(...args)
-  fs.rmSync(r.cwd + '/.git/fleet-node/.requests', { recursive: true })
+  assert.ok(!fs.existsSync(r.cwd + '/.git/fleet-node/.requests'))
   assert.equal(r.call(...args).duplicate, true)
   assert.equal(r.call('history').leader.runs.length, 1)
 })

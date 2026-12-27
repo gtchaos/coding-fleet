@@ -1,3 +1,6 @@
+import { caller } from './caller.ts'
+import { byPriority } from '../store/db/messages/message-priority-order.ts'
+import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
 import type { Fields, Run, Task, Message, Fleet } from '../types.ts'
 import fs from 'node:fs'
@@ -8,16 +11,11 @@ import { ownCommand, autoAllow } from '../governance/approval.ts'
 import { exited, answering, stalled } from '../agents/agents.ts'
 
 export function actor(s: Fleet) {
-  const who = process.env.FLEET_ROLE
+  const { role: who, turn } = caller()
   if (!who) return 'user'
   const t = who === 'leader' ? s.leader : task(s, who)
   const last = t?.runs.at(-1)
-  need(
-    t?.state === 'running' &&
-      !!process.env.FLEET_TURN &&
-      (last?.id === process.env.FLEET_TURN || last?.live === process.env.FLEET_TURN),
-    'Stale sender or inbox',
-  )
+  need(t?.state === 'running' && !!turn && (last?.id === turn || last?.live === turn), 'Stale sender or inbox')
   return who
 }
 
@@ -36,21 +34,62 @@ export function progressNote(dir: string, note: string) {
 export function validateKey(key: string) {
   need(/^[\w.:-]{1,128}$/.test(key), 'Invalid idempotency key')
 }
-export function duplicate(
-  s: Fleet,
-  from: string,
+// Adapted from Orca's message-payload and message-agent-views (MIT, see ../store/db/ORCA-LICENSE).
+export function messageFields({ subject, priority, threadId, payload }: Fields) {
+  const fields: Pick<Message, 'subject' | 'priority' | 'threadId' | 'payload'> = {}
+  if (subject !== undefined) {
+    need(text(subject) && subject.length <= 256, 'Invalid message subject')
+    fields.subject = subject
+  }
+  if (priority !== undefined) {
+    need(['normal', 'high', 'urgent'].includes(priority), 'Use normal, high or urgent priority')
+    if (priority !== 'normal') fields.priority = priority
+  }
+  if (threadId !== undefined) {
+    validateKey(threadId)
+    fields.threadId = threadId
+  }
+  if (payload !== undefined) {
+    need(typeof payload === 'string' && Buffer.byteLength(payload) <= 16384, 'Use a JSON object up to 16 KiB')
+    let value
+    try {
+      value = JSON.parse(payload, (_key, item) => (Object.is(item, -0) ? 0 : item))
+    } catch {
+      throw Error('Invalid JSON payload')
+    }
+    need(value && typeof value === 'object' && !Array.isArray(value), 'Use a JSON object as payload')
+    const validate = (item: unknown, depth: number) => {
+      need(depth <= 16, 'Payload nesting exceeds 16 levels')
+      if (typeof item === 'number') need(Number.isFinite(item), 'Invalid payload number')
+      if (item && typeof item === 'object') for (const child of Object.values(item)) validate(child, depth + 1)
+    }
+    validate(value, 0)
+    fields.payload = value
+  }
+  return fields
+}
+
+export function editMessage(
+  dir: string,
   key: string | undefined,
+  fn: (s: Fleet, prior?: Message) => Message,
+  replyId?: string,
+) {
+  if (key !== undefined) validateKey(key)
+  return edit(dir, fn, { from: caller().role || 'user', key, replyId })
+}
+
+export function duplicate(
+  prior: Message | undefined,
+  from: string,
   to: string,
   kind: string,
   body: string,
-  target?: string | undefined,
+  target?: string,
 ) {
-  if (key === undefined) return
-  validateKey(key)
-  const prior = s.mail?.find((m) => m.from === from && m.key === key)
   if (!prior) return
   need(
-    prior.to === to && prior.kind === kind && prior.body === body && prior.task === target,
+    prior.from === from && prior.to === to && prior.kind === kind && prior.body === body && prior.task === target,
     'Key already used for a different event',
   )
   return { ...prior, duplicate: true } as Message
@@ -89,6 +128,7 @@ export function post(
     status: 'queued',
     ...fields,
   }
+  if (m.reply) m.threadId ??= m.reply
   ;(s.mail ??= []).push(m)
   return m
 }
@@ -140,6 +180,10 @@ export function agentMessages(batch: Message[], live = false) {
       body,
       action,
       reply,
+      ...(m.subject ? { subject: m.subject } : {}),
+      ...(m.priority && m.priority !== 'normal' ? { priority: m.priority } : {}),
+      ...(m.threadId ? { threadId: m.threadId } : {}),
+      ...(m.payload ? { payload: m.payload } : {}),
       ...(from === 'user' && m.images?.length ? { images: m.images } : {}),
       required: required || undefined,
       redelivered: m.previousTurns?.length ? true : undefined,
@@ -167,8 +211,37 @@ export function agentMessages(batch: Message[], live = false) {
   })
 }
 
-/** What the leader has yet to take up, oldest first. */
-export const waiting = (s: Fleet) => (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack)
+// Orca's terminal mail pointer carries a check command. Keep large bodies and
+// structured payloads off argv. Read by ID because the turn already took them.
+export function promptEvents(messages: Message[], stream = false, auto = false) {
+  const events = agentMessages(messages, auto)
+  if (stream) return events
+  return events.map((event) => {
+    if (!event.payload && Buffer.byteLength(JSON.stringify(event)) <= 8192) return event
+    const { id, type, from, to, action, redelivered } = event
+    return { id, type, from, to, action, redelivered, read: ['inbox', '--id', id, '--json'] }
+  })
+}
+
+export const pointerInstructions =
+  'Before handling each event with read, append its read array to the CLI argv prefix and run it. Reading does not acknowledge it.'
+
+// Leave room for the assignment and rules in a single native CLI argument.
+// Only reserve the prefix actually included in this turn.
+export function promptBatch(messages: Message[], limit = Infinity) {
+  let bytes = 2
+  const batch: Message[] = []
+  for (const message of messages) {
+    if (batch.length === limit) break
+    bytes += Buffer.byteLength(JSON.stringify(agentMessages([message])[0])) + 1
+    if (bytes > 64 * 1024 && batch.length) break
+    batch.push(message)
+  }
+  return batch
+}
+
+export const waiting = (s: Fleet) =>
+  (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack).sort(byPriority)
 
 export function reserve(messages: Message[], turn: string) {
   for (const m of messages) {
@@ -209,40 +282,79 @@ export function confirm(m: Message, by: string) {
 function visible(m: Message, who: string) {
   if (m.to !== who) return false
   if (who === 'user' || who === 'leader') return true
-  return m.turn ? m.turn === process.env.FLEET_TURN : !m.attempt || m.attempt === process.env.FLEET_TURN
+  return m.turn ? m.turn === caller().turn : !m.attempt || m.attempt === caller().turn
 }
 
-export function inbox(dir: string, { take, pending, limit }: Fields = {}) {
+export function readDelivery(dir: string, id: string) {
+  need(text(id), 'Missing message ID')
+  const state = readInbox(dir, { id })
+  const who = actor(state)
+  const message = state.mail[0]
+  need(message, 'Unknown or foreign message')
+  if (who !== 'user') {
+    const owner = who === 'leader' ? state.leader : task(state, who)
+    need(message.to === who && message.turn === owner.runs.at(-1)?.id, 'Unknown or foreign message')
+  }
+  return agentMessages([message], who === 'leader' && !!state.leader.runs.at(-1)?.live)[0]
+}
+
+export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: Fields = {}) {
+  if (ids !== undefined) {
+    need(take, 'Use --ack with --take')
+    validateIds(ids)
+  }
   if (limit !== undefined) {
     need(/^[1-9]\d{0,3}$/.test(limit) && Number(limit) <= 1000, 'Limit must be 1–1000')
     limit = Number(limit)
   }
+  const role = caller().role || 'user'
+  const filter = {
+    recipient: role === 'user' && !take ? undefined : role,
+    turn: role === 'leader' || role === 'user' ? undefined : caller().turn,
+    pending,
+    replyTo,
+    limit: take ? Math.min(limit ?? 50, 50) : limit,
+    queued: take,
+    exclude: take ? ['decision_gate', 'reply', 'decision_resolved'] : undefined,
+  }
   function select(s: Fleet) {
     const who = actor(s)
-    const rows = (s.mail ?? []).filter(
-      (m) =>
-        ((who === 'user' && !take) || visible(m, who)) &&
-        (!pending || (!m.ack && m.status !== 'cancelled')) &&
-        (!take || (m.status === 'queued' && !['decision_gate', 'reply', 'decision_resolved'].includes(m.kind))),
-    )
-    // History shows the newest entries. A claim must never skip older work.
-    const selected = limit === undefined ? rows : take || pending ? rows.slice(0, limit) : rows.slice(-limit)
-    if (take) reserve(selected, process.env.FLEET_TURN || 'user')
-    return selected
+    need((who === 'user' && !take) || s.mail.every((m) => visible(m, who)), 'Foreign inbox')
+    if (take) {
+      // A live process token spans several turns. Settle mail on the active turn.
+      const turn = who === 'user' ? 'user' : (who === 'leader' ? s.leader : task(s, who)).runs.at(-1)?.id
+      need(turn, 'Missing inbox owner')
+      reserve(s.mail, turn)
+    }
+    return s.mail
   }
-  return take ? edit(dir, select) : select(read(dir))
+  return take
+    ? exchangeDeliveries(dir, ids ?? [], authorizeReceipts, { filter, select })
+    : select(readInbox(dir, filter))
+}
+
+function validateIds(ids: string[]) {
+  need(
+    Array.isArray(ids) && ids.every(text) && ids.length > 0 && ids.length <= 1000 && new Set(ids).size === ids.length,
+    'Supply 1–1000 distinct message IDs',
+  )
+}
+function authorizeReceipts(s: Fleet) {
+  const who = actor(s)
+  for (const m of s.mail) {
+    need(visible(m, who), 'Unknown or foreign message')
+    if (m.required && !m.ack) need(m.turn === caller().turn && m.turn, 'Claim the instruction with inbox --take first')
+    need(m.ack || !['decision_gate', 'question'].includes(m.kind), 'Answer the request first')
+  }
+  return who
+}
+export function ackBatch(dir: string, ids: string[]) {
+  validateIds(ids)
+  return exchangeDeliveries(dir, ids, authorizeReceipts)
 }
 
 export function ack(dir: string, id: string) {
-  return edit(dir, (s) => {
-    const who = actor(s),
-      m = s.mail?.find((m) => m.id === id)
-    need(m && visible(m, who), 'Unknown or foreign message')
-    if (m.required && !m.ack)
-      need(m.turn === process.env.FLEET_TURN && m.turn, 'Claim the instruction with inbox --take first')
-    need(m.ack || !['decision_gate', 'question'].includes(m.kind), 'Answer the request first')
-    return confirm(m, who)
-  })
+  return ackBatch(dir, [id])[0]
 }
 
 export function openGate(
@@ -261,13 +373,13 @@ export function openGate(
       new Set(options).size === options.length,
     'Use up to 12 distinct single-line options',
   )
-  return edit(dir, (s) => {
+  return editMessage(dir, key, (s, receipt) => {
     const who = actor(s),
       t = task(s, name)
     need(['user', 'leader', name].includes(who), 'Wrong task')
-    const prior = duplicate(s, who, key, 'user', 'decision_gate', body, name)
+    const prior = duplicate(receipt, who, 'user', 'decision_gate', body, name)
     if (prior) {
-      need(who !== name || prior.attempt === process.env.FLEET_TURN, 'Decision belongs to an earlier attempt')
+      need(who !== name || prior.attempt === caller().turn, 'Decision belongs to an earlier attempt')
       need(
         !!prior.approval === approval && JSON.stringify(prior.options) === JSON.stringify(options),
         'Decision options changed',

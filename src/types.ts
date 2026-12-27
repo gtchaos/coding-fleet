@@ -217,6 +217,10 @@ export interface ImageFile {
 }
 /** One durable event between participants. Every kind shares the routing fields, and a kind adds its own. */
 export interface Message {
+  subject?: string
+  priority?: 'normal' | 'high' | 'urgent'
+  threadId?: string
+  payload?: Record<string, unknown>
   id: string
   /** The Run and participant it came from. */
   source: string

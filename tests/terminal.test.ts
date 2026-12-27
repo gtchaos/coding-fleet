@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters } from 'node:util'
 import test from 'node:test'
 import { once } from 'node:events'
@@ -452,6 +453,8 @@ test('chat leaves leader questions untouched and restores the reading position',
   }
   state.mail = Array.from({ length: 20 }, (_, i) => ({
     id: 'note' + i,
+    status: 'queued',
+    at: new Date().toISOString(),
     from: 'api',
     to: 'user',
     kind: 'message',
@@ -459,13 +462,15 @@ test('chat leaves leader questions untouched and restores the reading position',
   }))
   state.mail.push({
     id: 'ask',
+    status: 'queued',
+    at: new Date().toISOString(),
     kind: 'question',
     from: 'api',
     to: 'leader',
     body: 'Which schema?',
     attempt: state.tasks[0].runs.at(-1).id,
   })
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state))
+  r.replaceState(state)
   assert.ok(unreadMail(dir, state.mail).has('api'))
   const s = openScreen('node "' + cli + '" tui', 120, 12, {
     cwd: r.cwd,
@@ -607,8 +612,7 @@ test('a pending decision is answered in the conversation, by choice or in words'
   r.init({ tasks: [task('api'), task('web')] })
   r.call('gates', 'create', 'api', '--message', 'Select shape', '--option', 'array', '--option', 'object')
   r.call('gates', 'create', 'web', '--message', 'Which database?')
-  const file = path.join(r.cwd, '.git/fleet-node/demo/state.json')
-  const state = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const state = r.history()
   state.leader = {
     id: 'leader',
     agent: { tool: 'codex', vendor: 'openai' },
@@ -616,7 +620,7 @@ test('a pending decision is answered in the conversation, by choice or in words'
     goal: 'Coordinate',
     runs: [],
   }
-  fs.writeFileSync(file, JSON.stringify(state))
+  r.replaceState(state)
   const s = openScreen('node "' + cli + '" --resume demo', 100, 24, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
@@ -936,8 +940,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting never reprints r
   await s.see(/❯ tidy the parser[^❯]*❯ tidy the parser/)
   // The editor puts the cursor at the start of a recalled message. Ctrl+E moves to its end.
   s.type('\x05 again\r')
-  const dir = path.join(r.cwd, '.git/fleet-node/one')
-  const leader = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).leader
+  const leader = () => r.history('one').leader
   while (leader().runs.length < 2 || leader().state !== 'idle') await new Promise((resolve) => setTimeout(resolve, 50))
   s.type('\x04')
   assert.equal(await s.exited, 0)
@@ -2090,8 +2093,10 @@ test('slash completion survives unreadable history and skips broken Runs', {
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
   const history = path.join(r.cwd, '.git/fleet-node')
-  fs.mkdirSync(path.join(history, 'broken'), { recursive: true })
-  fs.writeFileSync(path.join(history, 'broken/state.json'), '{')
+  r.init({ name: 'broken' })
+  const db = new DatabaseSync(r.tmp + '/.coding-fleet/orchestration.db')
+  db.exec("UPDATE runs SET metadata='{' WHERE name='broken'")
+  db.close()
   s.type('/')
   assert.doesNotMatch(await s.see('› /agents'), /\/resume/)
   s.type('\x03')
@@ -3037,7 +3042,6 @@ test('the rename tip disappears after naming a busy thread without interrupting 
 }, async (t) => {
   const r = repo(t)
   r.init()
-  const file = path.join(r.cwd, '.git/fleet-node/demo/state.json')
   const state = r.call('history')
   const agent = { tool: 'codex', vendor: 'openai' }
   state.leader = {
@@ -3056,7 +3060,7 @@ test('the rename tip disappears after naming a busy thread without interrupting 
       },
     ],
   }
-  fs.writeFileSync(file, JSON.stringify(state))
+  r.replaceState(state)
   const s = openScreen('node "' + cli + '" --resume demo', 130, 24, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },

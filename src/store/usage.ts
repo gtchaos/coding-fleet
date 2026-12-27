@@ -20,7 +20,7 @@ export function workspaceUsage(ws: Parameters<typeof savedRuns>[0]) {
   const samples: UsageSample[] = []
   let skipped = 0
   for (const run of list) {
-    const state = optionalRun(runDir(run))
+    const state = optionalRun(runDir(run), 'none')
     if (!state) {
       skipped++
       continue

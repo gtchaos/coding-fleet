@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
-import { edit } from '../src/store/store.ts'
+import { optionalRun, edit } from '../src/store/store.ts'
 import { post, openGate, resolveGate } from '../src/orchestration/protocol.ts'
 import { chatSendLeader, beginLeaderTurn, finishLeaderTurn } from '../src/orchestration/leader.ts'
 
@@ -29,8 +29,7 @@ function mock(r: ReturnType<typeof repo>, tool: string, code: string) {
     ].join('\n'),
   )
 }
-const state = (r: ReturnType<typeof repo>, name = 'demo') =>
-  JSON.parse(fs.readFileSync(path.join(r.cwd, '.git/fleet-node', name, 'state.json'), 'utf8'))
+const state = (r: ReturnType<typeof repo>, name = 'demo') => r.history(name)
 
 test('live and background turns share progress accounting and preserve concurrent approvals', (t) => {
   const r = repo(t)
@@ -142,9 +141,7 @@ test('busy leader batches messages and stale sessions fail closed', async (t) =>
   )
   const p = spawn(process.execPath, [cli, '-f', 'demo', 'run', 'do work'], { cwd: r.cwd, env: r.env })
   const done = new Promise((resolve) => p.once('exit', resolve))
-  await until(
-    () => fs.existsSync(path.join(r.cwd, '.git/fleet-node/demo/state.json')) && state(r).leader.state === 'running',
-  )
+  await until(() => optionalRun(path.join(r.cwd, '.git/fleet-node/demo'))?.leader.state === 'running')
   r.call('send', 'leader', '--message', 'one')
   r.call('send', 'leader', '--message', 'two')
   fs.writeFileSync(path.join(r.cwd, 'sent'), '1')
@@ -646,10 +643,9 @@ test('leader handoff preserves Run-level --publish while clearing single-audit p
     "emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'handed off'})",
   )
   r.fail('run', 'finish api', '--agent', 'codex', '-f', 'demo', '--vendors', 'openai,anthropic', '--publish', 'ready')
-  const file = path.join(r.cwd, '.git/fleet-node', 'demo', 'state.json')
-  const before = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const before = r.history()
   before.publication = { repo: 'o/r', branch: 'integration', base: 'main', head: r.base, draft: false, audit: 'a1' }
-  fs.writeFileSync(file, JSON.stringify(before))
+  r.replaceState(before)
   assert.equal(r.call('handoff', 'leader', '--agent', 'claude').answer, 'handed off')
   const after = state(r)
   assert.equal(after.autoPublish, 'ready')
@@ -739,7 +735,7 @@ for (const failure of ['login_expired', 'quota_exhausted', 'stop'])
     Object.assign(run, { state: 'running', owner: 99999999, pid: 99999999 })
     if (failure === 'stop') fs.writeFileSync(run.log + '.stop', '')
     else fs.appendFileSync(run.log, JSON.stringify({ type: 'turn.failed', error: { code: failure } }) + '\n')
-    fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+    r.replaceState(s)
     const result = r.call('recover', 'leader')
     assert.equal(result.state, 'blocked')
     assert.match(
@@ -818,7 +814,7 @@ test('recover keeps a managed fleet quiet until an explicit resume publishes com
   fs.writeFileSync(path.join(worktree, 'api'), 'draft')
   worker.state = 'running'
   worker.runs.push({ id: 'lost', state: 'running', agent: worker.agent, log, owner: 99999999, pid: 99999999 })
-  fs.writeFileSync(path.join(r.cwd, '.git/fleet-node/demo/state.json'), JSON.stringify(s))
+  r.replaceState(s)
   assert.match(r.fail('resume', 'api').message, /fleet recover api/)
   r.fail('recover', 'api', '--attempt', 'wrong')
   const result = r.call('recover', 'api', '--attempt', 'lost')

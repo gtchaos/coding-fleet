@@ -12,13 +12,7 @@ import { post, noteStalled } from '../src/orchestration/protocol.ts'
 import { away } from '../src/tui/thread.ts'
 
 function run(t: Parameters<typeof repo>[0]) {
-  const r = repo(t),
-    home = process.env.HOME
-  // Settings are read from the home directory. Each test gets its own.
-  process.env.HOME = r.tmp
-  t.after(() => {
-    process.env.HOME = home
-  })
+  const r = repo(t)
   r.init({ tasks: [task('api'), task('web')] })
   return { r, dir: path.join(r.cwd, '.git/fleet-node', r.call('list')[0].fleet) }
 }

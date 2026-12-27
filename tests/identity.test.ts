@@ -1,7 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
 import { repo, task, sid } from './helpers.ts'
 
 test('a zero exit without a matching resume event cannot deliver work', (t) => {
@@ -102,10 +100,9 @@ test('Pi ephemeral review requires the pinned backend and restricted invocation'
   assert.match(r.fail('audit').message, /budget/)
   assert.equal(r.call('audit', '--once').run.evidence, 'ephemeral')
   assert.equal(r.call('gate').state, 'pass')
-  const file = path.join(r.cwd, '.git/fleet-node/demo/state.json')
   const state = r.call('history')
   state.audits.at(-1).run.argv.pop()
-  fs.writeFileSync(file, JSON.stringify(state))
+  r.replaceState(state)
   assert.match(r.fail('gate').message, /isolated Pi/)
 })
 

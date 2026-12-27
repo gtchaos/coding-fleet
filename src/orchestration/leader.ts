@@ -1,3 +1,6 @@
+import { caller } from './caller.ts'
+import { readInbox } from '../store/db/messages/message-inbox.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { attachImages, type DraftImage } from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
 import type { Run, Launched, Fields, Message, Fleet, Tool, Route } from '../types.ts'
@@ -9,7 +12,11 @@ import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { commit, need, text, git } from '../governance/git.ts'
 import {
-  agentMessages,
+  promptEvents,
+  pointerInstructions,
+  promptBatch,
+  messageFields,
+  editMessage,
   autoReceipt,
   validateKey,
   actor,
@@ -26,7 +33,7 @@ import {
   waiting,
   noteStalled,
 } from './protocol.ts'
-import { optionalRun, requestIndex, receipt, locked, id, location, read, edit, save, task } from '../store/store.ts'
+import { optionalRun, lookupLaunch, locked, id, location, read, edit, save, task } from '../store/store.ts'
 import { workspaceHead, requireProject } from '../store/workspace.ts'
 import { progress } from '../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn } from '../store/rules.ts'
@@ -53,10 +60,34 @@ import { claiming, SessionBusy } from './session.ts'
 import { cli, references } from '../paths.ts'
 const workflow = fileURLToPath(new URL('fleet.md', references))
 
+export function runCatalog({ runDir, list }: ReturnType<typeof location>) {
+  const names: string[] = []
+  const prior = list
+    .flatMap((n) => {
+      const s = optionalRun(runDir(n), 'none')
+      if (s) names.push(n)
+      if (!s?.leader) return []
+      const runs: Run[] = s.leader.runs
+      return runs.flatMap((r) =>
+        r?.agent && (r.state === 'passed' || r.failure)
+          ? [
+              {
+                agent: r.agent,
+                state: r.state,
+                failure: r.failure,
+                at: typeof r.startedAt === 'string' ? r.startedAt : s.updated,
+              },
+            ]
+          : [],
+      )
+    })
+    .sort((a, b) => b.at.localeCompare(a.at))
+  return { names, prior }
+}
+
 export function choose(repo: string, a: Fields): Route
 export function choose(repo: string, a: Fields, draft: true): Route | undefined
 export function choose(repo: string, a: Fields, draft = false) {
-  const { runDir, list } = location(repo)
   const found = discover()
   const tool = a.agent
   if (!tool || tool === 'auto') {
@@ -70,31 +101,14 @@ export function choose(repo: string, a: Fields, draft = false) {
         (c.vendor === 'backend' ? a.provider && a.model : !a.provider || a.provider === c.vendor) &&
         (!allowed.length || allowed.includes(c.vendor === 'backend' ? vendorList(a.provider)[0] : c.vendor)),
     )
-    const prior = list
-      .flatMap((n) => {
-        const s = optionalRun(runDir(n))
-        if (!s?.leader) return []
-        const runs: Run[] = s.leader.runs
-        return runs.flatMap((r) =>
-          r?.agent && (r.state === 'passed' || r.failure)
-            ? [
-                {
-                  agent: r.agent,
-                  state: r.state,
-                  failure: r.failure,
-                  at: typeof r.startedAt === 'string' ? r.startedAt : s.updated,
-                },
-              ]
-            : [],
-        )
-      })
-      .sort((a, b) => b.at.localeCompare(a.at))
+    const prior = a.catalog?.prior as ReturnType<typeof runCatalog>['prior'] | undefined
+    const ranked = prior ?? runCatalog(location(repo)).prior
     const hints = Object.entries(adapters).filter(([, adapter]) => a.model && adapter.modelHint?.test(a.model))
     const routes = candidates.flatMap((c) => {
       const pattern = adapters[c.tool as Tool].modelPattern
       if (a.model && pattern && !pattern.test(a.model)) return []
       if (hints.length && c.vendor !== 'backend' && !hints.some(([tool]) => tool === c.tool)) return []
-      const history = prior.filter(
+      const history = ranked.filter(
         (r) => r.agent.tool === c.tool && (c.vendor !== 'backend' || r.agent.provider === a.provider),
       )
       const success = history.find((r) => r.state === 'passed')
@@ -104,7 +118,7 @@ export function choose(repo: string, a: Fields, draft = false) {
         {
           agent: route({ ...a, tool: c.tool, model }),
           failed: !!history[0]?.failure,
-          rank: success ? prior.indexOf(success) : Infinity,
+          rank: success ? ranked.indexOf(success) : Infinity,
         },
       ]
     })
@@ -152,9 +166,9 @@ export function start(repo: string, a: Fields, goal: string) {
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
-    const file = receipt(requestIndex(home), a.key)
-    if (!fs.existsSync(file)) return
-    const dir = path.join(home, id(fs.readFileSync(file, 'utf8')))
+    const name = lookupLaunch(home, a.key)
+    if (!name) return
+    const dir = path.join(home, id(name))
     const prior = optionalRun(dir)?.startRequest
     need(prior?.key === a.key, 'Launch receipt unavailable. Inspect the original run before retrying')
     need(prior.request === request, 'Start key already used for a different request')
@@ -179,16 +193,28 @@ export function bootstrap(
   startRequest?: { key: string; request: string },
   images?: DraftImage[],
 ) {
-  need(!process.env.FLEET_ROLE, 'Agents cannot recursively start leaders')
+  if (!startRequest) checkStart(repo, agent, a.permissions !== 'ask')
+  return createRun(repo, a, goal, agent, startRequest, images)
+}
+export function createRun(
+  repo: string,
+  a: Fields,
+  goal: string,
+  agent: Route,
+  startRequest?: { key: string; request: string },
+  images?: DraftImage[],
+  expectedHome?: string,
+) {
+  need(!caller().role, 'Agents cannot recursively start leaders')
   const name = id(a.fleet ?? 'run-' + randomUUID().slice(0, 8))
   const ws = location(repo, name)
+  need(!expectedHome || ws.home === expectedHome, 'Workspace changed. Reopen Fleet before sending.')
   if (a.publish) requireProject(ws)
   const { root, dir, home } = ws
   need(!dir || path.dirname(dir) === home, 'Run already exists in folder history. Choose a new name.')
   need(dir, 'Missing fleet directory')
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
-  if (!startRequest) checkStart(root, agent, a.permissions !== 'ask')
   const leader = { id: 'leader', agent, goal, runs: [], state: 'queued', timeout: a.timeout }
   const state: Fields = {
     name,
@@ -205,12 +231,7 @@ export function bootstrap(
   }
   const first = post(state as Fleet, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  if (!startRequest && !location(repo).list.length) requestIndex(home)
-  fs.mkdirSync(dir, { mode: 0o700 })
-  attachImages(dir, first, images)
-  if (startRequest)
-    fs.writeFileSync(receipt(requestIndex(home), startRequest.key), name, { flag: 'wx', mode: 0o600, flush: true })
-  save(dir, state)
+  save(dir, state, first, images)
   return dir
 }
 
@@ -267,111 +288,133 @@ export const chatReadOnly = (row: Fields) =>
 
 /** Human-only TUI Chat send: settles a stale attempt or unblocks a paused leader unless hard-blocked. */
 export function chatSendLeader(dir: string, body: string, { transferId, images }: Fields = {}) {
-  return edit(dir, (s) => {
-    need(!process.env.FLEET_ROLE, 'Only a user can continue a paused leader')
-    const c = s.leader
-    need(c, 'No managed leader. Use the original host.')
-    need(!attached(c), 'Session already attached')
-    if (transferId !== undefined)
-      need(
-        transferId === (c.runs.findLast((r: Run) => r.handoff)?.id ?? null),
-        'Leader changed. Reopen the conversation.',
-      )
-    const last = c.runs.at(-1)
-    if (c.state === 'running' && last?.owner && exited(last)) {
-      observe(c.agent.tool, last)
-      last.state = 'interrupted'
-      settle(s, last)
-      c.state = 'blocked'
-    }
-    if (c.state === 'blocked') {
-      need(last?.failure !== 'login_required', 'Sign in locally first, then run fleet resume leader.')
-      need(last?.failure !== 'quota_exhausted', 'Quota exhausted. Use fleet handoff leader.')
-      need(
-        last?.evidence !== 'mismatch' && !last?.unexpectedModel,
-        'Session conflict. Inspect fleet history before continuing.',
-      )
-      need(!c.gate, 'Resolve the pending decision first.')
-      delete c.userStopped
-      delete c.error
-      delete c.preflight
-      c.state = 'idle'
-    }
-    return attachImages(dir, post(s, 'user', 'leader', body, undefined, 'message', {}, true), images)
-  })
+  return edit(
+    dir,
+    (s) => {
+      need(!caller().role, 'Only a user can continue a paused leader')
+      const c = s.leader
+      need(c, 'No managed leader. Use the original host.')
+      need(!attached(c), 'Session already attached')
+      if (transferId !== undefined)
+        need(
+          transferId === (c.runs.findLast((r: Run) => r.handoff)?.id ?? null),
+          'Leader changed. Reopen the conversation.',
+        )
+      const last = c.runs.at(-1)
+      if (c.state === 'running' && last?.owner && exited(last)) {
+        observe(c.agent.tool, last)
+        last.state = 'interrupted'
+        settle(s, last)
+        c.state = 'blocked'
+      }
+      if (c.state === 'blocked') {
+        need(last?.failure !== 'login_required', 'Sign in locally first, then run fleet resume leader.')
+        need(last?.failure !== 'quota_exhausted', 'Quota exhausted. Use fleet handoff leader.')
+        need(
+          last?.evidence !== 'mismatch' && !last?.unexpectedModel,
+          'Session conflict. Inspect fleet history before continuing.',
+        )
+        need(!c.gate, 'Resolve the pending decision first.')
+        delete c.userStopped
+        delete c.error
+        delete c.preflight
+        c.state = 'idle'
+      }
+      return attachImages(dir, post(s, 'user', 'leader', body, undefined, 'message', {}, true), images)
+    },
+    'pending',
+  )
 }
 
 export function send(
   dir: string,
   to: string,
   body: string,
-  { asking, expected, transferId, replyId, key, required = false, multiline = false, images }: Fields = {},
+  { asking, expected, transferId, replyId, key, required = false, multiline = false, images, ...metadata }: Fields = {},
 ) {
-  return edit(dir, (s) => {
-    const from = actor(s)
-    const kind = asking ? 'question' : replyId ? 'reply' : 'message'
-    const target = s.tasks.find((t) => [from, to].includes(t.id))?.id
-    if (required)
-      need(
-        ['leader', 'user'].includes(from) && target === to && kind === 'message',
-        'Require ACK only for worker instructions',
-      )
-    const prior = duplicate(s, from, key, to, kind, body, target)
-    if (prior) {
-      need(!!prior.required === required, 'Changed acknowledgement requirement')
-      need(!asking || prior.attempt === process.env.FLEET_TURN, 'Question belongs to an earlier attempt')
-      return prior
-    }
-    if (replyId) {
-      const answer = s.mail.find((m) => m.reply === replyId)
-      if (answer) {
-        need(answer.from === from && answer.body === body, 'Question already answered')
-        return { ...answer, duplicate: true }
-      }
-      confirm(s.mail.find((m) => m.id === replyId)!, from)
-    }
-    need(from !== to && (from === 'user' || from === 'leader' || ['user', 'leader'].includes(to)), 'Invalid recipient')
-    let attempt = asking ? process.env.FLEET_TURN : undefined
-    if (to === 'leader') {
-      need(s.leader, 'No managed leader. Use the original host.')
-      if (transferId !== undefined)
+  return editMessage(
+    dir,
+    key,
+    (s, receipt) => {
+      const from = actor(s)
+      const fields = messageFields(metadata)
+      const kind = asking ? 'question' : replyId ? 'reply' : 'message'
+      const target = s.tasks.find((t) => [from, to].includes(t.id))?.id
+      if (required)
         need(
-          transferId === (s.leader.runs.findLast((r: Run) => r.handoff)?.id ?? null),
-          'Leader changed. Reopen the conversation.',
+          ['leader', 'user'].includes(from) && target === to && kind === 'message',
+          'Require ACK only for worker instructions',
         )
+      const prior = duplicate(receipt, from, to, kind, body, target)
+      if (prior) {
+        need(
+          prior.subject === fields.subject &&
+            prior.priority === fields.priority &&
+            prior.threadId === (fields.threadId ?? replyId) &&
+            isDeepStrictEqual(prior.payload, fields.payload) &&
+            prior.reply === replyId,
+          'Key already used for a different event',
+        )
+        need(!!prior.required === required, 'Changed acknowledgement requirement')
+        need(!asking || prior.attempt === caller().turn, 'Question belongs to an earlier attempt')
+        return prior
+      }
+      if (replyId) {
+        const answer = s.mail.find((m) => m.reply === replyId)
+        if (answer) {
+          need(answer.from === from && answer.body === body, 'Question already answered')
+          return { ...answer, duplicate: true }
+        }
+        confirm(s.mail.find((m) => m.id === replyId)!, from)
+      }
       need(
-        s.leader.state !== 'blocked' && mayTurn(s.leader, [{ from, kind }]),
-        'Leader paused or turn budget exhausted. Inspect fleet history.',
+        from !== to && (from === 'user' || from === 'leader' || ['user', 'leader'].includes(to)),
+        'Invalid recipient',
       )
-    } else if (to !== 'user') {
-      const t = task(s, to)
-      need(!attached(t), 'Session already attached')
-      need(
-        !t.checking &&
-          [
-            'running',
-            'native',
-            'claimed',
-            'pending',
-            'failed',
-            'timed_out',
-            'interrupted',
-            'no_output',
-            'dispatch_failed',
-            'dispatching',
-          ].includes(t.state),
-        'Task has no active inbox',
+      let attempt = asking ? caller().turn : undefined
+      if (to === 'leader') {
+        need(s.leader, 'No managed leader. Use the original host.')
+        if (transferId !== undefined)
+          need(
+            transferId === (s.leader.runs.findLast((r: Run) => r.handoff)?.id ?? null),
+            'Leader changed. Reopen the conversation.',
+          )
+        need(
+          s.leader.state !== 'blocked' && mayTurn(s.leader, [{ from, kind }]),
+          'Leader paused or turn budget exhausted. Inspect fleet history.',
+        )
+      } else if (to !== 'user') {
+        const t = task(s, to)
+        need(!attached(t), 'Session already attached')
+        need(
+          !t.checking &&
+            [
+              'running',
+              'native',
+              'claimed',
+              'pending',
+              'failed',
+              'timed_out',
+              'interrupted',
+              'no_output',
+              'dispatch_failed',
+              'dispatching',
+            ].includes(t.state),
+          'Task has no active inbox',
+        )
+        attempt = ['claimed', 'dispatching', 'dispatch_failed'].includes(t.state) ? undefined : t.runs.at(-1)?.id
+        need(expected === undefined || expected === (attempt ?? null), 'Task attempt changed')
+      }
+      if (asking) need(!['user', 'leader'].includes(from), 'Only workers can ask')
+      if (from === 'leader' && to !== 'user') s.leader.actions = (s.leader.actions ?? 0) + 1
+      return attachImages(
+        dir,
+        post(s, from, to, body, attempt, kind, { ...fields, key, reply: replyId, required }, multiline),
+        images,
       )
-      attempt = ['claimed', 'dispatching', 'dispatch_failed'].includes(t.state) ? undefined : t.runs.at(-1)?.id
-      need(expected === undefined || expected === (attempt ?? null), 'Task attempt changed')
-    }
-    if (asking) need(!['user', 'leader'].includes(from), 'Only workers can ask')
-    return attachImages(
-      dir,
-      post(s, from, to, body, attempt, kind, { key, reply: replyId, required }, multiline),
-      images,
-    )
-  })
+    },
+    replyId,
+  )
 }
 
 // The asking command waits for a reply, without keeping a model turn open in Fleet.
@@ -387,8 +430,7 @@ export async function ask(dir: string, body: string, { timeout: seconds, human, 
     return await new Promise((resolve, reject) => {
       const check = () => {
         try {
-          const messages = inbox(dir)
-          const reply = messages.find((m) => m.reply === question.id)
+          const [reply] = inbox(dir, { replyTo: question.id })
           if (reply && question.approval && reply.body === 'reject') {
             if (!reply.ack) ack(dir, reply.id)
             return reject(Error('Human approval rejected. Stop work.'))
@@ -399,6 +441,8 @@ export async function ask(dir: string, body: string, { timeout: seconds, human, 
           reject(e)
         }
       }
+      const poll = setInterval(check, 1000)
+      watcher.once('close', () => clearInterval(poll))
       watcher.on('change', check)
       watcher.on('error', reject)
       timer = setTimeout(() => reject(Error('Question timed out. Inspect fleet inbox.')), seconds * 1000)
@@ -411,8 +455,8 @@ export async function ask(dir: string, body: string, { timeout: seconds, human, 
 }
 
 export function reply(dir: string, question: string, body: string) {
-  const s = read(dir)
-  const q = s.mail?.find((m) => m.id === question && m.kind === 'question')
+  const s = readInbox(dir, { id: question })
+  const q = s.mail.find((m) => m.kind === 'question' && m.to === actor(s))
   need(q, 'Unknown question')
   return send(dir, q.from, body, { expected: q.attempt, replyId: question })
 }
@@ -420,13 +464,17 @@ export function reply(dir: string, question: string, body: string) {
 // Like Orca's short guide: a session that already holds the full brief gets only what changed.
 export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed = false) {
   const live = !!s.leader.runs.at(-1)?.live
-  const events = agentMessages(batch, live || s.base === '')
+  const events = promptEvents(batch, live || !!s.leader.runs.at(-1)?.acp, live || s.base === '')
+  const pointers = events.some((event) => 'read' in event)
   if (s.base === '') {
     return [
       'Folder mode. Answer directly. Respect scope and approvals. Use your native tools and local skills.',
       'Fleet teams, worktrees, forks and delivery require a Git repository with a commit and a new Run.',
       'Fleet confirms ordinary user messages on success.',
-      events.some((m) => m.action !== 'auto') ? cliPrefix(s) + ' Reply to questions and ack required messages.' : '',
+      pointers || events.some((m) => m.action !== 'auto')
+        ? cliPrefix(s) + ' Reply to questions and ack required messages.'
+        : '',
+      pointers ? pointerInstructions : '',
       'Incoming events: ' + JSON.stringify(events),
     ]
       .filter(Boolean)
@@ -435,11 +483,12 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
   const lines = [
     briefed ? 'Turn one holds the full rules.' : rules,
     cliPrefix(s),
+    pointers ? pointerInstructions : '',
     'If a fleet command fails, follow its next step or stop. Never bypass it.',
     live
       ? 'Fleet automatically confirms user events without required=true on success. Give one direct answer without a preamble.'
       : '',
-    events.some((m) => m.action === 'ack') ? 'After handling, ack ID.' : '',
+    events.some((m) => m.action === 'ack') ? 'After handling, ack ID [ID ...] together.' : '',
     events.some((m) => m.action === 'reply') ? 'Answer questions with reply ID --message TEXT.' : '',
     events.some((m) => m.redelivered) ? 'Check prior effects before replay.' : '',
     !s.ref ? 'For chat or discussion only, reply directly. Honor authorized explicit user requests to delegate.' : '',
@@ -692,7 +741,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         if (s.base && (!last || replacement)) run.startDigest = cleanStart(s.root)
         writer = claim('leader', run.agent!, run.session, { fresh: !run.resuming })
         delete c.userStopped
-        const batch = retryHandoff ?? pending.slice(0, resume && !retryWake ? 7 : 8)
+        const batch = retryHandoff ?? promptBatch(pending, resume && !retryWake ? 7 : 8)
         if (retryHandoff) {
           for (const m of batch) (m.previousTurns ??= []).push(last.id)
         } else if (retryStart) {

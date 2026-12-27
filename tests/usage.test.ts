@@ -1,6 +1,6 @@
+import { save as saveRun } from '../src/store/store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { visibleWidth } from '@earendil-works/pi-tui'
@@ -17,18 +17,20 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
   const state = { updated: date(10), tasks: [], audits: [], leader: { agent, runs: [attempt] } }
   function save(name: string, fields: object) {
     const dir = path.join(tmp, name)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ ...state, name, ...fields }))
+    saveRun(dir, { ...state, name, ...fields })
   }
   save('alpha', {
     tasks: [
       {
+        id: 'api',
+        state: 'pending',
+        after: [],
         type: 'implement',
         runs: [
-          { ...attempt, startedAt: date(8), tokens: 0 },
-          { ...attempt, actual: '\x1b[2Jmalicious', tokens: 100 },
-          { ...attempt, evidence: 'mismatch' },
-          {},
+          { id: 'a', ...attempt, startedAt: date(8), tokens: 0 },
+          { id: 'b', ...attempt, actual: '\x1b[2Jmalicious', tokens: 100 },
+          { id: 'c', ...attempt, evidence: 'mismatch' },
+          { id: 'd' },
         ],
       },
     ],
@@ -43,7 +45,7 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
       ],
     },
   })
-  save('broken', { tasks: null })
+  save('broken', { audits: null })
   let reads = 0
   const open = () =>
     usageHistory(

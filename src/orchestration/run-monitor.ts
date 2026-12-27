@@ -5,6 +5,7 @@ import { background } from './leader.ts'
 import { connectLeader, type LeaderConnection } from './leader-host.ts'
 
 interface Listener {
+  snapshot(dir: string): Promise<Fleet>
   onStream(): void
   onState(): void
   onPoll(state: Fleet, next: ReturnType<typeof view>): void
@@ -25,7 +26,7 @@ export function monitorRun(listener: Listener) {
     timer = undefined
   }
 
-  function schedule() {
+  function schedule(delay?: number) {
     pause()
     if (!dir) return
     // A local action or a Run switch replaces the timer. Discard any older Git result.
@@ -33,7 +34,7 @@ export function monitorRun(listener: Listener) {
       async () => {
         try {
           if (listener.paused()) return
-          const { state, next } = await pollView(dir)
+          const { state, next } = await pollView(dir, listener.snapshot)
           if (timer === ticket && !listener.paused()) listener.onPoll(state, next)
         } catch (error) {
           if (timer === ticket) listener.onError(error)
@@ -41,7 +42,7 @@ export function monitorRun(listener: Listener) {
           if (timer === ticket) schedule()
         }
       },
-      active && !leader?.stream.streaming ? 400 : 2000,
+      delay ?? (active && !leader?.stream.streaming ? 400 : 2000),
     )
     timer = ticket
   }

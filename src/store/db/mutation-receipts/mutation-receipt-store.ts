@@ -1,0 +1,68 @@
+import { createHash } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import type { Message } from '../../../types.ts'
+import { query } from '../orchestration-connection.ts'
+import { need } from '../../../governance/git.ts'
+import fs from 'node:fs'
+
+export function launchReceipt(home: string, key: string) {
+  return query(
+    (db) =>
+      db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(fs.realpathSync(home), key)?.name as
+        | string
+        | undefined,
+  )
+}
+
+function hash(fields: unknown[]) {
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
+
+export function caller(run: string, m: Pick<Message, 'from' | 'permission' | 'attempt'>) {
+  return hash([run, m.from, m.permission ? m.attempt : null])
+}
+
+export interface RequestIdentity {
+  from: string
+  key?: string
+  replyId?: string
+}
+export function findReceipt(db: DatabaseSync, run: string, request: RequestIdentity) {
+  if (request.key === undefined) return
+  const result = db
+    .prepare('SELECT message_id FROM mutation_receipts WHERE caller_fingerprint=? AND request_id=?')
+    .get(caller(run, request), request.key)?.message_id as string | undefined
+  if (!result)
+    need(
+      !db
+        .prepare(`SELECT 1 FROM messages m LEFT JOIN mutation_receipts r ON r.message_id=m.id
+    WHERE m.run_id=? AND m.from_handle=? AND m.request_id=? AND r.message_id IS NULL LIMIT 1`)
+        .get(run, request.from, request.key),
+      'Missing message receipt',
+    )
+  return result
+}
+
+export function receiptHash(m: Message) {
+  return hash([
+    m.kind,
+    m.to,
+    m.body,
+    m.task,
+    m.reply,
+    !!m.required,
+    !!m.approval,
+    m.options,
+    m.subject,
+    m.priority,
+    m.threadId,
+    m.payload,
+  ])
+}
+
+// The message is the result. Both records become visible in one commit.
+export function recordReceipt(db: DatabaseSync, run: string, m: Message) {
+  if (m.key === undefined) return
+  db.prepare(`INSERT INTO mutation_receipts(caller_fingerprint,request_id,method,payload_hash,message_id,created_at)
+    VALUES(?,?,?,?,?,?)`).run(caller(run, m), m.key, m.kind, receiptHash(m), m.id, m.at)
+}

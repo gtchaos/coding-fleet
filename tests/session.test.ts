@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -451,9 +452,10 @@ test('a session claimed for a change that was never saved is free for the next t
   asUser(t, r)
   // The disk refuses the one write that would have recorded the attempt.
   const unsaved = <T>(act: () => Promise<T>) => {
-    const rename = fs.renameSync
-    const mock = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
-      if (path.basename(String(to)) !== 'state.json') return rename(from, to)
+    const exec = DatabaseSync.prototype.exec
+    const mock = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+      if (sql !== 'COMMIT' || !this.isTransaction) return exec.call(this, sql)
+      if (!this.prepare('SELECT changes() AS n').get()?.n) return exec.call(this, sql)
       mock.mock.restore()
       throw Object.assign(Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
     })

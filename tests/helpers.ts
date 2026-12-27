@@ -1,3 +1,4 @@
+import { edit, read } from '../src/store/store.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -104,9 +105,29 @@ export const task = (id = 'api', agent: Record<string, string> = native) => ({
   goal: 'Implement ' + id,
   paths: [id],
 })
+const profiles = new WeakSet<object>()
 export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet test '))
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }))
+  // Direct runtime calls and CLI children share the same isolated Fleet profile.
+  const home = process.env.HOME
+  if (!profiles.has(t)) {
+    profiles.add(t)
+    t.after(() => {
+      if (home === undefined) delete process.env.HOME
+      else process.env.HOME = home
+    })
+  }
+  process.env.HOME = tmp
+  function withProfile<T>(fn: () => T) {
+    const previous = process.env.HOME!
+    process.env.HOME = tmp
+    try {
+      return fn()
+    } finally {
+      process.env.HOME = previous
+    }
+  }
   const cwd = path.join(tmp, 'repo'),
     bin = path.join(tmp, 'bin')
   for (const dir of [cwd, bin]) fs.mkdirSync(dir)
@@ -183,5 +204,32 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
       findings: [],
       ...fields,
     })
-  return { tmp, bin, cwd, env, git, commit, base, invoke, call, fail, file, init, stub, integrate, develop, review }
+  const runDir = (name = 'demo') => path.join(cwd, '.git/fleet-node', name)
+  const history = (name = 'demo'): any => withProfile(() => read(runDir(name)))
+  const replaceState = (state: Record<string, unknown>) =>
+    withProfile(() =>
+      edit(runDir(), (s) => {
+        Object.assign(s, JSON.parse(JSON.stringify(state)))
+      }),
+    )
+  return {
+    tmp,
+    bin,
+    cwd,
+    env,
+    git,
+    commit,
+    base,
+    invoke,
+    call,
+    fail,
+    file,
+    init,
+    stub,
+    integrate,
+    develop,
+    review,
+    history,
+    replaceState,
+  }
 }

@@ -205,7 +205,7 @@ test('recovered quota failure retains handoff evidence and never resumes', (t) =
     worker = state.tasks[0]
   worker.state = 'running'
   Object.assign(worker.runs[0], { state: 'running', owner: 99999999, pid: 99999999, failure: undefined })
-  fs.writeFileSync(r.cwd + '/.git/fleet-node/demo/state.json', JSON.stringify(state))
+  r.replaceState(state)
   const recovered = r.call('recover', 'api')
   assert.equal(recovered.failure, 'quota_exhausted')
   assert.match(recovered.next, /fleet handoff api/)
@@ -222,9 +222,9 @@ test('abandoned dispatch, checks and audit return local guidance without message
   const s = r.call('history'),
     worker = s.tasks[0],
     dead = 99999999
-  const save = () => fs.writeFileSync(r.cwd + '/.git/fleet-node/demo/state.json', JSON.stringify(s))
+  const save = () => r.replaceState(s)
   worker.state = 'dispatching'
-  worker.dispatch = { id: 'lost', pid: dead }
+  worker.dispatch = { id: 'lost', pid: dead, startedAt: new Date().toISOString() }
   save()
   assert.match(r.call('recover', 'api').next, /fleet dispatch api/)
   assert.deepEqual(r.call('history').mail, s.mail)

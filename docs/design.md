@@ -12,10 +12,44 @@ Fleet connects the coding agents already on your machine. Each agent manages its
 | --- | --- |
 | [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) connects views to the [Run monitor](../src/orchestration/run-monitor.ts). |
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
-| [Shared runtime](../src/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
+| [RPC server](../src/runtime/server.ts) | Accepts local connections, routes requests and reuses SQLite connections. |
+| [Orchestration](../src/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
+| [Orchestration store](../src/store/db) | Commits Run state, task dependencies, claims, messages and receipts in a single SQLite database. |
 | [Agent adapters](../src/agents) | Start or resume native agents and translate requests and progress updates. |
 
 Both interfaces use the same rules. For example, answering a question in chat and answering it from a script record the same decision. Only the first valid answer counts.
+
+## How windows share a runtime
+
+Opening `fleet` starts or joins the local runtime. The first message creates a Run. Five windows using the same profile and installation share a server and can follow different Runs. Each window keeps its own selection, drafts and scrolling.
+
+```mermaid
+flowchart TD
+    UI["Fleet chat windows"] -->|Unix socket| RPC["Runtime RPC"]
+    CLI["fleet inbox / ack / send / reply"] -->|Unix socket| RPC
+    RPC --> Methods["Runs · Messaging · Worker dispatch"]
+    Methods --> Rules["Orchestration rules"]
+    Rules --> Store["Store · orchestration.db"]
+    UI -->|Local IPC| Hosts["Leader and worker hosts"]
+    Hosts -->|Worker start request| RPC
+    Hosts -->|Turn lifecycle| Rules
+    Hosts --> Adapters["Native agent adapters"]
+    Adapters --> Agents["Codex · Claude · Gemini · Pi"]
+```
+
+The [client](../src/runtime/rpc/client.ts) connects to a Unix socket under a private directory in `/tmp`. It retries discovery before sending. Once a request leaves the client, losing the reply means the outcome may be unknown. Check the saved conversation before repeating a command. Requests are limited to 48 MiB including encoded attachments. Native authentication stays with the agent. The socket trusts processes running as the same OS user.
+
+The [router](../src/runtime/rpc/methods/routing.ts) separates [conversation operations](../src/runtime/rpc/methods/runs/conversation.ts), [mailbox operations](../src/runtime/rpc/methods/messaging/mailbox.ts) and [worker starts](../src/runtime/rpc/methods/worker/dispatch.ts). Chat uses RPC to create and rename Runs, send instructions, resolve decisions, stop attempts and read snapshots and usage history. Existing CLI commands remain available for agents and automation. Native terminals, background turns, Git checks and publication still use local hosts and shared orchestration code. These paths can open their own database connections.
+
+A short command leaves the server running. Dashboards and managed hosts hold connections while active. After the last connection closes, the server waits 60 seconds before exiting. A new installation gets a separate socket. Old clients can continue using their original installation while it remains in place and both versions support the database schema. An unknown schema stops access.
+
+### Worker startup and recovery
+
+When a user addresses a ready worker, the dashboard launches a [host](../src/orchestration/worker-host.ts) with the terminal's environment. The host requests a dispatch with its PID and a fresh ID. [Dispatch](../src/orchestration/dispatch.ts) checks the current assignment, dependencies and available slots under the Run lock. Git prepares the worktree on a separate runtime thread so a slow checkout leaves the mailbox responsive. The instruction and reservation commit together in SQLite. Git effects are outside that transaction.
+
+Only the host matching both the dispatch ID and PID can start the native turn. Closing the window leaves the host running. A lost reply makes the host check its saved reservation before launching. If the host dies during checkout, Fleet retains the completed checkout and records the failed start. If it dies after reservation, inspect the task and use `fleet recover TASK` after the owner exits. A stop request names the exact attempt so a delayed request cannot interrupt the next turn.
+
+This split follows Orca's [transport](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/cli/runtime/connection/transport.ts), [RPC routing](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/orchestration/routing.ts), [start reservation](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts), [terminal claim](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/worker-dispatch/worker-terminal-claim.ts) and [recovery](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/worker-dispatch/worker-terminal-recovery.ts). Fleet uses local process hosts and attempt IDs in place of Orca's desktop terminal resources.
 
 ## One checkout bug, two workers
 
@@ -29,7 +63,48 @@ Worktrees separate edits. They still share the machine, credentials and Git hist
 
 ## What survives when you leave?
 
-Repositories share Run records across worktrees under `fleet-node/` in Git’s common directory. Other folders use `~/.coding-fleet/workspaces/<path-hash>/`, keyed by the real directory path. Fleet also looks there after `git init`. A chat started without a base commit stays a chat. Managed agents can continue after the dashboard closes.
+Fleet creates `~/.coding-fleet/orchestration.db` on the first write using Node's built-in SQLite. All projects under one OS profile share this file. It contains private conversations and execution records. Keep its permissions at `0600`. Processes running as the same OS user can read it. Use SQLite's backup API for a live backup so it includes committed changes in the write-ahead log.
+
+**This storage format starts with empty history.** Fleet leaves old JSON files alone. It cannot resume those Runs, replay their request keys or include them in usage statistics. Finish active work in the old version before switching. Choose a new Run name if its directory already exists.
+
+Git worktrees share a directory under `fleet-node/` in Git's common directory. Other folders use `~/.coding-fleet/workspaces/<path-hash>/`. Fleet also looks there after `git init`. Logs, image attachments and process control files stay in the Run directory. Keep the original directory in place. Replacing it invalidates the binding to the saved Run. A chat started without a base commit stays a chat.
+
+### How the store coordinates work
+
+The [core schema](../src/store/db/schema/create-core-tables-sql.ts) and [task graph](../src/store/db/schema/create-graph-tables-sql.ts) follow [Orca's orchestration store](https://github.com/stablyai/orca/tree/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db). Adapted code includes the [upstream MIT license](../src/store/db/ORCA-LICENSE).
+
+- Global IDs identify Runs, tasks, messages and deliveries. The CLI resolves a short Run name in the current project and a task name within that Run. Dependencies refer to task IDs. A unique claim reserves a task during dispatch.
+- A sequence orders messages. Taking mail checks the active recipient in the same transaction as the claim. Each redelivery fences the prior consumer. Confirming the same delivery again returns its original receipt.
+- A request key belongs to its caller and Run. Permission requests also include the attempt in the caller identity. A message and its idempotency receipt commit together. Keyed launches store the request on the Run itself.
+- SQLite serializes writes with `BEGIN IMMEDIATE` and uses savepoints for nested changes. A per-Run lock protects work that also involves Git or child processes. A revision check rejects stale snapshots. Notifications run after commit. Dashboard visits to usage history read saved attempts without loading message bodies or maintaining another database.
+
+### SQLite schema choices
+
+| Orca reference | Fleet mapping |
+| --- | --- |
+| [Core tables](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/schema/create-core-tables-sql.ts) | `runs.id` and `messages.id` identify records globally. `messages.sequence` orders the inbox. `worker_dispatches` stores attempts, including their native session evidence. |
+| [Tasks and dispatch contexts](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts) | `tasks` uses a global ID and a Run-local name. `task_dependencies` stores each dependency as a foreign key. `task_claims` prevents two startup reservations for one task. |
+| [Mailbox delivery](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/messages/role-mailbox-delivery.ts) | A take commits a batch atomically. Fleet records a delivery per message because a single batch can mix instructions requiring explicit ACK, questions requiring replies and ordinary chat. `status` tracks the delivery generation and `phase` tracks Fleet's processing outcome. |
+| [Mutation receipts](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts) | The primary key combines a caller fingerprint and a request ID. A receipt points to the resulting message. Both commit in the same transaction, so a pending receipt cannot outlive a failed insert. |
+
+### Structured mail
+
+The [message protocol](../src/orchestration/protocol.ts) follows Orca's [agent message views](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/cli/orchestration/messages/message-agent-views.ts). A sender can attach a subject, thread ID and JSON object. Fleet keeps that object under `payload`. A sender cannot change the envelope, report a successful task or authorize publication through a payload field.
+
+```sh
+fleet send api --message "Check the timeout" --subject "Regression" --thread-id issue-7 \
+  --priority high --payload '{"file":"api.ts"}' --key issue-7-check
+```
+
+Use `fleet inbox --take --ack ID --ack ID` to acknowledge processed messages and claim up to 50 more in one process and transaction. Use `fleet ack ID [ID ...]` for receipts alone. A single ID retains the original response shape. Invalid receipts abort the entire call. After a lost response inspect `inbox --pending` before requesting another page. Retrying receipts is idempotent, but a new take can claim more mail.
+
+Like [Orca's check handler](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/orchestration/messaging/check-worker.ts), Fleet can combine acknowledgment and retrieval. Fleet accepts individual message IDs so a partially processed batch can leave instructions open. It uses one set-based update per operation and selects outstanding deliveries through a partial index. Ordinary sends look up receipts by caller and key and skip completed history.
+
+The inbox history stays chronological. Claims select urgent messages first, then high, then normal, with the oldest message first at each priority. A native brief includes the same structured fields and still needs explicit acknowledgment. Fleet limits the mail attached to an agent prompt to leave room for CLI arguments. Remaining mail stays available through `fleet inbox --take`.
+
+For a managed CLI launched with a prompt argument, a structured payload or a large event can travel as a [mailbox pointer](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts#L206-L233). Its `read` array names the arguments to append to the supplied Fleet CLI prefix. The assigned agent reads the body with `inbox --id ID --json` and then replies or acknowledges separately. A stale attempt cannot use this pointer. Live sessions and ACP can receive structured events directly.
+
+### What keeps running
 
 A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 
