@@ -12,10 +12,13 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
   const { dir, env } = request
   need(!env.FLEET_ROLE && text(dir), 'Only a user can attach interactively')
   const leader = request.method === 'leaderStream'
-  const root = loadRun(dir, 'none').state.root
+  const {
+    id: runId,
+    state: { root },
+  } = loadRun(dir, 'none')
   signal.throwIfAborted()
   const host = leader
-    ? startHost('../../orchestration/leader-host.ts', root, env, [dir])
+    ? startHost('../../orchestration/leader-host.ts', root, env, [dir, runId])
     : startHost('./attachment.ts', root, env)
   return new Promise<{ value: null }>((resolve, reject) => {
     const leave = () => {
@@ -50,7 +53,7 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
       else reject(new UncertainDelivery())
     })
     if (!leader)
-      host.send({ dir, name: request.name, attempt: request.attempt }, (error) => {
+      host.send({ dir, runId, name: request.name, attempt: request.attempt }, (error) => {
         if (error) reject(error)
       })
     if (!leader) peer.write(JSON.stringify({ id, ready: true }) + '\n')

@@ -140,16 +140,12 @@ export async function runCommand(parsed: Command, tty: boolean) {
         if (polling) return
         polling = true
         try {
-          const run = await inspect('progress', undefined, { dir })
+          const run = await inspect('progress', undefined, { dir, after: seenLog, offset })
           if (!run.id || !timer) return
-          if (run.id !== seenLog) {
-            seenLog = run.id
-            offset = 0
-          }
-          const steps = run.steps
-          for (const step of steps.slice(offset))
+          seenLog = run.id
+          for (const step of run.steps)
             process.stderr.write('  ' + paint(step.line[0], step.tool ? 36 : 2) + step.line.slice(1, 162) + '\n')
-          offset = steps.length
+          offset = run.total
         } catch {
         } finally {
           polling = false
@@ -288,6 +284,9 @@ export async function runCommand(parsed: Command, tty: boolean) {
         (
           await callHost({
             method: 'control',
+            role: process.env.FLEET_ROLE,
+            turn: process.env.FLEET_TURN,
+            fleet: process.env.FLEET_NAME,
             dir,
             pid: process.pid,
             name,

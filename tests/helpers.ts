@@ -233,3 +233,22 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
     replaceState,
   }
 }
+
+export function guardClient(r: ReturnType<typeof repo>) {
+  const guard = path.join(r.tmp, 'guard.cjs')
+  fs.writeFileSync(
+    guard,
+    `
+ if(process.argv[1]===${JSON.stringify(cli)}){
+   require('node:sqlite').DatabaseSync=class { constructor(){ throw Error('Client tried to open SQLite') } }
+   const fs=require('node:fs')
+   const mkdir=fs.mkdtempSync
+   fs.mkdtempSync=(prefix,...args)=>{
+     if(String(prefix).includes('.fleet-check-')) throw Error('Client probed Run storage')
+     return mkdir(prefix,...args)
+   }
+   require('node:module').syncBuiltinESMExports()
+ }`,
+  )
+  r.env.NODE_OPTIONS = '--require "' + guard + '"'
+}

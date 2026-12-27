@@ -10,12 +10,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { pathToFileURL } from 'node:url'
 import { createConnection, createServer } from 'node:net'
-import { cli, repo, until, root, task, sid } from './helpers.ts'
+import { guardClient, cli, repo, until, root, task, sid } from './helpers.ts'
 import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { acquire } from '../src/store/lock.ts'
-import { edit, read } from '../src/store/store.ts'
+import { edit, read, savedRuns } from '../src/store/store.ts'
 import { post } from '../src/orchestration/protocol.ts'
 
 function owner(dir: string) {
@@ -603,21 +603,14 @@ test('dashboard refreshes log activity even when the conversation revision is un
 
 test('CLI commands work with local SQLite access disabled in the client process', (t) => {
   const r = repo(t)
-  const guard = path.join(r.tmp, 'guard.cjs')
-  fs.writeFileSync(
-    guard,
-    `
- if(process.argv[1]===${JSON.stringify(cli)}){
-   require('node:sqlite').DatabaseSync=class { constructor(){ throw Error('Client tried to open SQLite') } }
-   require('node:module').syncBuiltinESMExports()
- }`,
-  )
-  r.env.NODE_OPTIONS = '--require "' + guard + '"'
+  guardClient(r)
   r.init()
   r.call('claim', 'api')
   assert.equal(r.call('history').tasks[0].state, 'claimed')
   assert.equal(r.call('status', 'api').tasks[0].state, 'claimed')
   assert.equal(r.call('list')[0].fleet, 'demo')
+  r.stub('claude', 'process.exit(0)')
+  assert.equal(r.call('doctor', '--agent', 'claude').local, 'ok')
   assert.match(r.fail('gate').message, /Integrate every task/)
 })
 
@@ -660,4 +653,103 @@ test('a second dashboard cannot silently reuse a changed permission choice', asy
   )
   assert.equal(chatPermissions(), 'ask')
   assert.deepEqual(await client.list(), [])
+})
+
+test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const log = path.join(dir, 'current.log')
+  edit(dir, (s) => {
+    s.leader = {
+      id: 'leader',
+      goal: 'still running',
+      state: 'running',
+      agent: s.tasks[0].agent,
+      runs: [{ id: 'current', owner: process.pid, state: 'running', log }],
+    }
+  })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo', FLEET_TURN: 'expired' })
+  for (const args of [['stop', 'leader'], ['recover', 'leader'], ['history']])
+    assert.match(r.fail(...args).message, /Stale sender/)
+  assert.equal(fs.existsSync(log + '.stop'), false)
+  assert.ok(!read(dir).leader.userStopped)
+  r.env.FLEET_ROLE = 'api'
+  assert.match(r.fail('status').message, /Stale sender/)
+  assert.match(r.fail('diff', 'api').message, /Stale sender/)
+  r.env.FLEET_ROLE = 'leader'
+  r.env.FLEET_TURN = 'current'
+  assert.equal(r.call('history').leader.state, 'running')
+  r.call('stop', 'leader')
+  assert.ok(fs.existsSync(log + '.stop'))
+  assert.equal(read(dir).leader.userStopped, true)
+})
+
+test('the runtime wakes a saved first message even when the dashboard never receives its reply', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `
+  require('fs').appendFileSync('invocations','start\\n')
+  console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+  console.log(JSON.stringify({type:'turn.completed'}))
+  `,
+  )
+  const ws = workspace(r.cwd)
+  const { openRuntime } = await import('../src/runtime/rpc/client.ts')
+  const peer = await openRuntime()
+  const request = {
+    method: 'create',
+    workspace: ws,
+    wakeEnv: r.env,
+    args: {
+      permissions: 'auto',
+      message: 'start once',
+      timeout: 20,
+      agent: { tool: 'codex', vendor: 'openai', provider: 'openai', binary: path.join(r.bin, 'codex') },
+    },
+  }
+  peer.on('error', () => {})
+  peer.end(JSON.stringify({ id: 'first', request }) + '\n', () => peer.destroy())
+  const dir = await until(() => savedRuns(ws).list[0], 'new Run')
+  const leader = await until(
+    () => read(path.join(ws.home, dir)).leader,
+    'wake after disconnect',
+    (leader) => ['idle', 'blocked'].includes(leader.state),
+    15000,
+  )
+  assert.equal(leader.state, 'idle', leader.error)
+  assert.equal(fs.readFileSync(path.join(r.cwd, 'invocations'), 'utf8'), 'start\n')
+})
+
+test('an open dashboard never sends a draft or a wake to a replacement Run at the same path', async (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const dir = path.join(ws.home, 'demo')
+  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { save } = await import('../src/store/store.ts')
+  edit(dir, (s) => {
+    s.leader = { id: 'leader', goal: 'original', state: 'idle', agent: s.tasks[0].agent, runs: [] }
+  })
+  const old = conversationClient(ws)
+  const { state, next } = await old.screen(dir)
+  const row = next.tasks.find((t) => t.task === 'leader')!
+  const original = old.runId(dir)
+  fs.renameSync(ws.home, ws.home + '.old')
+  fs.mkdirSync(ws.home)
+  save(dir, { ...state, leader: { ...state.leader, goal: 'different' } })
+  await assert.rejects(old.send(dir, row, 'wrong recipient', undefined, 20, []), /Run replaced/)
+  await assert.rejects(old.rename(dir, 'wrong title'), /Run replaced/)
+  await assert.rejects(old.snapshot(dir), /Run replaced/)
+  await assert.rejects(old.screen(dir), /Run replaced/)
+  await assert.rejects(
+    callRuntime({ method: 'job', dir, job: { kind: 'wake' }, env: r.env, runId: original }),
+    /Run replaced/,
+  )
+  const fresh = conversationClient(ws)
+  const current = await fresh.screen(dir)
+  assert.notEqual(fresh.runId(dir), original)
+  assert.equal(current.state.leader.goal, 'different')
+  assert.equal(current.state.mail.length, 0)
 })

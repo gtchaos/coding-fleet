@@ -193,7 +193,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     paused: () => board.reading || !!confirm || !!input || attaching,
   })
   function bindLive() {
-    monitor.open(dir, snapshot.root, cmd === 'tui' && !!snapshot.leader && !deferLeader, data.tasks)
+    monitor.open(dir, snapshot.root, cmd === 'tui' && !!snapshot.leader && !deferLeader, data.tasks, runtime.runId(dir))
     if (monitor.leader) trackActivity(monitor.leader.admitted)
   }
   let index = 0,
@@ -780,7 +780,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const stops = new Set<Promise<void>>()
   function wakeRun(destination: string) {
     if (dir === destination) nudge()
-    else background(destination, 'wake')
+    else background(destination, 'wake', runtime.runId(destination))
   }
   function queue(action: (committed: () => void) => Promise<void>, restore?: () => void) {
     let saved = false
@@ -851,7 +851,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     }
     tui.stop({ preserveScreen: true })
     try {
-      notice = 'Returned from ' + (await attach(dir, row.task, row.attempt ?? null))
+      notice = 'Returned from ' + (await attach(dir, row.task, row.attempt ?? null, runtime.runId(dir)))
     } catch (e) {
       if (!(e instanceof Error)) throw e
       notice = clean(e)
@@ -887,12 +887,12 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
             if (remember) catalog.permissions = permissions
             committed()
             if (navigation !== origin) {
-              background(next, 'wake')
+              background(next, 'wake', runtime.runId(next))
               return
             }
             try {
               await openRun(next, draft)
-              if (dir !== next) background(next, 'wake')
+              if (dir !== next) background(next, 'wake', runtime.runId(next))
             } catch (error) {
               throw Error('Conversation saved. Reopen with /resume. ' + clean(error))
             }
@@ -1242,7 +1242,14 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       const origin = dir,
         ticket = navigation
       queue(async () => {
-        const fork = await operate<ReturnType<typeof newFork>>('fork', origin, { attempt }, target)
+        const fork = await operate<ReturnType<typeof newFork>>(
+          'fork',
+          origin,
+          { attempt },
+          target,
+          undefined,
+          runtime.runId(origin),
+        )
         if (ticket === navigation && dir === origin) enterTerminal(fork.name, undefined, fork.attempt)
       })
     },
@@ -1710,7 +1717,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       refreshing = true
       notice = 'Refreshing PR'
       const destination = dir
-      void runJob(destination, { kind: 'view' })
+      void runJob(destination, { kind: 'view' }, runtime.runId(destination))
         .then(
           () => {
             if (dir === destination) noticeOnRefresh = 'PR refreshed'
@@ -1728,7 +1735,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       if (!data.pr) return
       const destination = dir
       queue(async () => {
-        await runJob(destination, { kind: 'open' })
+        await runJob(destination, { kind: 'open' }, runtime.runId(destination))
       })
       notice = 'Opening ' + data.pr.url
     },
@@ -1824,7 +1831,11 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       if (k !== 'y' || !row.attempt) return
       if (action === 'stop') return stop(row, 'confirmed')
       const destination = dir
-      void runJob(destination, { kind: 'resume', name: row.task, attempt: row.attempt, session: row.session }).then(
+      void runJob(
+        destination,
+        { kind: 'resume', name: row.task, attempt: row.attempt, session: row.session },
+        runtime.runId(destination),
+      ).then(
         ({ failed }) => {
           if (dir !== destination) return
           noticeOnRefresh = row.task + (failed ? ' failed, check logs' : ' returned')

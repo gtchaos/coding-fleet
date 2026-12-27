@@ -6,8 +6,31 @@ import { dashboardRequest, workspaceRequest } from './runs/conversation.ts'
 import { waitForAnswer, handleRequest } from './messaging/mailbox.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { need, text } from '../../../governance/git.ts'
-import { savedRuns } from '../../../store/store.ts'
+import { binding } from '../../../store/db/runs/binding.ts'
+import { loadRun } from '../../../store/db/runs/run-store.ts'
+import { selectRuns } from '../../../store/store.ts'
 import { isMailboxMethod, type HostRequest, type RuntimeRequest, type RuntimeResult } from '../protocol.ts'
+
+// Give the live subscription first chance to stream the turn. A closed
+// dashboard may never receive the new directory or send its pump command.
+// Only retry a wake for the same Run with pending work, never the mutation.
+const pending = new Map<string, NodeJS.Timeout>()
+function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv) {
+  clearTimeout(pending.get(id))
+  const wake = async () => {
+    pending.delete(id)
+    try {
+      const current = loadRun(dir, { recipient: 'leader', queued: true, limit: 1 })
+      if (current.state.mail.length) await scheduleJob(dir, { kind: 'wake' }, env)
+    } catch {
+      // A removed Run cannot be resumed. Otherwise the event remains durable.
+    }
+  }
+  pending.set(
+    id,
+    setTimeout(() => binding.run({ dir, id }, wake), 2000),
+  )
+}
 
 // Once a write commits the sender may have already disconnected. Submit the
 // resulting wake here so the host's exit or a failed notification cannot lose it.
@@ -20,6 +43,17 @@ export async function dispatch(
   if ('wakeEnv' in req) delete req.wakeEnv
   if (req.method === 'inspect') return { value: await inspect(req, signal, emit) }
   const result: RuntimeResult = await route(req, signal)
+  if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {
+    const dir =
+      req.method === 'create'
+        ? result.value
+        : req.method === 'chat' && req.name === 'leader'
+          ? req.args.dir
+          : result.wake
+    const id = result.runId ?? req.runId
+    if (text(dir) && id) ensureWake(dir, id, wakeEnv)
+    return result
+  }
   if (result.wake && wakeEnv) {
     try {
       await scheduleJob(result.wake, { kind: 'wake' }, wakeEnv)
@@ -39,11 +73,11 @@ function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
       (role === undefined && !turn) || (method === 'dispatch' && role === 'leader'),
       'Only a user can control the dashboard',
     )
-    if (method === 'catalog' || method === 'create' || method === 'list' || method === 'usage')
+    if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage')
       return workspaceRequest(req)
   }
   need(role === undefined || (text(role) && text(turn) && text(fleet)), 'Invalid Fleet caller')
-  const { list, runDir } = savedRuns(workspace)
+  const { list, runDir } = selectRuns(workspace, fleet)
   need(
     fleet || list.length === 1,
     list.length ? 'Select --run NAME from ' + list.join(', ') : 'No runs here. Use fleet run GOAL.',

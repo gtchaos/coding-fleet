@@ -27,6 +27,7 @@ import { needsDesign, independent, runLimit, strikes, turnLimit, idleTurns, slot
 import { task, edit, read } from '../store/store.ts'
 import {
   promptEvents,
+  actor,
   pointerInstructions,
   promptBatch,
   report as tidy,
@@ -232,6 +233,8 @@ function requestStop(run: Run) {
 
 export function control(dir: string, name: string, a: Fields, command: string) {
   return edit(dir, (s) => {
+    const who = actor(s)
+    need(who === 'user' || (who === 'leader' && a.fleet === s.name), 'Wrong controller')
     if (name === 'leader') {
       const c = s.leader
       need(c?.state === 'running', 'No active leader. Inspect fleet status leader before fleet resume leader.')

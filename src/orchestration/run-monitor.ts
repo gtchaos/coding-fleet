@@ -16,6 +16,7 @@ interface Listener {
 /** One subscription per dashboard. Watching an inspection view never starts an agent. */
 export function monitorRun(listener: Listener) {
   let dir = '',
+    runId: string | undefined,
     reported = '',
     active = false
   let leader: LeaderConnection | undefined
@@ -49,7 +50,7 @@ export function monitorRun(listener: Listener) {
 
   function wake() {
     if (leader?.connected) leader.pump()
-    else if (dir) background(dir, 'wake')
+    else if (dir) background(dir, 'wake', runId)
   }
 
   function close() {
@@ -68,11 +69,12 @@ export function monitorRun(listener: Listener) {
     get leader() {
       return leader
     },
-    open(next: string, root: string, managed: boolean, tasks: Fields[]) {
+    open(next: string, root: string, managed: boolean, tasks: Fields[], id?: string) {
       close()
       dir = next
+      runId = id
       active = tasks.some((row) => inProgress(row.state))
-      if (managed && dir) leader = connectLeader(dir, root, listener.onStream, listener.onState)
+      if (managed && dir) leader = connectLeader(dir, root, listener.onStream, listener.onState, runId)
       schedule()
     },
     observed(tasks: Fields[]) {

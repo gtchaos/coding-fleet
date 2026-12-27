@@ -3,12 +3,12 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Message } from '../../../types.ts'
 import { query } from '../orchestration-connection.ts'
 import { need } from '../../../governance/git.ts'
-import fs from 'node:fs'
+import { homeKey } from '../runs/home.ts'
 
 export function launchReceipt(home: string, key: string) {
   return query(
     (db) =>
-      db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(fs.realpathSync(home), key)?.name as
+      db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(homeKey(db, home), key)?.name as
         | string
         | undefined,
   )

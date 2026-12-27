@@ -1,3 +1,6 @@
+import { actor } from '../../../../orchestration/protocol.ts'
+import { callers } from '../../../../orchestration/caller.ts'
+import { loadRun } from '../../../../store/db/runs/run-store.ts'
 import { attachMode } from '../../../../orchestration/attach.ts'
 import { forkNames } from '../../../../terminal/host.ts'
 import type { Fields, Fleet, Run } from '../../../../types.ts'
@@ -17,13 +20,14 @@ import {
 import { diff } from '../../../../orchestration/workers.ts'
 import { changedRun } from '../../../../store/db/runs/activity.ts'
 import { deliveryReport } from '../../../../store/report.ts'
-import { read, savedRuns, task } from '../../../../store/store.ts'
-import { pollView, summaries, view } from '../../../../store/view.ts'
+import { read, selectRuns, task } from '../../../../store/store.ts'
+import { listRuns } from '../worker/dispatch.ts'
+import { pollView } from '../../../../store/view.ts'
 import { requirePlan, requireProject } from '../../../../store/workspace.ts'
 import type { RuntimeRequest } from '../../protocol.ts'
 
 // Exact custom names take precedence over the generated short form.
-export function locate(ws: ReturnType<typeof savedRuns>, options: Fields) {
+export async function locate(ws: ReturnType<typeof selectRuns>, options: Fields) {
   const { list, runDir } = ws
   const { cmd, resume } = options
   let fleet = options.fleet
@@ -33,7 +37,7 @@ export function locate(ws: ReturnType<typeof savedRuns>, options: Fields) {
   }
   if (cmd === 'tui' && !fleet) {
     if (options.chatFirst || !list.length) return ''
-    if (list.length > 1) fleet = summaries(ws).find((r) => r.state !== 'unavailable')?.fleet
+    if (list.length > 1) fleet = (await listRuns(ws)).find((r) => r.state !== 'unavailable')?.fleet
   }
   if (!list.length && ['audit', 'gate', 'pr', 'claim', 'dispatch', 'fork'].includes(cmd)) requireProject(ws)
   need(
@@ -90,23 +94,33 @@ export async function screen(dir: string, known?: string, gitPath?: string) {
 }
 
 export async function inspect(
-  { workspace, args: a, name, fleet, role }: RuntimeRequest,
+  { workspace, args: a, name, fleet, role, turn }: RuntimeRequest,
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
-  const ws = savedRuns(workspace)
+  const ws = selectRuns(workspace, a.op === 'list' || a.resume ? undefined : fleet)
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
-  if (a.op === 'list') return summaries(ws)
-  const dir = locate(ws, { ...a, fleet })
+  if (a.op === 'list') {
+    need(!role, 'Only a user can list Runs')
+    return listRuns(ws)
+  }
+  const dir = await locate(ws, { ...a, fleet })
   if (a.op === 'locate') return dir
+  if (role) {
+    need(text(turn) && text(fleet), 'Missing active turn')
+    const { state } = loadRun(dir, 'none')
+    if (role === 'review') {
+      const audit = state.audits.at(-1)
+      need(audit?.state === 'running' && audit.id === turn, 'Stale reviewer')
+    } else callers.run({ role, turn }, () => actor(state))
+  }
   if (a.dir) need(dir === a.dir, 'Conversation changed. Reopen the Run.')
   switch (a.op) {
     case 'history':
       return read(dir)
     case 'status': {
-      const state = read(dir)
-      const data = view(dir, name, state)
+      const { state, next: data } = await pollView(dir, undefined, undefined, name)
       return { data, result: name ? outcome(state, name, data.head) : undefined }
     }
     case 'report': {
@@ -119,19 +133,22 @@ export async function inspect(
       return nativeBrief(state, name === 'review' ? undefined : task(state, name!))
     }
     case 'progress': {
-      const state = read(dir)
+      const state = loadRun(dir, 'none').state
       const run = state.leader?.runs.at(-1)
+      const steps = run && Number.isSafeInteger(a.offset) ? progressSteps(run) : []
+      const offset = run?.id === a.after && a.offset >= 0 && a.offset <= steps.length ? a.offset : 0
       return {
         name: state.name,
         pr: state.pr,
         state: state.leader?.state,
         tool: state.leader?.agent.tool,
         id: run?.id,
-        steps: run ? progressSteps(run) : [],
+        steps: steps.slice(offset),
+        total: steps.length,
       }
     }
     case 'session':
-      return attachMode(read(dir), name!)
+      return attachMode(loadRun(dir, 'none').state, name!)
     case 'logs':
     case 'diff':
       need(text(name), 'Missing task')

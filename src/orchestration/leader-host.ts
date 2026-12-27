@@ -1,4 +1,6 @@
 /** Owns the live leader outside the dashboard. Closing the dashboard ends the view, never the turn. */
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { binding } from '../store/db/runs/binding.ts'
 import { sessionChannel } from '../runtime/rpc/session.ts'
 import { fileURLToPath } from 'node:url'
 import type { Fields } from '../types.ts'
@@ -23,7 +25,13 @@ export interface LeaderConnection {
   release(): Promise<boolean>
 }
 
-export function connectLeader(dir: string, _root: string, onStream: () => void, onState: () => void): LeaderConnection {
+export function connectLeader(
+  dir: string,
+  _root: string,
+  onStream: () => void,
+  onState: () => void,
+  runId?: string,
+): LeaderConnection {
   const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
   let watching = true,
     handover = false,
@@ -34,10 +42,10 @@ export function connectLeader(dir: string, _root: string, onStream: () => void, 
     if (!watching) return
     watching = false
     stream.streaming = false
-    background(dir, 'wake')
+    background(dir, 'wake', runId)
     onState()
   }
-  const channel = sessionChannel({ method: 'leaderStream', dir, env: cleanEnv() }, (message: Fields) => {
+  const channel = sessionChannel({ method: 'leaderStream', dir, runId, env: cleanEnv() }, (message: Fields) => {
     if (!watching) return
     if (message.busy) return refused?.()
     if (message.stream) {
@@ -126,18 +134,21 @@ async function host(dir: string) {
     leaving = true
     end()
   })
-  process.on('disconnect', leave)
-  process.on('message', (command) => {
-    if (command === 'pump') live.pump()
-    // A turn in progress keeps its only writer. The dashboard goes on watching it.
-    else if (command === 'release') {
-      if (live.working) process.send!({ busy: true }, undefined, undefined, () => {})
-      else {
-        leaving = true
-        end()
+  process.on('disconnect', AsyncLocalStorage.bind(leave))
+  process.on(
+    'message',
+    AsyncLocalStorage.bind((command: unknown) => {
+      if (command === 'pump') live.pump()
+      // A turn in progress keeps its only writer. The dashboard goes on watching it.
+      else if (command === 'release') {
+        if (live.working) process.send!({ busy: true }, undefined, undefined, () => {})
+        else {
+          leaving = true
+          end()
+        }
       }
-    }
-  })
+    }),
+  )
   // The dashboard may have closed while this process was starting.
   if (!process.connected) return leave()
   // A release arriving while Node is still draining pre-listener IPC can
@@ -151,5 +162,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   listen()
   const { attachRuntime } = await import('../runtime/rpc/client.ts')
   await attachRuntime()
-  await host(process.argv[2])
+  await binding.run({ dir: process.argv[2], id: process.argv[3] }, () => host(process.argv[2]))
 }

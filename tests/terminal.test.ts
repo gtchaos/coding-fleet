@@ -6,7 +6,19 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { repo, cli, task, sid, pty, openTerminal, openScreen, hasTerminal, typesKeys, until } from './helpers.ts'
+import {
+  guardClient,
+  repo,
+  cli,
+  task,
+  sid,
+  pty,
+  openTerminal,
+  openScreen,
+  hasTerminal,
+  typesKeys,
+  until,
+} from './helpers.ts'
 import { changedRun } from '../src/store/db/runs/activity.ts'
 import { outcome, recap, transcript, unreadMail } from '../src/tui/thread.ts'
 import { publicationHint } from '../src/store/view.ts'
@@ -738,6 +750,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   )
   r.call('run', 'original message', '--agent', 'codex', '-f', 'saved', '--publish', 'ready')
   const prior = r.call('history')
+  guardClient(r)
   const s = openScreen('node "' + cli + '"', 100, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
   t.after(() => s.child.kill())
   const blank = await s.see('Ask a question')

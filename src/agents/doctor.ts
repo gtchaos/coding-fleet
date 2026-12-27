@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { gitSupport, workspace, workspaceHead } from '../store/workspace.ts'
+import { callRuntime } from '../runtime/rpc/client.ts'
 import { loadPty } from '../terminal/pty.ts'
 import { githubStatus } from '../integrations/github.ts'
 import { authStatus } from './auth.ts'
@@ -59,6 +60,10 @@ export function checkStart(repo: string, agent: Route, auto = true) {
   const { root, home } = workspace(repo)
   const local = stateAccess(home)
   need(local === 'ok', local + '. Run fleet doctor.')
+  checkSandbox(root, agent, auto)
+}
+
+export function checkSandbox(root: string, agent: Route, auto: boolean) {
   if (agent.tool === 'codex' && !auto) {
     const paths = { Workspace: root }
     const binary = discover().codex
@@ -99,24 +104,28 @@ export function support(checked: Adapter['checked'], version?: string) {
     .join(' · ')
 }
 
+export function workspaceAccess({ root, home }: ReturnType<typeof workspace>, committed: boolean) {
+  const paths: Record<string, string> = { Workspace: root }
+  if (committed) {
+    const common = path.dirname(home)
+    paths['Git refs'] = path.join(common, 'refs', 'heads')
+    paths['Git worktrees'] = path.join(common, 'worktrees')
+    paths['Worktree parent'] = root + '-fleet'
+  }
+  return { paths, local: probe({ 'Fleet state': home, ...paths }, fs, path) }
+}
 export async function doctor(repo: string, tool?: string) {
   const ws = workspace(repo),
-    { root, home } = ws
+    { root } = ws
   const tools = discover()
   if (tool) {
     need(Object.hasOwn(tools, tool), 'Agent not installed')
     for (const name of Object.keys(tools)) if (name !== tool) delete tools[name]
   }
   const mode = !ws.repository ? 'folder' : workspaceHead(ws) ? 'git' : 'unborn'
-  const paths: Record<string, string> = { 'Fleet state': home }
-  if (mode === 'git') {
-    const common = path.dirname(home)
-    paths['Git refs'] = path.join(common, 'refs', 'heads')
-    paths['Git worktrees'] = path.join(common, 'worktrees')
-    paths['Worktree parent'] = root + '-fleet'
-  }
+  const { value } = await callRuntime({ method: 'access', workspace: ws, args: { committed: mode === 'git' } })
+  const { paths, local } = value as ReturnType<typeof workspaceAccess>
   const git = gitSupport(root)
-  const local = probe(paths, fs, path)
   let pty = 'ok'
   try {
     loadPty()
@@ -125,9 +134,8 @@ export async function doctor(repo: string, tool?: string) {
   }
   const sandbox = tools.codex
     ? new Promise<string>((resolve) => {
-        const targets = mode === 'git' ? paths : { Workspace: root }
-        execFile(tools.codex, sandboxArgs(targets), { ...sandboxOptions, cwd: root }, (err, out) =>
-          resolve(sandboxResult(err ? '' : out, targets)),
+        execFile(tools.codex, sandboxArgs(paths), { ...sandboxOptions, cwd: root }, (err, out) =>
+          resolve(sandboxResult(err ? '' : out, paths)),
         ).stdin?.end()
       })
     : undefined

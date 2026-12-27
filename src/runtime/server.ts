@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { endpoint } from './rpc/endpoint.ts'
 import { requestLimit, requestTimeout } from './rpc/protocol.ts'
 import { UncertainDelivery } from './rpc/client.ts'
+import { binding } from '../store/db/runs/binding.ts'
 import { acquire } from '../store/lock.ts'
 
 // A profile's host outlives individual commands. Hold the election lock until
@@ -79,12 +80,15 @@ export async function serve(idleMs = 60000) {
         peer.once('close', () => disconnected.abort())
         peer.once('end', () => disconnected.abort())
         const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
-        const result = streaming
-          ? await serveSession(parsed.request, peer, id, signal)
-          : await dispatch(parsed.request, signal, async (line) => {
-              signal.throwIfAborted()
-              if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
-            })
+        const invoke = () =>
+          streaming
+            ? serveSession(parsed.request, peer, id, signal)
+            : dispatch(parsed.request, signal, async (line) => {
+                signal.throwIfAborted()
+                if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
+              })
+        const { runId, dir, args } = parsed.request
+        const result = await (runId ? binding.run({ dir: dir ?? args?.dir, id: runId }, invoke) : invoke())
         if (peer.writableEnded) return
         const reply = JSON.stringify({ id, result }) + '\n'
         if (parsed.request.method === 'watch') {

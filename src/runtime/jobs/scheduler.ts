@@ -1,3 +1,4 @@
+import { binding } from '../../store/db/runs/binding.ts'
 import { fork } from 'node:child_process'
 import { turnEnv } from '../../agents/stream.ts'
 import { attached, stalled } from '../../agents/agents.ts'
@@ -8,7 +9,7 @@ import { operations, type OperationRequest, type BackgroundJob } from '../rpc/pr
 import type { Fields } from '../../types.ts'
 import { UncertainDelivery } from '../rpc/client.ts'
 function admit(dir: string, job: BackgroundJob) {
-  const { state: s } = loadRun(dir, job.kind === 'wake' ? { recipient: 'leader', queued: true, limit: 1 } : 'none')
+  const { id, state: s } = loadRun(dir, job.kind === 'wake' ? { recipient: 'leader', queued: true, limit: 1 } : 'none')
   switch (job.kind) {
     case 'worker':
       need(text(job.worker.name), 'Missing worker name')
@@ -37,7 +38,7 @@ function admit(dir: string, job: BackgroundJob) {
     default:
       throw Error('Unknown background action')
   }
-  return s.root
+  return { root: s.root, id }
 }
 
 // Coalesce only automatic wakes. A wake arriving after the host's last scan
@@ -45,9 +46,10 @@ function admit(dir: string, job: BackgroundJob) {
 const waking = new Map<string, { pid: number; next?: NodeJS.ProcessEnv }>()
 
 export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.ProcessEnv): Promise<{ value: Fields }> {
-  const root = admit(dir, job)
-  if (!root) return { value: { skipped: true } }
-  const pending = job.kind === 'wake' && waking.get(dir)
+  const admitted = admit(dir, job)
+  if (!admitted) return { value: { skipped: true } }
+  const { root, id } = admitted
+  const pending = job.kind === 'wake' && waking.get(id)
   if (pending) {
     pending.next = env
     return { value: { pid: pending.pid, coalesced: true } }
@@ -60,14 +62,15 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
     // We disconnect IPC as soon as submission succeeds. Track process exit
     // independently of the channel's close event.
     const active = { pid: host.pid, next: undefined as NodeJS.ProcessEnv | undefined }
-    waking.set(dir, active)
+    waking.set(id, active)
     host.once('exit', () => {
-      waking.delete(dir)
-      if (active.next) void scheduleJob(dir, { kind: 'wake' }, active.next).catch(() => {})
+      waking.delete(id)
+      const next = active.next
+      if (next) void binding.run({ dir, id }, () => scheduleJob(dir, { kind: 'wake' }, next)).catch(() => {})
     })
   }
   const wait = job.kind !== 'wake' && job.kind !== 'follow'
-  return submit(host, worker ? { ...job.worker, dir } : { dir, job }, wait)
+  return submit(host, worker ? { ...job.worker, dir, runId: id } : { dir, job, runId: id }, wait)
 }
 
 export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, args: string[] = []) {

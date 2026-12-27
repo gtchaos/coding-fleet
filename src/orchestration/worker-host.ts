@@ -1,5 +1,6 @@
 // The native host owns the request. A dashboard disconnect cannot strand an
 // accepted assignment between the database commit and launch.
+import { binding } from '../store/db/runs/binding.ts'
 import { once } from 'node:events'
 import { cleanEnv } from '../agents/stream.ts'
 import { randomUUID } from 'node:crypto'
@@ -14,12 +15,13 @@ function notify(reply: Fields) {
   if (process.connected) process.send?.(reply, undefined, undefined, () => {})
 }
 
-async function start({ dir, name, workspace, role, turn, ...args }: Fields) {
+async function start({ dir, runId, name, workspace, role, turn, ...args }: Fields) {
   const dispatchId = randomUUID()
   try {
     await attachRuntime()
     await callRuntime({
       method: 'dispatch',
+      runId,
       wakeEnv: cleanEnv(),
       role,
       turn,
@@ -52,6 +54,7 @@ async function start({ dir, name, workspace, role, turn, ...args }: Fields) {
 if (process.connected) {
   const [request] = await once(process, 'message')
   try {
+    if (request.runId) binding.enterWith({ dir: request.dir, id: request.runId })
     await start(request)
   } catch (error) {
     notify({ error: (error as Error).message, uncertain: error instanceof UncertainDelivery })

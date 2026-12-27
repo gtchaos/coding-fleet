@@ -1,3 +1,4 @@
+import { binding } from '../../store/db/runs/binding.ts'
 import { alive } from '../../agents/agents.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
@@ -6,8 +7,9 @@ import { listen } from '../../orchestration/notify.ts'
 import { need, text } from '../../governance/git.ts'
 
 async function attach() {
-  const [{ dir, name, attempt }] = await once(process, 'message')
+  const [{ dir, runId, name, attempt }] = await once(process, 'message')
   need(text(name), 'Missing session name')
+  if (runId) binding.enterWith({ dir, id: runId })
   listen()
   const { target, writer, release } = reserve(dir, name, attempt)
   let child: number | undefined
