@@ -1,3 +1,6 @@
+import { startsOnMessage } from '../orchestration/dispatch.ts'
+import { UncertainDelivery } from '../runtime/rpc/client.ts'
+import { conversationClient } from '../runtime/rpc/conversation.ts'
 import type { DraftImage } from '../store/images.ts'
 import type { AuthState, Fields, Fleet, Route, Tool } from '../types.ts'
 import {
@@ -20,7 +23,6 @@ import { stateAccess } from '../agents/doctor.ts'
 import { chatPermissions, update } from '../store/settings.ts'
 import { accountStatus, authenticate } from '../agents/auth.ts'
 import { authPicker, confirmAction, diagnostics, modelPicker, agentPicker } from './agent-controls.ts'
-import { directWorker, startsOnMessage } from '../orchestration/dispatch.ts'
 import { terminalPanes } from './panes.ts'
 import { attach, attachMode, newFork, sessionActions } from '../orchestration/attach.ts'
 import { spawn } from 'node:child_process'
@@ -33,17 +35,8 @@ import { cli } from '../paths.ts'
 import { stdin, stdout } from 'node:process'
 import type { TokenUsage } from '../agents/usage.ts'
 import { liveActivity } from '../orchestration/logs.ts'
-import { canDiff, control } from '../orchestration/workers.ts'
-import {
-  choose,
-  bootstrap,
-  background,
-  send,
-  chatSendLeader,
-  chatReadOnly as readOnly,
-  leaderBlockReason,
-} from '../orchestration/leader.ts'
-import { resolveGate } from '../orchestration/protocol.ts'
+import { canDiff } from '../orchestration/workers.ts'
+import { choose, background, chatReadOnly as readOnly, leaderBlockReason } from '../orchestration/leader.ts'
 import { configure, type Destination } from '../orchestration/notify.ts'
 import { notificationPicker } from './notify.ts'
 import { away, channel, unreadMail, markRead } from './thread.ts'
@@ -51,9 +44,7 @@ import { lastSeen, watch } from '../store/presence.ts'
 import { Sidebar, sidebarMin, sidebarStatus, sideWidth } from './sidebar.ts'
 import { nextLabel } from './words.ts'
 import { monitorRun } from '../orchestration/run-monitor.ts'
-import { workspaceUsage } from '../store/usage.ts'
-import { location, optionalRun, read, renameRun, savedRuns } from '../store/store.ts'
-import { summaries, view } from '../store/view.ts'
+import { view } from '../store/view.ts'
 import { footerLines, jobLabel } from './footer.ts'
 import { teamBoard, type View } from './board.ts'
 import { parseCommand, runCommand, slashCommands, type CommandHandlers, type CommandName } from './commands.ts'
@@ -74,11 +65,14 @@ interface Prompt {
   options?: string[]
 }
 
-export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
+export async function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
+  const ws = workspace(repo)
+  const runtime = conversationClient(ws)
+  let catalog = await runtime.catalog().catch(() => ({ names: [] as string[], prior: [] }))
   const side = new Sidebar()
   let chord = false
   let refreshing = false
-  let draftAgent = dir ? undefined : choose(repo, options, true)
+  let draftAgent = dir ? undefined : choose(repo, { ...options, catalog }, true)
   const emptyView = (agent?: Route): View => ({
     fleet: 'new',
     head: '        ',
@@ -119,7 +113,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       audits: [],
       leader: { id: 'leader', agent, runs: [], state: 'ready' },
     }) as unknown as Fleet
-  let snapshot: Fleet = dir ? read(dir) : emptyRun(draftAgent),
+  let snapshot: Fleet = dir ? await runtime.snapshot(dir) : emptyRun(draftAgent),
     data: View = dir ? view(dir, undefined, snapshot) : emptyView(draftAgent),
     input: Prompt | undefined
   const conversations = new Map<string, Conversation>()
@@ -171,6 +165,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     }
   }
   const monitor = monitorRun({
+    snapshot: runtime.snapshot,
     onStream() {
       const row = data.tasks[index]
       if (!activeChat || row?.task !== 'leader' || attaching) return
@@ -200,7 +195,6 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   // Keep Git off the streaming redraw path.
   const root = resolve(snapshot.root ?? repo)
   const directory = root.startsWith(homedir() + '/') ? '~' + root.slice(homedir().length) : root
-  const ws = workspace(repo)
   const access = dir ? 'ok' : stateAccess(ws.home)
   const branch = workspaceHead(ws) ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim() : 'Folder mode'
   const chatWidth = () => Math.max(1, stdout.columns - (stdout.columns >= parts.splitAt ? sideWidth : 0))
@@ -409,9 +403,15 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     )
   }
   function decide({ id, from }: Decision, chosen: string) {
-    resolveGate(dir, id, chosen, nudge)
-    notice = 'Decision recorded for ' + from
-    refresh()
+    const destination = dir
+    queue(async () => {
+      const wake = await runtime.decision(destination, id, chosen)
+      if (wake) wakeRun(destination)
+      if (dir === destination) {
+        notice = 'Decision recorded for ' + from
+        refresh()
+      }
+    })
   }
   // What stands in the editor's place: a list the person asked for, otherwise a decision that is waiting.
   let menu: Choice | undefined
@@ -449,10 +449,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     const row = data.tasks[index]
     const session = dir && !changed() ? sessionActions(snapshot, row.task) : undefined
     const jobs = runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(openChat).length > 0)
-    const resume = canSuggest(() => {
-      const { list, runDir } = savedRuns(ws)
-      return list.some((name) => (!dir || name !== data.fleet) && optionalRun(runDir(name)))
-    })
+    const resume = catalog.names.some((name) => !dir || name !== data.fleet)
     const ready: Partial<Record<CommandName, boolean>> = {
       rename: !!dir,
       usage: !!dir || resume,
@@ -690,12 +687,8 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       draw()
       return
     }
-    try {
-      const state = read(dir)
-      applyView(state, view(dir, undefined, state))
-    } catch (e) {
-      stale(e)
-    }
+    draw()
+    monitor.schedule(0)
   }
   function applyView(state: Fleet, next: ReturnType<typeof view>) {
     unread = unreadMail(dir, state.mail ?? [])
@@ -726,7 +719,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     let working = leaderBusy()
     if (working)
       try {
-        working = read(dir).leader?.state === 'running'
+        working = snapshot.leader?.state === 'running'
       } catch {
         /* keep the last known state */
       }
@@ -758,7 +751,35 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       )
     if (data.pr) stdout.write(prLink(data.pr) + '\n')
   }
+  let posting: Promise<void> | undefined
+  const stops = new Set<Promise<void>>()
+  function wakeRun(destination: string) {
+    if (dir === destination) nudge()
+    else background(destination, 'wake')
+  }
+  function queue(action: (committed: () => void) => Promise<void>, restore?: () => void) {
+    let saved = false
+    const pending = (posting ?? Promise.resolve())
+      .then(() =>
+        action(() => {
+          saved = true
+        }),
+      )
+      .catch((e) => {
+        if (!saved && !(e instanceof UncertainDelivery)) restore?.()
+        notice = clean(e)
+        draw()
+      })
+      .finally(() => {
+        if (posting === pending) posting = undefined
+      })
+    posting = pending
+  }
   function quit() {
+    if (posting || stops.size) {
+      void Promise.all([posting, ...stops]).then(() => process.exit())
+      return
+    }
     process.exit()
   }
   process.once('exit', restore)
@@ -767,7 +788,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   let attaching = false
   function attachSession(row: Fields) {
     if (attaching) return
-    const { mode, attempt } = attachMode(read(dir), row.task)
+    const { mode, attempt } = attachMode(snapshot, row.task)
     if (attempt !== (row.dispatchId ?? row.attempt ?? null)) throw Error('Assignment changed. Reopen the conversation.')
     if (mode === 'reconnect') {
       const address = panes.workerAddress(row)
@@ -812,14 +833,39 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     // pi-tui 1.11 never draws again if a frame was waiting when it stopped. A forced frame clears that.
     tui.requestRender(true)
   }
+  let opening = false
   function startNewRun(goal: string, agent: Route | undefined, fresh = false, images?: DraftImage[]) {
     const opts = fresh
       ? { ...options, fleet: undefined, publish: undefined, key: undefined }
       : { ...options, fleet: undefined }
     const draft = !dir && !fresh ? conversations.get(chat) : undefined
     function start(permissions: 'ask' | 'auto') {
-      const next = bootstrap(repo, { ...opts, permissions, multiline: true }, goal, agent, undefined, images)
-      openRun(next, draft)
+      const selected = agent ?? choose(repo, { ...opts, catalog })
+      const origin = dir
+      if (opening) throw Error('Opening a conversation. Wait for the first message.')
+      opening = true
+      queue(
+        async (committed) => {
+          try {
+            const next = await runtime.create(goal, selected, { ...opts, permissions }, images)
+            committed()
+            if (dir !== origin) {
+              background(next, 'wake')
+              return
+            }
+            try {
+              await openRun(next, draft)
+            } catch (error) {
+              throw Error('Conversation saved. Reopen with /resume. ' + clean(error))
+            }
+          } finally {
+            opening = false
+          }
+        },
+        () => {
+          if (draft && !draft.editor.getText()) draft.editor.restoreMessage(goal, images ?? [])
+        },
+      )
     }
     const permissions = options.permissions ?? chatPermissions()
     if (permissions) return start(permissions)
@@ -862,8 +908,14 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     index = 0
   }
   /** Keep the current dashboard intact if the requested Run cannot be read. */
-  function openRun(next: string, draft?: Conversation) {
-    const state = read(next)
+  async function openRun(next: string, draft?: Conversation) {
+    const state = await runtime.snapshot(next)
+    void runtime.catalog().then(
+      (next) => {
+        catalog = next
+      },
+      () => {},
+    )
     const nextView = view(next, undefined, state)
     clearRun(draft)
     dir = next
@@ -981,7 +1033,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   }
   function selectAgentTool(tool: Tool | 'auto', pickModel: boolean) {
     function apply(provider?: string, model?: string, effort?: string) {
-      const agent = choose(repo, { ...options, agent: tool, provider, model, effort })
+      const agent = choose(repo, { ...options, catalog, agent: tool, provider, model, effort })
       if (allowed.length && !allowed.includes(agent.vendor)) throw Error('Provider outside authorized vendors')
       if (!dir) return setDraftAgent(agent)
       checkDrafts()
@@ -1002,7 +1054,8 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     if (!dir && !tools.length) throw Error('No eligible agent · /doctor')
     // A CLI that needs a model can still use Auto when a previous Run confirmed one.
     const auto =
-      !dir && canSuggest(() => !!choose(repo, { vendors: options.vendors, transport: options.transport }, true))
+      !dir &&
+      canSuggest(() => !!choose(repo, { catalog, vendors: options.vendors, transport: options.transport }, true))
     show(
       agentPicker({
         repo,
@@ -1029,7 +1082,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     clearRun()
     dir = ''
     present()
-    setDraftAgent(agent ?? choose(repo, options, true))
+    setDraftAgent(agent ?? choose(repo, { ...options, catalog }, true))
     draw()
   }
   function submit(text: string) {
@@ -1088,7 +1141,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     },
     usage() {
       refresh()
-      board.usage(() => workspaceUsage(ws))
+      board.usage(runtime.usage, draw)
       chat = ''
       draw()
     },
@@ -1114,8 +1167,14 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     rename(arg) {
       if (!dir) throw Error('Start or resume a thread before renaming it')
       const save = (value: string) => {
-        snapshot.title = renameRun(dir, value)
-        notice = 'Renamed thread to ' + snapshot.title
+        const destination = dir
+        queue(async () => {
+          const title = await runtime.rename(destination, value)
+          if (dir === destination) {
+            notice = 'Renamed thread to ' + title
+            refresh()
+          }
+        })
       }
       if (arg) save(arg)
       else
@@ -1133,11 +1192,11 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       const row = data.tasks[index],
         target = arg ? arg.replace(/^@/, '') : row.task
       if (target === row.task && changed()) throw Error('Worker changed. Reopen the conversation.')
-      const fork = newFork(read(dir), target, data.tasks.find((t) => t.task === target)?.attempt)
+      const fork = newFork(snapshot, target, data.tasks.find((t) => t.task === target)?.attempt)
       enterTerminal(fork.name, undefined, fork.attempt)
     },
     new(arg) {
-      if (arg) startNewRun(arg, choose(repo, options), true)
+      if (arg) startNewRun(arg, choose(repo, { ...options, catalog }), true)
       else resetComposer()
     },
     notify(arg) {
@@ -1171,30 +1230,33 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
       refresh()
     },
     resume() {
-      const runs = summaries(location(repo)).filter(
-        (r) => r.state !== 'unavailable' && (!dir || r.fleet !== data.fleet),
-      )
-      if (!runs.length) throw Error('No other runs in this repository')
-      show({
-        id: 'resume',
-        title: 'Open a run',
-        search: 'Search runs',
-        hint: '↑↓ choose · Enter open · Esc cancel',
-        items: runs.map((r) => ({
-          value: r.fleet,
-          label: clean(r.title ?? r.objective ?? r.fleet),
-          description: [
-            nextLabel(r.state),
-            r.tasks ? r.done + '/' + r.tasks + ' done' : '',
-            r.fleet,
-            r.title && r.objective ? clean(r.objective) : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-        })),
-        pick: (name) => openRun(location(repo, name).dir!),
+      const ticket = inputSequence
+      queue(async () => {
+        const runs = await runtime.list()
+        if (ticket !== inputSequence) return
+        const available = runs.filter((r) => r.state !== 'unavailable' && (!dir || r.fleet !== data.fleet))
+        if (!available.length) throw Error('No other runs in this repository')
+        show({
+          id: 'resume',
+          title: 'Open a run',
+          search: 'Search runs',
+          hint: '↑↓ choose · Enter open · Esc cancel',
+          items: available.map((r) => ({
+            value: r.fleet,
+            label: clean(r.title ?? r.objective ?? r.fleet),
+            description: [
+              nextLabel(r.state),
+              r.tasks ? r.done + '/' + r.tasks + ' done' : '',
+              r.fleet,
+              r.title && r.objective ? clean(r.objective) : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          })),
+          pick: (name) => queue(() => openRun(available.find((r) => r.fleet === name)!.dir)),
+        })
+        draw()
       })
-      draw()
     },
     help() {
       board.commands(index)
@@ -1231,7 +1293,7 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
         if (options.model || options.provider)
           throw Error('Start fleet --agent ' + name + ' with compatible model settings')
         if (cli.requiresModel) throw Error('Start fleet --agent ' + name + ' with explicit model settings')
-        return startNewRun(body, choose(repo, { ...options, agent: name }), !!dir, images)
+        return startNewRun(body, choose(repo, { ...options, catalog, agent: name }), !!dir, images)
       }
     }
     const row = data.tasks[target]
@@ -1241,17 +1303,24 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
     if (address && readOnly(row)) throw Error('@' + row.task + ' is read only · ask the leader about this task')
     // Whoever's thread is open gets the message, exactly as if it had been addressed to them by name.
     const worker = snapshot.tasks.find((t) => t.id === row.task)
-    if (row.task === 'leader') chatSendLeader(dir, body, { transferId: row.transferId ?? null, images })
-    else if (worker) notice = '@' + row.task + ' · ' + directWorker(dir, worker, body, options.timeout ?? 900, images)
-    else send(dir, row.task, body, { expected: row.attempt ?? null, multiline: true, images })
-    absent = undefined
-    if (address) {
-      conversations.get(channel(row))?.editor.addToHistory(body)
-      if (!worker) notice = '@' + row.task + ' · queued'
-    }
-    if (target === index) thisChat().scroll.scrollToEnd()
-    if (row.task === 'leader') nudge()
-    refresh()
+    const destination = dir
+    const talk = thisChat()
+    queue(
+      async (committed) => {
+        const outcome = await runtime.send(destination, row, body, worker, options.timeout ?? 900, images)
+        committed()
+        if (row.task === 'leader') wakeRun(destination)
+        if (destination !== dir) return
+        absent = undefined
+        if (address) conversations.get(channel(row))?.editor.addToHistory(body)
+        if (row.task !== 'leader') notice = '@' + row.task + ' · ' + outcome
+        if (target === index) talk.scroll.scrollToEnd()
+        refresh()
+      },
+      () => {
+        if (!talk.editor.getText()) talk.editor.restoreMessage(text, images)
+      },
+    )
   }
   function leaveChat() {
     panes.blur()
@@ -1273,21 +1342,37 @@ export function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: D
   }
   /** Stop one participant's running attempt. Its session stays, so a message or a resume continues it. */
   function stop(row: Fields, source: 'chat' | 'confirmed') {
-    // A live turn may be answering before the Run records it as running. Then only the live session has anything to stop.
-    const live =
-      source === 'chat' &&
-      row.task === 'leader' &&
-      (row.phase ?? row.state) !== 'running' &&
-      !!monitor.leader?.stream.streaming
-    const result = live ? undefined : control(dir, row.task, { attempt: row.attempt }, 'stop')
-    if (row.task === 'leader') monitor.leader?.interrupt()
-    notice =
-      row.task === 'leader'
-        ? 'Interrupted · send a message to continue'
-        : typeof result === 'string'
-          ? result
-          : (result?.next ?? row.task + ' stopped')
-    refresh()
+    // The stream can be a turn ahead of the dashboard snapshot. Address the
+    // exact attempt now, even while a different worker is starting up.
+    const stream = monitor.leader?.stream
+    const attempt = source === 'chat' && row.task === 'leader' && stream?.streaming ? stream.runId : row.attempt
+    if (!attempt) {
+      notice = 'Waiting for the turn to start'
+      refresh()
+      return
+    }
+    const destination = dir
+    const pending = runtime
+      .stop(destination, row.task, attempt)
+      .then((result) => {
+        if (destination !== dir) return
+        notice =
+          row.task === 'leader'
+            ? 'Interrupted · send a message to continue'
+            : typeof result === 'string'
+              ? result
+              : (result?.next ?? row.task + ' stopped')
+        refresh()
+      })
+      .catch((error) => {
+        if (destination !== dir) return
+        notice = clean(error)
+        draw()
+      })
+      .finally(() => {
+        stops.delete(pending)
+      })
+    stops.add(pending)
   }
   function answer(body: string) {
     const { to, gate, options: offered } = input!

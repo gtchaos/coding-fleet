@@ -1,0 +1,92 @@
+import { createServer, type Socket } from 'node:net'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { endpoint } from './rpc/endpoint.ts'
+import { requestLimit, requestTimeout } from './rpc/protocol.ts'
+import { acquire } from '../store/lock.ts'
+
+// A profile's host outlives individual commands. Hold the election lock until
+// the listener has drained and its socket and database handles are closed.
+export async function serve(idleMs = 60000) {
+  const { dir, socket } = endpoint()
+  const release = acquire(dir, 'owner', false)
+  if (!release) return
+  process.once('exit', () => {
+    release()
+    try {
+      fs.rmdirSync(dir)
+    } catch {
+      /* Another client is starting. */
+    }
+  })
+  process.umask(0o077)
+  const { dispatch } = await import('./rpc/methods/routing.ts')
+  const { retainConnections } = await import('../store/db/orchestration-connection.ts')
+  const close = retainConnections()
+  const clients = new Set<Socket>()
+  const shutdown = new AbortController()
+  let idle: NodeJS.Timeout | undefined
+  let stopping = false
+  function schedule() {
+    if (!clients.size && !stopping) idle = setTimeout(stop, idleMs)
+  }
+  function stop() {
+    if (stopping) return
+    stopping = true
+    shutdown.abort()
+    clearTimeout(idle)
+    server.close(() => {
+      close()
+      process.exit(0)
+    })
+    for (const peer of clients) peer.end()
+    setTimeout(() => {
+      for (const peer of clients) peer.destroy()
+    }, 2000).unref()
+  }
+  const server = createServer((peer) => {
+    clients.add(peer)
+    clearTimeout(idle)
+    peer.once('close', () => {
+      clients.delete(peer)
+      schedule()
+    })
+    peer.on('error', () => peer.destroy())
+    peer.setTimeout(10000, () => peer.destroy())
+    let frame = ''
+    let bytes = 0
+    peer.setEncoding('utf8')
+    peer.on('data', async (chunk) => {
+      bytes += Buffer.byteLength(chunk)
+      frame += chunk
+      if (bytes > requestLimit || stopping) return peer.destroy()
+      if (!chunk.includes('\n')) return
+      peer.removeAllListeners('data')
+      if (frame === 'attach\n') {
+        peer.setTimeout(0)
+        return
+      }
+      let id
+      try {
+        const parsed = JSON.parse(frame)
+        id = parsed.id
+        peer.setTimeout(requestTimeout(parsed.request.method))
+        const disconnected = new AbortController()
+        peer.once('close', () => disconnected.abort())
+        peer.once('end', () => disconnected.abort())
+        const result = await dispatch(parsed.request, AbortSignal.any([shutdown.signal, disconnected.signal]))
+        if (!peer.writableEnded) peer.end(JSON.stringify({ id, result }) + '\n')
+      } catch (e) {
+        if (!peer.writableEnded) peer.end(JSON.stringify({ id, error: (e as Error).message }) + '\n')
+      }
+    })
+  })
+  // Only the elected owner may replace a socket left by an interrupted process.
+  if (fs.lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) fs.unlinkSync(socket)
+  server.listen(socket, () => {
+    process.on('SIGINT', stop)
+    process.on('SIGTERM', stop)
+    schedule()
+  })
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) await serve()

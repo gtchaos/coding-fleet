@@ -1,3 +1,4 @@
+import { caller } from './caller.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
@@ -10,16 +11,11 @@ import { ownCommand, autoAllow } from '../governance/approval.ts'
 import { exited, answering, stalled } from '../agents/agents.ts'
 
 export function actor(s: Fleet) {
-  const who = process.env.FLEET_ROLE
+  const { role: who, turn } = caller()
   if (!who) return 'user'
   const t = who === 'leader' ? s.leader : task(s, who)
   const last = t?.runs.at(-1)
-  need(
-    t?.state === 'running' &&
-      !!process.env.FLEET_TURN &&
-      (last?.id === process.env.FLEET_TURN || last?.live === process.env.FLEET_TURN),
-    'Stale sender or inbox',
-  )
+  need(t?.state === 'running' && !!turn && (last?.id === turn || last?.live === turn), 'Stale sender or inbox')
   return who
 }
 
@@ -80,7 +76,7 @@ export function editMessage(
   replyId?: string,
 ) {
   if (key !== undefined) validateKey(key)
-  return edit(dir, fn, { from: process.env.FLEET_ROLE || 'user', key, replyId })
+  return edit(dir, fn, { from: caller().role || 'user', key, replyId })
 }
 
 export function duplicate(
@@ -286,7 +282,7 @@ export function confirm(m: Message, by: string) {
 function visible(m: Message, who: string) {
   if (m.to !== who) return false
   if (who === 'user' || who === 'leader') return true
-  return m.turn ? m.turn === process.env.FLEET_TURN : !m.attempt || m.attempt === process.env.FLEET_TURN
+  return m.turn ? m.turn === caller().turn : !m.attempt || m.attempt === caller().turn
 }
 
 export function readDelivery(dir: string, id: string) {
@@ -311,10 +307,10 @@ export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: 
     need(/^[1-9]\d{0,3}$/.test(limit) && Number(limit) <= 1000, 'Limit must be 1–1000')
     limit = Number(limit)
   }
-  const role = process.env.FLEET_ROLE || 'user'
+  const role = caller().role || 'user'
   const filter = {
     recipient: role === 'user' && !take ? undefined : role,
-    turn: role === 'leader' || role === 'user' ? undefined : process.env.FLEET_TURN,
+    turn: role === 'leader' || role === 'user' ? undefined : caller().turn,
     pending,
     replyTo,
     limit: take ? Math.min(limit ?? 50, 50) : limit,
@@ -338,14 +334,16 @@ export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: 
 }
 
 function validateIds(ids: string[]) {
-  need(ids.length > 0 && ids.length <= 1000 && new Set(ids).size === ids.length, 'Supply 1–1000 distinct message IDs')
+  need(
+    Array.isArray(ids) && ids.every(text) && ids.length > 0 && ids.length <= 1000 && new Set(ids).size === ids.length,
+    'Supply 1–1000 distinct message IDs',
+  )
 }
 function authorizeReceipts(s: Fleet) {
   const who = actor(s)
   for (const m of s.mail) {
     need(visible(m, who), 'Unknown or foreign message')
-    if (m.required && !m.ack)
-      need(m.turn === process.env.FLEET_TURN && m.turn, 'Claim the instruction with inbox --take first')
+    if (m.required && !m.ack) need(m.turn === caller().turn && m.turn, 'Claim the instruction with inbox --take first')
     need(m.ack || !['decision_gate', 'question'].includes(m.kind), 'Answer the request first')
   }
   return who
@@ -381,7 +379,7 @@ export function openGate(
     need(['user', 'leader', name].includes(who), 'Wrong task')
     const prior = duplicate(receipt, who, 'user', 'decision_gate', body, name)
     if (prior) {
-      need(who !== name || prior.attempt === process.env.FLEET_TURN, 'Decision belongs to an earlier attempt')
+      need(who !== name || prior.attempt === caller().turn, 'Decision belongs to an earlier attempt')
       need(
         !!prior.approval === approval && JSON.stringify(prior.options) === JSON.stringify(options),
         'Decision options changed',

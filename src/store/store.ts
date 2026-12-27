@@ -2,9 +2,10 @@ import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-st
 import type { Fields, Fleet, Message } from '../types.ts'
 import { attachImages, type DraftImage } from './images.ts'
 import fs from 'node:fs'
-import os from 'node:os'
+import { locked } from './lock.ts'
+export { locked }
 import path from 'node:path'
-import { randomUUID, createHash } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { loadRun, runNames, writeRun } from './db/runs/run-store.ts'
 export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
@@ -70,58 +71,6 @@ export function save(dir: string, state: Fields, first?: Message, images?: Draft
   }
 }
 
-// Publish a nonempty directory atomically. A contender can replace only an empty
-// directory. Reapers unlink a unique dead owner's marker, never the shared lock.
-function reclaim(lock: string) {
-  try {
-    const owner = fs.readdirSync(lock)[0]
-    if (!owner) return
-    const pid = Number(owner.split('.')[0]),
-      marker = path.join(lock, owner)
-    if (!Number.isSafeInteger(pid) || pid <= 0) return
-    // A marker written before this boot names no current process, whoever holds the number now.
-    if (fs.statSync(marker).mtimeMs >= Date.now() - os.uptime() * 1000 - 5000) {
-      try {
-        process.kill(pid, 0)
-        return
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') return
-      }
-    }
-    fs.unlinkSync(marker)
-  } catch (e) {
-    if (!['ENOENT', 'EISDIR', 'ENOTDIR', 'EINVAL'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
-  }
-}
-
-export function locked<T>(dir: string, fn: () => T, name = 'writing') {
-  const lock = path.join(dir, name),
-    owner = process.pid + '.' + randomUUID()
-  const tmp = lock + '.' + owner
-  const until = Date.now() + 10000
-  fs.mkdirSync(tmp, { mode: 0o700 })
-  try {
-    fs.writeFileSync(path.join(tmp, owner), '', { flag: 'wx' })
-    while (true) {
-      try {
-        fs.renameSync(tmp, lock)
-        break
-      } catch (e) {
-        if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
-        need(Date.now() < until, 'Fleet write lock held. Check the owner before recovery.')
-        reclaim(lock)
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40)
-      }
-    }
-    try {
-      return fn()
-    } finally {
-      fs.renameSync(lock, tmp)
-    }
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
-  }
-}
 type Observer = (dir: string, before: Fleet, after: Fleet) => void
 const observers = new Set<Observer>()
 /** Hear about every change this process commits, with the state before and after. Returns a way to stop. */

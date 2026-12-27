@@ -129,8 +129,11 @@ function models(rows: UsageSample[], days: number, today: number, width: number)
   return lines
 }
 
-export function usageHistory(load: () => ReturnType<typeof workspaceUsage>, now = Date.now()) {
-  let data: ReturnType<typeof load> | undefined
+type Usage = ReturnType<typeof workspaceUsage>
+export function usageHistory(load: () => Usage | Promise<Usage>, now = Date.now(), redraw?: () => void) {
+  let data: Usage | undefined
+  let loading = false,
+    failed = false
   let tab = 0,
     group = 0,
     offset = 0
@@ -165,7 +168,24 @@ export function usageHistory(load: () => ReturnType<typeof workspaceUsage>, now 
     render(width: number) {
       if (!tab) return
       try {
-        data ??= load()
+        if (failed) throw Error()
+        if (!data && !loading) {
+          const sample = load()
+          if (sample instanceof Promise) {
+            loading = true
+            void sample
+              .then(
+                (result) => {
+                  data = result
+                },
+                () => {
+                  failed = true
+                },
+              )
+              .finally(() => redraw?.())
+          } else data = sample
+        }
+        if (!data) return 'Loading workspace history…'
       } catch {
         return 'Cannot read workspace history. Reopen /usage to retry.'
       }

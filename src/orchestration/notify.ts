@@ -148,7 +148,10 @@ export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
 export function announce(dir: string, before: Fleet, after: Fleet) {
   const found = news(before, after, choice().events)
   if (!found || watched(dir)) return
-  const child = start(found, after.name, after.root, false)
+  deliverNotice(found, after.name, after.root)
+}
+export function deliverNotice(found: Notice, run: string, root: string) {
+  const child = start(found, run, root, false)
   child?.on('error', () => {})
   child?.unref()
 }

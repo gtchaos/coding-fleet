@@ -1,0 +1,344 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { once } from 'node:events'
+import { spawn, execFile, fork } from 'node:child_process'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { DatabaseSync } from 'node:sqlite'
+import { databaseFile } from '../src/store/db/orchestration-connection.ts'
+import { pathToFileURL } from 'node:url'
+import { createConnection, createServer } from 'node:net'
+import { cli, repo, until, root, task, sid } from './helpers.ts'
+import { endpoint } from '../src/runtime/rpc/endpoint.ts'
+import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { acquire } from '../src/store/lock.ts'
+import { edit } from '../src/store/store.ts'
+import { post } from '../src/orchestration/protocol.ts'
+
+function owner(dir: string) {
+  const owners = fs.readdirSync(path.join(dir, 'owner'))
+  assert.equal(owners.length, 1)
+  return Number(owners[0].split('.')[0])
+}
+test('ten CLI clients share one runtime, claim once and recover a killed owner without replay', async (t) => {
+  const r = repo(t)
+  r.init()
+  const run = path.join(r.cwd, '.git/fleet-node/demo')
+  const ids = edit(run, (s) => Array.from({ length: 10 }, (_, i) => post(s, 'api', 'user', 'item ' + i).id))
+  const { socket, dir } = endpoint()
+  const pages = await Promise.all(
+    ids.map(async () => {
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [cli, 'inbox', '--take', '--limit', '1', '--json'],
+        { env: r.env, cwd: r.cwd },
+      )
+      return JSON.parse(stdout)[0].id
+    }),
+  )
+  assert.deepEqual(pages.sort(), ids.sort())
+  const pid = owner(dir)
+  assert.equal(fs.statSync(dir).mode & 0o077, 0)
+  assert.ok(fs.statSync(socket).isSocket())
+  const receipts = r.call('ack', ...ids)
+  assert.equal(owner(dir), pid)
+  process.kill(pid, 'SIGKILL')
+  await until(() => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  }, 'dead runtime')
+  assert.deepEqual(r.call('ack', ...ids), receipts)
+  assert.notEqual(owner(dir), pid)
+  assert.deepEqual(r.call('inbox', '--pending'), [])
+  process.kill(owner(dir), 'SIGTERM')
+  await until(() => !fs.existsSync(socket), 'socket cleanup')
+})
+test('two attached clients keep the service alive until the last disconnect', async (t) => {
+  const r = repo(t)
+  const { socket } = endpoint()
+  const url = new URL('../src/runtime/server.ts', import.meta.url).href
+  const runtime = spawn(
+    process.execPath,
+    ['--input-type=module', '-e', `import {serve} from ${JSON.stringify(url)};await serve(500)`],
+    { env: r.env, cwd: r.cwd, stdio: 'ignore' },
+  )
+  t.after(() => {
+    if (runtime.exitCode === null) runtime.kill()
+  })
+  await until(() => fs.existsSync(socket), 'runtime start')
+  const a = await attachRuntime()
+  const b = await attachRuntime()
+  a.end()
+  await delay(750)
+  assert.equal(runtime.exitCode, null)
+  const done = once(runtime, 'exit')
+  b.end()
+  assert.equal((await done)[0], 0)
+  assert.ok(!fs.existsSync(socket))
+})
+test('a busy Run does not block another mailbox, and caller roles never leak between clients', async (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const { dir } = endpoint()
+  const lease = await attachRuntime()
+  const release = acquire(path.join(ws.home, 'demo'), 'writing')!
+  const read = { workspace: ws, fleet: 'demo', method: 'inbox' as const, args: {} }
+  const waiting = callRuntime({ ...read, method: 'send', name: 'api', args: { message: 'queued' } })
+  let completed = false
+  void waiting.then(
+    () => (completed = true),
+    () => (completed = true),
+  )
+  try {
+    await delay(80)
+    await assert.rejects(callRuntime({ ...read, role: 'api', turn: 'stale' }), /Stale/)
+    assert.deepEqual((await callRuntime(read)).value, [])
+    assert.equal(completed, false)
+  } finally {
+    release()
+  }
+  await waiting
+  assert.equal(r.call('inbox')[0].body, 'queued')
+  lease.end()
+  process.kill(owner(dir), 'SIGTERM')
+})
+test('never resend a mutation when the runtime disconnects after receiving it', async (t) => {
+  const r = repo(t)
+  const { socket, dir } = endpoint()
+  let calls = 0
+  const server = createServer((peer) =>
+    peer.once('data', () => {
+      calls++
+      peer.destroy()
+    }),
+  )
+  server.listen(socket)
+  await once(server, 'listening')
+  try {
+    await assert.rejects(
+      callRuntime({ method: 'ack', workspace: workspace(r.cwd), args: { messageIds: ['a'] } }),
+      /Check fleet inbox/,
+    )
+    assert.equal(calls, 1)
+  } finally {
+    server.close()
+  }
+  fs.chmodSync(dir, 0o755)
+  assert.throws(() => endpoint(), /Unsafe/)
+  fs.chmodSync(dir, 0o700)
+  fs.rmdirSync(dir)
+})
+
+test('release switch keeps five existing clients usable and rejects a foreign schema', async (t) => {
+  const r = repo(t)
+  r.init()
+  const current = path.join(r.tmp, 'current')
+  fs.symlinkSync(root, current)
+  const release = path.join(r.tmp, 'next')
+  fs.mkdirSync(release)
+  for (const folder of ['bin', 'src'])
+    fs.cpSync(path.join(root, folder), path.join(release, folder), { recursive: true })
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(release, 'node_modules'))
+  fs.writeFileSync(path.join(release, 'package.json'), JSON.stringify({ type: 'module', version: '999.0.0' }))
+  const old = endpoint()
+  const clients = await Promise.all(Array.from({ length: 5 }, () => attachRuntime()))
+  const pid = owner(old.dir)
+  const next = path.join(r.tmp, 'new-link')
+  fs.symlinkSync(release, next)
+  fs.renameSync(next, current)
+  const newer = (await import(pathToFileURL(path.join(current, 'src/runtime/rpc/endpoint.ts')).href)).endpoint()
+  assert.notEqual(old.socket, newer.socket)
+  const run = (...args: string[]) =>
+    promisify(execFile)(process.execPath, [path.join(current, 'bin/fleet.ts'), ...args, '--json'], {
+      env: r.env,
+      cwd: r.cwd,
+    })
+  await run('send', 'api', '--message', 'after update')
+  assert.notEqual(owner(newer.dir), pid)
+  for (const client of clients) {
+    assert.equal(client.destroyed, false)
+    assert.equal(r.call('inbox')[0].body, 'after update')
+    assert.equal(owner(old.dir), pid)
+    client.end()
+  }
+  const db = new DatabaseSync(databaseFile())
+  try {
+    db.exec('PRAGMA user_version=999')
+    assert.match(r.fail('send', 'api', '--message', 'incompatible').message, /Unknown Fleet database version/)
+    assert.equal(db.prepare('SELECT count(*) n FROM messages').get()?.n, 1)
+  } finally {
+    db.close()
+    process.kill(pid, 'SIGTERM')
+    process.kill(owner(newer.dir), 'SIGTERM')
+  }
+})
+
+test('abandoned requests waiting for admission never mutate the Run', async (t) => {
+  const r = repo(t)
+  r.init()
+  const lease = await attachRuntime()
+  const ws = workspace(r.cwd)
+  const { dir, socket } = endpoint()
+  const release = acquire(path.join(ws.home, 'demo'), 'writing')!
+  try {
+    const peer = createConnection(socket)
+    await once(peer, 'connect')
+    peer.write(
+      JSON.stringify({
+        id: 'abandoned',
+        request: { method: 'send', workspace: ws, fleet: 'demo', name: 'api', args: { message: 'gone' } },
+      }) + '\n',
+    )
+    await delay(100)
+    peer.destroy()
+    await delay(120)
+  } finally {
+    release()
+  }
+  await delay(120)
+  assert.deepEqual(r.call('inbox'), [])
+  lease.end()
+  process.kill(owner(dir), 'SIGTERM')
+})
+
+test('dashboard launches a ready worker with its native environment and an atomic instruction', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}));console.log(JSON.stringify({type:'turn.completed'}))`,
+  )
+  r.init({ tasks: [task('api', { tool: 'codex' })] })
+  const old = process.env.PATH
+  process.env.PATH = r.env.PATH
+  try {
+    const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+    const ws = workspace(r.cwd)
+    const client = conversationClient(ws)
+    const dir = path.join(ws.home, 'demo')
+    const initial = await client.snapshot(dir)
+    assert.equal(await client.snapshot(dir), initial)
+    const { entered, release } = pauseCheckout(r)
+    const launch = client.send(dir, { task: 'api' }, 'Implement', initial.tasks[0], 15, [])
+    try {
+      await Promise.race([until(() => fs.existsSync(entered), 'worktree checkout', Boolean, 10000), launch])
+      assert.equal(fs.existsSync(entered), true)
+      assert.deepEqual((await callRuntime({ method: 'inbox', workspace: ws, fleet: 'demo', args: {} })).value, [])
+      assert.equal(fs.existsSync(path.join(r.cwd, '.git/fleet-node/demo/writing')), true)
+    } finally {
+      fs.writeFileSync(release, '')
+    }
+    assert.equal(await launch, 'dispatching')
+    await assert.rejects(
+      client.send(dir, { task: 'api' }, 'duplicate', initial.tasks[0], 15, []),
+      /Dispatch needs|assignment changed|Task .*ready/,
+    )
+
+    const done = await until(
+      () => r.history().tasks[0],
+      'worker started',
+      (task) => task.runs.length && task.state !== 'running',
+      25000,
+    )
+    assert.equal(done.runs.length, 1)
+    const after = await client.snapshot(dir)
+    assert.equal(after.mail.filter((m) => m.body === 'Implement').length, 1)
+    assert.ok(!after.mail.some((m) => m.body === 'duplicate'))
+    assert.equal(after.mail[0].turn, done.runs[0].id)
+  } finally {
+    process.env.PATH = old
+  }
+})
+
+test('first message resolves the workspace again if Git was initialized while the dashboard was open', async (t) => {
+  const r = repo(t)
+  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const folder = path.join(r.tmp, 'empty')
+  fs.mkdirSync(folder)
+  const client = conversationClient(workspace(folder))
+  r.git(folder, 'init', '-q')
+  const dir = await client.create(
+    'Hello',
+    { tool: 'codex', vendor: 'openai', provider: 'openai' },
+    { permissions: 'auto' },
+  )
+  assert.equal(path.dirname(dir), workspace(folder).home)
+  assert.equal((await client.snapshot(dir)).leader?.goal, 'Hello')
+  assert.equal((await client.list()).length, 1)
+})
+
+function pauseCheckout(r: ReturnType<typeof repo>) {
+  const entered = path.join(r.tmp, 'entered')
+  const release = path.join(r.tmp, 'release')
+  fs.writeFileSync(
+    path.join(r.cwd, '.git/hooks/post-checkout'),
+    `#!/bin/sh
+touch "${entered}"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  test -f "${release}" && exit 0
+  sleep 1
+done
+exit 1
+`,
+    { mode: 0o755 },
+  )
+
+  return { entered, release }
+}
+
+for (const lost of ['dashboard', 'host']) {
+  test('losing the ' + lost + ' during worker checkout preserves the assignment', async (t) => {
+    const r = repo(t)
+    r.stub(
+      'codex',
+      `console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}));console.log(JSON.stringify({type:'turn.completed'}))`,
+    )
+    r.init({ tasks: [task('api', { tool: 'codex' })] })
+    const ws = workspace(r.cwd)
+    const dir = path.join(ws.home, 'demo')
+    const { entered, release } = pauseCheckout(r)
+    const host = fork(new URL('../src/orchestration/worker-host.ts', import.meta.url), [], {
+      cwd: r.cwd,
+      env: r.env,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    })
+    const exited = once(host, 'exit')
+    host.send({
+      dir,
+      name: 'api',
+      workspace: ws,
+      assignment: r.history().tasks[0],
+      timeout: 15,
+      message: 'Once',
+      images: [],
+    })
+    try {
+      await until(() => fs.existsSync(entered), 'checkout', Boolean, 10000)
+      if (lost === 'dashboard') host.disconnect()
+      else {
+        host.kill('SIGKILL')
+        await exited
+      }
+    } finally {
+      fs.writeFileSync(release, '')
+    }
+    await exited
+    const state = await until(
+      () => r.history(),
+      'settled dispatch',
+      (s) => s.tasks[0].state !== 'pending',
+    )
+    const worker = state.tasks[0]
+    assert.equal(state.mail.filter((m: { body: string }) => m.body === 'Once').length, 1)
+    assert.ok(fs.existsSync(worker.worktree))
+    assert.equal(worker.runs.length, lost === 'host' ? 0 : 1)
+    if (lost === 'host') assert.equal(worker.state, 'dispatch_failed')
+  })
+}

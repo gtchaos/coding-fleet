@@ -28,7 +28,6 @@ export interface LiveLeaderController {
   readonly working: boolean
   warm(): void
   pump(): void
-  interrupt(): void
   /** Finish the current turn and every waiting event. */
   drain(): Promise<void>
   close(): void
@@ -406,9 +405,6 @@ export function createLiveLeader(
       await loop
       pump()
       await loop
-    },
-    interrupt() {
-      session?.interrupt()
     },
     close() {
       if (closed) return

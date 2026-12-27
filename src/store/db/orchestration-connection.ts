@@ -36,17 +36,34 @@ function initialize(file: string) {
   }
 }
 
+// Only the long-lived Runtime retains connections. Preserve read-only queries
+// and reopen if a profile's database was replaced between calls.
+let retained: Map<string, { file: string; ino: number; dev: number; db: DatabaseSync }> | undefined
+export function retainConnections() {
+  retained = new Map()
+  return () => {
+    if (retained) for (const entry of retained.values()) entry.db.close()
+    retained = undefined
+  }
+}
 function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T {
   const file = databaseFile()
   if (mode === 'write' && !fs.existsSync(file)) initialize(file)
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
-  need(
-    stat?.isFile() && !(stat.mode & 0o077) && stat.uid === process.getuid?.(),
-    'Missing or unsafe Fleet database. Check ' + file + ' and restore its private permissions (0600).',
-  )
-  const db = new DatabaseSync(file, { readOnly: mode === 'read', enableForeignKeyConstraints: true })
+  if (!stat?.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid?.())
+    throw Error('Missing or unsafe Fleet database. Check ' + file + ' and restore its private permissions (0600).')
+  const previous = retained?.get(mode)
+  if (previous && (previous.file !== file || previous.ino !== stat.ino || previous.dev !== stat.dev)) {
+    previous.db.close()
+    retained?.delete(mode)
+  }
+  const db =
+    retained?.get(mode)?.db ?? new DatabaseSync(file, { readOnly: mode === 'read', enableForeignKeyConstraints: true })
   try {
-    db.exec('PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF')
+    if (!retained?.has(mode)) {
+      db.exec('PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF')
+      retained?.set(mode, { file, ino: stat.ino, dev: stat.dev, db })
+    }
     return runLifecycleWriteTransaction(
       db,
       mode + '_run',
@@ -63,7 +80,7 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
       mode,
     )
   } finally {
-    db.close()
+    if (!retained?.has(mode)) db.close()
   }
 }
 

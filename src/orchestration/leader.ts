@@ -1,3 +1,4 @@
+import { caller } from './caller.ts'
 import { readInbox } from '../store/db/messages/message-inbox.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { attachImages, type DraftImage } from '../store/images.ts'
@@ -59,10 +60,34 @@ import { claiming, SessionBusy } from './session.ts'
 import { cli, references } from '../paths.ts'
 const workflow = fileURLToPath(new URL('fleet.md', references))
 
+export function runCatalog({ runDir, list }: ReturnType<typeof location>) {
+  const names: string[] = []
+  const prior = list
+    .flatMap((n) => {
+      const s = optionalRun(runDir(n), 'none')
+      if (s) names.push(n)
+      if (!s?.leader) return []
+      const runs: Run[] = s.leader.runs
+      return runs.flatMap((r) =>
+        r?.agent && (r.state === 'passed' || r.failure)
+          ? [
+              {
+                agent: r.agent,
+                state: r.state,
+                failure: r.failure,
+                at: typeof r.startedAt === 'string' ? r.startedAt : s.updated,
+              },
+            ]
+          : [],
+      )
+    })
+    .sort((a, b) => b.at.localeCompare(a.at))
+  return { names, prior }
+}
+
 export function choose(repo: string, a: Fields): Route
 export function choose(repo: string, a: Fields, draft: true): Route | undefined
 export function choose(repo: string, a: Fields, draft = false) {
-  const { runDir, list } = location(repo)
   const found = discover()
   const tool = a.agent
   if (!tool || tool === 'auto') {
@@ -76,31 +101,14 @@ export function choose(repo: string, a: Fields, draft = false) {
         (c.vendor === 'backend' ? a.provider && a.model : !a.provider || a.provider === c.vendor) &&
         (!allowed.length || allowed.includes(c.vendor === 'backend' ? vendorList(a.provider)[0] : c.vendor)),
     )
-    const prior = list
-      .flatMap((n) => {
-        const s = optionalRun(runDir(n))
-        if (!s?.leader) return []
-        const runs: Run[] = s.leader.runs
-        return runs.flatMap((r) =>
-          r?.agent && (r.state === 'passed' || r.failure)
-            ? [
-                {
-                  agent: r.agent,
-                  state: r.state,
-                  failure: r.failure,
-                  at: typeof r.startedAt === 'string' ? r.startedAt : s.updated,
-                },
-              ]
-            : [],
-        )
-      })
-      .sort((a, b) => b.at.localeCompare(a.at))
+    const prior = a.catalog?.prior as ReturnType<typeof runCatalog>['prior'] | undefined
+    const ranked = prior ?? runCatalog(location(repo)).prior
     const hints = Object.entries(adapters).filter(([, adapter]) => a.model && adapter.modelHint?.test(a.model))
     const routes = candidates.flatMap((c) => {
       const pattern = adapters[c.tool as Tool].modelPattern
       if (a.model && pattern && !pattern.test(a.model)) return []
       if (hints.length && c.vendor !== 'backend' && !hints.some(([tool]) => tool === c.tool)) return []
-      const history = prior.filter(
+      const history = ranked.filter(
         (r) => r.agent.tool === c.tool && (c.vendor !== 'backend' || r.agent.provider === a.provider),
       )
       const success = history.find((r) => r.state === 'passed')
@@ -110,7 +118,7 @@ export function choose(repo: string, a: Fields, draft = false) {
         {
           agent: route({ ...a, tool: c.tool, model }),
           failed: !!history[0]?.failure,
-          rank: success ? prior.indexOf(success) : Infinity,
+          rank: success ? ranked.indexOf(success) : Infinity,
         },
       ]
     })
@@ -185,16 +193,28 @@ export function bootstrap(
   startRequest?: { key: string; request: string },
   images?: DraftImage[],
 ) {
-  need(!process.env.FLEET_ROLE, 'Agents cannot recursively start leaders')
+  if (!startRequest) checkStart(repo, agent, a.permissions !== 'ask')
+  return createRun(repo, a, goal, agent, startRequest, images)
+}
+export function createRun(
+  repo: string,
+  a: Fields,
+  goal: string,
+  agent: Route,
+  startRequest?: { key: string; request: string },
+  images?: DraftImage[],
+  expectedHome?: string,
+) {
+  need(!caller().role, 'Agents cannot recursively start leaders')
   const name = id(a.fleet ?? 'run-' + randomUUID().slice(0, 8))
   const ws = location(repo, name)
+  need(!expectedHome || ws.home === expectedHome, 'Workspace changed. Reopen Fleet before sending.')
   if (a.publish) requireProject(ws)
   const { root, dir, home } = ws
   need(!dir || path.dirname(dir) === home, 'Run already exists in folder history. Choose a new name.')
   need(dir, 'Missing fleet directory')
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
-  if (!startRequest) checkStart(root, agent, a.permissions !== 'ask')
   const leader = { id: 'leader', agent, goal, runs: [], state: 'queued', timeout: a.timeout }
   const state: Fields = {
     name,
@@ -271,7 +291,7 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
   return edit(
     dir,
     (s) => {
-      need(!process.env.FLEET_ROLE, 'Only a user can continue a paused leader')
+      need(!caller().role, 'Only a user can continue a paused leader')
       const c = s.leader
       need(c, 'No managed leader. Use the original host.')
       need(!attached(c), 'Session already attached')
@@ -336,7 +356,7 @@ export function send(
           'Key already used for a different event',
         )
         need(!!prior.required === required, 'Changed acknowledgement requirement')
-        need(!asking || prior.attempt === process.env.FLEET_TURN, 'Question belongs to an earlier attempt')
+        need(!asking || prior.attempt === caller().turn, 'Question belongs to an earlier attempt')
         return prior
       }
       if (replyId) {
@@ -351,7 +371,7 @@ export function send(
         from !== to && (from === 'user' || from === 'leader' || ['user', 'leader'].includes(to)),
         'Invalid recipient',
       )
-      let attempt = asking ? process.env.FLEET_TURN : undefined
+      let attempt = asking ? caller().turn : undefined
       if (to === 'leader') {
         need(s.leader, 'No managed leader. Use the original host.')
         if (transferId !== undefined)
@@ -386,6 +406,7 @@ export function send(
         need(expected === undefined || expected === (attempt ?? null), 'Task attempt changed')
       }
       if (asking) need(!['user', 'leader'].includes(from), 'Only workers can ask')
+      if (from === 'leader' && to !== 'user') s.leader.actions = (s.leader.actions ?? 0) + 1
       return attachImages(
         dir,
         post(s, from, to, body, attempt, kind, { ...fields, key, reply: replyId, required }, multiline),

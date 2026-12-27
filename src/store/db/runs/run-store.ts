@@ -28,6 +28,20 @@ function directory(dir: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
 }
 
+// Polling a quiet Run should not deserialize its entire conversation.
+export function changedRun(dir: string, known?: string) {
+  const result = query((db) => {
+    const row = db
+      .prepare('SELECT id,revision,directory FROM runs WHERE home=? AND name=?')
+      .get(fs.realpathSync(path.dirname(dir)), path.basename(dir))
+    need(row && row.directory === directory(dir), 'Unknown or replaced Run')
+    const version = String(row.id) + '/' + row.revision
+    return version === known ? { version } : { version, state: snapshot(db, dir, 'all').state }
+  })
+  need(result, 'Unknown Run')
+  return result
+}
+
 type Projection = 'all' | 'none' | MailFilter
 export function snapshot(db: DatabaseSync, dir: string, mail: Projection, request?: RequestIdentity) {
   const row: Fields | undefined = db

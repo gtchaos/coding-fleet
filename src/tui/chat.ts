@@ -277,6 +277,10 @@ class Composer extends Editor {
       }
     }
   }
+  restoreMessage(text: string, images: DraftImage[]) {
+    this.images = images
+    this.setText(text)
+  }
   attachments(text: string) {
     return this.images
       .filter((image) => text.includes(imageMarker(image.index)))

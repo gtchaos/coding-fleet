@@ -1,12 +1,13 @@
 /** Reserve the assignment before returning a PID. Only the owning child can settle startup. */
 import { isDeepStrictEqual } from 'node:util'
-import type { Fields, Task } from '../types.ts'
+import type { Fields, Task, Fleet } from '../types.ts'
 import { attachImages, type DraftImage } from '../store/images.ts'
+import { alive } from '../agents/agents.ts'
 import { randomUUID } from 'node:crypto'
 import { need } from '../governance/git.ts'
 import { runLimit, strikes } from '../store/rules.ts'
 import { edit, task } from '../store/store.ts'
-import { background, send } from './leader.ts'
+import { background } from './leader.ts'
 import { failedDispatch, post } from './protocol.ts'
 import { available, ready, launch, reserveWorktree } from './workers.ts'
 
@@ -14,27 +15,13 @@ import { available, ready, launch, reserveWorktree } from './workers.ts'
 export const startsOnMessage = (t: Task) =>
   t.agent.tool !== 'native' && ['claimed', 'pending', 'dispatch_failed'].includes(t.state)
 
-/** A person's message to a worker can start ready work, but must never retry a stopped run
- * or create a parallel session. Active workers consume mail at checkpoints. */
-export function directWorker(dir: string, expected: Task, body: string, timeout: number, images?: DraftImage[]) {
-  if (startsOnMessage(expected)) {
-    dispatch(dir, expected.id, timeout, false, false, { body, expected, images })
-    return 'dispatching'
-  }
-  const attempt = ['claimed', 'dispatching', 'dispatch_failed'].includes(expected.state)
-    ? null
-    : (expected.runs.at(-1)?.id ?? null)
-  send(dir, expected.id, body, { expected: attempt, multiline: true, images })
-  return 'queued'
-}
-
 export function dispatch(
   dir: string,
   name: string,
   timeout: number,
   verifyOnly?: boolean,
   once?: boolean,
-  instruction?: { body: string; expected: Task; images?: DraftImage[] },
+  instruction?: { body: string; expected: Task; images?: DraftImage[]; hostPid: number; dispatchId: string },
 ) {
   return edit(dir, (s) => {
     available(s)
@@ -72,18 +59,25 @@ export function dispatch(
     }
     // One command starts ready external work. Reserve only after every check above has passed.
     if (t.state === 'pending') reserveWorktree(s, t)
-    const id = randomUUID()
-    const pid = background(
-      dir,
-      'dispatch',
-      name,
-      '--wait',
-      '--dispatch',
-      id,
-      '--timeout',
-      String(timeout),
-      ...(verifyOnly ? ['--verify-only'] : []),
-    )
+    const id = instruction?.dispatchId ?? randomUUID()
+    // Git may have completed after the host died. Preserve the new worktree
+    // and instruction for explicit recovery instead of losing the checkout.
+    if (instruction && !alive(instruction.hostPid)) {
+      return recordFailure(s, t, id, 'Dispatcher exited during checkout')
+    }
+    const pid =
+      instruction?.hostPid ??
+      background(
+        dir,
+        'dispatch',
+        name,
+        '--wait',
+        '--dispatch',
+        id,
+        '--timeout',
+        String(timeout),
+        ...(verifyOnly ? ['--verify-only'] : []),
+      )
     need(pid, 'Cannot start dispatcher')
     t.dispatch = { id, pid, startedAt: new Date().toISOString() }
     delete t.dispatchError
@@ -100,12 +94,16 @@ export async function dispatchedRun(dir: string, name: string, a: Fields) {
     return edit(dir, (s) => {
       const t = task(s, name)
       if (!t.dispatch || t.dispatch.id !== a.dispatch || t.dispatch.pid !== process.pid) throw error
-      const result = failedDispatch(t, error.message)
-      post(s, t.id, s.leader ? 'leader' : 'user', result.error, a.dispatch, 'dispatch_failed', {
-        outcome: 'failed',
-        phase: t.state,
-      })
-      return result
+      return recordFailure(s, t, a.dispatch, error.message)
     })
   }
+}
+
+function recordFailure(s: Fleet, t: Task, id: string, reason: string) {
+  const result = failedDispatch(t, reason)
+  post(s, t.id, s.leader ? 'leader' : 'user', result.error, id, 'dispatch_failed', {
+    outcome: 'failed',
+    phase: t.state,
+  })
+  return result
 }
