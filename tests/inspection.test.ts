@@ -338,7 +338,9 @@ test('old Git limits integration but allows chat',t=>{
   assert.equal(JSON.parse(old.stdout).git,'Git 2.38 or newer required. Found 2.31')
   assert.match(r.invoke('doctor').stdout,/Git      Git 2\.38 or newer required/)
   assert.match(r.invoke('init',r.file({name:'demo'})).stderr,/Git 2\.38 or newer required/)
-  r.stub('claude',`console.log(JSON.stringify({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'Hello'}))`)
+  // Asked for its version, the stand-in says nothing. Whatever it printed could hold one, such as Node's own path.
+  r.stub('claude',`if (process.argv.includes('--version')) return
+    console.log(JSON.stringify({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'Hello'}))`)
   assert.equal(r.call('run','Plan it','--agent','claude').answer,'Hello')
   fs.unlinkSync(path.join(r.bin,'git'))
   const ok=r.invoke('doctor')

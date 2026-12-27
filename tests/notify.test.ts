@@ -25,7 +25,8 @@ test('a notification is sent when the run waits for the user, and never while a 
   process.env.FLEET_NOTIFY='printf "%s|%s|%s\\n" "$FLEET_NOTIFY_TITLE" "$FLEET_NOTIFY_BODY" "$FLEET_NOTIFY_RUN" >> "'+out+'"'
   const stop=listen()
   t.after(()=>{stop();process.env.FLEET_NOTIFY='off'})
-  const sent=()=>fs.existsSync(out)?fs.readFileSync(out,'utf8').trim().split('\n'):[]
+  // The shell creates the file before it writes the line. Only a written line counts.
+  const sent=()=>fs.existsSync(out)?fs.readFileSync(out,'utf8').split('\n').filter(Boolean):[]
 
   // The text of a message is data. It must not run as part of the command.
   edit(dir,s=>post(s,'api','user','done $(touch "'+hacked+'") `touch "'+hacked+'"`',undefined,'message'))
