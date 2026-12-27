@@ -6,11 +6,13 @@ import { commit, git, need, text } from '../governance/git.ts'
 import { gate } from '../governance/audit.ts'
 import { repairsLeft } from '../store/rules.ts'
 import { read, edit } from '../store/store.ts'
+import { deliveryReport, reportMarkdown } from '../store/report.ts'
 import { actor, post } from './protocol.ts'
 import { send, background } from './leader.ts'
 
-// Consume a single matching grant under the state lock, before either network write.
-function authorize(dir: string, grant: Fields, allow: boolean) {
+// Consume a single matching grant under the state lock, before either network write. Granting says whether the
+// leader must be woken. Publishing says on whose authority it goes out, which no later reader of the Run can tell.
+function authorize(dir: string, grant: Fields, allow: boolean): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     need(
       commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
@@ -30,7 +32,7 @@ function authorize(dir: string, grant: Fields, allow: boolean) {
           { grant },
         )
       s.publication = grant
-      return s.leader.state === 'idle'
+      return { wake: s.leader.state === 'idle' }
     }
     // A repair can only advance the original PR with fresh evidence.
     if (s.autoPublish === 'merge' && s.follow) {
@@ -55,6 +57,14 @@ function authorize(dir: string, grant: Fields, allow: boolean) {
           : 'Ask the user to run fleet pr allow for this audit, target and draft mode',
       )
     delete s.publication
+    return {
+      authority:
+        actor(s) !== 'leader'
+          ? 'Direct · fleet pr create outside a managed leader'
+          : matches
+            ? 'Authorized once by the user' + (grant.draft ? ' as a draft' : '')
+            : 'Automatic · --publish ' + s.autoPublish,
+    }
   })
 }
 
@@ -120,7 +130,7 @@ export function delivery(dir: string, action: string, a: Fields) {
     const before = remote()
     need(!before || before === head || (row && row.headRefOid === before), 'Remote branch belongs to other work')
     const grant = { repo, branch, base, head, draft: !!a.draft, audit: s.audits.at(-1)!.id }
-    const wake = authorize(dir, grant, allow)
+    const { wake, authority } = authorize(dir, grant, allow)
     if (allow) {
       if (wake) background(dir, 'wake')
       return { allowed: grant }
@@ -133,7 +143,9 @@ export function delivery(dir: string, action: string, a: Fields) {
     verify()
     if (!row) {
       try {
-        client.create(base, title, a.body ?? 'Local checks and independent review passed before publication.', a.draft)
+        // Unless the caller wrote one, the PR opens with the evidence the gate just verified for this commit.
+        const report = { ...deliveryReport(read(dir), head), publication: authority! }
+        client.create(base, title, a.body ?? reportMarkdown(report), a.draft)
       } catch (error) {
         if (!(error instanceof Error)) throw error
         // An interrupted gh request may already have committed on GitHub.

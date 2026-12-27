@@ -268,6 +268,14 @@ test('gate → exact Git push → draft PR → reuse → clickable URL → check
   assert.equal(r.git(r.bare, 'rev-parse', 'integration'), r.head)
   assert.equal(r.call('pr', 'create').number, 42)
   assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
+  // With no body of its own, the PR opens with the evidence for the exact commit and says who published it.
+  const created = r.calls().find((a) => a[1] === 'create')
+  const body = created[created.indexOf('--body') + 1]
+  assert.match(body, /^## Delivery report\n/)
+  assert.ok(body.includes('| Commit | `' + r.head + '` on `integration` |'), body)
+  assert.match(body, /\| Status \| Ready · gate passed for this commit \|/)
+  assert.match(body, /\| Checks \| unit passed \|\n\| Review \| pass by /)
+  assert.match(body, /\| Publication \| Direct · fleet pr create outside a managed leader \|/)
   assert.equal(r.invoke('pr').stdout.trim().split('\n').at(-1), url)
   assert.equal(r.invoke('status').stdout.trim().split('\n').at(-1), url)
   r.call('pr', 'open')

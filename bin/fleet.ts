@@ -8,8 +8,9 @@ import { json, need, verify } from '../src/governance/git.ts'
 import { nativeBrief } from '../src/governance/brief.ts'
 import { location, read, edit, task } from '../src/store/store.ts'
 import { init } from '../src/store/plan.ts'
-import { requireProject, workspace as inspectWorkspace } from '../src/store/workspace.ts'
+import { requirePlan, requireProject, workspace as inspectWorkspace } from '../src/store/workspace.ts'
 import { view, summaries, filtered } from '../src/store/view.ts'
+import { deliveryReport, reportMarkdown } from '../src/store/report.ts'
 import { leaderWork } from '../src/store/rules.ts'
 import { dispatch, dispatchedRun } from '../src/orchestration/dispatch.ts'
 import { claim, bind, launch, control, diff, handoff, finish, cleanup } from '../src/orchestration/workers.ts'
@@ -369,6 +370,12 @@ async function main() {
       return output(nativeBrief(s, name === 'review' ? undefined : task(s, name)))
     }
     if (cmd === 'history') return output(read(dir))
+    if (cmd === 'report') {
+      const s = read(dir)
+      requirePlan(s)
+      const report = deliveryReport(s)
+      return a.json ? output(report) : console.log(reportMarkdown(report))
+    }
     if (cmd === 'fork') {
       need(tty, 'Fork requires an interactive terminal')
       const fork = newFork(read(dir), name ?? 'leader')

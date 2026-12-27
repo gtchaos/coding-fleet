@@ -197,6 +197,48 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   assert.equal(r.call('gate').commit, head)
   assert.equal(r.call('status', 'review').tasks[0].reportedTokens, 90)
 })
+test('a delivery report names the commit, its evidence and what still blocks it, and goes stale with a new commit', (t) => {
+  const r = repo(t)
+  r.init()
+  const head = r.develop()
+  const report = () => r.call('report')
+  assert.deepEqual([report().evidence, report().blocker], ['none', 'Needs an audit of this commit'])
+  r.call('audit', '--review', r.review(head, { coverage: 'tested | twice' }))
+  let now = report()
+  assert.deepEqual(
+    [now.commit, now.evidence, now.gate, now.blocker],
+    [head, 'current', false, 'Audit passed · run fleet gate'],
+  )
+  r.call('gate')
+  now = report()
+  assert.deepEqual([now.gate, now.blocker, now.status], [true, undefined, 'Ready · gate passed for this commit'])
+  assert.deepEqual(now.checks, [{ name: 'unit', state: 'passed', code: 0 }])
+  assert.deepEqual([now.review.verdict, now.review.findings], ['pass', []])
+  assert.deepEqual(
+    now.developers.map((d: { task: string; commit: string }) => [d.task, d.commit]),
+    [['api', head]],
+  )
+  // Without --json it is the text a pull request opens with. A cell cannot end the table early.
+  const text = r.invoke('report').stdout
+  assert.match(text, /^## Delivery report\n/)
+  assert.ok(text.includes('| Commit | `' + head + '` on `integration` |'), text)
+  assert.ok(text.includes('| Coverage | tested \\| twice |'), text)
+  // Evidence belongs to the commit that was audited. The next commit has none.
+  fs.writeFileSync(path.join(r.cwd, 'later'), 'more\n')
+  const later = r.commit(r.cwd)
+  now = report()
+  assert.deepEqual([now.commit, now.evidence, now.audited, now.gate], [later, 'stale', head, false])
+  assert.equal(
+    now.blocker,
+    'Evidence is stale · checked ' + head.slice(0, 8) + ', the branch is at ' + later.slice(0, 8),
+  )
+  assert.ok(r.invoke('report').stdout.includes('| Checks on `' + head.slice(0, 8) + '` | unit passed |'))
+  // The review view in status and in the dashboard is the same report.
+  const view = r.invoke('status', 'review').stdout
+  assert.match(view, /Status · Evidence is stale/)
+  assert.match(view, new RegExp('Checks · ' + head.slice(0, 8) + ' \\(different HEAD\\)'))
+})
+
 test('a later cleanup cannot conceal a modified checkout from the next check', (t) => {
   const r = repo(t)
   r.init({
