@@ -35,12 +35,12 @@ export async function configureGroup(words: string[]) {
   if (action === 'save-group') {
     need(!!value && validGroup(channel, value), 'Use a valid ' + channel + ' group webhook')
     saveGroup(channel, value, revision)
-    return 'Saved PR group · ' + channel
+    return 'Saved chat group · ' + channel
   }
   if (action === 'remove-group') {
     need(!!revision, 'Select a saved group')
     saveGroup(channel, '', revision)
-    return 'Removed PR group · ' + channel
+    return 'Removed chat group · ' + channel
   }
   if (action === 'test-group') {
     const group = savedGroup(channel)
@@ -52,11 +52,11 @@ export async function configureGroup(words: string[]) {
     )
     const outcome = await postWebhook(channel, group.hook, JSON.stringify(payload))
     finishDelivery(receipt, outcome)
-    return 'PR group test · ' + channel + ' · ' + outcome
+    return 'Group test · ' + channel + ' · ' + outcome
   }
   need(action === 'save-member' || action === 'remove-member', 'Unknown group action')
   need(!!value && validAlias(value) && value.trim() === value, 'Use a name without @ or commas')
   if (action === 'save-member') need(!!id && validMember(channel, id), 'Invalid ' + channel + ' member ID')
   saveMember(channel, revision, value, action === 'save-member' ? id : undefined)
-  return (action === 'save-member' ? 'Saved member · ' : 'Removed member · ') + value
+  return (action === 'save-member' ? 'Saved contact · ' : 'Removed contact · ') + value
 }
