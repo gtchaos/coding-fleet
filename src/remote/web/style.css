@@ -359,6 +359,14 @@ article small {
   width: 100%;
   padding-left: 42px;
 }
+.history-link {
+  color: var(--accent);
+  font-weight: 600;
+}
+.earlier {
+  display: block;
+  margin: 0 auto 16px;
+}
 article {
   display: flex;
   gap: 12px;

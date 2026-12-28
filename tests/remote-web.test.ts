@@ -50,6 +50,9 @@ class Element extends EventTarget {
   setAttribute(name: string, value: string) {
     this.attributes.set(name, value)
   }
+  getBoundingClientRect() {
+    return { top: 0, bottom: 80 }
+  }
   focus() {}
   close() {
     this.open = false
@@ -178,6 +181,11 @@ function remotePage(t: TestContext, hash = '') {
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
+      page: (messages: object[], hasMore: boolean) => {
+        const current = { id: 'demo', decisions: [], participants: [], messages, hasMore }
+        const snapshot = { current, runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle' }] }
+        write('data: ' + JSON.stringify({ snapshot, device: 'phone', allow: [] }))
+      },
       preview: (body: string) => write('event: reply\ndata: ' + JSON.stringify({ id: 'turn', body })),
     })
   }
@@ -266,6 +274,45 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   stream(3)('Back at the same Run', 'demo')
   await setImmediate()
   assert.equal(scroller.scrollTop, 120)
+})
+
+test('Remote merges earlier messages with live replies, expands once and ignores late pages after navigation', async (t) => {
+  const { element, select, stream, requests } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  const first = { id: 'b', from: 'leader', body: 'short', truncated: true }
+  const next = { id: 'c', from: 'leader', body: 'latest' }
+  live.page([first, next], true)
+  await setImmediate()
+  const main = element('main')
+  const content = element('#content')
+  main.scrollTop = 250
+  main.dispatchEvent(new Event('scroll'))
+  main.scrollTop = 40
+  main.dispatchEvent(new Event('scroll'))
+  assert.equal(requests[2].url, '/history/demo/before/b')
+  live.page([next, { id: 'd', from: 'leader', body: 'new reply' }], true)
+  await setImmediate()
+  requests[2].reply(Response.json({ messages: [{ id: 'a', from: 'user', body: 'earlier' }], hasMore: true }))
+  await setImmediate()
+  assert.match(content.text, /earlier.*short.*latest.*new reply/)
+  assert.equal(content.text.split('latest').length, 2)
+  const expanding = click(content, 'Show more')
+  assert.equal(requests[3].url, '/history/demo/message/b')
+  requests[3].reply(Response.json({ messages: [{ id: 'b', body: 'complete answer' }] }))
+  await expanding
+  assert.match(content.text, /complete answer/)
+  await click(content, 'Show less')
+  assert.doesNotMatch(content.text, /complete answer/)
+  await click(content, 'Show more')
+  assert.equal(requests.length, 4)
+  const loading = click(content, 'Load earlier messages')
+  select('another')
+  requests[4].reply(Response.json({ messages: [{ id: 'z', body: 'wrong run' }], hasMore: false }))
+  await loading
+  assert.doesNotMatch(content.text, /wrong run|complete answer/)
 })
 
 test('Remote shows queue status only in the conversation until the reply starts', async (t) => {
