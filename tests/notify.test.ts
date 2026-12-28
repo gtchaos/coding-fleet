@@ -1,4 +1,4 @@
-import { settings } from '../src/store/settings.ts'
+import { settings, savedAlert } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -239,7 +239,7 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   // The address is a secret: only its owner can read the file, and it is never shown whole.
   const file = databaseFile()
   assert.equal(fs.statSync(file).mode & 0o777, 0o600)
-  assert.deepEqual(settings(), { notify: { channel: 'feishu', target: url } })
+  assert.deepEqual(settings(), { notify: { channel: 'feishu' } })
   assert.match(
     await configure([]),
     /^Notifications: feishu http:\/\/127\.0\.0\.1:\d+\/…1234 \(saved\) · events: decision, blocked, done, waiting, delivery$/,
@@ -346,13 +346,13 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   const server = http
     .createServer((request, reply) => {
       requests.push(request.url!)
-      reply.end('private-service-reply')
+      reply.end('ok')
     })
     .listen(0, '127.0.0.1')
   t.after(() => server.close())
   await new Promise((resolve) => server.once('listening', resolve))
   const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/private-hook'
-  const saved = () => settings().notify!
+  const saved = () => savedAlert()!
   const s = openScreen('node "' + cli + '"', 80, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' } })
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
@@ -405,7 +405,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   await turnOff()
   s.type('\x1b[B\r')
   await s.see('Saved channel · off')
-  assert.deepEqual(saved(), { channel: 'off', events })
+  assert.deepEqual(saved(), { channel: 'off', target: '', events })
   s.type('/notify\r')
   assert.doesNotMatch(await s.see('Notifications · off (saved)'), /Send test|Turn off/)
   s.type('\x1b')
@@ -439,4 +439,175 @@ test('/notify distinguishes the environment override from the saved destination 
   await s.see('No prompts yet in this chat')
   s.type('\x04')
   assert.equal(await s.exited, 0)
+})
+
+test('PR groups keep secrets out of previews, reject stale recipients and require a private key', async (t) => {
+  const r = repo(t)
+  const { configureGroup, notificationDetails } = await import('../src/orchestration/notification-groups.ts')
+  const { prepareGroup } = await import('../src/integrations/pr-message.ts')
+  const { perform } = await import('../src/runtime/jobs/operations.ts')
+  const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/private-bot-secret'
+  const group = () => notificationDetails().groups.find((g) => g.channel === 'feishu')!
+  const revision = () => group().revision
+  const change = (action: string, ...args: string[]) => configureGroup([action, 'feishu', revision(), ...args])
+  await assert.rejects(change('save-group', 'https://untrusted.example/'), /valid/)
+  await change('save-group', hook)
+  const first = revision()
+  await assert.rejects(change('save-member', 'all', 'ou_x'), /name/)
+  await assert.rejects(change('save-member', '老王', 'invalid'), /member ID/)
+  await change('save-member', '老王', 'ou_secret')
+  await assert.rejects(configureGroup(['remove-group', 'feishu', first]), /changed/)
+  const preview = await perform({ op: 'notify', args: { preview: true }, dir: '' } as Parameters<typeof perform>[0])
+  assert.match(JSON.stringify(preview), /老王/)
+  assert.doesNotMatch(JSON.stringify(preview), /private-bot-secret|ou_secret/)
+  assert.throws(() => prepareGroup('feishu', ['老王'], 'test', { FLEET_FEISHU_WEBHOOK: hook }), /aliases/)
+  const send = prepareGroup('feishu', ['老王'], 'test', {})
+  await change('save-member', '老王', 'ou_new')
+  let sent = 0
+  assert.match(
+    await send(async () => {
+      sent++
+      return Response.json({ code: 0 })
+    }),
+    /changed/,
+  )
+  assert.equal(sent, 0)
+  const key = path.join(r.tmp, '.coding-fleet/credentials/notify.key')
+  assert.equal(fs.statSync(key).mode & 0o777, 0o600)
+  for (const file of [databaseFile(), databaseFile() + '-wal']) {
+    if (fs.existsSync(file)) assert.ok(!fs.readFileSync(file).includes('private-bot-secret'))
+  }
+  fs.chmodSync(key, 0o644)
+  assert.throws(() => prepareGroup('feishu', ['老王'], 'test', {}), /credential/)
+  fs.chmodSync(key, 0o600)
+  fs.renameSync(key, key + '.bak')
+  await assert.rejects(change('save-group', hook), /credential/)
+  assert.equal(fs.existsSync(key), false)
+  fs.renameSync(key + '.bak', key)
+  await change('remove-member', '老王')
+  assert.deepEqual(group().aliases, [])
+  await change('save-member', '李', 'ou_b')
+  await change('remove-group')
+  await change('save-group', hook)
+  assert.deepEqual(group().aliases, [])
+  process.env.FLEET_ROLE = 'leader'
+  try {
+    await assert.rejects(change('remove-group'), /Only the user/)
+    await assert.rejects(
+      perform({ op: 'notify', args: { preview: true }, dir: '' } as Parameters<typeof perform>[0]),
+      /Only the user/,
+    )
+  } finally {
+    delete process.env.FLEET_ROLE
+  }
+})
+
+test('/notify configures a PR group, member and explicit test without showing raw data', {
+  skip: !typesKeys,
+  timeout: 45000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub('codex', 'process.exit(1)')
+  delete r.env.FLEET_NOTIFY
+  const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/hidden-group-token'
+  const mock = path.join(r.tmp, 'group.cjs')
+  const log = path.join(r.tmp, 'group-log')
+  fs.writeFileSync(
+    mock,
+    `global.fetch=async(url,request)=>{
+    if(url!==${JSON.stringify(hook)}) throw Error('wrong group')
+    require('fs').appendFileSync(${JSON.stringify(log)},request.body+'\\n')
+    return Response.json({code:0,msg:'private-response'})
+  }`,
+  )
+  const s = openScreen('node "' + cli + '"', 90, 26, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1', NODE_OPTIONS: '--require "' + mock + '"' },
+  })
+  t.after(() => s.child.kill())
+  await s.see('Ask Fleet anything')
+  async function open(index: string) {
+    s.type('/notify\r')
+    await s.see('Delivery history')
+    s.type(index + '\r')
+  }
+  await open('5')
+  await s.see('1. feishu')
+  s.type('\r')
+  await s.see('Set webhook')
+  s.type('\r')
+  await s.see('Paste URL')
+  s.type('\x1b[200~' + hook + '\x1b[201~')
+  await s.see('••••')
+  s.type('\r')
+  await s.see('Saved PR group · feishu')
+  await open('6')
+  await s.see('Members by PR group')
+  s.type('\r')
+  await s.see('Add member')
+  s.type('\r')
+  await s.see('Name without @')
+  s.type('老王\r')
+  await s.see('Paste member ID')
+  s.type('ou_private123\r')
+  await s.see('Saved member · 老王')
+  assert.equal(fs.existsSync(log), false)
+  await open('5')
+  await s.see('1. feishu')
+  s.type('\r')
+  await s.see('Send group test')
+  s.type('3\r')
+  await s.see('No members will be mentioned')
+  s.type('\x1b[B\r')
+  await s.see('PR group test · feishu · sent')
+  await open('7')
+  await s.see('sent · feishu · PR test')
+  assert.doesNotMatch(s.raw(), /hidden-group-token|ou_private123|private-response/)
+  const sent = fs.readFileSync(log, 'utf8').trim().split('\n')
+  assert.equal(sent.length, 1)
+  assert.doesNotMatch(sent[0], /ou_private123/)
+  s.type('\x1b')
+  await s.see('Ask Fleet anything')
+  s.type('\x04')
+  assert.equal(await s.exited, 0)
+})
+
+test('alert history distinguishes bot rejection from uncertain delivery and keeps revoked commands stopped', async (t) => {
+  const { dir } = run(t)
+  const { deliveryHistory, beginDelivery } = await import('../src/store/notifications.ts')
+  const { prepareLocalNotice, deliverNotice } = await import('../src/orchestration/notify.ts')
+  const server = http
+    .createServer((request, response) => {
+      if (request.url === '/uncertain') response.statusCode = 503
+      response.end('{"code":7,"msg":"private-reply"}')
+    })
+    .listen(0, '127.0.0.1')
+  t.after(() => server.close())
+  await new Promise((resolve) => server.once('listening', resolve))
+  delete process.env.FLEET_NOTIFY
+  t.after(() => {
+    process.env.FLEET_NOTIFY = 'off'
+  })
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port
+  await configure(['feishu', base + '/reject'], { chat: true })
+  assert.match(await configure(['test'], { chat: true }), /Test failed/)
+  assert.equal(deliveryHistory()[0].outcome, 'failed')
+  await configure(['feishu', base + '/uncertain'], { chat: true })
+  assert.match(await configure(['test'], { chat: true }), /Test unconfirmed/)
+  const notice = { title: 'private-title', body: 'private-message' }
+  deliverNotice(notice, 'demo', dir)
+  await configure(['feishu', base + '/reject'], { chat: true })
+  deliverNotice(notice, 'demo', dir)
+  await until(() => deliveryHistory()[0]?.outcome === 'failed', 'rejected alert')
+  assert.deepEqual(
+    deliveryHistory().map((row) => row.outcome),
+    ['failed', 'unconfirmed', 'unconfirmed', 'failed'],
+  )
+  assert.doesNotMatch(JSON.stringify(deliveryHistory()), /private|127\.0\.0\.1/)
+  await configure(['command', 'exit 0'], { chat: true })
+  const send = prepareLocalNotice('command', notice, read(dir))
+  await configure(['off'], { chat: true })
+  assert.match(await send(), /failed: local command changed/)
+  for (let i = 0; i < 101; i++) beginDelivery('desktop', 'Test')
+  assert.equal(deliveryHistory().length, 100)
 })

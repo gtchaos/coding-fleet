@@ -67,7 +67,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | --- | --- |
 | `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
-| `/notify` | Choose a channel and [events](#notifications), send a test or turn alerts off. |
+| `/notify` | Set up [Run alerts](#notifications) and [PR groups](#existing-pr-requests), manage members and check delivery history. |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
@@ -162,7 +162,9 @@ Open `/notify` to see the active channel, its source and the enabled events. Set
 - **Change channel** lets you search by name. Choose desktop, paste a webhook or Telegram URL into the masked field, or enter a trusted shell command. Saving replaces the previous destination. Fleet leaves `/notify` out of prompt history.
 - **Choose events** lets you toggle events with **Enter**. Select **Save events** to apply them or press **Esc** to discard changes.
 - **Send test** sends one message to the active channel, including any environment override. Saving in chat never sends a test. Confirm that the message arrived.
-- **Turn off notifications** asks for confirmation before removing the saved destination. Your event selection is kept.
+- **Turn off notifications** asks for confirmation before removing the saved destination. Your event selection is kept. PR groups are independent.
+- **PR groups** and **Members** configure [explicit review and merge requests](#existing-pr-requests). Saving a group never enables automatic alerts to it.
+- **Delivery history** shows up to 100 recent attempts across projects, including tests. It shows local time, channel, purpose and outcome. A PR entry includes the number and request type. `submitted` means a local process was launched. `sent` means a successful exit or service acknowledgement. `failed` indicates rejection or a local error. `unconfirmed` means the result is unknown. Check the destination before sending again.
 
 The shell command `fleet notify` uses the same settings. For example, to hear about decisions, blockers and PR outcomes in Slack, set `SLACK_WEBHOOK_URL` in your shell and run these commands.
 
@@ -172,7 +174,7 @@ fleet notify events decision,blocked,delivery
 fleet notify
 ```
 
-In the shell, setting a channel sends a test immediately and shows the service’s reply. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
+In the shell, setting a channel sends a test immediately and reports the outcome. Webhook replies are filtered to avoid printing secrets. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
 
 ### Channels
 
@@ -191,7 +193,7 @@ Both commands accept `--channel=NAME` or the channel name as the first argument.
 
 The four webhook channels POST the service’s text JSON format. If your bot requires a keyword, use `Fleet`. Telegram uses `sendMessage` and requires `chat_id`. For a signed request or a different payload, use a trusted script. Fleet runs it with `sh -c` and supplies `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO`.
 
-**Treat webhook URLs as secrets.** Fleet saves the channel, destination and selected events in the private SQLite database at `~/.coding-fleet/orchestration.db`. Webhook URLs are stored in plaintext. Protect the database and its backups. Alerts can contain questions, replies and worker reports. Choose a destination allowed to see that content.
+**Treat webhook URLs as secrets.** Fleet encrypts saved URLs and custom commands in a dedicated SQLite table. The local key is `~/.coding-fleet/credentials/notify.key` (0600). Protect it separately from database backups. Anyone with both files, including processes running as your user, can recover destinations. If the key is missing, restore it or remove all encrypted destinations and configure them again. Old plaintext settings are ignored. Remove old copies and rotate exposed credentials. Alerts can contain questions, replies and worker reports. Choose a destination allowed to see that content.
 
 ### Events
 
@@ -260,7 +262,15 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 fleet pr notify 42 --channel=slack --mention=Ada,Lin
 ```
 
-Set the group endpoint and member aliases in your environment before launching Fleet. These apply across repositories and are separate from [Run alerts](#notifications). Use only trusted agents and child processes. Never paste secrets into chat or commit them.
+Configure one saved PR group per service across your repositories. These groups are separate from [Run alerts](#notifications).
+
+1. Open `/notify` → **PR groups** → **feishu** → **Set webhook**. Paste the group bot URL in the hidden field. Saving makes no request.
+2. Open `/notify` → **Members** → **feishu** → **Add member**. Enter `老王`, then the matching Feishu Open ID. Select an existing name to replace its ID or remove it.
+3. To check connectivity, open **PR groups** → **feishu** → **Send group test** and confirm **Send**. This contacts the saved group without mentioning anyone. Verify the group before sending PR details.
+
+Replacing a webhook keeps aliases. Removing the group deletes them. Changing a saved group or its members invalidates a pending request for that group.
+
+For automation, you can supply the following environment variables before launching Fleet. Setting either variable overrides the entire saved group for PR requests. Supply both together. A partial override fails closed. Test messages from the PR group menu always use its saved webhook. Never paste credentials into chat or commit them.
 
 ```sh
 export FLEET_FEISHU_WEBHOOK="$FEISHU_WEBHOOK_URL"

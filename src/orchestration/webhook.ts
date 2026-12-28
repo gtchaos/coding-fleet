@@ -1,18 +1,12 @@
-/** Posts one JSON body to a webhook and prints what the service answered. It runs as its own process,
- *  so a slow service never holds up whoever had news. The address and body arrive in the environment,
- *  where other users of the machine cannot read them from the process list. */
-const { FLEET_WEBHOOK_URL: url, FLEET_WEBHOOK_BODY: body } = process.env
-if (!url || !body) process.exit(2)
-try {
-  const reply = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body,
-    signal: AbortSignal.timeout(10000),
-  })
-  console.log((await reply.text()).slice(0, 300))
-  process.exit(reply.ok ? 0 : 1)
-} catch (e) {
-  console.log(e instanceof Error ? e.message : String(e))
-  process.exit(1)
+// Run separately so a slow webhook never holds a Run open. Secrets stay out of argv.
+import { postWebhook } from '../integrations/webhook.ts'
+
+const { FLEET_WEBHOOK_URL: url, FLEET_WEBHOOK_BODY: body, FLEET_ALERT_CHANNEL: channel } = process.env
+if (!url || !body || !channel) process.exit(2)
+const outcome = await postWebhook(channel, url, body, fetch, (answer) => console.log(answer))
+const id = Number(process.env.FLEET_ALERT_RECEIPT)
+if (Number.isSafeInteger(id) && id > 0) {
+  const { finishDelivery } = await import('../store/notifications.ts')
+  finishDelivery(id, outcome)
 }
+process.exitCode = outcome === 'sent' ? 0 : outcome === 'unconfirmed' ? 2 : 1

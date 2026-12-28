@@ -1,3 +1,5 @@
+import { postWebhook } from './webhook.ts'
+import { savedGroup } from '../store/notifications.ts'
 import { channels } from '../orchestration/channels.ts'
 
 // Only validated member IDs can generate mentions. Keep credentials and bot replies out of Run state.
@@ -21,16 +23,31 @@ const bots: Record<string, { hook: RegExp; id: RegExp; mention?: (id: string) =>
   wecom: { hook: /^https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[\w-]+$/, id: /^[\w.-]+$/ },
 }
 
+export const groupChannels = Object.keys(bots)
+export const validAlias = (name: string) =>
+  /^[\p{L}\p{M}\p{N}_. -]{1,100}$/u.test(name) && !['all', 'none', 'default'].includes(name.toLowerCase())
+export const validMember = (channel: string, id: string) =>
+  Object.hasOwn(bots, channel) && id.length <= 200 && bots[channel].id.test(id)
+export const validGroup = (channel: string, url: string) => Object.hasOwn(bots, channel) && bots[channel].hook.test(url)
+
+export function groupOverride(channel: string, env = process.env) {
+  const key = 'FLEET_' + channel.toUpperCase()
+  return env[key + '_WEBHOOK'] !== undefined || env[key + '_MEMBERS'] !== undefined
+}
+
 export function prepareGroup(channel: string, aliases: string[], text: string, env = process.env) {
   const bot = bots[channel],
     payload = channels[channel]?.payload
   if (!bot || !payload) throw Error('Unsupported PR channel')
   const key = 'FLEET_' + channel.toUpperCase()
-  const hook = env[key + '_WEBHOOK']
+  const override = groupOverride(channel, env)
+  const saved = override ? undefined : savedGroup(channel)
+  if (!override && !saved) throw Error('Set up ' + channel + ' in /notify → PR groups')
+  const hook = saved?.hook ?? env[key + '_WEBHOOK']
   if (!hook || !bot.hook.test(hook)) throw Error('Check ' + key + '_WEBHOOK')
   const ids = new Set<string>()
   try {
-    const members = JSON.parse(env[key + '_MEMBERS'] ?? '{}')
+    const members = saved?.members ?? JSON.parse(env[key + '_MEMBERS'] ?? '{}')
     if (!members || typeof members !== 'object' || Array.isArray(members) || !aliases.length) throw Error()
     for (const name of aliases) {
       const id = members[name]
@@ -38,30 +55,16 @@ export function prepareGroup(channel: string, aliases: string[], text: string, e
       ids.add(id)
     }
   } catch {
-    throw Error('Check aliases and ' + key + '_MEMBERS')
+    throw Error(saved ? 'Check aliases in /notify → Members' : 'Check aliases and ' + key + '_MEMBERS')
   }
   const recipients = [...ids]
   const prefix = bot.mention ? recipients.map(bot.mention).join(' ') + '\n' : ''
   const body = JSON.stringify(payload(prefix + text, new URL(hook), recipients))
   return async (post = fetch) => {
-    try {
-      const response = await post(hook, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-        headers: { 'content-type': 'application/json' },
-        body,
-      })
-      if (!response.ok) return response.status >= 500 ? 'unconfirmed' : 'failed: HTTP rejection'
-      if (channel === 'slack') return (await response.text()).trim() === 'ok' ? 'sent' : 'unconfirmed'
-      const result = await response.json()
-      if (channel === 'telegram')
-        return result?.ok === true ? 'sent' : result?.ok === false ? 'failed: bot rejected message' : 'unconfirmed'
-      const code = channel === 'feishu' ? (result?.code ?? result?.StatusCode) : result?.errcode
-      if (typeof code === 'number') return code === 0 ? 'sent' : 'failed: bot rejected message'
-    } catch {
-      // Delivery may have succeeded. Never retry or print transport errors.
+    if (saved) {
+      const current = savedGroup(channel)
+      if (current?.revision !== saved.revision || current.hook !== hook) return 'failed: PR group changed'
     }
-    return 'unconfirmed'
+    return postWebhook(channel, hook, body, post)
   }
 }

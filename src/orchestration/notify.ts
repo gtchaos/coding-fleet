@@ -4,7 +4,8 @@ import { need } from '../governance/git.ts'
 import { onChange } from '../store/store.ts'
 import { quiet } from '../store/rules.ts'
 import { watched } from '../store/presence.ts'
-import { settings, update } from '../store/settings.ts'
+import { beginDelivery, finishDelivery } from '../store/notifications.ts'
+import { settings, update, saveAlert, savedAlert } from '../store/settings.ts'
 import { cleanEnv } from '../agents/agents.ts'
 import { address, channels, channelName, type Notice } from './channels.ts'
 
@@ -68,19 +69,42 @@ interface Choice extends Destination {
   events: string[]
   source: string
   savedChannel: string
+  locked?: boolean
 }
+function enabledEvents(selected?: string[]) {
+  return selected?.filter((name) => Object.hasOwn(events, name)) ?? Object.keys(events)
+}
+
+export function alertEvents() {
+  return enabledEvents(settings().notify?.events)
+}
+
 /** What is in force: the user's saved settings, unless FLEET_NOTIFY sets the channel for this shell.
  *  FLEET_NOTIFY is `channel`, `channel:target`, or a bare shell command. */
 export function choice(): Choice {
-  const saved = settings().notify,
-    env = process.env.FLEET_NOTIFY
-  const chosen = saved?.events?.filter((name) => Object.hasOwn(events, name)) ?? Object.keys(events)
+  const env = process.env.FLEET_NOTIFY
+  let saved,
+    target = '',
+    locked = false
+  if (env) saved = settings().notify
+  else {
+    try {
+      const alert = savedAlert()
+      saved = alert
+      target = alert?.target ?? ''
+    } catch {
+      saved = settings().notify
+      locked = true
+    }
+  }
+  const chosen = enabledEvents(saved?.events)
   const savedChannel = saved?.channel ?? 'desktop'
   if (!env)
     return {
       channel: savedChannel,
       savedChannel,
-      target: saved?.target ?? '',
+      target,
+      ...(locked ? { locked } : {}),
       events: chosen,
       source: saved ? 'saved' : 'default',
     }
@@ -96,10 +120,11 @@ const line = (text: string, max: number) => {
   const flat = text.replace(/[\x00-\x1f\x7f]+/g, ' ').trim()
   return flat.length > max ? flat.slice(0, max - 1) + '…' : flat
 }
-function start(notice: Notice, run: string, repo: string, wait: boolean, destination: Destination = choice()) {
+function start(notice: Notice, run: string, repo: string, wait: boolean, destination: Destination, receipt?: number) {
   // Every notification names its sender. A chat bot that only accepts messages with a keyword can use `Fleet`.
   const { channel, target } = destination,
     tidy = { title: line('Fleet · ' + notice.title, 80), body: line(notice.body, 400) }
+  if (channels[channel]?.needs && !target) throw Error('Notification credential unavailable · reopen /notify')
   const delivery = channels[channel]?.deliver(tidy, target)
   if (!delivery) return
   const env = {
@@ -109,6 +134,9 @@ function start(notice: Notice, run: string, repo: string, wait: boolean, destina
     FLEET_NOTIFY_RUN: run,
     FLEET_NOTIFY_REPO: repo,
     ...delivery.env,
+    ...(delivery.env?.FLEET_WEBHOOK_URL
+      ? { FLEET_ALERT_RECEIPT: receipt ? String(receipt) : '', FLEET_ALERT_CHANNEL: channel }
+      : {}),
   }
   return spawn(delivery.command, delivery.args, {
     detached: !wait,
@@ -118,7 +146,7 @@ function start(notice: Notice, run: string, repo: string, wait: boolean, destina
 }
 // For a local PR reminder only the user's saved command is eligible. No script comes from the leader.
 export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
-  const saved = settings().notify
+  const saved = channel === 'command' ? savedAlert() : undefined
   const target = saved?.channel === 'command' ? saved.target : ''
   need(
     channel === 'desktop' || (channel === 'command' && typeof target === 'string' && target.trim()),
@@ -127,6 +155,10 @@ export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
   const destination = { channel, target: channel === 'command' ? target! : '' }
   return () =>
     new Promise<string>((resolve) => {
+      if (channel === 'command') {
+        const current = savedAlert()
+        if (current?.channel !== channel || current.target !== target) return resolve('failed: local command changed')
+      }
       const child = start(notice, s.name, s.root, false, destination)
       if (!child) return resolve('failed: no local channel')
       const timer = setTimeout(() => {
@@ -146,15 +178,41 @@ export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
 
 /** Deliver the news of one committed change. A failure to notify never reaches the writer. */
 export function announce(dir: string, before: Fleet, after: Fleet) {
-  const found = news(before, after, choice().events)
+  const found = news(before, after, alertEvents())
   if (!found || watched(dir)) return
   deliverNotice(found, after.name, after.root)
 }
+function checkDestination(previous: Choice) {
+  const current = choice()
+  need(
+    !current.locked &&
+      previous.channel === current.channel &&
+      previous.target === current.target &&
+      previous.events.join() === current.events.join(),
+    'Destination changed · reopen /notify',
+  )
+}
+
 export function deliverNotice(found: Notice, run: string, root: string) {
   try {
-    const child = start(found, run, root, false)
-    child?.on('error', () => {})
-    child?.unref()
+    const destination = choice()
+    if (destination.channel === 'off') return
+    const receipt = beginDelivery(destination.channel, 'Run alert', () => checkDestination(destination))
+    try {
+      const child = start(found, run, root, false, destination, receipt)
+      if (!child) return finishDelivery(receipt, 'failed')
+      child.once('error', () => finishDelivery(receipt, 'failed'))
+      // Detached webhook workers persist their own result even if this process exits.
+      if (!channels[destination.channel].payload) {
+        finishDelivery(receipt, 'submitted')
+        child.once('close', (code) =>
+          finishDelivery(receipt, code === 0 ? 'sent' : code === null ? 'unconfirmed' : 'failed'),
+        )
+      }
+      child.unref()
+    } catch {
+      finishDelivery(receipt, 'failed')
+    }
   } catch {
     // Invalid notification settings cannot invalidate an already committed event.
   }
@@ -163,12 +221,13 @@ export function deliverNotice(found: Notice, run: string, root: string) {
 export const listen = () => onChange(announce)
 
 function hide(channel: string, target: string) {
+  if (channel === 'command') return '(hidden)'
   if (address(target)) return new URL(target).origin + '/…' + target.slice(-4)
   // Old settings and environment overrides can contain malformed webhooks with real tokens.
   return channels[channel]?.needs === 'URL' ? '(invalid URL)' : line(target, 48)
 }
 function describe(includeTarget = true) {
-  const { channel, target, events: chosen, source } = choice()
+  const { channel, target, events: chosen, source, locked } = choice()
   return (
     'Notifications: ' +
     channel +
@@ -176,7 +235,8 @@ function describe(includeTarget = true) {
     ' (' +
     source +
     ') · events: ' +
-    (chosen.join(', ') || 'none')
+    (chosen.join(', ') || 'none') +
+    (locked ? ' · credential unavailable' : '')
   )
 }
 /** Send a notification now and report what came back, so a wrong address or a refused message shows at once. */
@@ -185,6 +245,9 @@ function test(includeOutput: boolean, expected?: Destination): Promise<string> {
   const { channel } = destination
   if (expected)
     need(channel === expected.channel && destination.target === expected.target, 'Destination changed · reopen /notify')
+  if (channel === 'off') return Promise.resolve('Notifications are off. Nothing was sent.')
+  need(!destination.locked, 'Notification credential unavailable · reopen /notify')
+  const receipt = beginDelivery(channel, 'Test', () => checkDestination(destination))
   const child = start(
     { title: 'Test notification', body: 'Notifications from Fleet reach you here.' },
     'test',
@@ -201,11 +264,15 @@ function test(includeOutput: boolean, expected?: Destination): Promise<string> {
         if (includeOutput) output += chunk
       })
     child.on('error', (e) => {
+      finishDelivery(receipt, 'failed')
       clearTimeout(timer)
       resolve('Could not send through ' + channel + (includeOutput ? ': ' + e.message : '.'))
     })
     child.on('close', (code) => {
+      const uncertain = code === null || (code === 2 && !!channels[channel].payload)
+      finishDelivery(receipt, code === 0 ? 'sent' : uncertain ? 'unconfirmed' : 'failed')
       clearTimeout(timer)
+      if (uncertain) return resolve('Test unconfirmed through ' + channel + '. Check the destination before retrying.')
       const answer = line(output, 200)
       resolve(
         (code === 0 ? 'Test sent through ' : 'Test failed through ') +
@@ -222,7 +289,7 @@ export async function configure(
   { chat, expected }: { chat?: boolean; expected?: Destination } = {},
 ): Promise<string> {
   const [first, ...rest] = words
-  if (!first) return describe(!chat)
+  if (!first) return describe(!chat && !process.env.FLEET_ROLE)
   need(!process.env.FLEET_ROLE, 'Only the user can change notifications')
   need(
     !rest.some((word) => word === '--channel' || word.startsWith('--channel=')),
@@ -251,13 +318,7 @@ export async function configure(
     channel.needs ? target && (channel.accepts?.(target) ?? true) : !target,
     'Use: notify --channel=' + name + (channel.needs ? ' ' + channel.needs : '') + ' · ' + channel.summary,
   )
-  update((s) => {
-    s.notify = {
-      channel: name,
-      ...(target ? { target } : {}),
-      ...(s.notify?.events ? { events: s.notify.events } : {}),
-    }
-  })
+  saveAlert(name, target)
   if (chat) {
     const override = process.env.FLEET_NOTIFY ? ' · FLEET_NOTIFY still active' : ''
     return 'Saved channel · ' + name + override
