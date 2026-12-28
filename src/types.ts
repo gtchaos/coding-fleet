@@ -107,6 +107,8 @@ export interface Supervision {
   startedAt?: string
 }
 /** One attempt by one agent: how it was started, what its log proves and how it ended. */
+/** Why a provider turned an attempt away. `unavailable` is an outage: the same request may work in a while. */
+export type Failure = 'login_required' | 'quota_exhausted' | 'unavailable'
 export interface Run extends Supervision, Isolated {
   id: string
   state?: Phase
@@ -133,7 +135,7 @@ export interface Run extends Supervision, Isolated {
   code?: number | null
   success?: boolean
   incomplete?: boolean
-  failure?: 'login_required' | 'quota_exhausted'
+  failure?: Failure
   error?: string
   answer?: string
   tokens?: number
@@ -242,6 +244,8 @@ export interface Message {
   /** The message this one answers. */
   reply?: string
   required?: boolean
+  /** When the recipient may take it up. It stays queued until then. */
+  notBefore?: string
   duplicate?: boolean
   images?: ImageFile[]
   /** The turn that took it up, and the turns that did so before without finishing. */

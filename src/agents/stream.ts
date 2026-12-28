@@ -1,4 +1,4 @@
-import type { Fields, ImageFile, Installed } from '../types.ts'
+import type { Failure, Fields, ImageFile, Installed } from '../types.ts'
 import { spawn } from 'node:child_process'
 import { guard } from './guard.ts'
 
@@ -131,7 +131,7 @@ export interface LiveTurnResult {
   answer: string
   tokens?: number
   error?: string
-  failure?: 'login_required' | 'quota_exhausted'
+  failure?: Failure
 }
 
 export interface LiveSession {
@@ -146,7 +146,14 @@ export interface LiveSession {
   close(): void
 }
 
-export function classifyFailure(detail: string): 'login_required' | 'quota_exhausted' | undefined {
+/** Whether a failure notice names an outage of the provider or the network. Read it only from an error the CLI
+ *  reported, never from what a model wrote. */
+export const outage = (detail: string) =>
+  /\b(?:overloaded(?:_error)?|service[ _]unavailable|bad gateway|gateway time-?out|internal server error|rate[ _]limit(?:ed|_error|_exceeded)?|too many requests|stream disconnected|connection (?:reset|refused|error|closed)|network error|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|(?:api error|status|http|code)[ :]*(?:429|50[0234]|529))\b/i.test(
+    detail,
+  )
+
+export function classifyFailure(detail: string): Failure | undefined {
   if (
     /\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again|authentication required)\b/i.test(
       detail,
@@ -159,6 +166,7 @@ export function classifyFailure(detail: string): 'login_required' | 'quota_exhau
     )
   )
     return 'quota_exhausted'
+  if (outage(detail)) return 'unavailable'
 }
 
 export function extractTokens(usage: Fields | undefined) {

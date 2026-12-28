@@ -41,6 +41,7 @@ import {
   guidance,
   confirm,
   permission,
+  type Background,
 } from './protocol.ts'
 import {
   attached,
@@ -585,7 +586,7 @@ export function handoff(dir: string, name: string, a: Fields) {
   })
 }
 
-export async function finish(dir: string, name: string, a: Fields) {
+export async function finish(dir: string, name: string, a: Fields, background?: Background) {
   const result = edit(dir, (s) => {
     available(s)
     const t = claimed(ready(s, name)),
@@ -670,6 +671,7 @@ export async function finish(dir: string, name: string, a: Fields) {
   })
   if (!result.s) return result
   const { s, record } = result
+  background?.started({ task: name, id: record.id, commit: record.commit })
   try {
     await runChecks(dir, s, record, (argv, cwd, log, env) =>
       execute(
@@ -710,6 +712,7 @@ export async function finish(dir: string, name: string, a: Fields) {
     }
     if (record.state === 'pass') Object.assign(t, { commit: t.base, state: 'done', changed: [], protected: [] })
     else t.state = 'verification_failed'
+    background?.settled(current, record)
     return record
   })
   need(receipt.state === 'pass', receipt.error ?? 'Verification failed')

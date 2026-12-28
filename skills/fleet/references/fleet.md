@@ -11,7 +11,7 @@ Use the supplied CLI prefix, name, root and base. Initialize the waiting Run onc
 1. Check `fleet status --json`, `progress.nextAction` and events. Honor stops, targeted requests and human decisions.
 2. Answer questions with `fleet reply ID --message TEXT`. Send follow-ups to the active owner with `fleet send TASK --message TEXT`. Update users in your reply or via `fleet send user --message TEXT`.
 3. Inspect and integrate accepted work. After each result or failure, [dispatch](#3-execute-and-inspect) ready tasks into free slots. A slow sibling need not hold up a newly unblocked task.
-4. When only workers can advance, end the turn. Never poll, self-wake or bypass turn limits. Explain blockers. Once integrated, [audit and gate](#4-verify-the-integrated-commit).
+4. Take every step you can before ending the turn. On `next_step`, take it or say what you wait for. When only workers can advance, end the turn. Never poll, self-wake or bypass turn limits. Explain blockers. Once integrated, [audit and gate](#4-verify-the-integrated-commit).
 
 ### Messages and decisions
 
@@ -91,12 +91,13 @@ Pass the observed `--attempt` and available `--session` when stopping, resuming 
 
 - A running task has one owner. Communicate with a native session through its original host. For an explicit single-task request, leave other tasks alone and attempt the original session once. If unavailable, report it and stop.
 - Inspect `fleet status ui`, `fleet diff ui`, untracked files and private logs. Verify controller and process group exit. Never delete live locks. Check the writing symlink PID and live processes before intervention.
-- For transient failure try `fleet resume ui --session ID` once. Accept only an observed matching ID. Never resume the latest session by default. For interrupted verification of completed edits use `--verify-only` (after handoff, `fleet dispatch TASK --verify-only`).
+- For transient failure, including `failure: unavailable` (a provider outage), try `fleet resume ui --session ID` once. Accept only an observed matching ID. Never resume the latest session by default. For interrupted verification of completed edits use `--verify-only` (after handoff, `fleet dispatch TASK --verify-only`).
 - For quota_exhausted use a pinned authorized alternative. For login_required pause until local sign-in and user resume. Other exceptions require a human reason. Before transfer inspect the complete diff and confirm sharing rights. Use `fleet handoff ui --agent codex --summary TEXT` with progress and remaining tests. For native transfer confirm exit and add `--native-stopped --session REF`. Use the returned checkout. Retain prior trees. Only pre-verification edits transfer. Swap reviewer via `--reviewer TOOL` or `fleet handoff review --agent TOOL --summary TEXT`. Preserve cross-vendor coverage and repeat audit. Four attempts maximum including replacements.
 
 ## 4. Verify the integrated commit
 
 Use a fresh, isolated, read-only reviewer for the exact integrated SHA. The host enforces permissions.
+- Managed leaders get a receipt from `fleet audit` and from `fleet finish` on a verification. The work goes on in the background and wakes you with `audit_done` or `checks_done`. End the turn, never poll, and gate after a passing `audit_done`. Other hosts wait for the command.
 - External: `fleet audit`. Two launches per SHA across reviewers. On structured quota exhaustion use a pinned alternative within budget or pause. Never auto-retry that route. Only users grant `fleet audit --once`.
 - Native-only teams: forward the full `fleet brief review` prompt to an independent session. Submit its JSON via `fleet audit --review FILE`: brief (returned ID), session, commit, verdict (`pass` or `fail`), findings (open issue strings), coverage (one line), simplicity (one-line strings for reuse, dependencies and complexity) and optional numeric tokens. Never self-attest.
 

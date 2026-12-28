@@ -69,7 +69,14 @@ if (process.connected) {
         listen()
         const { perform } = await import('./operations.ts')
         if (!process.connected) lost()
-        reply = { result: await perform(request.operation) }
+        const accept = (result: Fields) => {
+          process.off('disconnect', lost)
+          process.send?.({ result }, undefined, undefined, () => {})
+          if (process.connected) process.disconnect()
+          // The caller's request kept the Runtime alive until now.
+          void attachRuntime().catch(() => {})
+        }
+        reply = { result: await perform(request.operation, accept) }
       } finally {
         process.off('disconnect', lost)
       }

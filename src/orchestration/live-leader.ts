@@ -1,12 +1,13 @@
 import type { Fields, Fleet, Launched } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { instructions } from '../governance/brief.ts'
 import { turnImages } from '../store/images.ts'
 import { edit, read } from '../store/store.ts'
 import { mayTurn } from '../store/rules.ts'
-import { attached, cleanEnv, identified, stalled, witness } from '../agents/agents.ts'
+import { attached, cleanEnv, identified, stranded, witness } from '../agents/agents.ts'
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
 import { replyPreviewLimit } from './logs.ts'
 import { background } from '../runtime/jobs/client.ts'
@@ -14,7 +15,7 @@ import { leaderResult } from '../runtime/rpc/protocol.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { checkTurnBudget, beginLeaderTurn, finishLeaderTurn } from './leader.ts'
 import { claimSession, SessionBusy } from './session.ts'
-import { settle, waiting, noteStalled, permission, promptBatch } from './protocol.ts'
+import { settle, waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
 
 export interface LiveStreamState {
   streaming: boolean
@@ -50,6 +51,7 @@ export function createLiveLeader(
   let session: LiveSession | undefined
   let opening: Promise<LiveSession | undefined> | undefined
   let busy = false,
+    paused = false,
     fallback = false,
     closed = false,
     sessionKey = '',
@@ -195,12 +197,20 @@ export function createLiveLeader(
         let snap = read(dir)
         const c = snap.leader
         if (!c || c.state === 'running' || c.state === 'blocked' || attached(c)) return
-        if (snap.tasks.some(stalled)) {
+        if (stranded(snap)) {
           edit(dir, noteStalled)
           snap = read(dir)
         }
         const pending = waiting(snap)
-        if (!pending.length) return
+        if (!pending.length) {
+          const rest = resting(snap)
+          if (!rest) return
+          // Nothing runs during the pause, so the session may be handed over.
+          paused = true
+          await delay(Math.min(rest, 1000), undefined, { signal: lifecycle.signal }).catch(() => {})
+          paused = false
+          continue
+        }
         if (!mayTurn(c, pending)) {
           // A human message may have arrived since the snapshot. Retry with fresh state.
           if (
@@ -380,7 +390,6 @@ export function createLiveLeader(
         stream.text = ''
         stream.tools = []
         onState()
-        if (!result.ok) return
       }
     } finally {
       busy = false
@@ -401,7 +410,7 @@ export function createLiveLeader(
   return {
     stream,
     get working() {
-      return busy
+      return busy && !paused
     },
     warm() {
       if (!closed && !busy) void ensureSession(true)

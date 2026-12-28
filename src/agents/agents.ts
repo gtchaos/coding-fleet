@@ -8,7 +8,7 @@ import { need, text } from '../governance/git.ts'
 
 import { adapters } from './adapters.ts'
 import { converse } from './acp.ts'
-import { cleanEnv, turnEnv, extractTokens } from './stream.ts'
+import { cleanEnv, turnEnv, extractTokens, outage } from './stream.ts'
 import { guard } from './guard.ts'
 export { cleanEnv, turnEnv }
 export { piArgs } from './pi.ts'
@@ -127,6 +127,13 @@ export function stalled(t: Fields) {
   const at = answering(t)
   return !!at?.owner && exited(at)
 }
+/** The review in progress, if the process that ran it is gone without having reported. */
+export function stalledAudit(s: Fleet) {
+  const audit = s.audits.at(-1)
+  return audit?.state === 'running' && audit.owner && exited(audit) ? audit : undefined
+}
+/** Whether any work of a Run stopped without a word to its leader. */
+export const stranded = (s: Fleet) => s.tasks.some(stalled) || !!stalledAudit(s)
 
 export function identified(run: Partial<Run> | undefined) {
   return (
@@ -147,13 +154,13 @@ export function witness(run: Partial<Run>, sid: string) {
   return run.evidence !== 'mismatch'
 }
 
-// A failed login retry may retain the prior target, never proof of completion.
+// A resume refused by an expired login or an outage may retain the prior target, never proof of completion.
 export function resumable(run: Partial<Run> | undefined) {
   return (
     identified(run) ||
     !!(
       run?.resuming &&
-      run.failure === 'login_required' &&
+      (run.failure === 'login_required' || run.failure === 'unavailable') &&
       run.evidence === 'unverified' &&
       run.requested &&
       run.session === run.requested
@@ -266,6 +273,7 @@ function accessFailure(error: unknown) {
     )
   )
     return 'quota_exhausted'
+  if (outage(detail)) return 'unavailable'
 }
 
 // The dashboard reads every running log again on each refresh. While a log has not grown and the

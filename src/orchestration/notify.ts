@@ -47,7 +47,12 @@ export const events: Record<string, Event> = {
   },
   delivery(before, after) {
     const f = after.follow
-    if (!f || f.phase === before.follow?.phase || !['failed', 'exhausted', 'closed', 'merged'].includes(f.phase)) return
+    if (
+      !f ||
+      f.phase === before.follow?.phase ||
+      !['failed', 'exhausted', 'conflict', 'closed', 'merged'].includes(f.phase)
+    )
+      return
     return {
       title: after.name + ' · PR ' + f.phase,
       body: f.url + ' · ' + f.rounds.length + ' repair rounds. See fleet status.',

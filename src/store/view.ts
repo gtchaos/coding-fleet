@@ -1,7 +1,7 @@
 import type { Run, Fields, Task, Fleet, Message } from '../types.ts'
 import { commit, need, pollCommit } from '../governance/git.ts'
 import { hasGithubOrigin, pollGithubOrigin } from '../integrations/github.ts'
-import { attached, observe, originalHost, recovery, stalled } from '../agents/agents.ts'
+import { attached, observe, originalHost, recovery, stalled, stalledAudit } from '../agents/agents.ts'
 import { read, optionalRun, type location } from './store.ts'
 import {
   designExhausted,
@@ -187,7 +187,9 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
                             : blocked.length
                               ? 'blocked'
                               : audit?.state === 'running'
-                                ? 'reviewing'
+                                ? stalledAudit(s)
+                                  ? 'inspect_required'
+                                  : 'reviewing'
                                 : audit?.commit !== head
                                   ? 'review_required'
                                   : audit.state === 'fail'
@@ -262,6 +264,8 @@ function attention(
   }
   if (t.task === 'leader' && summary.nextAction === 'pr_exhausted')
     return 'PR #' + s.pr.number + ' · Review manually · Repair limit reached'
+  if (t.task === 'leader' && summary.nextAction === 'pr_conflict')
+    return 'PR #' + s.pr.number + ' · Merge conflict with ' + s.pr.base + ' · Resolve it manually'
   if (t.task === 'leader' && summary.nextAction === 'ready') return hint
   if (t.task === 'review' && summary.nextAction === 'approval_required') return 'Owner approval required'
 }
@@ -333,17 +337,19 @@ function project(s: Fleet, head: string, hint: string | undefined, selected?: st
       Object.assign(item, { gate: q.id, question: asked(q), phase: item.state, state: 'input_required' })
     rows.unshift(item)
   }
-  if (s.reviewer)
-    rows.push(
-      row({
-        id: 'review',
-        goal: 'Independent review',
-        state: status,
-        agent: s.reviewer,
-        runs: s.audits.flatMap((a) => (a.run ? [a.run] : [])),
-        commit: audit?.commit,
-      }),
-    )
+  if (s.reviewer) {
+    const item = row({
+      id: 'review',
+      goal: 'Independent review',
+      state: status,
+      agent: s.reviewer,
+      runs: s.audits.flatMap((a) => (a.run ? [a.run] : [])),
+      commit: audit?.commit,
+    })
+    if (stalledAudit(s))
+      Object.assign(item, { state: 'stale', stale: true, error: 'Process exited. Run fleet recover review' })
+    rows.push(item)
+  }
   for (const item of rows) {
     const reason = attention(s, summary, hint, item)
     if (reason) item.attention = reason

@@ -2,10 +2,11 @@ import { binding } from '../../store/db/runs/binding.ts'
 import { entryPoint } from '../../paths.ts'
 import { fork } from 'node:child_process'
 import { turnEnv } from '../../agents/stream.ts'
-import { attached, stalled } from '../../agents/agents.ts'
+import { answering, attached, exited, stranded } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { loadRun } from '../../store/db/runs/run-store.ts'
 import { task } from '../../store/store.ts'
+import { unwatched } from '../../orchestration/follow-pr.ts'
 import { operations, type OperationRequest, type BackgroundJob } from '../rpc/protocol.ts'
 import type { Fields } from '../../types.ts'
 import { UncertainDelivery } from '../rpc/client.ts'
@@ -17,7 +18,7 @@ function admit(dir: string, job: BackgroundJob) {
       break
     case 'wake':
       if (!s.leader || ['running', 'blocked'].includes(s.leader.state) || attached(s.leader)) return false
-      if (!s.mail.length && !s.tasks.some(stalled)) return false
+      if (!s.mail.length && !stranded(s)) return false
       break
     case 'resume': {
       need(text(job.name) && job.name !== 'review' && text(job.attempt), 'Missing resume target')
@@ -74,8 +75,45 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
           .catch(() => {})
     })
   }
+  if (job.kind === 'follow')
+    host.once('exit', () => setTimeout(() => void keepFollowing(dir, id, env).catch(() => {}), 60000).unref())
+  else reportDeath(host, { dir, id, env, unattended: true })
   const wait = job.kind !== 'wake' && job.kind !== 'follow'
   return submit(host, worker ? { ...job.worker, dir, runId: id } : { dir, job, runId: id }, wait)
+}
+
+/** Start the PR monitor again if it died, or did not survive a restart of the computer. */
+export async function keepFollowing(dir: string, id: string, env: NodeJS.ProcessEnv) {
+  await binding.run({ dir, id }, async () => {
+    if (unwatched(loadRun(dir, 'none').state)) await scheduleJob(dir, { kind: 'follow' }, { ...env })
+  })
+}
+
+/** A host that dies cannot say so, and with no dashboard open nobody else looks. The Runtime started it, so it wakes
+ *  the leader for the work that host left without a result. An agent that outlives its host keeps its own time limit. */
+function reportDeath(
+  host: ReturnType<typeof fork>,
+  { dir, id, env, unattended }: { dir: string; id: string; env: NodeJS.ProcessEnv; unattended: boolean },
+) {
+  const check = async () => {
+    const { state: s } = loadRun(dir, 'none')
+    const audit = s.audits.at(-1)
+    const left = [s.leader && answering(s.leader), ...s.tasks.map(answering), audit?.state === 'running' && audit]
+      .filter((at) => !!at)
+      .find((at) => at.owner === host.pid)
+    if (!left) return
+    if (!exited(left)) return void setTimeout(look, 5000).unref()
+    if (s.leader && left === answering(s.leader)) {
+      // Someone who ends a command in their own terminal ends its leader too. Only a background leader goes on.
+      if (!unattended) return
+      const { continueLostLeader } = await import('../../orchestration/leader.ts')
+      if (!continueLostLeader(dir)) return
+    }
+    await scheduleJob(dir, { kind: 'wake' }, { ...env })
+  }
+  // The Run may have been removed meanwhile. Nothing is left to report then.
+  const look = () => void binding.run({ dir, id }, check).catch(() => {})
+  host.once('exit', look)
 }
 
 export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, args: string[] = []) {
@@ -88,12 +126,18 @@ export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, a
   })
 }
 
-export function foreground({ env, cwd, method, ...operation }: OperationRequest, signal: AbortSignal) {
+export function foreground(
+  { env, cwd, method, ...operation }: OperationRequest & { runId?: string },
+  signal: AbortSignal,
+) {
+  const { runId } = operation
   signal.throwIfAborted()
   need(operations.includes(operation.op), 'Unknown runtime operation')
+  const id = operation.dir && (runId ?? loadRun(operation.dir, 'none').id)
   const host = startHost('./runtime/jobs/host', cwd, env)
   // Disconnect tells a controller to stop at the next event-loop boundary.
   // Never kill a synchronous checkout between creating and recording it.
+  if (id) reportDeath(host, { dir: operation.dir, id, env, unattended: false })
   const cancel = () => {
     if (host.connected) host.disconnect()
   }

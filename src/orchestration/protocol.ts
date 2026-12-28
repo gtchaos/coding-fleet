@@ -2,13 +2,13 @@ import { caller } from './caller.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
-import type { Fields, Run, Task, Message, Fleet } from '../types.ts'
+import type { CheckRecord, Fields, Run, Task, Message, Fleet } from '../types.ts'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../governance/git.ts'
 import { edit, read, task } from '../store/store.ts'
 import { ownCommand, autoAllow, mobileCommand } from '../governance/approval.ts'
-import { exited, answering, stalled, stopRequested } from '../agents/agents.ts'
+import { exited, answering, stalled, stalledAudit, stopRequested } from '../agents/agents.ts'
 
 export function actor(s: Fleet) {
   const { role: who, turn } = caller()
@@ -158,6 +158,48 @@ export function noteStalled(s: Fleet) {
       { key },
     )
   }
+  const audit = stalledAudit(s)
+  if (audit && !s.mail?.some((m) => m.key === 'stalled:' + audit.id))
+    post(
+      s,
+      'review',
+      'leader',
+      'The audit stopped without a result. Run fleet recover review, then fleet audit' +
+        (audit.plan ? ' --design' : '') +
+        ' again.',
+      undefined,
+      'stalled',
+      { key: 'stalled:' + audit.id },
+    )
+}
+
+/** Checks and reviews outlast the shell command that asks for them. A managed leader gets a receipt at once and the
+ *  outcome as an event, the same way a worker reports. */
+export interface Background {
+  started(receipt: Fields): void
+  /** Runs in the transaction that records the outcome, so neither is saved without the other. */
+  settled(s: Fleet, record: CheckRecord): void
+}
+export function reportChecks(s: Fleet, from: string, record: CheckRecord & { run?: Run; review?: Fields }) {
+  const passed = record.state === 'pass',
+    findings: string[] = record.review?.findings ?? []
+  post(
+    s,
+    from,
+    'leader',
+    report(
+      (from === 'review' ? 'Audit ' : 'Checks ') +
+        (passed ? 'passed' : 'failed') +
+        ' for ' +
+        record.commit +
+        (passed ? '.' : ': ' + (record.error ?? 'no reason recorded')) +
+        findings.map((f) => '\n- ' + f).join(''),
+    ).slice(0, 4000),
+    record.attempt,
+    from === 'review' ? 'audit_done' : 'checks_done',
+    { outcome: passed ? 'succeeded' : 'failed', phase: passed ? 'passed' : 'failed', failure: record.run?.failure },
+    true,
+  )
 }
 
 // Match the live host's receipt policy when telling an agent how to handle mail.
@@ -191,6 +233,8 @@ export function agentMessages(batch: Message[], live = false) {
     switch (kind) {
       case 'worker_done':
       case 'dispatch_failed':
+      case 'audit_done':
+      case 'checks_done':
         return { ...event, outcome: m.outcome, phase: m.phase, failure: m.failure }
       case 'decision_resolved':
         return { ...event, gateId: m.gateId, question: m.question }
@@ -240,8 +284,19 @@ export function promptBatch(messages: Message[], limit = Infinity) {
   return batch
 }
 
-export const waiting = (s: Fleet) =>
-  (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack).sort(byPriority)
+const untaken = (s: Fleet) => (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack)
+const due = (m: Message) => !m.notBefore || Date.parse(m.notBefore) <= Date.now()
+/** What the leader's next turn takes. An event held back starts no turn, but goes along with one that something else starts. */
+export const waiting = (s: Fleet) => {
+  const mail = untaken(s)
+  return mail.some(due) ? mail.sort(byPriority) : []
+}
+/** How long until an event the leader holds back for falls due, if nothing else waits. */
+export function resting(s: Fleet) {
+  if (s.leader?.state !== 'idle' || waiting(s).length) return 0
+  const times = untaken(s).map((m) => Date.parse(m.notBefore!))
+  return times.length ? Math.max(1, Math.min(...times) - Date.now()) : 0
+}
 
 export function reserve(messages: Message[], turn: string) {
   for (const m of messages) {

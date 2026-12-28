@@ -2,7 +2,7 @@ import type { Fields } from '../../../types.ts'
 import type { Socket } from 'node:net'
 import { need, text } from '../../../governance/git.ts'
 import { loadRun } from '../../../store/db/runs/run-store.ts'
-import { startHost } from '../../jobs/scheduler.ts'
+import { keepFollowing, startHost } from '../../jobs/scheduler.ts'
 import type { SessionRequest } from '../protocol.ts'
 import { UncertainDelivery } from '../client.ts'
 
@@ -17,6 +17,7 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
     state: { root },
   } = loadRun(dir, 'none')
   signal.throwIfAborted()
+  if (leader) void keepFollowing(dir, runId, env).catch(() => {})
   const host = leader
     ? startHost('./orchestration/leader-host', root, env, [dir, runId])
     : startHost('./runtime/jobs/attachment', root, env)

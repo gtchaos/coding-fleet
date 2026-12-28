@@ -5,6 +5,11 @@
 - [Storage and recovery](docs/guide.md#storage-and-recovery) adds daily SQLite backups, local restore, portable read-only history, conversation archiving and cleanup. Open `/storage` for usage and backups.
 
 - Install Fleet globally with npm from the GitHub release asset `coding-fleet.tgz`. Run `fleet skills link` to add the skill to installed agents.
+- A leader no longer waits in its shell for `fleet audit` or verification checks. They run in the background and wake the leader with the result, so a shell or turn time limit can't cut them off.
+- A leader cut off by a provider outage, or whose background process died, continues the same session after 10 seconds, then 1 and 5 minutes. After that it waits for you. Sign-in, quota and session problems still stop at once.
+- A leader that ends its turn with a step left that only it can take gets one reminder. Before, the Run stopped without a word.
+- Automatic PR follow-up survives GitHub and network errors, restarts its monitor if that dies and lasts seven days instead of one. A merge conflict now alerts you.
+- When the process running a worker, its checks or an audit dies, Fleet wakes the leader even with no dashboard open. `fleet status` now shows a dead audit as stale.
 - When `fleet remote serve` refuses `~/.coding-fleet/settings.json`, it now says whether the owner, the file permissions or the contents are the problem. For permissions it gives the `chmod` command to run.
 
 ## v0.6.1 — 2026-12-28
