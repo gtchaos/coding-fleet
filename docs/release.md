@@ -1,24 +1,12 @@
-## Coding Fleet v0.6.0
+## Coding Fleet v0.6.1
 
-**Before upgrading from v0.5.0 or another JSON build, finish active Runs with your current version.** Fleet now stores Runs in SQLite. It does not import old JSON Runs. Use `/resume` to reopen a saved SQLite Run.
+**Set up alerts again after upgrading.** Fleet now stores permissions and notification preferences in the shared SQLite profile. It ignores old preferences in `~/.coding-fleet/settings.json`. Keep host settings such as the gateway port and origin there.
 
-### Follow a Run from your phone
+- Choose permissions again when you start your next new chat.
+- Open `/notify` to configure Run alerts. The default is desktop notifications. Fleet encrypts saved destinations. Environment overrides still work.
+- Manage PR groups and contact aliases under each webhook. Send a test explicitly and inspect the latest 100 delivery attempts.
 
-Open [Fleet Remote](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/docs/remote.md) in a phone browser through Tailscale Serve, SSH or a Cloudflare Tunnel protected by Access. You can keep Tailscale and Cloudflare active together. Pair each address separately.
-
-- Start with read-only access to Runs, agent activity, recent tool outcomes and pending requests.
-- Grant trusted devices permission to chat with a leader or worker, start a conversation, answer ordinary decisions or stop a specific attempt. Chat can cause agents to edit files and run commands.
-- Enable `approval` separately to allow a supported command once or deny it. Governance and publication approvals stay on the host.
-
-The shared local Runtime keeps agents working when you close the browser or disconnect the dashboard.
-
-### Changes in the terminal
-
-- Choose permissions before your first message. Use `/agents` to switch conversations, `/model` to configure a new chat and `/notify` to test alerts.
-- Compare project and global token history in `/usage`. Open `fleet report` in a Run to inspect review and check evidence for the branch commit.
-- Use Command Center (← at an empty prompt) in place of `/team` and `/sidebar`. Stop a terminal from `/ps` instead of `/stop` and sign out through the native CLI instead of `/logout`.
-
-Fleet now ships under the [MIT License](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/LICENSE) with third-party notices.
+If you are upgrading from v0.5.0 or another JSON build, finish active Runs first. Fleet does not import JSON Runs.
 
 ### Install or update
 
@@ -30,4 +18,4 @@ fleet --version
 fleet doctor
 ```
 
-[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/CHANGELOG.md)
+[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.6.1/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.6.1/CHANGELOG.md)
