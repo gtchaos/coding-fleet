@@ -79,14 +79,18 @@ function remotePage(t: TestContext, hash = '') {
   }
   Object.assign(element('form'), { querySelector: element })
   element('nav').append(new Element(), new Element(), new Element())
+  const styles = new Map<string, string>()
+  const observers = new Map<Element, () => void>()
+  const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
   const document = Object.assign(new EventTarget(), {
     hidden: false,
+    documentElement: { style: { setProperty: styles.set.bind(styles), removeProperty: styles.delete.bind(styles) } },
     querySelector: element,
     createElement: (tag: string) => new Element(tag),
     createTextNode: (textContent: string) => Object.assign(new Element(), { textContent }),
     createElementNS: () => new Element(),
   })
-  const window = new EventTarget()
+  const window = Object.assign(new EventTarget(), { visualViewport: viewport })
   const navigator = { onLine: true }
   const requests: { url: string; signal: AbortSignal; body?: string; reply: (response: Response) => void }[] = []
   const storage = new Map<string, string>()
@@ -116,7 +120,13 @@ function remotePage(t: TestContext, hash = '') {
     navigator,
     URL,
     ResizeObserver: class {
-      observe() {}
+      callback: () => void
+      constructor(callback: () => void) {
+        this.callback = callback
+      }
+      observe(target: Element) {
+        observers.set(target, this.callback)
+      }
     },
     sessionStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
@@ -169,8 +179,46 @@ function remotePage(t: TestContext, hash = '') {
       preview: (body: string) => write('event: reply\ndata: ' + JSON.stringify({ id: 'turn', body })),
     })
   }
-  return { element, status, content, requests, network, select, visibility, stream, location }
+  return {
+    element,
+    status,
+    content,
+    requests,
+    network,
+    select,
+    visibility,
+    stream,
+    location,
+    viewport,
+    styles,
+    observers,
+  }
 }
+
+test('Remote follows keyboard panning and keeps only a bottom-pinned conversation at the latest reply', (t) => {
+  const { element, viewport, styles, observers } = remotePage(t)
+  const main = element('main')
+  element('#dock').hidden = false
+  main.scrollTop = main.scrollHeight - main.clientHeight
+  viewport.height = 472
+  viewport.dispatchEvent(new Event('resize'))
+  viewport.offsetTop = 188
+  viewport.dispatchEvent(new Event('scroll'))
+  assert.equal(styles.get('--remote-height'), '472px')
+  assert.equal(styles.get('--remote-top'), '188px')
+  main.clientHeight = 200
+  observers.get(main)!()
+  assert.equal(main.scrollTop, main.scrollHeight)
+
+  main.scrollTop = 100
+  main.clientHeight = 150
+  observers.get(main)!()
+  assert.equal(main.scrollTop, 100)
+  viewport.scale = 2
+  viewport.dispatchEvent(new Event('resize'))
+  assert.ok(!styles.has('--remote-height'))
+  assert.ok(!styles.has('--remote-top'))
+})
 
 test('Remote resumes a visible Run when network returns and ignores the superseded stream', async (t) => {
   const { element, status, content, requests, network, select, visibility, stream } = remotePage(t)
