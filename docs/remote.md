@@ -12,6 +12,8 @@ Use Fleet v0.6.0 or later. From a source checkout with dependencies installed, s
 fleet remote serve --workspace ~/coding-fleet --port 8765
 ```
 
+Optionally set primary listener defaults in `~/.coding-fleet/settings.json`. For a local gateway use `{"remote":{"port":8765}}`. For a private HTTPS proxy add `"origin":"https://your-host.example"` inside `remote`. Use an owner-controlled file with no group or other write access. The gateway reads it at startup. Explicit `--port` and `--origin` override their respective defaults. Extra listeners still require explicit flags.
+
 Leave that terminal open. In another terminal on the same host, run:
 
 ```sh

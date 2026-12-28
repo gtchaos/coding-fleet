@@ -1,7 +1,8 @@
 import { exited, stopRequested } from '../agents/agents.ts'
 import type { Fields } from '../types.ts'
 import { need, text } from '../governance/git.ts'
-import { prepareGroup } from '../integrations/pr-message.ts'
+import { beginDelivery, finishDelivery } from '../store/notifications.ts'
+import { prepareGroup, validAlias } from '../integrations/pr-message.ts'
 import { prepareLocalNotice } from './notify.ts'
 import { github } from '../integrations/github.ts'
 import { read } from '../store/store.ts'
@@ -19,13 +20,7 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     local ? 'Local reminders cannot mention a colleague' : 'Use --mention=ALIAS[,ALIAS...]',
   )
   const aliases: string[] = a.mention?.split(',').map((name: string) => name.trim()) ?? []
-  need(
-    (a.mention?.length ?? 0) <= 200 &&
-      aliases.every(
-        (name) => /^[\p{L}\p{M}\p{N}_. -]+$/u.test(name) && !['all', 'none', 'default'].includes(name.toLowerCase()),
-      ),
-    'Choose named recipients only',
-  )
+  need((a.mention?.length ?? 0) <= 200 && aliases.every(validAlias), 'Choose named recipients only')
   const request = a.request ?? 'review'
   need(request === 'review' || request === 'merge', 'Use --request=review or --request=merge')
 
@@ -70,8 +65,8 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     ? prepareLocalNotice(channel, { title: summary, body: row.url }, s)
     : prepareGroup(channel, aliases, summary + '\n' + row.url)
   const result = { url: row.url, request, channel }
+  const attempt = sender === 'leader' ? s.leader.runs.at(-1).id : undefined
   if (sender === 'leader') {
-    const attempt = s.leader.runs.at(-1).id
     const preview = [channel, ...aliases.map((name) => '@' + name), row.url, summary].join(' · ')
     const answer = await askPermission(dir, 'leader', attempt, {
       title: preview,
@@ -85,6 +80,9 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
       ['url', 'title', 'headRefOid', 'baseRefName', 'headRefName', 'isDraft'].every((k) => current[k] === row[k]),
       'PR changed. Notification cancelled.',
     )
+  }
+  const receipt = beginDelivery(channel, 'PR #' + number + ' ' + request, () => {
+    if (sender !== 'leader') return
     const latest = read(dir)
     const active = latest.leader?.runs.at(-1)
     need(
@@ -96,6 +94,8 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
         (target || latest.pr?.url === row.url),
       'Request expired. Notification cancelled.',
     )
-  }
-  return { ...result, notification: await send() }
+  })
+  const notification = await send()
+  finishDelivery(receipt, notification)
+  return { ...result, notification }
 }

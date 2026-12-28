@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { withWriteSlot } from '../../../../store/lock.ts'
 import { need, text } from '../../../../governance/git.ts'
 import { onChange } from '../../../../store/store.ts'
-import { news, choice } from '../../../../orchestration/notify.ts'
+import { news, alertEvents } from '../../../../orchestration/notify.ts'
 import { watched } from '../../../../store/presence.ts'
 import { send, reply } from '../../../../orchestration/leader.ts'
 import { callers } from '../../../../orchestration/caller.ts'
@@ -76,7 +76,7 @@ export function captureNotice(fn: () => RuntimeResult) {
   // Notification commands and wake-ups run with the invoking shell's environment.
   let notice: RuntimeResult['notice']
   const dispose = onChange((changed, before, after) => {
-    const found = news(before, after, choice().events)
+    const found = news(before, after, alertEvents())
     if (found && !watched(changed)) notice = { ...found, run: after.name, root: after.root }
   })
   try {

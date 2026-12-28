@@ -144,6 +144,22 @@ test('Feishu existing PR requests need an unambiguous open PR and named recipien
   assert.ok(r.calls().every((a) => a[1] === 'view' && a.includes('42')))
 })
 
+test('saved PR group works without exports and records no webhook or aliases in receipts', async (t) => {
+  const r = existingPr(t)
+  const { configureGroup, notificationDetails } = await import('../src/orchestration/notification-groups.ts')
+  await configureGroup(['save-group', 'feishu', '', r.env.FLEET_FEISHU_WEBHOOK!])
+  const group = notificationDetails().groups.find((g) => g.channel === 'feishu')!
+  await configureGroup(['save-member', 'feishu', group.revision, '小李', 'ou_2'])
+  delete r.env.FLEET_FEISHU_MEMBERS
+  delete r.env.FLEET_FEISHU_WEBHOOK
+  assert.equal(r.call('pr', 'notify', '42', '--channel=feishu', '--mention=小李').notification, 'sent')
+  assert.match(r.messages()[0].content.text, /user_id="ou_2"/)
+  const { history } = notificationDetails()
+  assert.equal(history[0].kind, 'PR #42 review')
+  assert.equal(history[0].outcome, 'sent')
+  assert.doesNotMatch(JSON.stringify(history), /private-token|ou_2|小李/)
+})
+
 for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
   test('Feishu leader asks a colleague to merge · ' + choice, async (t) => {
     const r = existingPr(t),

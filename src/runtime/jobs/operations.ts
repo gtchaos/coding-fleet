@@ -10,6 +10,7 @@ import { followPR, pausePR } from '../../orchestration/follow-pr.ts'
 import { requestPrHelp } from '../../orchestration/pr-notify.ts'
 import { delivery } from '../../orchestration/delivery.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
+import { configureGroup, notificationDetails } from '../../orchestration/notification-groups.ts'
 import { choice, configure, deliverNotice } from '../../orchestration/notify.ts'
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
@@ -23,13 +24,14 @@ export async function perform(request: Operation) {
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
   if (cmd === 'notice') return deliverNotice({ title: a.title, body: a.body }, a.run, a.root)
   if (cmd === 'notify') {
+    if (a.group) return configureGroup(a.words)
     if (a.preview || a.expected) {
       need(!role, 'Only the user can change notifications')
       const { target, ...status } = choice()
       const key = createHash('sha256')
         .update(JSON.stringify([status.channel, target]))
         .digest('hex')
-      if (a.preview) return { ...status, key }
+      if (a.preview) return { ...status, key, ...notificationDetails() }
       need(a.expected === key, 'Destination changed · reopen /notify')
       return configure(a.words, { chat: true, expected: { channel: status.channel, target } })
     }

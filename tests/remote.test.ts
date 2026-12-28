@@ -59,7 +59,9 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   probe.close()
   await once(probe, 'close')
   const origin = 'http://127.0.0.1:' + port
-  const host = spawn(process.execPath, [cli, 'remote', 'serve', '--workspace', r.cwd, '--port', String(port)], {
+  const system = r.tmp + '/.coding-fleet/settings.json'
+  fs.writeFileSync(system, JSON.stringify({ remote: { port }, chatPermissions: 'auto' }))
+  const host = spawn(process.execPath, [cli, 'remote', 'serve', '--workspace', r.cwd], {
     env: r.env,
     cwd: r.cwd,
   })
@@ -303,6 +305,11 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   const probes = await Promise.all([reserve(), reserve()])
   const [primary, extra] = probes.map((p) => (p.address() as net.AddressInfo).port)
   await Promise.all(probes.map((p) => once(p.close(), 'close')))
+  fs.mkdirSync(r.tmp + '/.coding-fleet', { recursive: true })
+  fs.writeFileSync(
+    r.tmp + '/.coding-fleet/settings.json',
+    JSON.stringify({ remote: { port: 1, origin: 'https://ignored.example' } }),
+  )
   const a = 'https://mac.example.ts.net'
   const b = 'https://fleet.example.org'
   const args = [

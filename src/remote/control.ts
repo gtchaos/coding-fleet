@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
 import { grants } from './access.ts'
@@ -43,6 +44,27 @@ function endpoint(value: string | undefined, port: number) {
   return { origin, port }
 }
 
+function remoteDefaults(): { port?: number; origin?: string } {
+  const file = path.join(os.homedir(), '.coding-fleet', 'settings.json')
+  if (!fs.existsSync(file)) return {}
+  try {
+    const stat = fs.lstatSync(file)
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o022) throw Error()
+    const { remote = {} } = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (
+      !remote ||
+      typeof remote !== 'object' ||
+      Array.isArray(remote) ||
+      (remote.port !== undefined && !Number.isInteger(remote.port)) ||
+      (remote.origin !== undefined && typeof remote.origin !== 'string')
+    )
+      throw Error()
+    return remote
+  } catch {
+    throw Error('Check remote settings and ownership of ~/.coding-fleet/settings.json')
+  }
+}
+
 export async function remote(action: string | undefined, id: string | undefined, a: Fields) {
   need(action, 'Use fleet remote --help')
   const dir = privateDir(deviceDirectory())
@@ -52,7 +74,8 @@ export async function remote(action: string | undefined, id: string | undefined,
   if (action === 'pair') grants(a.allow)
   if (action !== 'serve') return command(socket, action, id, a.allow, a.origin)
   const ws = workspace(a.workspace ?? '.')
-  const primary = endpoint(a.origin, Number(a.port ?? 8765))
+  const defaults = remoteDefaults()
+  const primary = endpoint(a.origin ?? defaults.origin, Number(a.port ?? defaults.port ?? 8765))
   const endpoints = [primary]
   if (a['extra-origin'] || a['extra-port']) {
     need(a['extra-origin'] && a['extra-port'], 'Specify both --extra-origin and --extra-port')

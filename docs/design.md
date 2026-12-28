@@ -109,9 +109,10 @@ Git worktrees share a directory under `fleet-node/` in Git's common directory. O
 
 ### Where configuration belongs
 
-- **Host configuration** controls how a process starts. Reserve `~/.coding-fleet/settings.json` for these options. The gateway still takes its port and allowed origins from the command line.
+- **Host configuration** controls how a process starts. The gateway reads optional [primary port and origin defaults](remote.md#try-it-locally) from `~/.coding-fleet/settings.json`. Explicit flags take precedence.
 - **Everyday preferences** belong to the Runtime. New chat permissions and Run alert settings share one SQLite row across projects. Each update reads and changes that row in a single write transaction. Explicit launch overrides do not change the saved values.
-- **Credentials** require separate handling. PR group webhooks and aliases come from the host environment. A saved Run alert webhook is plaintext in the private database, so protect backups as carefully as the original.
+- **Credentials** require separate handling. Following [Orca’s credential boundary](https://github.com/stablyai/orca/blob/4ea962307cef89c679de8fcbd351ff5139d5c939/src/main/credentials/integration-credential-file.ts), Fleet separates secrets from visible preferences. Fleet uses Node AES-256-GCM with a fresh nonce per save and authenticates each destination’s purpose and channel. A private, atomically published profile key supports headless hosts. This protects a database copied without its key. It does not isolate processes running as the same OS user. There is no plaintext fallback.
+- **PR groups and delivery history** live in SQLite. The Runtime checks a group revision when editing members, testing or sending a confirmed request. Previews contain aliases and omit member IDs and destinations. History contains no message body or service response.
 
 Fleet ignores old preference fields in `settings.json`. It never imports them or writes preferences back to that file. Set up Run alerts again with `/notify`.
 
