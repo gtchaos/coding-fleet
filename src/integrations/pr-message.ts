@@ -55,7 +55,7 @@ export function prepareGroup(channel: string, aliases: string[], text: string, e
       ids.add(id)
     }
   } catch {
-    throw Error(saved ? 'Check aliases in /notify → Members' : 'Check aliases and ' + key + '_MEMBERS')
+    throw Error(saved ? 'Check aliases in /notify → PR recipients' : 'Check aliases and ' + key + '_MEMBERS')
   }
   const recipients = [...ids]
   const prefix = bot.mention ? recipients.map(bot.mention).join(' ') + '\n' : ''

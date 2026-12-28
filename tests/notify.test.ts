@@ -387,16 +387,19 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   const events = ['decision', 'done', 'waiting', 'delivery']
   assert.deepEqual(saved(), { channel: 'slack', target: url, events })
   s.type('/notify\r')
-  await s.see('Send test')
+  assert.match(
+    await s.see('Delivery log'),
+    /Alert channel[\s\S]*Event filters[\s\S]*Send test alert[\s\S]*Disable alerts[\s\S]*PR groups[\s\S]*PR recipients/,
+  )
   s.type('3\r')
   await s.see('Test sent through slack')
   assert.deepEqual(requests, ['/private-hook'])
   assert.doesNotMatch(s.raw(), /private-hook|private-service-reply/)
   async function turnOff() {
     s.type('/notify\r')
-    await s.see('Turn off notifications')
+    await s.see('Disable alerts')
     s.type('4\r')
-    await s.see('Turn off saved notifications?')
+    await s.see('Disable saved alerts?')
   }
   await turnOff()
   s.type('\r')
@@ -407,7 +410,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   await s.see('Saved channel · off')
   assert.deepEqual(saved(), { channel: 'off', target: '', events })
   s.type('/notify\r')
-  assert.doesNotMatch(await s.see('Notifications · off (saved)'), /Send test|Turn off/)
+  assert.doesNotMatch(await s.see('Notifications · off (saved)'), /Send test alert|Disable alerts/)
   s.type('\x1b')
   await s.see('Ask Fleet anything')
   s.type('\x12')
@@ -432,7 +435,7 @@ test('/notify distinguishes the environment override from the saved destination 
   s.type('/notify\r')
   const menu = await s.see('Notifications · off (FLEET_NOTIFY)')
   assert.match(menu, /saved channel \(slack\)/)
-  assert.doesNotMatch(menu, /Send test|private/)
+  assert.doesNotMatch(menu, /Send test alert|private/)
   s.type('\x1b')
   await s.see('Ask Fleet anything')
   s.type('\x12')
@@ -528,7 +531,7 @@ test('/notify configures a PR group, member and explicit test without showing ra
   await s.see('Ask Fleet anything')
   async function open(index: string) {
     s.type('/notify\r')
-    await s.see('Delivery history')
+    await s.see('Delivery log')
     s.type(index + '\r')
   }
   await open('5')
@@ -542,7 +545,7 @@ test('/notify configures a PR group, member and explicit test without showing ra
   s.type('\r')
   await s.see('Saved PR group · feishu')
   await open('6')
-  await s.see('Members by PR group')
+  await s.see('PR recipients by group')
   s.type('\r')
   await s.see('Add member')
   s.type('\r')
