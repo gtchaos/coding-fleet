@@ -14,13 +14,13 @@ Tests use temporary Git repositories and simulated agents. On macOS, enable keyb
 
 ## Architecture diagram
 
-The [README](../README.md#how-it-works) and [design guide](design.md) use the same SVG. Edit the [Graphviz source](images/architecture.dot), then run this from the repository root with Graphviz installed.
+Edit the [text diagram](design.md) directly in Markdown. Keep it aligned in a monospace font. For the [README](../README.md#how-it-works), edit the [Graphviz source](images/architecture.dot) and render the PNG from the repository root.
 
 ```sh
-dot -Tsvg docs/images/architecture.dot -o docs/images/architecture.svg
+dot -Tpng -Gdpi=192 docs/images/architecture.dot -o docs/images/architecture.png
 ```
 
-Preview the SVG in both documents and commit it alongside the source. Running Fleet requires no Graphviz installation.
+Preview both diagrams and commit the PNG with its source.
 
 ## Crediting other projects
 
