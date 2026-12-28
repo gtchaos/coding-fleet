@@ -71,13 +71,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts --omit=dev
+      - run: npm ci --ignore-scripts
       - name: Check version and build portable release
         run: |
           test "$TAG" = "v$(node -p 'require("./package.json").version')"
           sh scripts/release.sh --portable
           (cd dist && sha256sum -c SHA256SUMS)
+      - name: Build and verify the npm global install
+        run: |
+          npm run pack:npm
+          (cd dist && sha256sum -c coding-fleet.tgz.sha256)
+          sh scripts/test-npm.sh
       - name: Publish once with all assets
         run: |
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Coding Fleet $TAG" \
-            --notes-file docs/release.md dist/install.sh dist/SHA256SUMS "dist/coding-fleet-$TAG.tar.gz"
+            --notes-file docs/release.md dist/install.sh dist/SHA256SUMS "dist/coding-fleet-$TAG.tar.gz" \
+            dist/coding-fleet.tgz dist/coding-fleet.tgz.sha256

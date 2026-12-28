@@ -7,7 +7,7 @@ description: Coordinate explicit Fleet requests, named agents, isolated changes 
 
 Deliver the smallest **complete, correct, maintainable** change. Treat code volume as a cost, not a success metric. Respect user authorization and repository instructions; this skill never grants new permissions.
 
-Use `node ~/.coding-fleet/current/bin/fleet.ts` if the installed `fleet` is missing from PATH or points to another tool.
+If `fleet` is missing from PATH or points to another tool, use `node ~/.coding-fleet/current/bin/fleet.ts` for the shell installer or `node "$(npm root -g)/coding-fleet/bin/fleet.js"` for a global npm install.
 
 ## Choose the execution path
 

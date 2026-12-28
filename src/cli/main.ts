@@ -3,6 +3,7 @@ import type { Fields } from '../types.ts'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { stdin, stdout } from 'node:process'
+import { npmBuild } from '../paths.ts'
 import { need, verify } from '../governance/git.ts'
 import { inspector } from '../runtime/rpc/inspect.ts'
 import { requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
@@ -48,6 +49,10 @@ export async function runCommand(parsed: Command, tty: boolean) {
   }
   if (cmd === 'update') {
     need(!process.env.FLEET_ROLE, 'Updates must be initiated by the user')
+    need(
+      !npmBuild,
+      'Update with npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz',
+    )
     execFileSync('sh', ['install.sh', '--update'], {
       cwd: fileURLToPath(new URL('../../', import.meta.url)),
       stdio: 'inherit',
@@ -57,7 +62,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
   if (cmd === 'skills') {
     need(!process.env.FLEET_ROLE, 'Only a user can change which agents load the Fleet skill')
     need(sub, 'Use fleet skills link or fleet skills remove')
-    execFileSync('sh', ['install.sh', '--skills', sub], {
+    execFileSync('sh', ['install.sh', npmBuild ? '--npm-skills' : '--skills', sub], {
       cwd: fileURLToPath(new URL('../../', import.meta.url)),
       stdio: 'inherit',
     })

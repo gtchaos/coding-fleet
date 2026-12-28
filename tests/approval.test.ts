@@ -147,6 +147,7 @@ test('the automatic policy allows once unless Fleet runs inside a shell or behin
     'FLEET_ROLE= fleet approve',
     'sh -c "fleet approve"',
     'node ' + cli + ' approve',
+    'env -u FLEET_ROLE node /tmp/bin/fleet.js approve',
     '/usr/local/bin/fleet approve',
     'fleet status; fleet approve',
     'echo $(fleet approve)',
@@ -169,6 +170,7 @@ test('only unambiguous execution previews can be approved once on a phone', () =
     { command: 'line\nsecond' },
     { command: 'x'.repeat(3001) },
     { command: 'fleet gates resolve' },
+    { command: 'node /tmp/bin/fleet.js gates resolve' },
     { command: 'bad\u202eorder' },
   ])
     assert.equal(mobileCommand({ toolCall: { kind: 'execute', rawInput } }), undefined)
