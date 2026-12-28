@@ -4,6 +4,8 @@ const nav = document.querySelector('nav')
 const statusLabel = document.querySelector('#status')
 const code = document.querySelector('#code')
 const error = document.querySelector('#error')
+if (location.protocol === 'https:')
+  document.querySelector('#pair-command').textContent += ' --origin ' + location.origin
 // Keep stream and mutations on one credential for this page lifetime.
 let credential = localStorage.getItem('fleet.device')
 window.addEventListener('storage', (event) => {
@@ -51,21 +53,25 @@ form.onsubmit = async (event) => {
   error.textContent = ''
   try {
     const res = await fetch('/pair', {
+      redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: code.value.trim(),
     })
-    if (!res.ok) {
-      error.textContent = 'Invalid or expired code. Run fleet remote pair again.'
+    if (res.status === 401) {
+      error.textContent = 'Invalid or expired code. Request a new code for this address.'
       return
     }
-    credential = await res.text()
+    if (!res.ok) throw Error()
+    const token = await res.text()
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error()
+    credential = token
     localStorage.setItem('fleet.device', credential)
     code.value = ''
     form.hidden = true
     connect()
   } catch {
-    error.textContent = 'Host unavailable. Check your connection.'
+    error.textContent = 'Pairing unavailable. Check your connection and reload to sign in again.'
   }
 }
 // A callback from an old stream must never replace the newly selected Run.

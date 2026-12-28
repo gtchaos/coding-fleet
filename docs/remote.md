@@ -18,7 +18,7 @@ Leave that terminal open. In another terminal in the same checkout, run:
 node bin/fleet.ts remote pair
 ```
 
-Open the printed address and enter the code. Each code works once, expires in five minutes and replaces any older unused code. If the response is lost, check the device list, revoke the unrecognized grant and issue another code.
+Open the printed address and enter the code. Each code works once, expires in five minutes and replaces any older unused code for that origin. If the response is lost, check the device list, revoke the unrecognized grant and issue another code.
 
 ## Connect a phone
 
@@ -32,6 +32,42 @@ node bin/fleet.ts remote serve --workspace ~/coding-fleet --origin https://aws-d
 ```
 
 Keep the original Host header, Authorization header and unbuffered SSE responses. Pair after choosing the origin. The host rejects unexpected origins and hosts. Never expose the listener publicly. Add the page to the home screen if your browser supports it. A standalone browser profile may require its own pairing.
+
+## Use Tailscale and Cloudflare Access together
+
+Keep Tailscale Serve on port 8765. Use a [named Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) on a separate port for phones using another VPN. [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) lack SSE support. Cloudflare terminates HTTPS and can see traffic including Fleet credentials. Use this route only if you trust that service.
+
+1. Before routing any traffic, protect the entire dedicated hostname with a Cloudflare Access self-hosted application. Allow only your intended identities. Do not use a bypass policy. Configure the tunnel connector to [validate the Access token](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) for that team and application audience.
+2. Replace both example origins below. Stop the old gateway with `node bin/fleet.ts remote stop` before starting the new one. Use the same workspace and primary origin to retain existing Tailscale grants.
+
+```sh
+node bin/fleet.ts remote serve --workspace ~/coding-fleet \
+  --port 8765 --origin https://aws-dev.example.ts.net \
+  --extra-port 8766 --extra-origin https://fleet.example.com
+```
+
+3. Route only the Access-protected hostname to `http://127.0.0.1:8766`. Preserve Host, Origin and Authorization. Disable caching and response buffering. For a locally managed tunnel, the following example shows the ingress section. Replace the placeholders and keep the final catch-all last.
+
+```yaml
+ingress:
+  - hostname: fleet.example.com
+    service: http://127.0.0.1:8766
+    originRequest:
+      access:
+        required: true
+        teamName: your-team
+        audTag:
+          - YOUR_ACCESS_APPLICATION_AUD
+  - service: http_status:404
+```
+
+4. Check in a private browser that Access requires sign-in before Fleet loads. Sign in, then obtain a fresh code in a second terminal. Verify live updates after pairing. If Access expires, reload to sign in again.
+
+```sh
+node bin/fleet.ts remote pair --origin https://fleet.example.com
+```
+
+Without `--origin`, pairing targets the primary listener. Invitations, devices and permissions are separate for each origin. Both show the same workspace. In dual mode, `remote devices` includes each origin. Revoke by device ID from either list. Stopping Fleet Remote closes both listeners and leaves proxy configuration intact. To disable only Cloudflare, disable its tunnel route and retain the Access policy until the hostname is no longer routed.
 
 ## Manage access
 

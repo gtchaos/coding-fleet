@@ -18,10 +18,10 @@ function privateDir(dir: string) {
   need(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o077), 'Unsafe remote directory')
   return dir
 }
-async function command(socket: string, action: string, id?: string, allow?: string) {
+async function command(socket: string, action: string, id?: string, allow?: string, origin?: string) {
   const peer = net.createConnection(socket)
   peer.setTimeout(4000, () => peer.destroy(Error('Gateway timed out')))
-  peer.write(JSON.stringify({ action, id, allow }) + '\n')
+  peer.write(JSON.stringify({ action: action === 'pair' && origin ? 'pair-origin' : action, id, allow, origin }) + '\n')
   let text = ''
   try {
     for await (const chunk of peer) text += chunk
@@ -33,6 +33,16 @@ async function command(socket: string, action: string, id?: string, allow?: stri
   console.log(reply.result)
 }
 
+function endpoint(value: string | undefined, port: number) {
+  need(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid port')
+  const origin = new URL(value ?? 'http://127.0.0.1:' + port)
+  need(
+    value === undefined || (origin.protocol === 'https:' && origin.origin === value),
+    'Use an HTTPS origin without a path',
+  )
+  return { origin, port }
+}
+
 export async function remote(action: string | undefined, id: string | undefined, a: Fields) {
   need(action, 'Use fleet remote --help')
   const dir = privateDir(deviceDirectory())
@@ -40,17 +50,23 @@ export async function remote(action: string | undefined, id: string | undefined,
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
   if (action === 'pair') grants(a.allow)
-  if (action !== 'serve') return command(socket, action, id, a.allow)
+  if (action !== 'serve') return command(socket, action, id, a.allow, a.origin)
   const ws = workspace(a.workspace ?? '.')
-  const port = Number(a.port ?? 8765)
-  need(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid port')
-  const origin = new URL(a.origin ?? 'http://127.0.0.1:' + port)
-  need(!a.origin || (origin.protocol === 'https:' && origin.origin === a.origin), 'Use an HTTPS origin without a path')
+  const primary = endpoint(a.origin, Number(a.port ?? 8765))
+  const endpoints = [primary]
+  if (a['extra-origin'] || a['extra-port']) {
+    need(a['extra-origin'] && a['extra-port'], 'Specify both --extra-origin and --extra-port')
+    const extra = endpoint(a['extra-origin'], Number(a['extra-port']))
+    need(extra.port !== primary.port && extra.origin.origin !== primary.origin.origin, 'Use distinct ports and origins')
+    endpoints.push(extra)
+  }
   const release = acquire(dir, 'serving', false)
   need(release, 'Fleet Remote is already running')
   try {
-    const devices = registry(dir, scope(ws, origin.origin))
-    const { server, revoke } = gateway(ws, origin, devices)
+    const listeners = endpoints.map(({ origin, port }) => {
+      const devices = registry(dir, scope(ws, origin.origin))
+      return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices) }
+    })
     const control = net.createServer((peer) => {
       peer.setTimeout(3000, () => peer.destroy())
       peer.on('error', () => {})
@@ -60,13 +76,16 @@ export async function remote(action: string | undefined, id: string | undefined,
         if (frame.length > 1024) return peer.destroy()
         if (!frame.includes('\n') || peer.writableEnded) return
         try {
-          const { action, id, allow } = JSON.parse(frame)
+          const { action, id, allow, origin: requested } = JSON.parse(frame)
           let result: string
           switch (action) {
-            case 'pair': {
+            case 'pair':
+            case 'pair-origin': {
+              const target = action === 'pair' ? listeners[0] : listeners.find((l) => l.origin === requested)
+              if (!target) return peer.end(JSON.stringify({ error: 'Unknown pairing origin' }))
               const access = grants(allow)
               result =
-                origin.origin +
+                target.origin +
                 ' · ' +
                 clean(path.basename(ws.root)) +
                 ' · Observe ' +
@@ -75,20 +94,34 @@ export async function remote(action: string | undefined, id: string | undefined,
                   ? '\nChat can trigger commands and file changes. Pair trusted browsers only.'
                   : '') +
                 '\nPairing code (5 min)  ' +
-                devices.invite(access)
+                target.devices.invite(access)
               break
             }
             case 'devices':
               result =
-                devices
-                  .list()
-                  .map((d) => d.id + '  Observe ' + d.allow.join(' ') + '  ' + d.paired)
+                listeners
+                  .flatMap(({ devices, origin }) =>
+                    devices
+                      .list()
+                      .map(
+                        (d) =>
+                          d.id +
+                          '  Observe ' +
+                          d.allow.join(' ') +
+                          '  ' +
+                          d.paired +
+                          (listeners.length > 1 ? '  ' + origin : ''),
+                      ),
+                  )
                   .join('\n') || 'No paired devices'
               break
-            case 'revoke':
-              revoke(id)
+            case 'revoke': {
+              const owner = listeners.find((l) => l.devices.list().some((d) => d.id === id))
+              need(owner, 'Unknown device')
+              owner.revoke(id)
               result = 'Device revoked'
               break
+            }
             case 'stop':
               result = 'Remote access stopped'
               shutdown()
@@ -103,19 +136,25 @@ export async function remote(action: string | undefined, id: string | undefined,
       })
     })
     function shutdown() {
-      server.close()
-      server.closeAllConnections()
+      for (const { server } of listeners) {
+        server.close()
+        server.closeAllConnections()
+      }
       control.close()
     }
     if (fs.lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) fs.unlinkSync(socket)
     try {
-      server.listen(port, '127.0.0.1')
-      await once(server, 'listening')
+      for (const { server, port } of listeners) {
+        server.listen(port, '127.0.0.1')
+        await once(server, 'listening')
+      }
       control.listen(socket)
       await once(control, 'listening')
       process.once('SIGINT', shutdown)
       process.once('SIGTERM', shutdown)
-      console.log('Fleet Remote · ' + origin.origin + '\nRun fleet remote pair in another terminal.')
+      console.log(
+        'Fleet Remote · ' + listeners.map((l) => l.origin).join(' · ') + '\nRun fleet remote pair in another terminal.',
+      )
       await once(control, 'close')
     } finally {
       process.off('SIGINT', shutdown)

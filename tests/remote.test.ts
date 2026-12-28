@@ -285,3 +285,92 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.equal(read(dir).mail.filter((m) => m.body === 'Continue').length, 1)
   assert.equal(fs.readFileSync(r.cwd + '/invocations', 'utf8'), 'start\n')
 })
+
+test('two private proxies share a gateway but isolate hosts, invitations and browser grants', async (t) => {
+  const r = repo(t)
+  const reserve = async () => {
+    const probe = net.createServer().listen(0, '127.0.0.1')
+    await once(probe, 'listening')
+    return probe
+  }
+  const probes = await Promise.all([reserve(), reserve()])
+  const [primary, extra] = probes.map((p) => (p.address() as net.AddressInfo).port)
+  await Promise.all(probes.map((p) => once(p.close(), 'close')))
+  const a = 'https://mac.example.ts.net'
+  const b = 'https://fleet.example.org'
+  const args = [
+    'serve',
+    '--workspace',
+    r.cwd,
+    '--port',
+    String(primary),
+    '--origin',
+    a,
+    '--extra-port',
+    String(extra),
+    '--extra-origin',
+  ]
+  assert.notEqual(r.invoke('remote', ...args, a).status, 0)
+  const host = spawn(process.execPath, [cli, 'remote', ...args, b], { env: r.env, cwd: r.cwd })
+  t.after(() => {
+    host.kill()
+  })
+  const ready = await Promise.race([once(host.stdout, 'data'), once(host.stderr, 'data')])
+  assert.ok(String(ready[0]).includes(b), String(ready[0]))
+  const local = (...args: string[]) => {
+    const reply = r.invoke('remote', ...args)
+    assert.equal(reply.status, 0, reply.stderr)
+    return reply.stdout.trim()
+  }
+  const { request } = await import('node:http')
+  function send(port: number, origin: string, code?: string, token?: string) {
+    return new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: code ? '/pair' : '/events',
+          method: code ? 'POST' : 'GET',
+          headers: {
+            host: new URL(origin).host,
+            origin,
+            'content-type': 'text/plain',
+            authorization: 'Bearer ' + (token ?? ''),
+          },
+        },
+        (res) => {
+          let body = ''
+          res.on('data', (chunk) => {
+            body += chunk
+          })
+          res.on('end', () => resolve({ status: res.statusCode!, body }))
+        },
+      )
+      req.setTimeout(4000, () => req.destroy(Error('timeout')))
+      req.on('error', reject)
+      req.end(code)
+    })
+  }
+  const first = local('pair').split(' ').at(-1)!
+  const second = local('pair', '--origin', b, '--allow', 'chat').split(' ').at(-1)!
+  assert.notEqual(r.invoke('remote', 'pair', '--origin', 'https://other.example.org').status, 0)
+  assert.equal((await send(extra, a, first)).status, 403)
+  assert.equal((await send(extra, b, first)).status, 401)
+  assert.equal((await send(primary, a, second)).status, 401)
+  const left = await send(primary, a, first)
+  const right = await send(extra, b, second)
+  assert.equal(left.status, 200)
+  assert.equal(right.status, 200)
+  assert.equal((await send(extra, b, undefined, left.body)).status, 401)
+  assert.equal((await send(primary, a, undefined, right.body)).status, 401)
+  const line = local('devices')
+    .split('\n')
+    .find((l) => l.endsWith(b))!
+  assert.match(line, /Observe chat/)
+  local('revoke', line.split(' ')[0])
+  assert.ok(local('devices').endsWith(a))
+  assert.equal((await send(extra, b, undefined, right.body)).status, 401)
+  const exit = once(host, 'exit')
+  local('stop')
+  assert.equal((await exit)[0], 0)
+})
