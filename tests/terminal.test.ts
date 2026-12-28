@@ -2029,9 +2029,10 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   assert.match(popup, /❯ \/[\s\S]*› \/agents +Switch agent[\s\S]*\/notify +Show or choose/)
   assert.equal(s.cursor().row, before.row)
   assert.equal(s.cursor().col, before.col + 1)
+  assert.match(popup, /\/usage +Agent limits, project and global token history/)
   assert.doesNotMatch(
     popup,
-    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|usage|ps|stop|logout|fork)\b/,
+    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|ps|stop|logout|fork)\b/,
   )
   s.type('\x1b[6~')
   await s.see('› /quit')
