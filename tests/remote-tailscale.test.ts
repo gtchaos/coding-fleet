@@ -49,14 +49,15 @@ async function setup(t: TestContext) {
 
 test('private Serve starts on the selected port, pairs by QR and releases its foreground route', async (t) => {
   const { r, args, state, target, record } = await setup(t)
-  const s = openScreen('node "' + cli + '" ' + args.join(' ') + ' --allow chat,create', 110, 45, {
+  const s = openScreen('node "' + cli + '" ' + args.join(' ') + ' --allow-all', 110, 45, {
     env: r.env,
     cwd: r.cwd,
   })
   t.after(() => s.child.kill())
   const screen = await s.see('Run fleet remote pair')
   assert.ok(screen.includes(origin))
-  assert.match(screen, /Observe chat create/)
+  assert.match(screen, /Observe chat decision stop create approval/)
+  assert.match(screen, /fleet remote pair --qr --allow-all/)
   const code = screen.match(/Pairing code \(5 min\)  ([\w-]{16})/)![1]
   const matrix = renderUnicodeCompact(origin + '/#pair=' + code, { border: 4 })
   assert.ok(screen.includes(matrix))
@@ -76,7 +77,7 @@ test('private Serve starts on the selected port, pairs by QR and releases its fo
     })
   assert.equal(await pair(), 200)
   assert.equal(await pair(), 401)
-  assert.match(r.invoke('remote', 'devices').stdout, /Observe chat create/)
+  assert.match(r.invoke('remote', 'devices').stdout, /Observe chat decision stop create approval/)
   assert.equal(r.invoke('remote', 'stop').status, 0)
   await s.exited
   await until(() => fs.readFileSync(state, 'utf8') === 'null')
@@ -90,8 +91,13 @@ test('matching private background Serve stays intact and redirected startup neve
   let out = ''
   proc.stdout.on('data', (chunk) => (out += chunk))
   await until(() => out.includes('fleet remote pair --qr'))
+  const full = r.invoke('remote', 'pair', '--qr', '--allow-all')
+  assert.equal(full.status, 0, full.stderr)
+  assert.match(full.stdout, /Observe chat decision stop create approval/)
+  assert.match(full.stdout, /Approval can reveal commands/)
   const reply = r.invoke('remote', 'pair', '--qr')
   assert.equal(reply.status, 0, reply.stderr)
+  assert.doesNotMatch(reply.stdout, /Observe chat|Approval can reveal commands/)
   assert.match(reply.stdout, /Observe/)
   assert.match(reply.stdout, /█/)
   const done = once(proc, 'exit')
@@ -110,6 +116,9 @@ test('Tailscale prerequisites and conflicting or public routes fail before proxy
     assert.match(result.stderr, message)
     assert.equal(fs.existsSync(record), false)
   }
+  reject(/either --allow or --allow-all/, '--allow', 'chat', '--allow-all')
+  assert.match(r.invoke('remote', 'pair', '--allow-all', '--allow', 'chat').stderr, /either --allow or --allow-all/)
+  assert.match(r.invoke('remote', 'serve', '--allow-all').stderr, /with --tailscale/)
   reject(/--origin/, '--origin', origin)
   reject(/chat,create/, '--allow', 'create')
   write({ ...route, AllowFunnel: { [host + ':443']: true } })
