@@ -1,7 +1,9 @@
 #!/bin/sh
 # The same installer handles fresh installs and explicit updates.
 set -eu
-for tool in node curl tar; do
+tools="node curl tar"
+if [ "${1:-}" = --npm-skills ]; then tools=node; fi
+for tool in $tools; do
     command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required" >&2; exit 1; }
 done
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || {
@@ -31,7 +33,8 @@ function download(url,file) {
 }
 // An agent finds the Fleet skill through a link in its own folder. A person can decline the links,
 // and that choice holds across updates until they ask for them again.
-const source=path.join(current,'skills/fleet')
+const npmSkills=process.argv[2]==='--npm-skills'
+const source=path.join(npmSkills?process.cwd():current,'skills/fleet')
 const declined=path.join(root,'.no-skills')
 const hosts=Object.entries({codex:'.agents',claude:'.claude',gemini:'.gemini',agy:'.gemini/config',pi:'.pi/agent',opencode:'.config/opencode'})
   .map(([tool,folder])=>({tool,skill:path.join(home,folder,'skills/fleet')}))
@@ -58,7 +61,8 @@ function unlinkSkills() {
   console.log(removed.length?'Fleet skill removed for '+removed.map(host=>host.tool).join(', ')+'.':'No Fleet skill links found.')
 }
 function skills(action) {
-  requireThat(exists(current) && fs.realpathSync(current)===process.cwd(),'Run fleet skills from the active release installation.')
+  if (npmSkills) fs.mkdirSync(root,{recursive:true,mode:0o700})
+  else requireThat(exists(current) && fs.realpathSync(current)===process.cwd(),'Run fleet skills from the active release installation.')
   requireThat(action==='link' || action==='remove','Use fleet skills link or fleet skills remove.')
   if (action==='remove') return unlinkSkills()
   fs.rmSync(declined,{force:true})
@@ -186,7 +190,7 @@ function install() {
   }
 }
 try {
-  if (process.argv[2]==='--skills') skills(process.argv[3])
+  if (npmSkills || process.argv[2]==='--skills') skills(process.argv[3])
   else install()
 } catch(error) {console.error(error.message);process.exitCode=1}
 INSTALL

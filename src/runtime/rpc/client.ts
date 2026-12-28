@@ -1,7 +1,7 @@
 import { acquire } from '../../store/lock.ts'
 import { createConnection, type Socket } from 'node:net'
 import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { entryPoint } from '../../paths.ts'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { need } from '../../governance/git.ts'
@@ -34,7 +34,7 @@ export async function openRuntime() {
         if (!['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
         need(Date.now() < deadline, 'Fleet runtime unavailable. No request sent.')
         if (!release && (release = acquire(dir, 'starting', false))) {
-          const child = spawn(process.execPath, [fileURLToPath(new URL('../server.ts', import.meta.url))], {
+          const child = spawn(process.execPath, [entryPoint('./runtime/server')], {
             cwd: '/',
             env: { HOME: process.env.HOME, PATH: '/usr/bin:/bin' },
             stdio: 'ignore',

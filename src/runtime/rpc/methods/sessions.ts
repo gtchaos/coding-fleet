@@ -18,8 +18,8 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
   } = loadRun(dir, 'none')
   signal.throwIfAborted()
   const host = leader
-    ? startHost('../../orchestration/leader-host.ts', root, env, [dir, runId])
-    : startHost('./attachment.ts', root, env)
+    ? startHost('./orchestration/leader-host', root, env, [dir, runId])
+    : startHost('./runtime/jobs/attachment', root, env)
   return new Promise<{ value: null }>((resolve, reject) => {
     const leave = () => {
       if (host.connected) host.disconnect()

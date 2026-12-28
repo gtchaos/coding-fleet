@@ -14,7 +14,7 @@ export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResul
   if (req.method === 'terminal') {
     const { dir, name, attempt, env } = req
     need(!env.FLEET_ROLE && text(name) && (!attempt || text(attempt)), 'Invalid terminal request')
-    const child = startHost('../../terminal/host.ts', dir, env, attempt ? [name, attempt] : [name])
+    const child = startHost('./terminal/host', dir, env, attempt ? [name, attempt] : [name])
     return new Promise<RuntimeResult>((resolve, reject) => {
       child.once('message', (value) => resolve({ value }))
       child.once('error', reject)

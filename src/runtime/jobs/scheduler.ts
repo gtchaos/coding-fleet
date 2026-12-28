@@ -1,4 +1,5 @@
 import { binding } from '../../store/db/runs/binding.ts'
+import { entryPoint } from '../../paths.ts'
 import { fork } from 'node:child_process'
 import { turnEnv } from '../../agents/stream.ts'
 import { attached, stalled } from '../../agents/agents.ts'
@@ -57,7 +58,7 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
   }
   for (const key of turnEnv) delete env[key]
   const worker = job.kind === 'worker'
-  const entry = worker ? '../../orchestration/worker-host.ts' : './host.ts'
+  const entry = worker ? './orchestration/worker-host' : './runtime/jobs/host'
   const host = startHost(entry, root, env)
   if (job.kind === 'wake' && host.pid) {
     // We disconnect IPC as soon as submission succeeds. Track process exit
@@ -78,7 +79,7 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
 }
 
 export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, args: string[] = []) {
-  return fork(new URL(entry, import.meta.url), args, {
+  return fork(entryPoint(entry), args, {
     cwd: root,
     env: { ...env, HOME: process.env.HOME },
     execArgv: [],
@@ -90,7 +91,7 @@ export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, a
 export function foreground({ env, cwd, method, ...operation }: OperationRequest, signal: AbortSignal) {
   signal.throwIfAborted()
   need(operations.includes(operation.op), 'Unknown runtime operation')
-  const host = startHost('./host.ts', cwd, env)
+  const host = startHost('./runtime/jobs/host', cwd, env)
   // Disconnect tells a controller to stop at the next event-loop boundary.
   // Never kill a synchronous checkout between creating and recording it.
   const cancel = () => {

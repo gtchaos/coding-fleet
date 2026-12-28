@@ -27,6 +27,19 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 **Permissions.** Agents can run commands, edit files and use paid quota. Fleet asks you to choose **Ask me** or **Auto** before sending your first chat message. Use trusted code and agents. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
 
+### Install with npm
+
+On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
+
+```sh
+npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz
+fleet --version
+```
+
+The npm package leaves agent folders untouched. Run `fleet skills link` to opt in. If you linked the skill, run `fleet skills remove` before `npm uninstall -g coding-fleet`. Use the same npm install command for updates. The shell installer uses `fleet update`.
+
+To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm run pack:npm`, then `npm install -g ./dist/coding-fleet.tgz`. Run `sh scripts/test-npm.sh` to test the archive in a temporary prefix instead of changing your global installation.
+
 ## Work with your team
 
 ![Fleet Command Center showing Claude and Codex fixing checkout in parallel while the user sends a follow-up to the backend worker](docs/images/workspace.svg)

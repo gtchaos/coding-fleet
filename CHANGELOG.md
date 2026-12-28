@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install Fleet globally with npm from the GitHub release asset `coding-fleet.tgz`. Run `fleet skills link` to add the skill to installed agents.
+
 ## v0.6.1 — 2026-12-28
 
 - **Set up alerts again after upgrading.** Fleet ignores old preferences in `~/.coding-fleet/settings.json`. Use that file only for host settings such as the gateway port and origin. Choose permissions again on your next new chat. Use `/notify` to configure Run alerts, which default to desktop. The Runtime saves both preferences in SQLite. Saved destinations are encrypted. Configure PR groups and aliases directly in `/notify`, test explicitly and inspect the latest 100 delivery attempts. Environment overrides remain available.

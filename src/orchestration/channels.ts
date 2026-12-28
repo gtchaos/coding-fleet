@@ -1,6 +1,6 @@
-import { fileURLToPath } from 'node:url'
+import { entryPoint } from '../paths.ts'
 
-// The ways a notification can reach a person. This file depends on nothing else in Fleet, so help and the
+// The ways a notification can reach a person. Keep dependencies light so help and the
 // dashboard can list the channels without loading the rest. A new channel is one entry in the table.
 export interface Notice {
   title: string
@@ -30,7 +30,7 @@ const webhook = (summary: string, body: NonNullable<Channel['payload']>, accepts
   payload: body,
   deliver: (notice, target) => ({
     command: process.execPath,
-    args: [fileURLToPath(new URL('./webhook.ts', import.meta.url))],
+    args: [entryPoint('./orchestration/webhook')],
     // Node reaches a service through HTTPS_PROXY only when asked to. Some of these services need one.
     env: {
       FLEET_WEBHOOK_URL: target,

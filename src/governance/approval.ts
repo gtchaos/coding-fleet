@@ -98,8 +98,8 @@ const once = (request: Fields) => {
   )
   return options.length === 1 ? (options[0].optionId as string) : undefined
 }
-// The Fleet CLI as a word of its own: `fleet` or a path ending in fleet.ts. A worktree path or a branch name is not one.
-const namesFleet = /(?:^|[\s;&|(`$'"=/])fleet(?:\.ts)?(?=$|[\s;&|)`'"])/
+// The Fleet CLI as a word of its own: `fleet` or a path ending in fleet.ts or fleet.js. A worktree path or a branch name is not one.
+const namesFleet = /(?:^|[\s;&|(`$'"=/])fleet(?:\.[tj]s)?(?=$|[\s;&|)`'"])/
 
 // A phone sees the command and reason, never a full tool payload or a shell reconstructed from argv.
 export function mobileCommand(request: Fields) {
