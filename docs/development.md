@@ -42,3 +42,5 @@ For Antigravity, set `GEMINI_MODEL` to a model reported by `fleet discover --mod
 ## Release
 
 Merging to `main` leaves the stable release unchanged. To ship a tested commit, update the version in both package files and the [release notes](release.md). Run **Actions → Publish Fleet → Run workflow** on `main` with the matching tag, such as `v0.3.1`. Alternatively, push that commit to the matching `publish/v0.3.1` branch. Use only one trigger.
+
+If GitHub cannot allocate an Arm Mac, select `macos-26-intel` when dispatching a new release run. Both platforms still run the full suite. The default and publish branches use `macos-latest`.
