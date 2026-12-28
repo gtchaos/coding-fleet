@@ -4,9 +4,37 @@
 
 Fleet connects the coding agents already on your machine. Each agent manages its own model, tools and conversation. Fleet coordinates their work and checks what they plan to publish.
 
-![Fleet chat, CLI and the optional phone gateway share a local Runtime. It coordinates native agents, Git worktrees, SQLite and reviewed delivery.](images/architecture.svg)
+```text
+    Fleet TUI × N           Fleet CLI           Fleet Remote
+          │                     │                     │
+          └─────────────────────┼─────────────────────┘
+                                │
+                           Unix socket
+                                │
+                  ┌─────────────┴─────────────┐
+                  │       Fleet Runtime       │
+                  ├───────────────────────────┤
+                  │        RPC methods        │
+                  │       Orchestration       │
+                  │         Scheduler         │
+                  │     Session management    │
+                  └─────────────┬─────────────┘
+                                │
+                ┌───────────────┴───────────────┐
+                │                               │
+          Runtime hosts                   SQLite store
+                │                               │
+     ┌──────────┼──────────┐            orchestration.db
+     │          │          │
+  Leader     Worker       PTY
+     │          │          │
+     └──────────┼──────────┘
+                │
+          Native agents
+Codex · Claude Code · Gemini · Pi
+```
 
-Solid arrows show how Fleet coordinates work. The dashed paths carry terminal input and screen updates between a window and a PTY host, and browser requests and live updates between a paired phone and Fleet Remote. [Diagram source](images/architecture.dot) · [Rendering instructions](development.md#architecture-diagram)
+Native agents use the Fleet CLI to send messages and acknowledge work. A paired phone connects through the optional [Fleet Remote](#fleet-remote) gateway. For interactive panes, the TUI exchanges keystrokes and screen updates directly with the PTY host.
 
 ## Who does what?
 
@@ -47,7 +75,7 @@ A short command leaves the server running. Dashboards and managed hosts hold con
 
 ### Fleet Remote
 
-The optional [gateway](remote.md) runs in the foreground with `fleet remote serve`. It listens on `127.0.0.1`. A paired phone reaches it through a private route, sends HTTP requests and receives snapshots over server-sent events. Host commands to pair, list or revoke devices and stop the gateway use a [separate control socket](../src/remote/control.ts). Stopping the gateway leaves managed work running.
+The optional [gateway](remote.md) runs in the foreground with `fleet remote serve`. It listens on `127.0.0.1` and can serve [two origins on separate ports](remote.md#use-tailscale-and-cloudflare-access-together). Each phone pairs with a specific origin, sends HTTP requests and receives snapshots over server-sent events. Host commands to pair, list or revoke devices and stop the gateway use a [separate control socket](../src/remote/control.ts). Stopping the gateway leaves managed work running.
 
 The [device registry](../src/remote/devices.ts) keeps credential digests under `~/.coding-fleet/remote` scoped to the workspace and origin. The browser has no general RPC access. [Observation](../src/runtime/rpc/methods/runs/observe.ts) neither advances read positions nor suppresses notifications. It is the only access granted by default.
 

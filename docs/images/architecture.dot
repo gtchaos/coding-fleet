@@ -1,4 +1,4 @@
-// Render with Graphviz: dot -Tsvg docs/images/architecture.dot -o docs/images/architecture.svg
+// Render with Graphviz: dot -Tpng -Gdpi=192 docs/images/architecture.dot -o docs/images/architecture.png
 digraph CodingFleet {
   graph [bgcolor="#101824", pad=0.32, nodesep=0.46, ranksep=0.6, splines=polyline,
          fontname="Arial", fontcolor="#85e3c7", fontsize=16, newrank=true,

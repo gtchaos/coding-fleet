@@ -54,7 +54,7 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 
 ## How it works
 
-![Fleet chat, CLI and the optional phone gateway share a local Runtime. It coordinates native agents, Git worktrees, SQLite and reviewed delivery.](docs/images/architecture.svg)
+![Fleet chat, CLI and the optional phone gateway share a local Runtime. It coordinates native agents, Git worktrees, SQLite and reviewed delivery.](docs/images/architecture.png)
 
 Open `fleet` in several terminals and each window keeps its own drafts. Windows using the same profile and installation [share a local Runtime](docs/design.md#how-windows-share-a-runtime). Close a window and managed work can continue. Use `/resume` to reconnect.
 
