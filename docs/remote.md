@@ -20,6 +20,8 @@ The default is read-only. For a trusted phone that should start chats, send mess
 fleet remote serve --tailscale --allow chat,create,decision
 ```
 
+For a trusted browser that needs every mobile permission, use `fleet remote serve --tailscale --allow-all`. This includes one-time tool approvals and stopping attempts. Publication and governance decisions stay on the host. Choose either `--allow` or `--allow-all`.
+
 Keep that terminal open. To issue a fresh QR or change permissions, run `fleet remote pair --qr` in another terminal and specify the desired [grants](#grant-control-to-a-trusted-browser) again. Redirected startup output omits invitations to keep them out of service logs. Run the pairing command in a private terminal. A browser with a valid pairing will ask to update its access. If its previous grant has expired, confirm the new pairing again.
 
 - **Missing CLI or signed-out host**. Install the CLI, start the Tailscale app or daemon and run `tailscale up`. Follow the sign-in link and get device approval if your tailnet requires it. Retry the Fleet command. Fleet never installs software, signs in or runs sudo for you.
@@ -113,6 +115,7 @@ Run one pairing command on the host. Use a comma-separated subset of the grants 
 fleet remote pair --allow decision
 fleet remote pair --allow chat,create,decision,approval
 fleet remote pair --allow chat,decision,stop
+fleet remote pair --qr --allow-all
 ```
 
 | Grant | On the phone | Boundary |

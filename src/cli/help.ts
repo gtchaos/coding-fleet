@@ -72,9 +72,9 @@ export const commands: Record<string, CommandSpec> = {
     serve: spec(
       'Run the gateway. --tailscale sets up private HTTPS and shows a pairing QR in the terminal',
       '',
-      'workspace port origin extra-origin extra-port tailscale allow',
+      'workspace port origin extra-origin extra-port tailscale allow allow-all',
     ),
-    pair: spec('Issue a single-use code. Add --qr to scan. Defaults to Observe', '', 'allow origin qr'),
+    pair: spec('Issue a single-use code. Add --qr to scan. Defaults to Observe', '', 'allow allow-all origin qr'),
     devices: spec('List paired browsers'),
     revoke: spec('Disconnect and forget a browser', 'DEVICE'),
     stop: spec('Close remote access and leave agents running'),
@@ -153,6 +153,8 @@ const examples: Record<string, string[]> = {
     'fleet notify enable feishu',
     'fleet notify events decision,done',
   ],
+  'remote serve': ['fleet remote serve --tailscale --allow-all   Grant all mobile permissions to a trusted browser'],
+  'remote pair': ['fleet remote pair --qr --allow-all   Grant all mobile permissions for this pairing only'],
   discover: ['fleet discover --models --agent pi'],
   status: ['fleet status --ready', 'fleet status --watch', 'fleet status api --json'],
   attach: ['fleet attach', 'fleet attach api   Reconnect, observe or resume the worker'],
@@ -163,7 +165,7 @@ const examples: Record<string, string[]> = {
   ],
 }
 export const bool = new Set(
-  'design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human tailscale qr'.split(
+  'design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human tailscale qr allow-all'.split(
     ' ',
   ),
 )

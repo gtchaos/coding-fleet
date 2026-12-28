@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
 import { renderUnicodeCompact } from 'uqr'
 import { tailscale } from './tailscale.ts'
-import { grants } from './access.ts'
+import { capabilities, grants } from './access.ts'
 import path from 'node:path'
 import net from 'node:net'
 import { once } from 'node:events'
@@ -71,17 +71,19 @@ function remoteDefaults(): { port?: number; origin?: string } {
 
 export async function remote(action: string | undefined, id: string | undefined, a: Fields) {
   need(action, 'Use fleet remote --help')
+  const all = a['allow-all']
+  need(!all || a.allow === undefined, 'Choose either --allow or --allow-all')
+  const allow = all ? capabilities.join(',') : a.allow
+  const access = grants(allow)
   const dir = privateDir(deviceDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
-  if (action === 'pair') grants(a.allow)
-  if (action !== 'serve') return command(socket, action, id, a.allow, a.origin, a.qr)
+  if (action !== 'serve') return command(socket, action, id, allow, a.origin, a.qr)
   const ws = workspace(a.workspace ?? '.')
   const defaults = remoteDefaults()
   need(!a.tailscale || !a.origin, 'Use --tailscale or --origin, not both')
-  need(!a.allow || a.tailscale, 'Use --allow with --tailscale or fleet remote pair')
-  const access = grants(a.allow)
+  need(!allow || a.tailscale, 'Use --allow or --allow-all with --tailscale or fleet remote pair')
   const port = Number(a.port ?? defaults.port ?? 8765)
   const tail = a.tailscale ? await tailscale(port) : undefined
   const primary = endpoint(tail?.origin ?? a.origin ?? defaults.origin, port)
@@ -221,11 +223,8 @@ export async function remote(action: string | undefined, id: string | undefined,
       const closed = once(control, 'close')
       console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))
       if (tail && process.stdout.isTTY) console.log(invitation(listeners[0], access, true))
-      console.log(
-        'Run fleet remote pair' +
-          (tail ? ' --qr' + (a.allow ? ' --allow ' + a.allow : '') : '') +
-          ' in another terminal for a new code.',
-      )
+      const flags = all ? ' --allow-all' : allow ? ' --allow ' + allow : ''
+      console.log('Run fleet remote pair' + (tail ? ' --qr' + flags : '') + ' in another terminal for a new code.')
       await closed
       need(!lost, 'Private Tailscale Serve unavailable. Check tailscale serve status and restart Fleet Remote.')
     } finally {
