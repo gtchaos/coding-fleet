@@ -2,7 +2,7 @@ import type { Fields, Task } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
-import { git, commit, inside, text, need, unique, pinnedChecks, pinnedSetup, gitResult } from '../governance/git.ts'
+import { git, commit, inside, text, need, unique, planCommands, gitResult } from '../governance/git.ts'
 import { route, capabilities, discover } from '../agents/agents.ts'
 import { id, location, save, edit, read } from './store.ts'
 import { requireProject } from './workspace.ts'
@@ -105,8 +105,7 @@ export function init(
       'Complex work needs a one-line design and implementation tasks. Include approach, risks and tests.',
     )
   need(Number.isInteger(limit) && limit > 0 && limit <= 100, 'Invalid concurrency limit')
-  const checks = pinnedChecks(root, sha, plan.checks),
-    setup = pinnedSetup(root, sha, plan.setup)
+  const { checks, setup } = planCommands(root, sha, plan.checks, plan.setup)
   const routes = [...tasks.map((t) => t.agent), reviewer, ...(plan.alternates ?? []).map(route)].map((r) =>
     JSON.parse(JSON.stringify(r)),
   )

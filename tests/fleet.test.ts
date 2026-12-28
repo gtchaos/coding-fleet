@@ -374,6 +374,24 @@ test('untracked protection covers each sensitive path in a mixed worktree', (t) 
   assert.deepEqual(check.protected_paths, [...files, 'go.mod'].sort())
 })
 
+test('verification reports each conflicted path once and keeps index flags separate', (t) => {
+  const r = repo(t)
+  const file = 'conflict\twith\nspaces'
+  fs.writeFileSync(path.join(r.cwd, file), 'first')
+  const first = r.commit(r.cwd)
+  fs.writeFileSync(path.join(r.cwd, file), 'second')
+  const second = r.commit(r.cwd)
+  r.git(r.cwd, 'read-tree', '-m', r.base, second, first)
+  const conflict = verify(r.cwd, r.base)
+  assert.equal(conflict.code, 1)
+  assert.deepEqual(conflict.unmerged_paths, [file])
+  r.git(r.cwd, 'update-index', '--assume-unchanged', 'README')
+  const hidden = verify(r.cwd, r.base)
+  assert.equal(hidden.code, 3)
+  assert.deepEqual(hidden.unmerged_paths, [file])
+  assert.deepEqual(Object.keys(hidden.index_visibility_flags), ['README'])
+})
+
 test('staged protected edit reversed on disk remains visible', (t) => {
   const r = repo(t)
   const file = path.join(r.cwd, 'package.json')
@@ -584,7 +602,7 @@ test('pinned commands prepare the audit checkout, run without Fleet identity and
   const pinned = repo(t)
   fs.writeFileSync(
     path.join(pinned.cwd, '.coding-fleet.json'),
-    JSON.stringify({ version: 1, setup: { deps: ['npm', 'ci'] } }),
+    JSON.stringify({ version: 1, setup: { deps: ['npm', 'ci'] }, checks: { lint: ['npm', 'run', 'lint'] } }),
   )
   const base = pinned.commit(pinned.cwd)
   assert.match(
@@ -604,7 +622,9 @@ test('pinned commands prepare the audit checkout, run without Fleet identity and
     /Changed setup command/,
   )
   pinned.init({ base })
-  assert.deepEqual(pinned.call('history').setup, { deps: ['npm', 'ci'] })
+  const pinnedPlan = pinned.history()
+  assert.deepEqual(pinnedPlan.setup, { deps: ['npm', 'ci'] })
+  assert.deepEqual(pinnedPlan.checks.lint, ['npm', 'run', 'lint'])
 })
 
 test('design findings block assignment, revision binds a new brief and code review remains separate', (t) => {
