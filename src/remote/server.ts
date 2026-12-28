@@ -3,11 +3,20 @@ import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
+import { checkStart } from '../agents/doctor.ts'
+import { capabilities, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
 import { isAction, methods, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { scope, type registry } from './devices.ts'
+
+// Resolve binaries on the gateway host. The Runtime daemon has a minimal PATH.
+function availableAgents() {
+  return capabilities()
+    .filter((c) => c.installed && !c.requiresModel)
+    .map((c) => c.tool)
+}
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -45,6 +54,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
         workspace: basename(ws.root),
         device: id,
         allow: devices.permissions(id),
+        agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
         snapshot: value,
       })
       if (!res.write(previous === frame ? ': alive\n\n' : 'data: ' + frame + '\n\n'))
@@ -65,6 +75,10 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     const url = req.url ?? ''
     if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin))
       return deny(403)
+    const identify = () => {
+      const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
+      return devices.identify(token ?? '')
+    }
     if (req.method === 'POST' && url === '/pair') {
       if (Number(req.headers['content-length']) !== 16) return deny(400)
       if (req.headers.origin !== origin.origin || req.headers['content-type'] !== 'text/plain') return deny(403)
@@ -75,7 +89,9 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       })
       req.on('end', () => {
         try {
-          const token = devices.exchange(code)
+          const replace = req.headers.authorization ? identify() : undefined
+          if (req.headers.authorization && !replace) return deny(401)
+          const token = devices.exchange(code, replace)
           if (!token) return deny(401)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
         } catch {
@@ -83,10 +99,6 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
         }
       })
       return
-    }
-    const identify = () => {
-      const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
-      return devices.identify(token ?? '')
     }
     if (req.method === 'POST' && url.startsWith('/actions/')) {
       const action = url.slice('/actions/'.length)
@@ -112,21 +124,39 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
         if (!valid(action, input)) return deny(400)
         try {
           if (!devices.active(device) || scope(ws, origin.origin) !== key) return deny(403)
+          let agent =
+            action === 'create' && availableAgents().includes(input.agent)
+              ? agentRoute({ tool: input.agent })
+              : undefined
+          if (agent) {
+            try {
+              checkStart(ws.root, agent, false)
+            } catch {
+              // A retry may already have a receipt even if the CLI is no longer usable.
+              agent = undefined
+            }
+          }
           const { value } = await callRuntime({
             method: 'remote',
             runId: input.runId,
             workspace: ws,
-            args: { action, input, device, origin: origin.origin },
-            wakeEnv: action === 'decision' || (action === 'chat' && input.name === 'leader') ? cleanEnv() : undefined,
+            args: { action, input, device, agent, origin: origin.origin },
+            wakeEnv:
+              action === 'create' || action === 'decision' || (action === 'chat' && input.name === 'leader')
+                ? cleanEnv()
+                : undefined,
           })
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
         } catch (error) {
           // Never echo Runtime diagnostics, paths or native output to a phone.
           if (error instanceof UncertainDelivery) return deny(503)
           const message = error instanceof Error ? error.message : ''
-          if (message === 'Request changed') return deny(409)
+          if (message === 'Request changed' || message === 'Start key already used for a different request')
+            return deny(409)
           if (
             [
+              'Agent unavailable',
+              'Workspace changed',
               'Recipient changed',
               'Attempt changed. Refresh first',
               'Review on host',

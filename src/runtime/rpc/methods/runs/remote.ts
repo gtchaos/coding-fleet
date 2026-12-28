@@ -1,13 +1,14 @@
+import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { need } from '../../../../governance/git.ts'
-import { send } from '../../../../orchestration/leader.ts'
+import { start, send } from '../../../../orchestration/leader.ts'
 import { control } from '../../../../orchestration/workers.ts'
 import { resolveGate } from '../../../../orchestration/protocol.ts'
 import { isAction, methods, valid } from '../../../../remote/access.ts'
 import { registry, scope, deviceDirectory } from '../../../../remote/devices.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import { binding } from '../../../../store/db/runs/binding.ts'
-import { selectRuns } from '../../../../store/store.ts'
+import { lookupLaunch, selectRuns } from '../../../../store/store.ts'
 import { withWriteSlot } from '../../../../store/lock.ts'
 import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
@@ -17,7 +18,31 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
     !req.role && !req.turn && isAction(action) && valid(action, a) && req.runId === a.runId,
     'Invalid remote request',
   )
+  const authorize = () => {
+    const devices = registry(deviceDirectory(), scope(req.workspace, origin))
+    need(devices.permissions(device).includes(methods[action].permission), 'Access revoked')
+  }
   const ws = selectRuns(req.workspace)
+  if (action === 'create' || action === 'created') {
+    authorize()
+    const key =
+      'mobile.' +
+      createHash('sha256')
+        .update(JSON.stringify([origin, device, a.requestId]))
+        .digest('hex')
+    if (action === 'created') {
+      const name = existsSync(ws.home) ? lookupLaunch(ws.home, key) : undefined
+      return { value: name ? { status: 'queued', runId: runId(ws.runDir(name)) } : { status: 'unknown' } }
+    }
+    const { dir, duplicate } = start(
+      ws.root,
+      { key, agent: a.agent, permissions: 'ask', timeout: 900, multiline: true },
+      a.message,
+      { agent: req.args.agent, home: ws.home, authorize },
+    )
+    const id = runId(dir)
+    return { value: { status: 'queued', runId: id, duplicate }, runId: id, wake: duplicate ? undefined : dir }
+  }
   const dir = ws.list.map(ws.runDir).find((path) => {
     try {
       return runId(path) === req.runId
@@ -32,8 +57,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       dir,
       () => {
         // Recheck after waiting for the writer. Revocation must fence queued requests.
-        const devices = registry(deviceDirectory(), scope(req.workspace, origin))
-        need(devices.permissions(device).includes(methods[action].permission), 'Access revoked')
+        authorize()
         if (action === 'decision') {
           let wake
           const answer = resolveGate(

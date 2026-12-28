@@ -2,7 +2,7 @@
 
 [User guide](guide.md) · [Gateway architecture](design.md#fleet-remote)
 
-Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant messaging, ordinary decisions and stopping individual attempts. Tool permissions, approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
+Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions and stopping individual attempts. Tool permissions, approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
 ## Try it locally
 
@@ -83,20 +83,24 @@ Revocation closes live streams. Stopping the gateway invalidates outstanding cod
 
 ## Grant control to a trusted browser
 
-Run one pairing command on the host. Use a comma-separated subset of the three grants. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access, revoke the old device and pair again.
+Run one pairing command on the host. Use a comma-separated subset of the grants below. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access on a trusted browser, choose **Device → Update pairing**. A valid new code replaces the old credential and grants in one write. Revoke lost devices from the host.
 
 ```sh
 node bin/fleet.ts remote pair --allow decision
+node bin/fleet.ts remote pair --allow chat,create,decision
 node bin/fleet.ts remote pair --allow chat,decision,stop
 ```
 
 | Grant | On the phone | Boundary |
 | --- | --- | --- |
-| chat | Tap Message beside an eligible participant. | Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
+| create | Tap **New chat**, choose an installed agent and send the first message. | Requires chat. Creates a fresh Run with the ask policy. The phone cannot set a model, command, publication policy or workspace. |
+| chat | Type in the bottom composer. Tap Message beside another eligible participant to switch recipients. Check the @name before sending. | Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
 | decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. Approval and tool permission gates remain host-only. |
 | stop | Tap Stop and confirm the named participant. | Request interruption of that supervised attempt. Stopping the Leader leaves its Workers running. Check the subsequent state for completion. |
 
 The gateway accepts no terminal, PID, environment, filesystem path or arbitrary Runtime method from the browser. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
+
+New chat lists installed CLI adapters that can launch without extra model or provider parameters. Sign in on the host first. Selecting a tool does not launch it. The first message uses the same launch receipt as a keyed local start. A matching retry opens the same Run. Check the **Needs you** tab for outstanding decisions. Items labeled **on host** require review in the host TUI.
 
 ### Delivery after a disconnect
 

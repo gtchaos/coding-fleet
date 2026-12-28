@@ -145,10 +145,16 @@ export function choose(repo: string, a: Fields, draft = false) {
 }
 
 // A retry reads the original receipt even if its CLI disappeared or HEAD advanced.
-export function start(repo: string, a: Fields, goal: string) {
+export function start(
+  repo: string,
+  a: Fields,
+  goal: string,
+  host?: { home: string; agent?: Route; authorize: () => void },
+) {
   if (a.key === undefined) return { dir: bootstrap(repo, a, goal), duplicate: false }
   validateKey(a.key)
   const { root, home } = location(repo)
+  if (host) need(host.home === home, 'Workspace changed')
   const request = JSON.stringify([
     root,
     goal,
@@ -173,14 +179,24 @@ export function start(repo: string, a: Fields, goal: string) {
     need(prior.request === request, 'Start key already used for a different request')
     return { dir, duplicate: true }
   }
-  const prior = locked(home, lookup, '.starting')
+  const prior = locked(home, lookup, '.starting', !host)
   if (prior) return prior
-  const agent = choose(repo, a)
-  checkStart(root, agent, a.permissions !== 'ask')
+  const agent = host ? host.agent : choose(repo, a)
+  need(agent && (!host || agent.tool === a.agent), 'Agent unavailable')
+  if (!host) checkStart(root, agent, a.permissions !== 'ask')
   return locked(
     home,
-    () => lookup() ?? { dir: bootstrap(repo, a, goal, agent, { key: a.key, request }), duplicate: false },
+    () => {
+      host?.authorize()
+      return (
+        lookup() ?? {
+          dir: createRun(repo, a, goal, agent, { key: a.key, request }, undefined, host?.home),
+          duplicate: false,
+        }
+      )
+    },
     '.starting',
+    !host,
   )
 }
 

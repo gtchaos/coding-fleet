@@ -44,7 +44,8 @@ export async function dispatch(
   if ('wakeEnv' in req) delete req.wakeEnv
   if (req.method === 'remote') {
     const result = await remoteRequest(req, signal)
-    if (result.wake && req.runId && wakeEnv) ensureWake(result.wake, req.runId, wakeEnv)
+    const id = result.runId ?? req.runId
+    if (result.wake && id && wakeEnv) ensureWake(result.wake, id, wakeEnv)
     return { value: result.value }
   }
   if (req.method === 'inspect') return { value: await inspect(req, signal, emit) }

@@ -83,13 +83,14 @@ export async function withWriteSlot<T>(dir: string, fn: () => T, signal: AbortSi
     await delay(40, undefined, { signal })
   }
 }
-export function locked<T>(dir: string, fn: () => T, name = 'writing') {
+export function locked<T>(dir: string, fn: () => T, name = 'writing', wait = true) {
   const slot = admission.getStore()
   if (slot?.pending && slot.dir === dir && name === 'writing') {
     slot.pending = false
     return fn()
   }
-  const release = acquire(dir, name)!
+  const release = acquire(dir, name, wait)
+  need(release, 'Fleet lock busy')
   try {
     return fn()
   } finally {

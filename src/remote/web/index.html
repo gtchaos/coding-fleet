@@ -29,11 +29,13 @@
         <label for="code">Pairing code</label>
         <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" required>
         <button type="submit">Connect to Fleet</button>
+        <button class="cancel" type="button" hidden>Cancel</button>
         <p id="error" role="alert"></p>
       </form>
       <input id="filter" type="search" enterkeyhint="search" placeholder="Search runs" aria-label="Filter runs" hidden>
       <div id="content"></div>
     </main>
+    <footer id="dock" hidden></footer>
     <dialog aria-labelledby="action-title"></dialog>
     <div role="status" id="notice" hidden></div>
     <nav aria-label="Fleet" hidden>

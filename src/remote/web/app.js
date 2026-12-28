@@ -25,12 +25,19 @@ function disconnect() {
   source?.abort()
   source = undefined
 }
-function pair() {
+function pair(renew = false) {
+  recipient = undefined
+  hideDock()
   sheet.close()
   drafts.clear()
   notice.hidden = true
-  if (credential === localStorage.getItem('fleet.device')) localStorage.removeItem('fleet.device')
-  credential = null
+  if (!renew) {
+    if (credential === localStorage.getItem('fleet.device')) localStorage.removeItem('fleet.device')
+    credential = null
+  }
+  form.querySelector('h1').textContent = renew ? 'Update pairing' : 'Pair this device'
+  form.querySelector('.cancel').hidden = !renew
+  code.value = error.textContent = ''
   history.replaceState(null, '')
   returnTab = undefined
   hiddenOffset = undefined
@@ -48,6 +55,7 @@ function pair() {
   form.hidden = false
   status('Not paired')
 }
+form.querySelector('.cancel').onclick = () => location.reload()
 form.onsubmit = async (event) => {
   event.preventDefault()
   error.textContent = ''
@@ -55,7 +63,7 @@ form.onsubmit = async (event) => {
     const res = await fetch('/pair', {
       redirect: 'error',
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
+      headers: { 'Content-Type': 'text/plain', ...(credential ? { Authorization: 'Bearer ' + credential } : {}) },
       body: code.value.trim(),
     })
     if (res.status === 401) {
@@ -136,6 +144,7 @@ function add(parent, tag, text, cls = '') {
   return el
 }
 const icons = {
+  send: 'M12 20V4m-7 7 7-7 7 7',
   runs: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4z M8 8h8M8 12h5',
   bell: 'M4 17h16l-2-4V9a6 6 0 1 0-12 0v4zM10 20a2.5 2.5 0 0 0 4 0',
   device: 'M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z M11 18h2',
@@ -196,6 +205,8 @@ Array.from(nav.children).forEach((button, index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  recipient = undefined
+  hideDock()
   sheet.close()
   notice.hidden = true
   const restoring = selected && !id && tab === index
@@ -233,10 +244,21 @@ function conversation(run, current) {
   }
   add(content, 'h1', run.title)
   for (const [index, question] of current.decisions.entries()) {
-    const gate = data.allow.includes('decision') && current.questions.find((q) => q.index === index)
+    const ordinary = current.questions.find((q) => q.index === index)
+    const gate = data.allow.includes('decision') && ordinary
     const card = add(content, 'aside', '')
     icon(add(card, 'strong', gate ? 'Needs you' : 'Needs you · Answer on host'), 'bell')
-    add(card, 'p', question)
+    const tool = current.approvals?.some((a) => a.index === index && a.kind === 'tool')
+    add(
+      card,
+      'p',
+      ordinary
+        ? question
+        : tool
+          ? 'Tool permission requested. Review it in Fleet on the host.'
+          : 'Open this run in Fleet on the host to review the approval.',
+    )
+    if (ordinary && !gate) add(card, 'p', 'This device has no decision permission.')
     if (gate) button(card, 'Answer', () => compose('decision', { gate: gate.id }, gate))
   }
   const group = add(content, 'section', '', 'agents')
@@ -248,11 +270,16 @@ function conversation(run, current) {
     add(label, 'small', p.tool)
     add(row, 'span', p.state.replaceAll('_', ' '), 'state ' + p.state)
     if (p.actions) add(row, 'small', p.actions + ' tool calls · ' + p.recent.join(' / '), 'steps')
-    const chat = p.expected && data.allow.includes('chat')
+    const chat = p.expected && data.allow.includes('chat') && (current.participants.length > 1 || dock.hidden)
     const stop = p.attempt && data.allow.includes('stop')
     if (chat || stop) {
       const actions = add(row, 'div', '', 'actions')
-      if (chat) button(actions, 'Message', () => compose('chat', { name: p.name, expected: p.expected }))
+      if (chat)
+        button(actions, 'Message', () => {
+          recipient = { name: p.name, expected: p.expected }
+          syncDock(current)
+          dock.querySelector('textarea').focus()
+        })
       if (stop) button(actions, 'Stop', () => compose('stop', { name: p.name, attempt: p.attempt }), 'stop')
     }
   }
@@ -277,6 +304,7 @@ function render() {
     selected && content.querySelector('article') && document.documentElement.scrollHeight - innerHeight - scrollY < 32
   const { workspace, device, snapshot } = data
   const { runs, current, unavailable } = snapshot
+  if (selected && current && current.id !== selected) return
   const needs = runs.reduce((n, r) => n + r.needs, 0)
   form.hidden = true
   content.replaceChildren()
@@ -290,6 +318,7 @@ function render() {
   if (!search.hidden && filter.value) filter.hidden = false
   back.hidden = !selected
   icon(add(content, 'div', workspace, 'workspace'), 'folder')
+  if (selected) syncDock(current)
   if (selected) {
     conversation(
       runs.find((r) => r.id === selected),
@@ -298,10 +327,20 @@ function render() {
     if (pinned) window.scrollTo(0, document.documentElement.scrollHeight)
     return
   }
-  add(content, 'h1', ['Runs', 'Needs you', 'This device'][tab])
+  const heading = add(content, 'h1', ['Runs', 'Needs you', 'This device'][tab])
+  const canCreate = tab === 0 && data.allow.includes('create')
+  if (canCreate) {
+    heading.className = 'run-heading'
+    const pending = sessionStorage.getItem(pendingKey(device, ''))
+    if (pending) button(heading, 'Check delivery', () => checkDelivery('', pending))
+    else if (data.agents?.length) button(heading, '＋ New chat', () => compose('create', {}), 'primary')
+    else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
+  }
   if (tab === 2) {
     const card = add(content, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
+    add(card, 'p', 'Use a new code from your host to replace access for this browser.')
+    button(card, 'Update pairing', () => pair(true))
     add(card, 'p', 'To disconnect this browser, run this command on the host.')
     add(card, 'code', 'fleet remote revoke ' + device)
     return
@@ -320,12 +359,15 @@ function render() {
         ? 'Try a different title.'
         : tab
           ? 'No decisions waiting for you.'
-          : 'Start a run on your host to see it here.',
+          : canCreate
+            ? 'Your first message starts a conversation.'
+            : 'Start on your host or pair with chat and create access.',
     )
     return
   }
   const list = add(content, 'section', '', 'list')
   for (const r of visible) {
+    const decisions = r.needs - (r.onHost ?? 0)
     const row = add(list, 'button', '', 'run')
     icon(add(row, 'span', '', r.needs ? 'avatar pending-icon' : 'avatar'), r.needs ? 'bell' : 'runs')
     const body = add(row, 'div', '')
@@ -334,7 +376,14 @@ function render() {
     add(
       meta,
       'span',
-      r.needs ? r.needs + ' pending' : r.state.replaceAll('_', ' '),
+      r.needs
+        ? [
+            decisions ? decisions + (decisions === 1 ? ' decision' : ' decisions') : '',
+            r.onHost ? r.onHost + ' on host' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : r.state.replaceAll('_', ' '),
       'state ' + (r.needs ? 'attention' : r.state),
     )
     add(meta, 'span', r.agents + (r.agents === 1 ? ' agent' : ' agents'))
@@ -378,14 +427,22 @@ async function request(action, input) {
   } catch {}
   return { status: 'unknown' }
 }
+function receipt(runId, requestId) {
+  return runId ? request('receipt', { runId, requestId }) : request('created', { requestId })
+}
+function openCreated(result) {
+  history.pushState({ run: result.runId }, '')
+  go(0, result.runId)
+}
 async function checkDelivery(runId, requestId) {
   const device = data.device
   const key = pendingKey(device, runId)
-  const result = await request('receipt', { runId, requestId })
+  const result = await receipt(runId, requestId)
   if (data?.device !== device || selected !== runId || sessionStorage.getItem(key) !== requestId) return
   if (result.status === 'queued') {
     sessionStorage.removeItem(key)
     for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
+    if (!runId) return openCreated(result)
     notify('Message queued')
     render()
   } else if (!sheet.open) {
@@ -412,61 +469,155 @@ async function checkDelivery(runId, requestId) {
     sheet.showModal()
   }
 }
+const dock = document.querySelector('#dock')
+let activeDraft, recipient
+function hideDock() {
+  dock.hidden = true
+  dock.replaceChildren()
+  activeDraft = undefined
+}
+function syncDock(current) {
+  // A stream update can remove a target, but cannot choose a worker for the user.
+  const target =
+    data.allow.includes('chat') &&
+    current?.participants.find(
+      (p) =>
+        p.expected &&
+        (recipient ? p.name === recipient.name && p.expected === recipient.expected : p.name === 'leader'),
+    )
+  if (!target) return hideDock()
+  nav.hidden = true
+  recipient = { name: target.name, expected: target.expected }
+  compose('chat', recipient)
+}
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--dock-height', dock.offsetHeight + 'px')
+}).observe(dock)
+function fitKeyboard() {
+  const viewport = window.visualViewport
+  const inset =
+    viewport && viewport.scale === 1 && dock.contains(document.activeElement)
+      ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop)
+      : 0
+  dock.style.bottom = inset + 'px'
+}
+window.visualViewport?.addEventListener('resize', fitKeyboard)
+window.visualViewport?.addEventListener('scroll', fitKeyboard)
+dock.addEventListener('focusout', () => requestAnimationFrame(fitKeyboard))
+dock.addEventListener('focusin', fitKeyboard)
+
+function sendIcon(submit) {
+  submit.replaceChildren()
+  icon(submit, 'send')
+  submit.setAttribute('aria-label', 'Send message')
+}
 function compose(action, target, gate) {
   const runId = selected
   const device = data.device
   const key = pendingKey(device, runId)
-  const chat = action === 'chat'
+  const create = action === 'create'
+  const inline = action === 'chat'
+  const chat = create || inline
   const stop = action === 'stop'
   const id = JSON.stringify([device, runId, action, target])
   const draft = drafts.get(id) ?? { message: '' }
   drafts.set(id, draft)
-  const title = stop ? 'Stop ' + target.name + '?' : chat ? 'Message ' + target.name : 'Answer decision'
-  sheet.replaceChildren()
-  const heading = add(sheet, 'h2', title)
-  heading.id = 'action-title'
-  const explanation = stop
-    ? 'Only this attempt will be stopped. Other agents can keep working.'
-    : chat
-      ? 'Instructions may run commands or change files.'
-      : gate.body
-  add(sheet, 'p', explanation)
-  const feedback = add(sheet, 'p', '', 'feedback')
-  feedback.setAttribute('role', 'status')
+  const surface = inline ? dock : sheet
+  if (inline) {
+    if (activeDraft === draft) return
+    activeDraft = draft
+    dock.hidden = false
+  }
+  surface.replaceChildren()
+  const title = create
+    ? 'New chat'
+    : stop
+      ? 'Stop ' + target.name + '?'
+      : inline
+        ? 'Message ' + target.name
+        : 'Answer decision'
+  if (!inline) {
+    add(sheet, 'h2', title).id = 'action-title'
+    add(
+      sheet,
+      'p',
+      create
+        ? 'Tool approvals stay on the host.'
+        : stop
+          ? 'Only this attempt will be stopped. Other agents can keep working.'
+          : gate.body,
+    )
+  }
+  const editor = chat ? add(surface, 'div', '', 'composer') : surface
   let field
   if (!stop) {
     if (gate?.options.length) {
-      field = add(sheet, 'select', '')
+      field = add(editor, 'select', '')
       for (const option of gate.options) add(field, 'option', option).value = option
       if (draft.message) field.value = draft.message
     } else {
-      field = add(sheet, chat ? 'textarea' : 'input', '')
+      field = add(editor, chat ? 'textarea' : 'input', '')
       field.maxLength = 4000
       field.value = draft.message
-      field.placeholder = chat ? 'Write a message…' : 'Your answer'
+      field.placeholder = create ? 'What would you like to work on?' : inline ? title + '…' : 'Your answer'
     }
     field.setAttribute('aria-label', title)
     field.oninput = () => {
       draft.message = field.value
+      if (chat) {
+        sizeField()
+        if (draft.uncertain) retryButton()
+      }
     }
     if (draft.requestId) field.disabled = true
   }
-  const actions = add(sheet, 'div', '', 'actions')
-  const cancel = button(actions, 'Cancel', () => sheet.close())
-  const submit = button(
-    actions,
-    stop ? 'Stop attempt' : draft.requestId ? 'Retry same message' : chat ? 'Send' : 'Answer',
-    submitAction,
-    stop ? 'stop' : 'primary',
-  )
-  sheet.showModal()
-  if (field && !field.disabled) field.focus()
+  const actions = add(editor, 'div', '', chat ? 'composer-bar' : 'actions')
+  let picker, cancel
+  if (create) {
+    picker = add(actions, 'select', '')
+    picker.setAttribute('aria-label', 'Agent')
+    for (const name of data.agents)
+      add(picker, 'option', { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini' }[name] ?? name).value = name
+    if (draft.agent) picker.value = draft.agent
+    picker.onchange = () => {
+      draft.agent = picker.value
+    }
+    picker.disabled = !!draft.requestId
+  } else if (inline) {
+    const label = add(actions, 'strong', '@' + target.name)
+    icon(label, target.name === 'leader' ? 'leader' : 'agent')
+  }
+  if (!inline) cancel = button(actions, 'Cancel', () => sheet.close(), create ? 'plain' : '')
+  const submit = button(actions, stop ? 'Stop attempt' : chat ? '' : 'Answer', submitAction, stop ? 'stop' : 'primary')
+  const feedback = add(surface, 'p', '', 'feedback')
+  feedback.setAttribute('role', 'status')
+  if (chat) {
+    sendIcon(submit)
+    if (draft.requestId) feedback.textContent = 'Check delivery before sending another message.'
+  }
+  if (!inline) sheet.showModal()
+  if (chat) {
+    sizeField()
+    if (draft.uncertain) retryButton()
+  }
+  if (!inline && field && !field.disabled) field.focus()
+  function sizeField() {
+    field.style.height = 'auto'
+    field.style.height = field.scrollHeight + 'px'
+    submit.disabled = !field.value.trim() || !!draft.requestId
+  }
+  function retryButton() {
+    submit.textContent = 'Retry'
+    submit.setAttribute('aria-label', 'Retry same message')
+    submit.disabled = false
+  }
   async function submitAction() {
     if (!stop && !field.value.trim()) {
       feedback.textContent = 'Enter a message first.'
       return
     }
-    const body = { runId, ...target }
+    const retrying = !!draft.requestId
+    const body = create ? { agent: picker.value } : { runId, ...target }
     if (!stop) body.message = field.value
     if (chat) {
       const pending = sessionStorage.getItem(key)
@@ -478,38 +629,63 @@ function compose(action, target, gate) {
       body.requestId = draft.requestId
       sessionStorage.setItem(key, draft.requestId)
     }
-    cancel.disabled = submit.disabled = true
+    draft.uncertain = false
+    if (cancel) cancel.disabled = true
+    submit.disabled = true
     if (field) field.disabled = true
+    if (picker) picker.disabled = true
     feedback.textContent = 'Submitting…'
     let result = await request(action, body)
+    // A refused retry cannot settle the first request.
+    if (retrying && result.status === 'refused') result = { status: 'unknown' }
     if (chat && result.status === 'unknown') {
-      const receipt = await request('receipt', { runId, requestId: body.requestId })
-      if (receipt.status === 'queued') result = receipt
+      const saved = await receipt(runId, body.requestId)
+      if (saved.status === 'queued') result = saved
     }
+    draft.uncertain = chat && result.status === 'unknown'
     const success = ['queued', 'recorded', 'requested'].includes(result.status)
     if (success && drafts.get(id) === draft) drafts.delete(id)
+    if (result.status === 'refused') {
+      delete draft.requestId
+    }
     if (chat && sessionStorage.getItem(key) === body.requestId && (success || result.status === 'refused'))
       sessionStorage.removeItem(key)
-    if (!sheet.open || !submit.isConnected || selected !== runId || data?.device !== device) {
+    if ((!inline && !sheet.open) || !submit.isConnected || selected !== runId || data?.device !== device) {
+      if (activeDraft === draft) hideDock()
       if (data?.device === device && selected === runId) render()
       return
     }
     if (success) {
-      sheet.close()
+      if (!inline) sheet.close()
+      if (inline) {
+        draft.message = field.value = ''
+        sendIcon(submit)
+        delete draft.requestId
+        drafts.set(id, draft)
+        feedback.textContent = ''
+        field.disabled = false
+        sizeField()
+      }
+      if (create) return openCreated(result)
       notify({ queued: 'Message queued', recorded: 'Decision recorded', requested: 'Stop requested' }[result.status])
       connect()
       return
     }
-    cancel.disabled = false
+    if (cancel) cancel.disabled = false
     if (result.status === 'refused') {
-      delete draft.requestId
+      if (chat) {
+        sendIcon(submit)
+        if (picker) picker.disabled = false
+        field.disabled = submit.disabled = false
+        feedback.textContent = inline
+          ? 'Message refused. Refresh and check access.'
+          : 'Could not start. Check access and the agent setup on the host.'
+        return
+      }
       feedback.textContent = 'Request refused. Refresh the run and check access.'
     } else {
       feedback.textContent = 'Delivery unknown. Check the latest run state before retrying.'
-      if (chat) {
-        submit.textContent = 'Retry same message'
-        submit.disabled = false
-      }
+      if (chat) retryButton()
     }
     render()
   }
@@ -518,6 +694,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     sheet.close()
     disconnect()
+    hideDock()
     if (data) hiddenOffset = scrollY
     content.replaceChildren()
     data = undefined
