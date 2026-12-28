@@ -1,6 +1,6 @@
 # Using Coding Fleet
 
-[Overview](../README.md) · [Chat commands](#chat-commands) · [Agents](#work-with-agents) · [Shortcuts](#shortcuts) · [Notifications](#notifications) · [Recovery](#leave-and-return) · [Pull requests](#open-a-pull-request) · [CLI reference](#cli-reference)
+[Overview](../README.md) · [Chat commands](#chat-commands) · [Usage](#usage) · [Agents](#work-with-agents) · [Shortcuts](#shortcuts) · [Notifications](#notifications) · [Recovery](#leave-and-return) · [Fleet Remote](remote.md) · [Pull requests](#open-a-pull-request) · [CLI reference](#cli-reference)
 
 ## Start a conversation
 
@@ -71,6 +71,8 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
 
+### Usage
+
 Switch `/usage` tabs with **←/→**, **Tab**, **Shift+Tab** or **1–2**. Press **?** for shortcuts. **Esc** closes help, leaves chart focus or returns to chat.
 
 - **Overview** shows what each agent reported on its latest attempt. Token details cover the last call, turn or session as labeled. Bars show context and account usage. Agents can share limits. Account windows use the latest native Codex or Claude report for that attempt. Remaining percentage comes from reported utilization, never token totals. Reset times come from the native timestamp, shown in local time with a countdown at page opening. A past reset needs a new report before showing a balance. **?** means unavailable.
@@ -85,6 +87,8 @@ Fleet reads the default local histories under `~/.codex/sessions`, `~/.codex/arc
 Each response counts on its local date. For matching sessions, native records take precedence over Fleet attempt totals. Unmatched Fleet attempts use their recorded tokens and local start date. External sessions appear as **External** under role. Use **g** to inspect them. Missing data can make totals incomplete. Records without a matching session ID cannot always be reconciled.
 
 Press **Shift+R** in Statistics to refresh history and clear the model filter. Reopen `/usage` to refresh Overview. The private, rebuildable cache at `~/.coding-fleet/usage-v1.json` stores file checkpoints, usage metadata (including local directories and session IDs) and reported limits. It excludes conversation text and credentials. No provider requests are made.
+
+### Sign-in
 
 Sign-in support depends on the installed CLI. Fleet can start native authentication for Codex, Claude, agy and Pi. For Pi, choose the provider too. **Ready** means the provider can be used. It does not identify the active account. If the status is **Unknown**, check it in the native CLI. Use the native CLI directly to sign out, switch accounts or sign in with an unsupported version.
 
@@ -150,7 +154,7 @@ Image paste uses the clipboard on the machine running Fleet. Sent images stay in
 
 ## Notifications
 
-Fleet defaults to desktop alerts for all five events. **Automatic alerts are quiet while any Fleet dashboard has that Run open.** A test sends immediately, even with the dashboard open.
+Fleet defaults to desktop alerts for all five events. **Automatic alerts are quiet while any Fleet dashboard has that Run open.** Checking a Run from a paired phone leaves alerts active. A test sends immediately, even with the dashboard open.
 
 Open `/notify` to see the active channel, its source and the enabled events. Settings apply across repositories.
 
@@ -209,6 +213,8 @@ For a temporary override, launch `FLEET_NOTIFY=off fleet` or `FLEET_NOTIFY="slac
 ## Leave and return
 
 Name the thread with `/rename Parser cleanup` before leaving. Use `/quit` to leave managed work running. A new `fleet` opens a blank chat. Type `/resume` to pick a saved Run, or use `fleet list` and `fleet --resume ID` from the shell.
+
+Windows using the same installation and profile [share a Runtime](design.md#how-windows-share-a-runtime). Each window keeps its own drafts and selection. If you lose the connection after sending a message, check the saved conversation before sending it again. The Runtime may already have accepted it.
 
 **Reopening a Run doesn't restart a stopped agent.** If a worker looks stuck, inspect it first. Replace `backend` with its task name. Add `--run NAME` to select a specific Run.
 
@@ -305,6 +311,10 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | `fleet status` | Show team progress. Add a task name for details or `--watch` for a live view. |
 | `fleet history` | Inspect private Run state and audit evidence. Keep the output local. |
 
+### Fleet Remote
+
+Start `fleet remote serve --workspace PATH` in a dedicated terminal. Run `fleet remote pair` in another terminal to issue a read-only pairing code. Manage access with `fleet remote devices` and `fleet remote revoke DEVICE_ID`. Use `fleet remote stop` to stop just the gateway. See [phone setup and optional grants](remote.md) before connecting another device.
+
 ### Workers and sessions
 
 | Shell command | Use |
@@ -326,8 +336,11 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 | --- | --- |
 | `fleet send backend --message "Test timeouts"` | Send guidance. Add `--require-ack --key retry-1` for a tracked instruction. |
 | `fleet send leader --note "Tests running"` | Active worker only. Report progress without waking the leader. |
-| `fleet inbox --limit 10` | Read recent history. Use `--pending` to inspect outstanding items or `--take` to claim eligible messages oldest first. |
-| `fleet ack ID` | Acknowledge a processed event. Questions need a reply. |
+| `fleet inbox --limit 10` | Read recent history. Use `--pending` to inspect outstanding items. |
+| `fleet inbox --id ID --json` | Inspect one message without claiming or acknowledging it. |
+| `fleet inbox --take` | Claim eligible messages by priority (urgent, high, normal), oldest first within each priority. |
+| `fleet ack ID [ID ...]` | Acknowledge processed events together. Questions need a reply. |
+| `fleet inbox --take --ack ID1 --ack ID2` | Confirm processed messages and claim up to 50 more in one transaction. |
 | `fleet ask "Retry once?"` | Worker only. Wait for the leader or add `--human` to ask the user. |
 | `fleet reply ID --message "Retry once"` | Answer a worker’s question. |
 | `fleet gates` | List human decisions. |

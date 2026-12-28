@@ -39,6 +39,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
 | `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
 | `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
+| `/usage` | Check [reported limits and token history](docs/guide.md#usage) for this project or across local projects. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 
 ## PR review requests
@@ -53,7 +54,11 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 
 ## How it works
 
-![The TUI and CLI share a local runtime that coordinates native agents. Checks, independent review and authorization govern publication of the integrated commit.](docs/images/architecture.svg)
+![Fleet chat, CLI and the optional phone gateway share a local Runtime. It coordinates native agents, Git worktrees, SQLite and reviewed delivery.](docs/images/architecture.svg)
+
+Open `fleet` in several terminals and each window keeps its own drafts. Windows using the same profile and installation [share a local Runtime](docs/design.md#how-windows-share-a-runtime). Close a window and managed work can continue. Use `/resume` to reconnect.
+
+[Fleet Remote](docs/remote.md) lets you check a Run from a paired phone. Access starts read-only. On the host you can grant chat, answers to ordinary questions or the ability to stop a specific attempt.
 
 [Follow a checkout bug from two parallel fixes to one reviewed commit](docs/design.md#one-checkout-bug-two-workers).
 
@@ -68,6 +73,8 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 
 ## Development
 
+**Upgrading from a JSON-based build?** Finish active Runs there first. The [SQLite store](docs/design.md#what-survives-when-you-leave) starts with fresh Run history.
+
 From a checkout of `main`, try the latest code without replacing your installed version.
 
 ```sh
@@ -75,4 +82,8 @@ npm ci --ignore-scripts
 ./bin/fleet.ts
 ```
 
-[Tests and setup](docs/development.md) · [Contributor guide](AGENTS.md) · [Apache 2.0](LICENSE)
+[Tests and setup](docs/development.md) · [Contributor guide](AGENTS.md)
+
+## Acknowledgements
+
+Thanks to [Orca](https://github.com/stablyai/orca), [Pi TUI](https://github.com/earendil-works/pi/tree/main/packages/tui) and [Codex CLI](https://github.com/openai/codex) for the inspiration.

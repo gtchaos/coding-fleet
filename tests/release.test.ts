@@ -21,6 +21,7 @@ function fixture(t: import('node:test').TestContext) {
     'install.sh',
     'README.md',
     'LICENSE',
+    'THIRD_PARTY_NOTICES.md',
     'CHANGELOG.md',
     'package.json',
     'package-lock.json',
@@ -71,6 +72,9 @@ test('released CLI and skills switch together, same version is a no-op', (t) => 
   assert.equal(f.run('--version').stdout.trim(), 'v0.2.0')
   assert.match(f.run('--help').stdout, /update/)
   assert.ok(fs.existsSync(path.join(f.skill, 'references/roles.md')))
+  for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'src/store/db/ORCA-LICENSE']) {
+    assert.equal(fs.readFileSync(path.join(f.current, file), 'utf8'), fs.readFileSync(path.join(root, file), 'utf8'))
+  }
   assert.match(f.run('update').stdout, /Already current/)
   // The installer never runs npm, so the archive carries what the TUI imports and nothing used only for development.
   const load = spawnSync(

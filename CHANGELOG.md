@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+- **Before upgrading from JSON storage**, finish active Runs with the old build. The shared local Runtime uses [SQLite](docs/design.md#what-survives-when-you-leave) across projects and does not import old Runs. Reopen a saved SQLite Run with `/resume`.
+
+- Check a Run from a paired phone with [Fleet Remote](docs/remote.md). Pairing starts read-only. The host can grant chat, ordinary decisions and stopping a specific attempt separately.
+
+- Switch Coding Fleet to the [MIT License](LICENSE). Release archives include [third-party notices](THIRD_PARTY_NOTICES.md).
+
 - Use `/notify` to search channels, edit events, send a test or turn alerts off. The webhook field hides pasted URLs. Saving in chat leaves testing to you. The shell command `fleet notify` still tests a new channel immediately.
 
 - Use `/agents` to switch conversations or select an agent, including **Auto** in a blank chat. Before the first message, `/model` opens the selected agent’s models and reasoning settings directly. Existing Runs keep their configuration.
 
 - `fleet --help` fits an 80×24 terminal. It lists seven common commands first and groups the rest by purpose. Use `fleet COMMAND --help` for arguments and examples.
 
-- Compare agents in `/usage`. See reported tokens, context use, remaining account limits and time until reset. Press **Esc** to return to the conversation.
+- Open [`/usage`](docs/guide.md#usage) for reported context and account limits in Overview. In Statistics, compare local token history over 7, 30 or 365 days. Press **s** to switch between this project and all local projects.
 
 - Removed `/stop` and `/logout`. In `/ps`, highlight a terminal or local command and press **s** to stop it. Use `/login` to check status or sign in. Resume paused tasks with **r** in Command Center. Sign out in the native CLI.
 

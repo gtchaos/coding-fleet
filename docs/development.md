@@ -12,6 +12,22 @@ Run `npm run format`, then `npm run typecheck`, `npm run lint` and [choose tests
 
 Tests use temporary Git repositories and simulated agents. On macOS, enable keyboard tests with `export FLEET_TEST_PTY_PYTHON="$(command -v python3)"` using Python 3.9 or later.
 
+## Architecture diagram
+
+The [README](../README.md#how-it-works) and [design guide](design.md) use the same SVG. Edit the [Graphviz source](images/architecture.dot), then run this from the repository root with Graphviz installed.
+
+```sh
+dot -Tsvg docs/images/architecture.dot -o docs/images/architecture.svg
+```
+
+Preview the SVG in both documents and commit it alongside the source. Running Fleet requires no Graphviz installation.
+
+## Crediting other projects
+
+For design influences, link the project in [Acknowledgements](../README.md#acknowledgements). Link to specific upstream examples in the relevant design notes.
+
+When adapting code, identify the upstream revision and the affected files in [third-party notices](../THIRD_PARTY_NOTICES.md). Preserve the original copyright and license notices. For a bundled dependency, check the locked version and the files that ship in the archive. Include any required notices missing from the package and verify the installed files with `node --test tests/release.test.ts`.
+
 ## Optional live smoke test
 
 **These commands use your signed-in account and may incur charges.** Choose one. The [smoke test](../scripts/smoke.ts) uses a temporary repository and up to four turns to verify that a per-turn session and, where the agent has one, a live session can recall a random identifier. It prints the CLI version to record as the adapter's `checked` entry. That entry alone sets the adapter's [tier](guide.md#agent-support), so record it only from a run you made. Rerun it for every Supported agent before a release and after its CLI changes.

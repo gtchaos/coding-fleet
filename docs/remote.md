@@ -1,5 +1,7 @@
 # Fleet Remote
 
+[User guide](guide.md) · [Gateway architecture](design.md#fleet-remote)
+
 Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant messaging, ordinary decisions and stopping individual attempts. Tool permissions, approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
 ## Try it locally

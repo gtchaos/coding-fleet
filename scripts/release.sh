@@ -28,7 +28,7 @@ for (const [dir,locked] of Object.entries(packages)) {
   console.log(dir)
 }')
 # $modules is a list of package folders, so it is split on purpose.
-tar -czf "dist/$asset" --exclude='*.map' $modules bin src skills/fleet package.json install.sh LICENSE README.md CHANGELOG.md
+tar -czf "dist/$asset" --exclude='*.map' $modules bin src skills/fleet package.json install.sh LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md
 cp install.sh dist/
 cd dist
 node -e 'const fs=require("node:fs"),file=process.argv[1];console.log(require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex")+"  "+file)' "$asset" > SHA256SUMS
