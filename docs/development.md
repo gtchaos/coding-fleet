@@ -18,7 +18,7 @@ To measure cold chat startup locally, run the terminal regression with timing di
 FLEET_TEST_STARTUP_TIMINGS=1 node --test --test-name-pattern='a cold start keeps' tests/live.test.ts
 ```
 
-The test measures launch to the first observed draft frame, then the Enter write to the first observed queued frame. The harness polls the screen about every 20 ms, so repeat runs and compare medians on the same idle machine. It uses an isolated profile and a simulated agent; it does not measure provider latency. The durations are diagnostics, not pass/fail thresholds.
+The test measures launch to the first observed draft frame, then the Enter write to the first visible feedback (`Sending…` or `Queued`) and to the first observed `Queued` frame. The harness polls the screen about every 20 ms, so repeat runs and compare medians on the same idle machine. It uses an isolated profile and a simulated agent; it does not measure provider latency. The durations are diagnostics, not pass/fail thresholds.
 
 ## Architecture diagram
 

@@ -130,6 +130,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     if (cmd === 'tui' && target) return runtime.watch(target).catch(() => undefined)
   }
   let navigation = 0
+  let opening: number | undefined
   let visit = await watchRun(dir)
   let absent: Block | undefined = away(visit?.since, snapshot)
   function leave() {
@@ -344,7 +345,9 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   function mode() {
     const row = data.tasks[index]
     return !dir
-      ? ''
+      ? opening === navigation
+        ? 'Sending…'
+        : ''
       : changed()
         ? 'Target changed · Esc to reopen'
         : panes.has(chat)
@@ -865,7 +868,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     tui.requestRender(true)
   }
   let choosePermissions = false
-  let opening = false
   function startNewRun(goal: string, agent: Route | undefined, fresh = false, images?: DraftImage[]) {
     const opts = fresh
       ? { ...options, fleet: undefined, publish: undefined, key: undefined }
@@ -874,8 +876,8 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     function start(permissions: 'ask' | 'auto', remember = false) {
       const selected = agent ?? choose(repo, { ...opts, catalog })
       const origin = navigation
-      if (opening) throw Error('Opening a conversation. Wait for the first message.')
-      opening = true
+      if (opening !== undefined) throw Error('Opening a conversation. Wait for the first message.')
+      opening = origin
       queue(
         async (committed) => {
           try {
@@ -904,7 +906,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
             if (!options.permissions) catalog.permissions = undefined
             throw error
           } finally {
-            opening = false
+            opening = undefined
           }
         },
         () => {
