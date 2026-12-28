@@ -710,9 +710,18 @@ function compose(action, target, gate) {
     if (result.status === 'refused') {
       delete draft.requestId
     }
-    if (chat && sessionStorage.getItem(key) === body.requestId && (success || result.status === 'refused'))
+    const composerOpen =
+      !document.hidden && (inline || sheet.open) && submit.isConnected && selected === runId && data?.device === device
+    // A late create receipt is the way back to the new Run when its composer is gone.
+    const keepReceipt = create && result.status === 'queued' && !composerOpen
+    if (
+      chat &&
+      !keepReceipt &&
+      sessionStorage.getItem(key) === body.requestId &&
+      (success || result.status === 'refused')
+    )
       sessionStorage.removeItem(key)
-    if ((!inline && !sheet.open) || !submit.isConnected || selected !== runId || data?.device !== device) {
+    if (!composerOpen) {
       if (activeDraft === draft) hideDock()
       if (data?.device === device && selected === runId) render()
       return

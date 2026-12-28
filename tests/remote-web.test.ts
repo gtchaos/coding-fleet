@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
@@ -10,7 +10,16 @@ class Element extends EventTarget {
   textContent = ''
   value = ''
   hidden = true
+  open = false
+  isConnected = true
+  style = {}
+  onclick?: () => unknown
   classList = { toggle() {} }
+  readonly tag: string
+  constructor(tag = '') {
+    super()
+    this.tag = tag
+  }
   append(...children: Element[]) {
     this.children.push(...children)
   }
@@ -24,13 +33,26 @@ class Element extends EventTarget {
     return null
   }
   setAttribute() {}
-  close() {}
+  focus() {}
+  close() {
+    this.open = false
+  }
+  showModal() {
+    this.open = true
+  }
+  find(predicate: (node: Element) => boolean): Element | undefined {
+    if (predicate(this)) return this
+    for (const child of this.children) {
+      const match = child.find(predicate)
+      if (match) return match
+    }
+  }
   get text(): string {
     return [this.textContent, ...this.children.map((child) => child.text)].join(' ')
   }
 }
 
-test('Remote resumes a visible Run when network returns and ignores the superseded stream', async (t) => {
+function remotePage(t: TestContext) {
   const elements = new Map<string, Element>()
   const element = (key: string) => {
     if (!elements.has(key)) elements.set(key, new Element())
@@ -41,22 +63,25 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   const document = Object.assign(new EventTarget(), {
     hidden: false,
     querySelector: element,
-    createElement: () => new Element(),
+    createElement: (tag: string) => new Element(tag),
     createElementNS: () => new Element(),
   })
   const window = Object.assign(new EventTarget(), { scrollTo() {} })
   const navigator = { onLine: true }
-  const requests: { url: string; signal: AbortSignal; reply: (response: Response) => void }[] = []
+  const requests: { url: string; signal: AbortSignal; body?: string; reply: (response: Response) => void }[] = []
+  const storage = new Map<string, string>()
   const timers = new Set<NodeJS.Timeout>()
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
   runInNewContext(readFileSync(new URL('../src/remote/web/app.js', import.meta.url), 'utf8'), {
     AbortController,
+    AbortSignal,
+    crypto,
     document,
-    fetch: (url: string, { signal }: { signal: AbortSignal }) =>
-      new Promise<Response>((reply) => requests.push({ url, signal, reply })),
-    history: {},
+    fetch: (url: string, { signal, body }: { signal: AbortSignal; body?: string }) =>
+      new Promise<Response>((reply) => requests.push({ url, signal, body, reply })),
+    history: { pushState() {} },
     localStorage: { getItem: () => 'paired-device' },
     location: { protocol: 'http:' },
     navigator,
@@ -64,7 +89,11 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
       observe() {}
     },
     scrollY: 0,
-    sessionStorage: { getItem: () => null },
+    sessionStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
     setTimeout: (...args: Parameters<typeof setTimeout>) => {
       const timer = setTimeout(...args)
       timers.add(timer)
@@ -88,17 +117,20 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   function stream(index: number) {
     let output: ReadableStreamDefaultController<Uint8Array>
     requests[index].reply(new Response(new ReadableStream({ start: (controller) => (output = controller) })))
-    return (body: string, run?: string) => {
+    return (body: string, run?: string, allow: string[] = []) => {
       const snapshot = {
         runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
         current: run && { id: run, decisions: [], participants: [], messages: [{ from: 'leader', body }] },
       }
-      output.enqueue(
-        new TextEncoder().encode('data: ' + JSON.stringify({ workspace: body, allow: [], snapshot }) + '\n\n'),
-      )
+      const frame = { workspace: body, allow, snapshot, device: 'phone', agents: ['codex'] }
+      output.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'))
     }
   }
+  return { element, status, content, requests, network, select, visibility, stream }
+}
 
+test('Remote resumes a visible Run when network returns and ignores the superseded stream', async (t) => {
+  const { status, content, requests, network, select, visibility, stream } = remotePage(t)
   assert.deepEqual(
     requests.map((r) => r.url),
     ['/events'],
@@ -135,4 +167,46 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   assert.equal(requests.length, 3)
   visibility(false)
   assert.equal(requests[3].url, '/events/demo')
+})
+
+test('Remote can reopen a chat created while the phone was in the background without sending again', async (t) => {
+  const { element, requests, visibility, stream } = remotePage(t)
+  const click = (root: string, label: string) => {
+    const button = element(root).find((el) => el.tag === 'button' && el.textContent === label)
+    assert.ok(button?.onclick, `expected ${label || 'Send'} in ${root}`)
+    return button.onclick()
+  }
+  stream(0)('Run list', undefined, ['create'])
+  await setImmediate()
+  click('#content', '＋ New chat')
+  const draft = element('dialog').find((el) => el.tag === 'textarea')
+  const agent = element('dialog').find((el) => el.tag === 'select')
+  assert.ok(draft && agent)
+  draft.value = 'Prepare a fix'
+  agent.value = 'codex'
+  const submitted = click('dialog', '')
+  assert.equal(requests[1].url, '/actions/create')
+  const { requestId, ...firstMessage } = JSON.parse(requests[1].body!)
+  assert.ok(requestId)
+  assert.deepEqual(firstMessage, { agent: 'codex', message: 'Prepare a fix' })
+
+  visibility(true)
+  assert.equal(element('dialog').open, false)
+  const result = { status: 'queued', runId: 'demo' }
+  requests[1].reply(Response.json(result))
+  await submitted
+  assert.equal(requests.length, 2)
+
+  visibility(false)
+  assert.equal(requests[2].url, '/events')
+  stream(2)('Run list', undefined, ['create'])
+  await setImmediate()
+  assert.doesNotMatch(element('#content').text, /New chat/)
+  const checked = click('#content', 'Check delivery')
+  assert.equal(requests[3].url, '/actions/created')
+  assert.deepEqual(JSON.parse(requests[3].body!), { requestId })
+  requests[3].reply(Response.json(result))
+  await checked
+  assert.equal(requests[4].url, '/events/demo')
+  assert.equal(requests.filter(({ url }) => url === '/actions/create').length, 1)
 })
