@@ -17,7 +17,7 @@ export function workspace(repo: string) {
   need(fs.statSync(cwd).isDirectory(), 'Select a directory')
   let top
   try {
-    top = gitResult(cwd, ['rev-parse', '--show-toplevel'], { ...process.env, LC_ALL: 'C' })
+    top = gitResult(cwd, ['rev-parse', '--show-toplevel', '--git-common-dir'], { ...process.env, LC_ALL: 'C' })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
@@ -28,8 +28,14 @@ export function workspace(repo: string) {
       throw Error(reason)
     return { root: cwd, home: folderHome(cwd), repository: false }
   }
-  const root = fs.realpathSync(top.stdout.toString().trimEnd())
-  const common = fs.realpathSync(path.resolve(root, git(root, 'rev-parse', '--git-common-dir').trimEnd()))
+  // Git separates the paths with LF. Query them separately only when a path itself contains LF.
+  const paths = new TextDecoder('utf8', { fatal: true }).decode(top.stdout).replace(/\n$/, '').split('\n')
+  const [worktree, shared] =
+    paths.length === 2
+      ? paths
+      : ['--show-toplevel', '--git-common-dir'].map((flag) => git(cwd, 'rev-parse', flag).replace(/\n$/, ''))
+  const root = fs.realpathSync(worktree)
+  const common = fs.realpathSync(path.resolve(cwd, shared))
   return { root, home: path.join(common, 'fleet-node'), repository: true }
 }
 

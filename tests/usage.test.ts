@@ -226,6 +226,12 @@ test('late global history cannot replace project results and scope failures stay
 test('linked worktrees share one project while same-named folder and Git Runs stay distinct', (t) => {
   const { cwd, tmp, git } = repo(t)
   const ws = workspace(cwd)
+  const nested = path.join(cwd, 'nested')
+  fs.mkdirSync(nested)
+  assert.deepEqual(workspace(nested), ws)
+  const multiline = path.join(tmp, 'linked\nworktree')
+  git(cwd, 'worktree', 'add', '-q', '--detach', multiline, 'HEAD')
+  assert.equal(workspace(multiline).home, ws.home)
   const linked = path.join(tmp, 'linked')
   git(cwd, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
   const worktree = workspace(linked)

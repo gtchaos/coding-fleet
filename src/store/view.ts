@@ -407,8 +407,3 @@ export function summaries({ list, runDir }: Pick<ReturnType<typeof location>, 'l
     })
     .sort((a, b) => b.updated.localeCompare(a.updated))
 }
-
-export function filtered(data: ReturnType<typeof view>, filter: 'ready' | 'blocked' | 'running') {
-  const ids = new Set(data.progress[filter])
-  return { ...data, tasks: data.tasks.filter((t) => ids.has(t.task) || (!t.type && t.state === filter)) }
-}
