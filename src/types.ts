@@ -191,6 +191,7 @@ export interface Task {
   dispatch?: { id: string; pid: number; startedAt: string }
   dispatchError?: string
   dispatchFailures?: number
+  separateStartFailures?: boolean
   runLimit?: number
   /** A terminal a person has open on its session. */
   attachment?: { id: string; pid: number; startedAt: string }

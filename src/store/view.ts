@@ -154,9 +154,10 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
                   : pr?.review === 'APPROVED'
                     ? 'approved'
                     : 'awaiting_review'
+  const independentWork = ready.length || running.length || inspect.length || integrate.length
   const nextAction = stopped.length
     ? 'user_stopped'
-    : exhausted.includes('review') || (exhausted.length && !ready.length && !running.length)
+    : exhausted.includes('review') || (exhausted.length && !independentWork)
       ? 'budget_exhausted'
       : login.length
         ? 'login_required'

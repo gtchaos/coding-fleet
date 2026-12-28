@@ -7,10 +7,9 @@ import { callHost } from '../runtime/jobs/actions.ts'
 import { UncertainDelivery } from '../runtime/rpc/client.ts'
 import { caller } from './caller.ts'
 import { need } from '../governance/git.ts'
-import { runLimit, strikes } from '../store/rules.ts'
 import { edit, task } from '../store/store.ts'
 import { actor, failedDispatch, post } from './protocol.ts'
-import { available, ready, launch, reserveWorktree } from './workers.ts'
+import { authorizeAttempt, available, ready, launch, reserveWorktree } from './workers.ts'
 
 /** Whether a person's message starts this task. Otherwise it waits in the task's inbox. */
 export const startsOnMessage = (t: Task) =>
@@ -31,17 +30,7 @@ export function dispatch(
       ['pending', 'claimed', 'dispatch_failed'].includes(t.state) && t.agent.tool !== 'native',
       'Dispatch needs a ready external task',
     )
-    if (strikes(t) >= runLimit(t)) {
-      need(
-        once && !caller().role,
-        'Task stopped after ' +
-          strikes(t) +
-          ' failures in a row. A user may authorize fleet dispatch ' +
-          name +
-          ' --once',
-      )
-      t.runLimit = strikes(t) + 1
-    }
+    authorizeAttempt(s, t, { once })
     need(!verifyOnly || t.transfer || t.type === 'verify', 'Verification requires a recorded attempt')
     // Save a manually addressed instruction in the same transaction as startup.
     // Never leave a message for a replacement assignment or a rejected launch.

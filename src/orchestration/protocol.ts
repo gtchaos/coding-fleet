@@ -566,7 +566,9 @@ export function resolveGate(
 }
 
 export function failedDispatch(t: Task, error: string) {
+  delete t.runLimit
   t.state = 'dispatch_failed'
+  if (!t.dispatchFailures) t.separateStartFailures = true
   t.dispatchFailures = (t.dispatchFailures ?? 0) + 1
   t.dispatchError = error.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 500) || 'Launch failed'
   delete t.dispatch
