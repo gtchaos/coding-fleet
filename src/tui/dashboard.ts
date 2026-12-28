@@ -1270,10 +1270,10 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       else resetComposer()
     },
     notify(arg) {
-      function run(words: string[], expected?: string, group = false) {
+      function run(words: string[], revision?: string) {
         const request = inputSequence
         notice = 'Notifications · working…'
-        void operate<string>('notify', '', { words, chat: true, expected, group }).then(
+        void operate<string>('notify', '', { words, chat: true, revision }).then(
           (text) => report(text),
           (error) => report(clean(error)),
         )

@@ -40,7 +40,7 @@ export interface RuntimeResult {
   value: unknown
   liveWake?: boolean
   wake?: string
-  notice?: { title: string; body: string; run: string; root: string }
+  notice?: { event: string; title: string; body: string; run: string; root: string }
 }
 export function requestTimeout(request: RuntimeRequest | HostRequest) {
   if (request.method === 'operation') return 0

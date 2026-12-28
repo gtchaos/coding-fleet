@@ -8,78 +8,102 @@ function installed(db: DatabaseSync, table: string) {
   return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
 }
 
-function checkRevision(db: DatabaseSync, channel: string, revision: string) {
-  const current = db.prepare('SELECT revision FROM notification_groups WHERE channel=?').get(channel)
-  need((current?.revision ?? '') === revision, 'PR group changed · reopen /notify')
-}
-export function saveGroup(channel: string, hook: string, revision: string) {
-  transaction((db) => writeGroup(db, channel, hook, revision))
-}
-
-export function writeGroup(db: DatabaseSync, channel: string, hook: string, revision: string) {
-  db.exec(`CREATE TABLE IF NOT EXISTS notification_groups (channel TEXT PRIMARY KEY,revision TEXT NOT NULL) STRICT;
-      CREATE TABLE IF NOT EXISTS notification_members (
-        channel TEXT NOT NULL REFERENCES notification_groups(channel) ON DELETE CASCADE,
-        alias TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(channel,alias)
-      ) STRICT`)
-  checkRevision(db, channel, revision)
-  saveCredential(db, 'group:' + channel, hook)
-  if (hook)
-    db.prepare(
-      'INSERT INTO notification_groups VALUES(?,?) ON CONFLICT(channel) DO UPDATE SET revision=excluded.revision',
-    ).run(channel, randomUUID())
-  else db.prepare('DELETE FROM notification_groups WHERE channel=?').run(channel)
+function initialize(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS notification_channels (
+    channel TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), revision TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS notification_contacts (
+    channel TEXT NOT NULL REFERENCES notification_channels(channel) ON DELETE CASCADE,
+    alias TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(channel,alias)
+  ) STRICT`)
 }
 
-export function saveMember(channel: string, revision: string, alias: string, id?: string) {
+function readChannel(db: DatabaseSync | undefined, channel: string) {
+  const row =
+    db &&
+    installed(db, 'notification_channels') &&
+    db.prepare('SELECT enabled,revision FROM notification_channels WHERE channel=?').get(channel)
+  const desktop = channel === 'desktop'
+  const configured = desktop || !!row
+  const enabled = row ? row.enabled === 1 : desktop
+  const revision = String(row?.revision ?? '')
+  const contacts = row
+    ? db!.prepare('SELECT alias,member FROM notification_contacts WHERE channel=? ORDER BY alias').all(channel)
+    : []
+  const members: Record<string, string> = Object.fromEntries(contacts.map((c) => [String(c.alias), String(c.member)]))
+  let target = '',
+    locked = false
+  if (row && !desktop) {
+    try {
+      target = credential(db!, 'channel:' + channel)
+    } catch {
+      locked = true
+    }
+  }
+  return { channel, enabled, configured, revision, members, target, locked }
+}
+
+export function savedChannel(channel: string) {
+  return query((db) => readChannel(db, channel)) ?? readChannel(undefined, channel)
+}
+
+export function channelList(names: string[]) {
+  const read = (db?: DatabaseSync) => names.map((name) => readChannel(db, name))
+  return query(read) ?? read()
+}
+
+export function enabledChannels() {
+  return (
+    query((db) => {
+      if (!installed(db, 'notification_channels')) return ['desktop']
+      const rows = db.prepare('SELECT channel,enabled FROM notification_channels ORDER BY channel').all()
+      const names = rows.filter((row) => row.enabled === 1).map((row) => String(row.channel))
+      if (!rows.some((row) => row.channel === 'desktop')) names.unshift('desktop')
+      return names
+    }) ?? ['desktop']
+  )
+}
+
+type Change =
+  | { action: 'save'; target: string }
+  | { action: 'enable' | 'disable' | 'remove' }
+  | { action: 'contact'; alias: string; id?: string }
+
+export function changeChannel(channel: string, revision: string, change: Change) {
   transaction((db) => {
-    need(
-      installed(db, 'notification_groups') &&
-        db.prepare('SELECT 1 FROM notification_groups WHERE channel=?').get(channel),
-      'Set up a PR group first',
-    )
-    checkRevision(db, channel, revision)
-    db.prepare('UPDATE notification_groups SET revision=? WHERE channel=?').run(randomUUID(), channel)
-    if (id) db.prepare('INSERT OR REPLACE INTO notification_members VALUES(?,?,?)').run(channel, alias, id)
-    else
-      need(
-        db.prepare('DELETE FROM notification_members WHERE channel=? AND alias=?').run(channel, alias).changes,
-        'Unknown member',
-      )
-  })
-}
-
-export function savedGroup(channel: string) {
-  return query((db) => {
-    if (!installed(db, 'notification_groups')) return
-    const group = db.prepare('SELECT revision FROM notification_groups WHERE channel=?').get(channel)
-    if (!group) return
-    const rows = db.prepare('SELECT alias,member FROM notification_members WHERE channel=?').all(channel)
-    return {
-      revision: String(group.revision),
-      hook: credential(db, 'group:' + channel),
-      members: Object.fromEntries(rows.map((row) => [String(row.alias), String(row.member)])),
+    initialize(db)
+    const state = readChannel(db, channel)
+    need(state.revision === revision, 'Destination changed · reopen /notify')
+    if (change.action === 'remove') {
+      need(channel !== 'desktop' && state.configured, 'Choose a saved destination')
+      db.prepare('DELETE FROM notification_channels WHERE channel=?').run(channel)
+      saveCredential(db, 'channel:' + channel, '')
+      return
+    }
+    if (change.action === 'save') saveCredential(db, 'channel:' + channel, change.target)
+    else need(state.configured && (!state.locked || change.action === 'disable'), 'Configure this channel first')
+    const enabled = change.action === 'enable' || (change.action !== 'disable' && state.enabled)
+    db.prepare(`INSERT INTO notification_channels VALUES(?,?,?) ON CONFLICT(channel) DO UPDATE SET
+      enabled=excluded.enabled,revision=excluded.revision`).run(channel, Number(enabled), randomUUID())
+    if (change.action === 'contact') {
+      if (change.id)
+        db.prepare('INSERT OR REPLACE INTO notification_contacts VALUES(?,?,?)').run(channel, change.alias, change.id)
+      else
+        need(
+          db.prepare('DELETE FROM notification_contacts WHERE channel=? AND alias=?').run(channel, change.alias)
+            .changes,
+          'Unknown contact',
+        )
     }
   })
 }
 
-export function groupDirectory() {
-  return (
-    query((db) => {
-      if (!installed(db, 'notification_groups')) return []
-      return db
-        .prepare('SELECT channel,revision FROM notification_groups ORDER BY channel')
-        .all()
-        .map(({ channel, revision }) => ({
-          revision: String(revision),
-          channel: String(channel),
-          aliases: db
-            .prepare('SELECT alias FROM notification_members WHERE channel=? ORDER BY alias')
-            .all(channel)
-            .map((row) => String(row.alias)),
-        }))
-    }) ?? []
-  )
+export function pauseAll() {
+  transaction((db) => {
+    initialize(db)
+    db.prepare("INSERT OR IGNORE INTO notification_channels VALUES('desktop',0,?)").run(randomUUID())
+    db.prepare('UPDATE notification_channels SET enabled=0,revision=? WHERE enabled=1').run(randomUUID())
+  })
 }
 
 // A receipt is metadata only. Never persist payloads, service replies or addresses.

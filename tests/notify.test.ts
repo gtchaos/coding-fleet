@@ -1,4 +1,6 @@
-import { settings, savedChannel } from '../src/store/settings.ts'
+import { savedChannel } from '../src/store/notifications.ts'
+import { configure, notificationDetails } from '../src/orchestration/notification-settings.ts'
+import { settings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,7 +11,7 @@ import { edit, read } from '../src/store/store.ts'
 import { leave, watch, watched } from '../src/store/presence.ts'
 import http from 'node:http'
 import { channels } from '../src/orchestration/channels.ts'
-import { choice, configure, events, listen, news } from '../src/orchestration/notify.ts'
+import { events, listen, news } from '../src/orchestration/notify.ts'
 import { post, noteStalled } from '../src/orchestration/protocol.ts'
 import { away } from '../src/tui/thread.ts'
 
@@ -81,7 +83,11 @@ test('a blocked leader is news once, and a user stop is not', (t) => {
   const before = structuredClone(s)
   s.leader!.state = 'blocked'
   s.leader!.error = 'Turn budget exhausted'
-  assert.deepEqual(news(before, s), { title: 'demo stopped', body: 'The leader is blocked: Turn budget exhausted.' })
+  assert.deepEqual(news(before, s), {
+    event: 'blocked',
+    title: 'demo stopped',
+    body: 'The leader is blocked: Turn budget exhausted.',
+  })
   assert.equal(news(s, s), undefined)
   s.leader!.error = 'user_stopped'
   assert.equal(news(before, s), undefined)
@@ -160,6 +166,7 @@ test('PR permission previews stay inside Fleet even when away alerts use another
     key: 'pr-notify:42',
   })
   assert.deepEqual(news(before, after), {
+    event: 'decision',
     title: 'demo needs your decision',
     body: 'leader: Review the pending permission in Fleet.',
   })
@@ -173,7 +180,7 @@ test('a finished task is announced, and the user chooses which events are', (t) 
     after = structuredClone(before)
   after.tasks[1].state = 'running'
   post(after, 'api', 'leader', 'passed 2 files changed', undefined, 'worker_done', { outcome: 'succeeded' })
-  assert.deepEqual(news(before, after), { title: 'demo: api finished', body: 'passed 2 files changed' })
+  assert.deepEqual(news(before, after), { event: 'done', title: 'demo: api finished', body: 'passed 2 files changed' })
   const failed = structuredClone(before)
   post(failed, 'api', 'leader', 'failed exit 1', undefined, 'worker_done', { outcome: 'failed' })
   assert.equal(news(before, failed)!.title, 'demo: api failed')
@@ -187,7 +194,7 @@ test('a finished task is announced, and the user chooses which events are', (t) 
   assert.equal(news(before, after, ['decision', 'blocked', 'waiting']), undefined)
 })
 
-test('notify feishu saves the webhook for the user, tests it at once and delivers through it', async (t) => {
+test('notify feishu saves the webhook for the user, tests it on request and delivers through it', async (t) => {
   const { r, dir } = run(t),
     got: { method?: string; type?: string; body: any }[] = []
   const server = http
@@ -216,18 +223,19 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
 
   for (const invalid of ['not an address', 'https://['])
     await assert.rejects(configure(['feishu', invalid]), /Use: notify --channel=feishu URL/)
-  const previous = choice()
+  const previous = savedChannel('feishu').revision
   await configure(['feishu', url], { chat: true })
-  await assert.rejects(configure(['test'], { chat: true, expected: previous }), /Destination changed/)
+  await assert.rejects(configure(['test', 'feishu'], { chat: true, revision: previous }), /Destination changed/)
   assert.equal(got.length, 0)
   await assert.rejects(
     configure(['pager', 'x']),
     /Channels: desktop, feishu, dingtalk, wecom, slack, telegram, command, off/,
   )
-  assert.equal(
-    await configure(['--channel=feishu', url]),
-    'Saved. Test sent through feishu. Answer: {"code":0,"msg":"success"}',
-  )
+  await configure(['--channel=feishu', url])
+  assert.equal(got.length, 0)
+  assert.equal(await configure(['test', 'feishu']), 'Test sent through feishu.')
+  await configure(['disable', 'desktop'])
+  await configure(['enable', 'feishu'])
   assert.deepEqual(got[0], {
     method: 'POST',
     type: 'application/json',
@@ -239,12 +247,8 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   // The address is a secret: only its owner can read the file, and it is never shown whole.
   const file = databaseFile()
   assert.equal(fs.statSync(file).mode & 0o777, 0o600)
-  assert.deepEqual(settings(), { notify: { channel: 'feishu' } })
-  assert.match(
-    await configure([]),
-    /^Notifications: feishu http:\/\/127\.0\.0\.1:\d+\/…1234 \(saved\) · events: decision, blocked, done, waiting, delivery$/,
-  )
-
+  assert.equal(savedChannel('feishu').enabled, true)
+  assert.equal(await configure([]), 'Notifications: feishu · events: decision, blocked, done, waiting, delivery')
   edit(dir, (s) => {
     s.tasks[1].state = 'running'
     post(s, 'api', 'leader', 'passed api is in', undefined, 'worker_done', { outcome: 'succeeded' })
@@ -258,9 +262,9 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
   // An agent cannot redirect the user's notifications.
   process.env.FLEET_ROLE = 'leader'
   await assert.rejects(configure(['off']), /Only the user/)
-  await assert.rejects(configure(['test'], { chat: true }), /Only the user/)
+  await assert.rejects(configure(['test', 'feishu'], { chat: true }), /Only the user/)
   delete process.env.FLEET_ROLE
-  assert.match(await configure(['off']), /^Notifications: off \(saved\)/)
+  assert.match(await configure(['off']), /^Notifications: off/)
   edit(dir, (s) => post(s, 'api', 'user', 'Use Postgres?', undefined, 'decision_gate'))
   await new Promise((resolve) => setTimeout(resolve, 400))
   assert.equal(got.length, 2)
@@ -275,10 +279,13 @@ test('notify accepts channel flags in the CLI and dashboard without confusing ac
   for (const args of [['--channel=slack'], ['--channel', 'slack'], ['slack']]) {
     const result = r.invoke('notify', ...args, 'https://example.invalid/webhook')
     assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stdout, /Nothing was sent/)
-    assert.equal(settings().notify?.channel, 'slack')
+    assert.match(result.stdout, /Saved channel · slack/)
+    assert.equal(savedChannel('slack').enabled, false)
   }
-  assert.match(await configure(['--channel', 'off']), /Notifications: off/)
+  assert.equal(r.invoke('notify', 'enable', 'slack').status, 0)
+  assert.equal(savedChannel('slack').enabled, true)
+  assert.equal(r.invoke('notify', 'disable', 'slack').status, 0)
+  assert.equal(savedChannel('slack').enabled, false)
   await assert.rejects(configure(['--channel=test']), /Channels:/)
   await assert.rejects(configure(['test', '--channel=slack']), /one channel/)
   for (const args of [
@@ -289,12 +296,12 @@ test('notify accepts channel flags in the CLI and dashboard without confusing ac
     ['--channel=feishu'],
   ])
     assert.notEqual(r.invoke('notify', ...args).status, 0)
-  assert.match(r.invoke('notify', 'test').stdout, /Nothing was sent/)
+  assert.notEqual(r.invoke('notify', 'test').status, 0)
   assert.match(r.invoke('notify', 'events', 'decision').stdout, /events: decision/)
   r.env.FLEET_NOTIFY = 'slack:https://[bad]/private-token'
   const status = r.invoke('notify')
   assert.equal(status.status, 0)
-  assert.match(status.stdout, /slack \(invalid URL\) \(FLEET_NOTIFY\)/)
+  assert.match(status.stdout, /slack \(FLEET_NOTIFY\)/)
   assert.doesNotMatch(status.stdout + status.stderr, /private-token/)
 })
 
@@ -327,10 +334,8 @@ test('each chat service gets the message in the shape its webhook expects', (t) 
   // Help lists a command for every channel without a second list to keep in step.
   const help = r.invoke('notify', '--help').stdout
   for (const [name, channel] of Object.entries(channels))
-    assert.ok(
-      help.includes('fleet notify ' + (name === 'off' ? '' : '--channel=') + name + ' ' + (channel.needs ?? '')),
-      name,
-    )
+    if (channel.needs) assert.ok(help.includes('fleet notify --channel=' + name + ' ' + channel.needs), name)
+  for (const action of ['test', 'enable', 'disable']) assert.ok(help.includes('fleet notify ' + action + ' CHANNEL'))
   // The event names in help are written out. This catches a new event that help does not mention.
   assert.ok(help.includes(Object.keys(events).join(', ')))
 })
@@ -357,7 +362,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
   s.type('/notify\r')
-  assert.match(await s.see('Notifications · desktop (default)'), /5 of 5 events enabled/)
+  assert.match(await s.see('Notifications · desktop'), /5 of 5 events enabled/)
   s.type('\r')
   await s.see('Search channels')
   s.type('slack\r')
@@ -374,7 +379,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   assert.deepEqual(requests, [])
   async function editEvents() {
     s.type('/notify\r')
-    await s.see('Notifications · desktop (default)')
+    await s.see('Notifications · desktop')
     s.type('2\r')
     await s.see('[x] The leader is blocked')
     s.type('\x1b[B\r')
@@ -450,7 +455,7 @@ test('/notify distinguishes the environment override from the saved destination 
   await s.see('Saved channel · slack')
   s.type('/notify\r')
   const menu = await s.see('Notifications · off (FLEET_NOTIFY)')
-  assert.match(menu, /saved alerts \(slack\)/)
+  assert.match(menu, /saved alerts \(desktop\)/)
   assert.doesNotMatch(menu, /Send test|private/)
   await s.see('Set up, test or pause alerts')
   s.type('\x1b[B')
@@ -463,22 +468,22 @@ test('/notify distinguishes the environment override from the saved destination 
   assert.equal(await s.exited, 0)
 })
 
-test('Group webhooks keep secrets out of previews, reject stale recipients and require a private key', async (t) => {
+test('Channel contacts keep secrets out of previews, reject stale recipients and require a private key', async (t) => {
   const r = testFolder(t)
-  const { configureGroup, notificationDetails } = await import('../src/orchestration/notification-groups.ts')
   const { prepareGroup } = await import('../src/integrations/pr-message.ts')
   const { perform } = await import('../src/runtime/jobs/operations.ts')
   const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/private-bot-secret'
-  const group = () => notificationDetails().groups.find((g) => g.channel === 'feishu')!
+  const group = () => notificationDetails().destinations.find((g) => g.channel === 'feishu')!
   const revision = () => group().revision
-  const change = (action: string, ...args: string[]) => configureGroup([action, 'feishu', revision(), ...args])
-  await assert.rejects(change('save-group', 'https://untrusted.example/'), /valid/)
-  await change('save-group', hook)
+  const change = (action: string, ...args: string[]) => configure([action, 'feishu', ...args], { revision: revision() })
+  await change('save', 'https://untrusted.example/')
+  await assert.rejects(change('save-member', 'Ada', 'ou_1'), /valid/)
+  await change('save', hook)
   const first = revision()
   await assert.rejects(change('save-member', 'all', 'ou_x'), /name/)
   await assert.rejects(change('save-member', '老王', 'invalid'), /member ID/)
   await change('save-member', '老王', 'ou_secret')
-  await assert.rejects(configureGroup(['remove-group', 'feishu', first]), /changed/)
+  await assert.rejects(configure(['remove', 'feishu'], { revision: first }), /changed/)
   const preview = await perform({ op: 'notify', args: { preview: true }, dir: '' } as Parameters<typeof perform>[0])
   assert.match(JSON.stringify(preview), /老王/)
   assert.doesNotMatch(JSON.stringify(preview), /private-bot-secret|ou_secret/)
@@ -503,18 +508,18 @@ test('Group webhooks keep secrets out of previews, reject stale recipients and r
   assert.throws(() => prepareGroup('feishu', ['老王'], 'test', {}), /credential/)
   fs.chmodSync(key, 0o600)
   fs.renameSync(key, key + '.bak')
-  await assert.rejects(change('save-group', hook), /credential/)
+  await assert.rejects(change('save', hook), /credential/)
   assert.equal(fs.existsSync(key), false)
   fs.renameSync(key + '.bak', key)
   await change('remove-member', '老王')
   assert.deepEqual(group().aliases, [])
   await change('save-member', '李', 'ou_b')
-  await change('remove-group')
-  await change('save-group', hook)
+  await change('remove')
+  await change('save', hook)
   assert.deepEqual(group().aliases, [])
   process.env.FLEET_ROLE = 'leader'
   try {
-    await assert.rejects(change('remove-group'), /Only the user/)
+    await assert.rejects(change('remove'), /Only the user/)
     await assert.rejects(
       perform({ op: 'notify', args: { preview: true }, dir: '' } as Parameters<typeof perform>[0]),
       /Only the user/,
@@ -612,11 +617,13 @@ test('alert history distinguishes bot rejection from uncertain delivery and keep
   })
   const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port
   await configure(['feishu', base + '/reject'], { chat: true })
-  assert.match(await configure(['test'], { chat: true }), /Test failed/)
+  assert.match(await configure(['test', 'feishu'], { chat: true }), /Test failed/)
   assert.equal(deliveryHistory()[0].outcome, 'failed')
   await configure(['feishu', base + '/uncertain'], { chat: true })
-  assert.match(await configure(['test'], { chat: true }), /Test unconfirmed/)
-  const notice = { title: 'private-title', body: 'private-message' }
+  assert.match(await configure(['test', 'feishu'], { chat: true }), /Test unconfirmed/)
+  await configure(['disable', 'desktop'])
+  await configure(['enable', 'feishu'])
+  const notice = { event: 'waiting', title: 'private-title', body: 'private-message' }
   deliverNotice(notice, 'demo', dir)
   await configure(['feishu', base + '/reject'], { chat: true })
   deliverNotice(notice, 'demo', dir)
@@ -627,16 +634,22 @@ test('alert history distinguishes bot rejection from uncertain delivery and keep
   )
   assert.doesNotMatch(JSON.stringify(deliveryHistory()), /private|127\.0\.0\.1/)
   await configure(['command', 'exit 0'], { chat: true })
+  await configure(['enable', 'command'])
   const send = prepareLocalNotice('command', notice, read(dir))
   await configure(['off'], { chat: true })
   assert.match(await send(), /failed: local command changed/)
+  await configure(['enable', 'command'])
+  const pending = prepareLocalNotice('command', notice, read(dir))
+  await configure(['remove', 'command'])
+  await configure(['command', 'exit 0'])
+  await configure(['enable', 'command'])
+  assert.match(await pending(), /failed: local command changed/)
   for (let i = 0; i < 101; i++) beginDelivery('desktop', 'Test')
   assert.equal(deliveryHistory().length, 100)
 })
 
 test('channels fan out independently, test while paused and reject stale channel actions', async (t) => {
   const r = testFolder(t)
-  const { configureChannel, notificationDetails } = await import('../src/orchestration/notification-groups.ts')
   const { deliverNotice } = await import('../src/orchestration/notify.ts')
   const { deliveryHistory } = await import('../src/store/notifications.ts')
   const hits: string[] = []
@@ -653,14 +666,14 @@ test('channels fan out independently, test while paused and reject stale channel
   await new Promise((resolve) => server.once('listening', resolve))
   const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port
   const act = (name: string, action: string, ...args: string[]) =>
-    configureChannel([action, name, ...args], savedChannel(name).key)
+    configure([action, name, ...args], { revision: savedChannel(name).revision })
   await act('desktop', 'disable')
   await act('feishu', 'save', base + '/feishu')
   await act('slack', 'save', base + '/private')
-  const stale = savedChannel('slack').key
+  const stale = savedChannel('slack').revision
   await act('slack', 'save', base + '/slack')
   for (const action of ['enable', 'remove', 'test'])
-    await assert.rejects(configureChannel([action, 'slack'], stale), /changed/)
+    await assert.rejects(configure([action, 'slack'], { revision: stale }), /changed/)
   assert.doesNotMatch(JSON.stringify(notificationDetails()), /127\.0\.0\.1|private/)
   process.env.FLEET_NOTIFY = 'off'
   await act('slack', 'test')
@@ -668,10 +681,16 @@ test('channels fan out independently, test while paused and reject stale channel
   assert.equal(savedChannel('slack').enabled, false)
   await act('feishu', 'enable')
   await act('slack', 'enable')
-  const notify = () => deliverNotice({ title: 'Alert', body: 'hello' }, 'demo', r.cwd)
+  const notify = () => deliverNotice({ event: 'waiting', title: 'Alert', body: 'hello' }, 'demo', r.cwd)
   notify()
   assert.equal(deliveryHistory().length, 1)
+  await configure(['events', 'decision'])
+  process.env.FLEET_NOTIFY = 'slack:' + base + '/override'
+  notify()
   delete process.env.FLEET_NOTIFY
+  notify()
+  assert.equal(deliveryHistory().length, 1)
+  await configure(['events', 'waiting'])
   notify()
   await until(() => deliveryHistory().filter((row) => row.outcome !== 'unconfirmed').length === 3)
   assert.deepEqual(hits.slice(1).sort(), ['/feishu', '/slack'])
@@ -689,35 +708,39 @@ test('channels fan out independently, test while paused and reject stale channel
   assert.equal(savedChannel('feishu').configured, false)
   await act('command', 'save', 'exit 0')
   await act('command', 'enable')
-  await configure(['desktop'], { chat: true })
+  await configure(['enable', 'desktop'], { chat: true })
+  assert.equal(savedChannel('slack').enabled, true)
+  assert.equal(savedChannel('command').enabled, true)
+  await configure(['off'])
   assert.equal(savedChannel('command').enabled, false)
   assert.equal(savedChannel('slack').enabled, false)
   assert.equal(savedChannel('slack').target, base + '/slack')
-  assert.equal(savedChannel('desktop').enabled, true)
+  assert.equal(savedChannel('desktop').enabled, false)
 })
 
-test('shared bot supports PR contacts while alerts are paused and preserves distinct legacy URLs', async (t) => {
+test('one bot URL serves both alerts and PR requests through every entry point', async (t) => {
   testFolder(t)
-  const { configureChannel, configureGroup } = await import('../src/orchestration/notification-groups.ts')
-  const { savedGroup } = await import('../src/store/notifications.ts')
   const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/private'
   const act = (action: string, ...args: string[]) =>
-    configureChannel([action, 'feishu', ...args], savedChannel('feishu').key)
+    configure([action, 'feishu', ...args], { revision: savedChannel('feishu').revision })
   await act('save', hook)
-  await configureGroup(['save-member', 'feishu', savedGroup('feishu')!.revision, 'Ada', 'ou_1'])
+  await act('save-member', 'Ada', 'ou_1')
   await act('enable')
-  assert.equal(savedChannel('feishu').target, hook)
+  await configure(['--channel=feishu', hook + '2'])
+  assert.equal(savedChannel('feishu').enabled, true)
   await act('disable')
-  assert.equal(savedGroup('feishu')!.members.Ada, 'ou_1')
-  await act('save', hook + '2')
-  assert.equal(savedGroup('feishu')!.hook, hook + '2')
-  assert.equal(savedGroup('feishu')!.members.Ada, 'ou_1')
-  await configure(['feishu', hook + '3'], { chat: true })
-  assert.equal(savedChannel('feishu').separate, true)
-  await act('save', hook + '4')
-  assert.equal(savedChannel('feishu').target, hook + '4')
-  assert.equal(savedGroup('feishu')!.hook, hook + '2')
+  await assert.rejects(act('save', 'https://untrusted.example/'), /supported bot URL/)
+  const { prepareGroup } = await import('../src/integrations/pr-message.ts')
+  const send = prepareGroup('feishu', ['Ada'], 'review', {})
+  let reached = ''
+  await send(async (url) => {
+    reached = String(url)
+    return Response.json({ code: 0 })
+  })
+  assert.equal(reached, hook + '2')
+  assert.equal(savedChannel('feishu').target, reached)
+  assert.equal(savedChannel('feishu').enabled, false)
   await act('remove')
-  assert.equal(savedGroup('feishu'), undefined)
+  assert.deepEqual(savedChannel('feishu').members, {})
   assert.equal(savedChannel('feishu').configured, false)
 })

@@ -1,5 +1,5 @@
 import { postWebhook } from './webhook.ts'
-import { savedGroup } from '../store/notifications.ts'
+import { savedChannel } from '../store/notifications.ts'
 import { channels } from '../orchestration/channels.ts'
 
 // Only validated member IDs can generate mentions. Keep credentials and bot replies out of Run state.
@@ -23,7 +23,6 @@ const bots: Record<string, { hook: RegExp; id: RegExp; mention?: (id: string) =>
   wecom: { hook: /^https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[\w-]+$/, id: /^[\w.-]+$/ },
 }
 
-export const groupChannels = Object.keys(bots)
 export const validAlias = (name: string) =>
   /^[\p{L}\p{M}\p{N}_. -]{1,100}$/u.test(name) && !['all', 'none', 'default'].includes(name.toLowerCase())
 export const validMember = (channel: string, id: string) =>
@@ -41,9 +40,10 @@ export function prepareGroup(channel: string, aliases: string[], text: string, e
   if (!bot || !payload) throw Error('Unsupported PR channel')
   const key = 'FLEET_' + channel.toUpperCase()
   const override = groupOverride(channel, env)
-  const saved = override ? undefined : savedGroup(channel)
-  if (!override && !saved) throw Error('Set up ' + channel + ' in /notify → Channels')
-  const hook = saved?.hook ?? env[key + '_WEBHOOK']
+  const saved = override ? undefined : savedChannel(channel)
+  if (saved?.locked) throw Error('Notification credential unavailable')
+  if (!override && !saved?.configured) throw Error('Set up ' + channel + ' in /notify → Channels')
+  const hook = saved?.target ?? env[key + '_WEBHOOK']
   if (!hook || !bot.hook.test(hook)) throw Error('Check ' + key + '_WEBHOOK')
   const ids = new Set<string>()
   try {
@@ -66,8 +66,8 @@ export function prepareGroup(channel: string, aliases: string[], text: string, e
   const body = JSON.stringify(payload(prefix + text, new URL(hook), recipients))
   return async (post = fetch) => {
     if (saved) {
-      const current = savedGroup(channel)
-      if (current?.revision !== saved.revision || current.hook !== hook) return 'failed: PR group changed'
+      const current = savedChannel(channel)
+      if (current?.revision !== saved.revision || current.target !== hook) return 'failed: channel changed'
     }
     return postWebhook(channel, hook, body, post)
   }

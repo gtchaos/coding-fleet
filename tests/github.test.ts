@@ -151,10 +151,9 @@ test('Feishu existing PR requests need an unambiguous open PR and named recipien
 
 test('saved PR group works without exports and records no webhook or aliases in receipts', async (t) => {
   const r = existingPr(t)
-  const { configureGroup, notificationDetails } = await import('../src/orchestration/notification-groups.ts')
-  await configureGroup(['save-group', 'feishu', '', r.env.FLEET_FEISHU_WEBHOOK!])
-  const group = notificationDetails().groups.find((g) => g.channel === 'feishu')!
-  await configureGroup(['save-member', 'feishu', group.revision, '小李', 'ou_2'])
+  const { configure, notificationDetails } = await import('../src/orchestration/notification-settings.ts')
+  await configure(['feishu', r.env.FLEET_FEISHU_WEBHOOK!])
+  await configure(['save-member', 'feishu', '小李', 'ou_2'])
   delete r.env.FLEET_FEISHU_MEMBERS
   delete r.env.FLEET_FEISHU_WEBHOOK
   assert.equal(r.call('pr', 'notify', '42', '--channel=feishu', '--mention=小李').notification, 'sent')
@@ -231,6 +230,7 @@ test('PR local reminders use only a saved script or the desktop, without group m
   assert.equal(r.call(...args, '--channel=desktop').notification, 'sent')
   assert.equal(fs.readFileSync(r.env.NOTICE_FILE, 'utf8'), url)
   r.invoke('notify', '--channel=command', 'printf "%s" "$FLEET_NOTIFY_TITLE" > "$NOTICE_FILE"')
+  r.invoke('notify', 'enable', 'command')
   assert.equal(r.call(...args, '--channel=command').notification, 'sent')
   assert.match(fs.readFileSync(r.env.NOTICE_FILE, 'utf8'), /PR review requested: 修复缓存/)
   assert.deepEqual(r.messages(), [])

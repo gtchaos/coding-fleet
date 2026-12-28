@@ -699,7 +699,7 @@ test('a foreground client lost while loading a command cannot change settings', 
     `
     require('node:module').registerHooks({
       load(url, context, next) {
-        if (url.endsWith('/notification-groups.ts')) {
+        if (url.endsWith('/notification-settings.ts')) {
           require('node:fs').writeFileSync('disconnected', '')
           process.disconnect()
         }

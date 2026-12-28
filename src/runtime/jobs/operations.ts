@@ -4,7 +4,7 @@ import { init } from '../../store/plan.ts'
 import { leaderWork } from '../../store/rules.ts'
 import { claim, bind, launch, handoff, finish, cleanup } from '../../orchestration/workers.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
-import { choice, configure, deliverNotice } from '../../orchestration/notify.ts'
+import { deliverNotice } from '../../orchestration/notify.ts'
 
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
@@ -23,19 +23,14 @@ async function loadCommand<T>(loading: Promise<T>) {
 export async function perform(request: Operation) {
   const { op: cmd, args: a, dir } = request
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
-  if (cmd === 'notice') return deliverNotice({ title: a.title, body: a.body }, a.run, a.root)
+  if (cmd === 'notice') return deliverNotice({ event: a.event, title: a.title, body: a.body }, a.run, a.root)
   if (cmd === 'notify') {
-    const { configureChannel, configureGroup, notificationDetails } = await loadCommand(
-      import('../../orchestration/notification-groups.ts'),
-    )
-    if (a.group) return configureGroup(a.words)
-    if (a.expected) return configureChannel(a.words, a.expected)
+    const { configure, notificationDetails } = await loadCommand(import('../../orchestration/notification-settings.ts'))
     if (a.preview) {
       need(!role, 'Only the user can change notifications')
-      const { target, ...status } = choice()
-      return { ...status, ...notificationDetails() }
+      return notificationDetails()
     }
-    return configure(a.words, { chat: a.chat })
+    return configure(a.words, { chat: a.chat, revision: a.revision })
   }
   if (role) {
     need(role === 'leader', 'Worker cannot coordinate')
