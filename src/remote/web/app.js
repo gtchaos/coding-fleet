@@ -498,6 +498,7 @@ function openCreated(result) {
   go(0, result.runId)
 }
 async function checkDelivery(runId, requestId) {
+  if (!navigator.onLine) return notify('Offline. Reconnect to check delivery.')
   const device = data.device
   const view = viewVersion
   const key = pendingKey(device, runId)
@@ -689,6 +690,10 @@ function compose(action, target, gate) {
       return
     }
     const retrying = !!draft.requestId
+    if (!navigator.onLine) {
+      feedback.textContent = retrying ? 'Offline. Earlier delivery is still unconfirmed.' : 'Offline. Nothing was sent.'
+      return
+    }
     const body = create ? { agent: picker.value } : { runId, ...target }
     if (!stop) body.message = field.value
     if (chat) {

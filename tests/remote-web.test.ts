@@ -169,22 +169,30 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   assert.equal(requests[3].url, '/events/demo')
 })
 
-test('Remote can reopen a chat created while the phone was in the background without sending again', async (t) => {
-  const { element, requests, visibility, stream } = remotePage(t)
-  const click = (root: string, label: string) => {
-    const button = element(root).find((el) => el.tag === 'button' && el.textContent === label)
-    assert.ok(button?.onclick, `expected ${label || 'Send'} in ${root}`)
-    return button.onclick()
-  }
-  stream(0)('Run list', undefined, ['create'])
+function click(root: Element, label: string) {
+  const button = root.find((el) => el.tag === 'button' && el.textContent === label)
+  assert.ok(button?.onclick, `expected ${label || 'Send'}`)
+  return button.onclick()
+}
+
+async function draftChat(page: ReturnType<typeof remotePage>, message: string) {
+  page.stream(0)('Run list', undefined, ['create'])
   await setImmediate()
-  click('#content', '＋ New chat')
-  const draft = element('dialog').find((el) => el.tag === 'textarea')
-  const agent = element('dialog').find((el) => el.tag === 'select')
+  click(page.element('#content'), '＋ New chat')
+  const dialog = page.element('dialog')
+  const draft = dialog.find((el) => el.tag === 'textarea')
+  const agent = dialog.find((el) => el.tag === 'select')
   assert.ok(draft && agent)
-  draft.value = 'Prepare a fix'
+  draft.value = message
   agent.value = 'codex'
-  const submitted = click('dialog', '')
+  return { dialog, draft }
+}
+
+test('Remote can reopen a chat created while the phone was in the background without sending again', async (t) => {
+  const page = remotePage(t)
+  const { element, requests, visibility, network, stream } = page
+  const { dialog } = await draftChat(page, 'Prepare a fix')
+  const submitted = click(dialog, '')
   assert.equal(requests[1].url, '/actions/create')
   const { requestId, ...firstMessage } = JSON.parse(requests[1].body!)
   assert.ok(requestId)
@@ -202,22 +210,56 @@ test('Remote can reopen a chat created while the phone was in the background wit
   stream(2)('Run list', undefined, ['create'])
   await setImmediate()
   assert.doesNotMatch(element('#content').text, /New chat/)
-  const abandoned = click('#content', 'Check delivery')
-  assert.equal(requests[3].url, '/actions/created')
-  assert.deepEqual(JSON.parse(requests[3].body!), { requestId })
+  network(false)
+  await click(element('#content'), 'Check delivery')
+  assert.equal(requests.length, 3)
+  assert.match(element('#notice').text, /Reconnect to check delivery/)
+  network(true)
+
+  const abandoned = click(element('#content'), 'Check delivery')
+  const firstLookup = requests.at(-1)!
+  assert.equal(firstLookup.url, '/actions/created')
+  assert.deepEqual(JSON.parse(firstLookup.body!), { requestId })
   element('nav').children[1].onclick?.()
   assert.match(element('#content').text, /Needs you/)
-  requests[3].reply(Response.json(result))
+  firstLookup.reply(Response.json(result))
   await abandoned
   assert.match(element('#content').text, /Needs you/)
   assert.equal(requests.filter(({ url }) => url === '/events/demo').length, 0)
 
   element('nav').children[0].onclick?.()
-  const checked = click('#content', 'Check delivery')
-  assert.equal(requests[6].url, '/actions/created')
-  assert.deepEqual(JSON.parse(requests[6].body!), { requestId })
-  requests[6].reply(Response.json(result))
+  const checked = click(element('#content'), 'Check delivery')
+  const secondLookup = requests.at(-1)!
+  assert.notEqual(firstLookup, secondLookup)
+  assert.equal(secondLookup.url, '/actions/created')
+  assert.deepEqual(JSON.parse(secondLookup.body!), { requestId })
+  secondLookup.reply(Response.json(result))
   await checked
-  assert.equal(requests[7].url, '/events/demo')
+  assert.equal(requests.at(-1)?.url, '/events/demo')
   assert.equal(requests.filter(({ url }) => url === '/actions/create').length, 1)
+})
+
+test('Remote keeps an offline first message editable and only sends it when the user submits online', async (t) => {
+  const page = remotePage(t)
+  const { requests, network } = page
+  const { dialog, draft } = await draftChat(page, 'Keep this draft')
+  network(false)
+  const offline = click(dialog, '')
+  assert.match(dialog.text, /Offline\. Nothing was sent\./)
+  await offline
+  assert.equal(requests.length, 1)
+  assert.equal(draft.value, 'Keep this draft')
+
+  network(true)
+  assert.deepEqual(
+    requests.map(({ url }) => url),
+    ['/events', '/events'],
+  )
+  draft.value += ' and revise it'
+  const sent = click(dialog, '')
+  assert.equal(requests[2].url, '/actions/create')
+  assert.equal(JSON.parse(requests[2].body!).message, 'Keep this draft and revise it')
+  requests[2].reply(Response.json({ status: 'queued', runId: 'demo' }))
+  await sent
+  assert.equal(requests[3].url, '/events/demo')
 })

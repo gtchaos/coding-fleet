@@ -117,7 +117,7 @@ The agent must supply a clear execution request, a complete single-line command 
 
 A queued message has a durable receipt. It does not promise the agent has read the message or completed the task. If a reply is lost, the phone asks for the receipt before offering a retry with the same request ID and target. The browser keeps drafts in memory and the pending request ID in tab storage. After a reload, use **Check delivery**. If the result is still unknown, check host history before clearing the warning. Clearing the warning cannot cancel an in-flight request. Only send a new message if you are sure the original is no longer outstanding.
 
-If you switch away while Fleet Remote starts a chat, return to **Runs → Check delivery**. A confirmed receipt opens the original Run without sending the first message again.
+If the browser reports `Offline` before you send, Fleet Remote keeps the draft editable and does not submit it. Reconnecting does not send it automatically. If you switch away while Fleet Remote starts a chat, return to **Runs → Check delivery**. A confirmed receipt opens the original Run without sending the first message again.
 
 A decision uses the original gate ID. A stop uses the displayed attempt ID. Neither automatically retargets a later attempt. If the outcome is unclear, check current state before acting again.
 
