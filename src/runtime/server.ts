@@ -87,7 +87,7 @@ export async function serve(idleMs = 60000) {
           }
           const { dispatch } = await import('./rpc/methods/routing.ts')
           shutdown.signal.throwIfAborted()
-          return dispatch(parsed.request, signal, async (line) => {
+          return dispatch(parsed.request, signal, shutdown.signal, async (line) => {
             signal.throwIfAborted()
             if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
           })

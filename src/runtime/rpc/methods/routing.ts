@@ -33,12 +33,14 @@ function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv, live = fals
 export async function dispatch(
   req: RuntimeRequest | HostRequest,
   signal: AbortSignal,
+  shutdown: AbortSignal,
   emit: (line: string) => void | Promise<void> = () => {},
 ): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
   if ('workspace' in req && remoteAction(req.method)) {
     const { remoteRequest } = await import('./runs/remote.ts')
+    shutdown.throwIfAborted()
     const result = await remoteRequest(req, signal)
     const id = result.runId ?? req.runId
     if (result.wake && id && wakeEnv) ensureWake(result.wake, id, wakeEnv, result.liveWake)
@@ -46,9 +48,10 @@ export async function dispatch(
   }
   if (req.method === 'inspect') {
     const { inspect } = await import('./runs/inspect.ts')
+    shutdown.throwIfAborted()
     return { value: await inspect(req, signal, emit) }
   }
-  const result: RuntimeResult = await route(req, signal)
+  const result: RuntimeResult = await route(req, signal, shutdown)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {
     const dir =
       req.method === 'create'
@@ -72,9 +75,12 @@ export async function dispatch(
   return result
 }
 
-async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
+async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shutdown: AbortSignal) {
+  // Do not admit new work after shutdown, even if it began during a cold import.
+  // A disconnected caller alone does not cancel mutations that own durable receipts.
   if ('dir' in req) {
     const { hostRequest } = await import('./jobs.ts')
+    shutdown.throwIfAborted()
     return hostRequest(req, signal)
   }
   const { method, workspace, role, turn, fleet } = req
@@ -85,6 +91,7 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
     )
     if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
       const { workspaceRequest } = await import('./runs/conversation.ts')
+      shutdown.throwIfAborted()
       return workspaceRequest(req)
     }
   }
@@ -99,25 +106,30 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
   const dir = runDir(selected)
   if (method === 'answer') {
     const { waitForAnswer } = await import('./messaging/mailbox.ts')
+    shutdown.throwIfAborted()
     return waitForAnswer(dir, req, signal)
   }
   if (!isMailboxMethod(method)) {
     need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
     if (method === 'screen') {
       const { screen } = await import('./runs/inspect.ts')
+      shutdown.throwIfAborted()
       return { value: await screen(dir, req.args.version, req.args.gitPath) }
     }
     if (method === 'dispatch') {
       const { dispatchWorker } = await import('./worker/dispatch.ts')
+      shutdown.throwIfAborted()
       return dispatchWorker(dir, req)
     }
     const { dashboardRequest } = await import('./runs/conversation.ts')
+    shutdown.throwIfAborted()
     const invoke = () => dashboardRequest(dir, req, signal)
     // Viewer activity has separate rows. Never wait for a worktree checkout.
     if (method === 'snapshot' || method === 'watch' || method === 'markRead') return invoke()
     return withWriteSlot(dir, invoke, signal)
   }
   const { handleRequest } = await import('./messaging/mailbox.ts')
+  shutdown.throwIfAborted()
   const handle = () => handleRequest(req, dir)
   return (method === 'inbox' && !req.args.take) || (method === 'gates' && !req.args.sub)
     ? handle()
