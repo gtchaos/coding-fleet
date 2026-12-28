@@ -26,6 +26,7 @@ function disconnect() {
   source = undefined
 }
 function pair(renew = false) {
+  viewVersion++
   recipient = undefined
   hideDock()
   sheet.close()
@@ -188,6 +189,7 @@ filter.onkeydown = (event) => {
 }
 history.scrollRestoration = 'manual'
 let listOffset = 0
+let viewVersion = 0
 let hiddenOffset
 let returnTab
 window.addEventListener('popstate', (event) => {
@@ -208,6 +210,7 @@ Array.from(nav.children).forEach((button, index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  viewVersion++
   recipient = undefined
   hideDock()
   sheet.close()
@@ -496,9 +499,16 @@ function openCreated(result) {
 }
 async function checkDelivery(runId, requestId) {
   const device = data.device
+  const view = viewVersion
   const key = pendingKey(device, runId)
   const result = await receipt(runId, requestId)
-  if (data?.device !== device || selected !== runId || sessionStorage.getItem(key) !== requestId) return
+  if (
+    view !== viewVersion ||
+    data?.device !== device ||
+    selected !== runId ||
+    sessionStorage.getItem(key) !== requestId
+  )
+    return
   if (result.status === 'queued') {
     sessionStorage.removeItem(key)
     for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
@@ -710,9 +720,18 @@ function compose(action, target, gate) {
     if (result.status === 'refused') {
       delete draft.requestId
     }
-    if (chat && sessionStorage.getItem(key) === body.requestId && (success || result.status === 'refused'))
+    const composerOpen =
+      !document.hidden && (inline || sheet.open) && submit.isConnected && selected === runId && data?.device === device
+    // A late create receipt is the way back to the new Run when its composer is gone.
+    const keepReceipt = create && result.status === 'queued' && !composerOpen
+    if (
+      chat &&
+      !keepReceipt &&
+      sessionStorage.getItem(key) === body.requestId &&
+      (success || result.status === 'refused')
+    )
       sessionStorage.removeItem(key)
-    if ((!inline && !sheet.open) || !submit.isConnected || selected !== runId || data?.device !== device) {
+    if (!composerOpen) {
       if (activeDraft === draft) hideDock()
       if (data?.device === device && selected === runId) render()
       return
@@ -754,6 +773,7 @@ function compose(action, target, gate) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    viewVersion++
     sheet.close()
     disconnect()
     hideDock()
