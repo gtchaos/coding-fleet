@@ -6,12 +6,15 @@ import { need } from '../../../governance/git.ts'
 import { homeKey } from '../runs/home.ts'
 
 export function launchReceipt(home: string, key: string) {
-  return query(
-    (db) =>
-      db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(homeKey(db, home), key)?.name as
-        | string
-        | undefined,
-  )
+  return query((db) => {
+    const scope = homeKey(db, home)
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='deleted_launches'").get())
+      need(
+        !db.prepare('SELECT 1 FROM deleted_launches WHERE home=? AND launch_key=?').get(scope, key),
+        'Conversation deleted',
+      )
+    return db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(scope, key)?.name as string | undefined
+  })
 }
 
 function hash(fields: unknown[]) {
@@ -29,6 +32,13 @@ export interface RequestIdentity {
 }
 export function findReceipt(db: DatabaseSync, run: string, request: RequestIdentity) {
   if (request.key === undefined) return
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='discarded_requests'").get())
+    need(
+      !db
+        .prepare('SELECT 1 FROM discarded_requests WHERE caller_fingerprint=? AND request_id=?')
+        .get(caller(run, request), request.key),
+      'Request belongs to rolled back history',
+    )
   const result = db
     .prepare('SELECT message_id FROM mutation_receipts WHERE caller_fingerprint=? AND request_id=?')
     .get(caller(run, request), request.key)?.message_id as string | undefined

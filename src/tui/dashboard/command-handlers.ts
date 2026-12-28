@@ -16,6 +16,7 @@ import type { decisionPrompts } from './decisions.ts'
 import type { navigation } from './navigation.ts'
 import type { runSession } from './run.ts'
 import type { nativeSessions } from './sessions.ts'
+import { storageMenu } from './storage.ts'
 import type { agentTools } from './tools.ts'
 import type { pendingWork } from './work.ts'
 import type { DashboardState } from './state.ts'
@@ -203,6 +204,7 @@ export function commandHandlers(
         ui.notice = 'Choose permissions when you send your next message'
       }
     },
+    storage: storageMenu(ui, { work, draw, show }),
     usage() {
       refresh()
       board.usage(runtime.usage, draw)

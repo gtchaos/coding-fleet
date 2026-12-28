@@ -1,3 +1,4 @@
+import { user_settings } from './db/schema/optional.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { query, transaction } from './db/orchestration-connection.ts'
 
@@ -29,11 +30,7 @@ export function chatPermissions() {
 
 export function update(change: (current: Settings) => void) {
   return transaction((db) => {
-    db.exec(`CREATE TABLE IF NOT EXISTS user_settings (
-      id INTEGER PRIMARY KEY CHECK (id=1),
-      chat_permissions TEXT CHECK (chat_permissions IN ('ask','auto')),
-      notify TEXT CHECK (notify IS NULL OR (json_valid(notify) AND json_type(notify)='object'))
-    ) STRICT`)
+    db.exec(user_settings)
     const next = readSettings(db)
     change(next)
     db.prepare(`INSERT INTO user_settings(id,chat_permissions,notify) VALUES(1,?,?)

@@ -1,3 +1,4 @@
+import { query } from '../../../../store/db/orchestration-connection.ts'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { need } from '../../../../governance/git.ts'
@@ -25,7 +26,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
     need(permissions.includes(methods[action].permission), 'Access revoked')
     return permissions.includes('approval')
   }
-  const ws = selectRuns(req.workspace)
+  const ws = selectRuns(req.workspace, undefined, true)
   if (action === 'create' || action === 'created') {
     const liveWake = authorize()
     const key =
@@ -60,6 +61,14 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       dir,
       () => {
         // Recheck after waiting for the writer. Revocation must fence queued requests.
+        need(
+          !query(
+            (db) =>
+              db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get() &&
+              db.prepare('SELECT 1 FROM archived_runs WHERE run_id=?').get(id),
+          ),
+          'Unknown Run',
+        )
         const liveWake = authorize()
         if (action === 'approval') {
           const answer = resolveGate(dir, a.gate, a.choice, () => {}, { attempt: a.attempt, device })

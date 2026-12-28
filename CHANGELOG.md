@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Storage and recovery](docs/guide.md#storage-and-recovery) adds daily SQLite backups, local restore, portable read-only history, conversation archiving and cleanup. Open `/storage` for usage and backups.
+
 - Install Fleet globally with npm from the GitHub release asset `coding-fleet.tgz`. Run `fleet skills link` to add the skill to installed agents.
 - When `fleet remote serve` refuses `~/.coding-fleet/settings.json`, it now says whether the owner, the file permissions or the contents are the problem. For permissions it gives the `chmod` command to run.
 

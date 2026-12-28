@@ -20,6 +20,7 @@ export type DashboardMethod =
   | 'snapshot'
   | 'list'
   | 'usage'
+  | 'storage'
   | 'decision'
   | 'rename'
   | 'stop'
@@ -43,6 +44,7 @@ export interface RuntimeResult {
   notice?: { event: string; title: string; body: string; run: string; root: string }
 }
 export function requestTimeout(request: RuntimeRequest | HostRequest) {
+  if (request.method === 'storage') return 0
   if (request.method === 'operation') return 0
   if (request.method === 'inspect' && request.args.follow) return 0
   if (request.method === 'job') return request.job.kind === 'resume' ? 0 : 150000

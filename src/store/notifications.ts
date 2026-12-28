@@ -1,3 +1,4 @@
+import { notification_channels, notification_history } from './db/schema/optional.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { query, transaction } from './db/orchestration-connection.ts'
@@ -9,13 +10,7 @@ function installed(db: DatabaseSync, table: string) {
 }
 
 function initialize(db: DatabaseSync) {
-  db.exec(`CREATE TABLE IF NOT EXISTS notification_channels (
-    channel TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), revision TEXT NOT NULL
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS notification_contacts (
-    channel TEXT NOT NULL REFERENCES notification_channels(channel) ON DELETE CASCADE,
-    alias TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(channel,alias)
-  ) STRICT`)
+  db.exec(notification_channels)
 }
 
 function readChannel(db: DatabaseSync | undefined, channel: string) {
@@ -111,10 +106,7 @@ export function beginDelivery(channel: string, kind: string, verify?: () => void
   return transaction((db) => {
     // Recheck the user's destination after waiting for the SQLite writer.
     verify?.()
-    db.exec(`CREATE TABLE IF NOT EXISTS notification_history (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, channel TEXT NOT NULL,
-      kind TEXT NOT NULL, outcome TEXT NOT NULL
-    ) STRICT`)
+    db.exec(notification_history)
     const id = db
       .prepare("INSERT INTO notification_history(time,channel,kind,outcome) VALUES(?,?,?,'unconfirmed')")
       .run(Date.now(), channel, kind).lastInsertRowid

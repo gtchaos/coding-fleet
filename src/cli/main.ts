@@ -71,6 +71,11 @@ export async function runCommand(parsed: Command, tty: boolean) {
   const repo = a.repo ?? '.'
   const output = (data: unknown) =>
     console.log(a.json || typeof data === 'object' ? JSON.stringify(data, null, 2) : format(data))
+  if (cmd === 'storage') {
+    const { resolve } = await import('node:path')
+    const { manageStorage } = await import('../runtime/rpc/storage.ts')
+    return output(await manageStorage(repo, sub, sub === 'import' && name ? resolve(name) : name, a.confirm))
+  }
   if (cmd === 'doctor') {
     const { doctor, checks, agentStatus, probeAcp } = await import('../agents/doctor.ts')
     const d: Diagnosis & { acp?: Fields } = await doctor(repo, a.tool)
