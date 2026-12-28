@@ -67,7 +67,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | --- | --- |
 | `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
-| `/notify` | Set up [Run alerts](#notifications) and [Group webhooks](#existing-pr-requests), manage contacts and check notification history. |
+| `/notify` | Set up [Run alerts](#notifications) and [PR requests](#existing-pr-requests), manage contacts and check notification history. |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
 | `/ps` | Select a background terminal or local command. Press **Enter** to view it or **s** to request a stop. Check the target, select **Stop** and press **Enter**. |
@@ -157,13 +157,16 @@ Image paste uses the clipboard on the machine running Fleet. Sent images stay in
 
 Fleet defaults to desktop alerts for all five events. **Automatic alerts are quiet while any Fleet dashboard has that Run open.** Checking a Run from a paired phone leaves alerts active. A test sends immediately, even with the dashboard open.
 
-Open `/notify` to see the active channel, its source and the number of enabled events. Settings apply across repositories.
+Open `/notify` → **Channels** and choose a service. Settings apply across repositories.
 
-- **Channel** lets you search by name. Choose desktop, paste a webhook or Telegram URL into the masked field, or enter a trusted shell command. Saving replaces the previous destination. Fleet leaves `/notify` out of prompt history.
-- In **Events**, press **Enter** to toggle individual events. Select **Save events** to apply them or press **Esc** to discard changes.
-- **Send test** sends one message to the active channel, including any environment override. Saving in chat never sends a test. Confirm that the message arrived.
-- **Disable alerts** asks for confirmation before removing the saved destination. Your event selection is kept. Group webhooks are independent.
-- **Group webhooks** lets you set up group bots and contacts for [explicit review and merge requests](#existing-pr-requests). Saving a group never enables automatic alerts to it.
+- **Webhook URL** saves a bot address. Telegram uses **Bot URL** and local scripts use **Command**. Saving a new address leaves automatic alerts off. Replacing an address preserves its current on/off setting. Fleet hides pasted URLs and excludes `/notify` from prompt history.
+- **Send test** sends one message to the selected saved destination, even when paused. It does not mention contacts or change which channels are enabled.
+- **Enable** adds the channel to automatic alerts. **Disable** pauses those alerts and keeps the address and contacts. Desktop alerts can stay on alongside other channels.
+- **Contacts** maps names to IDs for [PR requests](#existing-pr-requests) on supported bot URLs. These requests still require explicit confirmation, even if automatic alerts are enabled.
+- **Remove** deletes the saved destination and contacts after confirmation.
+
+Back in `/notify`, **Events** applies to every enabled channel. Press **Enter** to toggle events, then **Save events** to apply or **Esc** to discard changes.
+
 - **History** shows up to 100 recent attempts across projects, including tests. It shows local time, channel, purpose and outcome. A PR entry includes the number and request type. `submitted` means a local process was launched. `sent` means a successful exit or service acknowledgement. `failed` indicates rejection or a local error. `unconfirmed` means the result is unknown. Check the destination before sending again.
 
 The shell command `fleet notify` uses the same settings. For example, to hear about decisions, blockers and PR outcomes in Slack, set `SLACK_WEBHOOK_URL` in your shell and run these commands.
@@ -178,7 +181,7 @@ In the shell, setting a channel sends a test immediately and reports the outcome
 
 ### Channels
 
-Both commands accept `--channel=NAME` or the channel name as the first argument. In the shell examples, set the variable to the full URL from your bot settings. Inside Fleet, use **Channel** to keep the URL hidden while you paste it. Direct arguments to `/notify` are visible as you type.
+Both commands accept `--channel=NAME` or the channel name as the first argument. In the shell examples, set the variable to the full URL from your bot settings. Inside Fleet, use **Channels** to keep the URL hidden while you paste it. Direct arguments to `/notify` are visible as you type.
 
 | Destination | Shell example |
 | --- | --- |
@@ -211,7 +214,7 @@ The four webhook channels POST the service’s text JSON format. If your bot req
 /notify events decision,blocked,done,waiting,delivery
 ```
 
-For a temporary override, launch `FLEET_NOTIFY=off fleet` or `FLEET_NOTIFY="slack:$SLACK_WEBHOOK_URL" fleet`. The environment overrides the saved channel, including for tests, and keeps the event filter. Check `fleet notify` for the active source. Use `unset FLEET_NOTIFY` before launching to return to saved settings.
+For a temporary override, launch `FLEET_NOTIFY=off fleet` or `FLEET_NOTIFY="slack:$SLACK_WEBHOOK_URL" fleet`. The environment overrides all automatic alerts and the shell test for this session and keeps the event filter. **Channels** → **Send test** still targets the selected saved address. Check `fleet notify` for the active source. Use `unset FLEET_NOTIFY` before launching to return to saved settings.
 
 ## Leave and return
 
@@ -262,15 +265,15 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 fleet pr notify 42 --channel=slack --mention=Ada,Lin
 ```
 
-Configure one saved PR group per service across your repositories. These groups are separate from [Run alerts](#notifications).
+Use the same bot URL for PR requests and [Run alerts](#notifications). An older profile with separate destinations keeps both. **PR requests** appears inside that channel to manage its separate address.
 
-1. Open `/notify` → **Group webhooks** → **feishu** → **Set webhook**. Paste the group bot URL in the hidden field. Saving makes no request.
-2. Open `/notify` → **Group webhooks** → **feishu** → **Contacts** → **Add contact**. Enter `老王`, then the matching Feishu Open ID. Select an existing name to replace its ID or remove it.
-3. To check connectivity, open **Group webhooks** → **feishu** → **Send group test** and confirm **Send**. This contacts the saved group without mentioning anyone. Verify the group before sending PR details.
+1. Open `/notify` → **Channels** → **feishu** → **Webhook URL**. Paste the group bot URL in the hidden field. Saving makes no request.
+2. Open `/notify` → **Channels** → **feishu** → **Contacts** → **Add contact**. Enter `老王`, then the matching Feishu Open ID. Select an existing name to replace its ID or remove it.
+3. To check connectivity, open **Channels** → **feishu** → **Send test**. This contacts the saved group without mentioning anyone. Verify the group before sending PR details.
 
-Replacing a webhook keeps aliases. Removing the group deletes them. Changing a saved group or its members invalidates a pending request for that group.
+Replacing a webhook keeps aliases. Removing the channel deletes them. Changing a saved group or its members invalidates a pending request for that group.
 
-For automation, you can supply the following environment variables before launching Fleet. Setting either variable overrides the entire saved group for PR requests. Supply both together. A partial override fails closed. Test messages from the PR group menu always use its saved webhook. Never paste credentials into chat or commit them.
+For automation, you can supply the following environment variables before launching Fleet. Setting either variable overrides the entire saved group for PR requests. Supply both together. A partial override fails closed. Channel tests use saved addresses. Never paste credentials into chat or commit them.
 
 ```sh
 export FLEET_FEISHU_WEBHOOK="$FEISHU_WEBHOOK_URL"

@@ -13,20 +13,22 @@ function checkRevision(db: DatabaseSync, channel: string, revision: string) {
   need((current?.revision ?? '') === revision, 'PR group changed · reopen /notify')
 }
 export function saveGroup(channel: string, hook: string, revision: string) {
-  transaction((db) => {
-    db.exec(`CREATE TABLE IF NOT EXISTS notification_groups (channel TEXT PRIMARY KEY,revision TEXT NOT NULL) STRICT;
+  transaction((db) => writeGroup(db, channel, hook, revision))
+}
+
+export function writeGroup(db: DatabaseSync, channel: string, hook: string, revision: string) {
+  db.exec(`CREATE TABLE IF NOT EXISTS notification_groups (channel TEXT PRIMARY KEY,revision TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS notification_members (
         channel TEXT NOT NULL REFERENCES notification_groups(channel) ON DELETE CASCADE,
         alias TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(channel,alias)
       ) STRICT`)
-    checkRevision(db, channel, revision)
-    saveCredential(db, 'group:' + channel, hook)
-    if (hook)
-      db.prepare(
-        'INSERT INTO notification_groups VALUES(?,?) ON CONFLICT(channel) DO UPDATE SET revision=excluded.revision',
-      ).run(channel, randomUUID())
-    else db.prepare('DELETE FROM notification_groups WHERE channel=?').run(channel)
-  })
+  checkRevision(db, channel, revision)
+  saveCredential(db, 'group:' + channel, hook)
+  if (hook)
+    db.prepare(
+      'INSERT INTO notification_groups VALUES(?,?) ON CONFLICT(channel) DO UPDATE SET revision=excluded.revision',
+    ).run(channel, randomUUID())
+  else db.prepare('DELETE FROM notification_groups WHERE channel=?').run(channel)
 }
 
 export function saveMember(channel: string, revision: string, alias: string, id?: string) {
