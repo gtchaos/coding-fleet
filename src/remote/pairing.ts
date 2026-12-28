@@ -1,0 +1,77 @@
+import { crc32, deflateSync } from 'node:zlib'
+import { detectCapabilities, encodeITerm2, encodeKitty } from '@earendil-works/pi-tui'
+import { encode, renderUnicodeCompact } from 'uqr'
+import { capabilities, type Capability } from './access.ts'
+
+// The terminal receiving the invitation may be different from the one running the gateway.
+export function imageProtocol() {
+  return process.stdout.isTTY ? detectCapabilities(() => false).images : null
+}
+
+function chunk(type: string, data: Buffer) {
+  const bytes = Buffer.alloc(data.length + 12)
+  bytes.writeUInt32BE(data.length)
+  bytes.write(type, 4)
+  data.copy(bytes, 8)
+  bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4)
+  return bytes
+}
+
+// Both terminal protocols accept PNG. Use 8-bit grayscale with an unfiltered scanline per row.
+function png(link: string) {
+  const { data, size } = encode(link, { border: 4 })
+  const scale = 6
+  const width = size * scale
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width)
+  header.writeUInt32BE(width, 4)
+  header[8] = 8
+  const pixels = Buffer.alloc((width + 1) * width)
+  for (let y = 0; y < width; y++) {
+    const row = data[Math.floor(y / scale)]
+    for (let x = 0; x < width; x++) pixels[y * (width + 1) + 1 + x] = row[Math.floor(x / scale)] ? 0 : 255
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
+
+function matrix(link: string, protocol: ReturnType<typeof imageProtocol>) {
+  if (protocol === 'kitty') return encodeKitty(png(link), { columns: 20 })
+  if (protocol === 'iterm2') return encodeITerm2(png(link), { width: 20 })
+  return renderUnicodeCompact(link, { border: 2 })
+    .split('\n')
+    .map((line) => '\x1b[97;40m' + line + '\x1b[0m')
+    .join('\n')
+}
+
+const labels: Record<Capability, string> = {
+  chat: 'Chat',
+  create: 'New chats',
+  decision: 'Decisions',
+  approval: 'Tool approvals',
+  stop: 'Stop attempts',
+}
+export function pairing(
+  workspace: string,
+  origin: string,
+  access: Capability[],
+  code: string,
+  qr: boolean,
+  protocol: ReturnType<typeof imageProtocol>,
+) {
+  const full = access.length === capabilities.length
+  const permissions = full ? 'Full mobile access' : access.map((c) => labels[c]).join(', ') || 'Read only'
+  const lines = [workspace + ' · ' + permissions]
+  if (access.includes('chat') || access.includes('approval')) {
+    const actions = access.includes('chat') ? (access.includes('approval') ? 'run and approve' : 'run') : 'approve'
+    lines.push('Trusted devices only · Can ' + actions + ' commands')
+  }
+  // A fragment keeps the single-use code out of HTTP request lines and proxy logs.
+  if (qr) lines.push(matrix(origin + '/#pair=' + code, protocol))
+  lines.push(origin, 'Code (5 min)  ' + code)
+  return lines.join('\n')
+}

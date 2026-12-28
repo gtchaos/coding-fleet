@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
-import { renderUnicodeCompact } from 'uqr'
+import { imageProtocol, pairing } from './pairing.ts'
 import { tailscale } from './tailscale.ts'
 import { capabilities, grants } from './access.ts'
 import path from 'node:path'
@@ -25,7 +25,14 @@ async function command(socket: string, action: string, id?: string, allow?: stri
   const peer = net.createConnection(socket)
   peer.setTimeout(8000, () => peer.destroy(Error('Gateway timed out')))
   peer.write(
-    JSON.stringify({ action: action === 'pair' && origin ? 'pair-origin' : action, id, allow, origin, qr }) + '\n',
+    JSON.stringify({
+      action: action === 'pair' && origin ? 'pair-origin' : action,
+      id,
+      allow,
+      origin,
+      qr,
+      images: qr ? imageProtocol() : null,
+    }) + '\n',
   )
   let text = ''
   try {
@@ -101,26 +108,13 @@ export async function remote(action: string | undefined, id: string | undefined,
       const devices = registry(dir, scope(ws, origin.origin))
       return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices) }
     })
-    function invitation(target: (typeof listeners)[number], access: ReturnType<typeof grants>, qr: boolean) {
-      const code = target.devices.invite(access)
-      const info =
-        target.origin +
-        ' · ' +
-        clean(path.basename(ws.root)) +
-        ' · Observe ' +
-        access.join(' ') +
-        (access.includes('chat') ? '\nChat can trigger commands and file changes. Pair trusted browsers only.' : '') +
-        (access.includes('approval')
-          ? '\nApproval can reveal commands and authorize one tool call at a time. Pair trusted browsers only.'
-          : '') +
-        '\nPairing code (5 min)  ' +
-        code
-
-      if (!qr) return info
-      // A fragment keeps the single-use code out of HTTP request lines and proxy logs.
-      const matrix = renderUnicodeCompact(target.origin + '/#pair=' + code, { border: 4 })
-      const lines = matrix.split('\n').map((line) => '\x1b[97;40m' + line + '\x1b[0m')
-      return info + '\n' + lines.join('\n')
+    function invitation(
+      target: (typeof listeners)[number],
+      access: ReturnType<typeof grants>,
+      qr: boolean,
+      images: ReturnType<typeof imageProtocol>,
+    ) {
+      return pairing(clean(path.basename(ws.root)), target.origin, access, target.devices.invite(access), qr, images)
     }
     const control = net.createServer((peer) => {
       peer.setTimeout(7000, () => peer.destroy())
@@ -132,7 +126,7 @@ export async function remote(action: string | undefined, id: string | undefined,
         if (!frame.includes('\n') || peer.writableEnded) return
         peer.pause()
         try {
-          const { action, id, allow, origin: requested, qr } = JSON.parse(frame)
+          const { action, id, allow, origin: requested, qr, images } = JSON.parse(frame)
           let result: string
           switch (action) {
             case 'pair':
@@ -153,7 +147,7 @@ export async function remote(action: string | undefined, id: string | undefined,
                 }
                 if (peer.destroyed) return
               }
-              result = invitation(target, grants(allow), qr === true)
+              result = invitation(target, grants(allow), qr === true, images)
               break
             }
             case 'devices':
@@ -221,10 +215,12 @@ export async function remote(action: string | undefined, id: string | undefined,
       control.listen(socket)
       await once(control, 'listening')
       const closed = once(control, 'close')
-      console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))
-      if (tail && process.stdout.isTTY) console.log(invitation(listeners[0], access, true))
+      if (tail && process.stdout.isTTY) {
+        console.log(invitation(listeners[0], access, true, imageProtocol()))
+        if (listeners[1]) console.log('Also available at ' + listeners[1].origin)
+      } else console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))
       const flags = all ? ' --allow-all' : allow ? ' --allow ' + allow : ''
-      console.log('Run fleet remote pair' + (tail ? ' --qr' + flags : '') + ' in another terminal for a new code.')
+      console.log('New code  fleet remote pair' + (tail ? ' --qr' + flags : ''))
       await closed
       need(!lost, 'Private Tailscale Serve unavailable. Check tailscale serve status and restart Fleet Remote.')
     } finally {
