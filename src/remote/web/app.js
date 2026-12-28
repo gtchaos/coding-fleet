@@ -31,6 +31,7 @@ function disconnect() {
 }
 function pair(renew = false) {
   viewVersion++
+  thread = undefined
   recipient = undefined
   hideDock()
   sheet.close()
@@ -139,6 +140,7 @@ async function connect() {
         }
         if (!record.startsWith('data: ')) continue
         data = JSON.parse(record.slice(6))
+        syncHistory(data.snapshot.current)
         replyPreview = data.preview
         status('Live')
         render()
@@ -229,6 +231,7 @@ Array.from(nav.children).forEach((button, index) => {
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
   viewVersion++
+  thread = undefined
   recipient = undefined
   hideDock()
   sheet.close()
@@ -245,8 +248,10 @@ function go(index, id = '') {
   back.hidden = !id
   main.scrollTop = 0
   content.replaceChildren()
-  if (data && (!id || data.snapshot.current?.id === id)) render()
-  else add(content, 'p', 'Loading…')
+  if (data && (!id || data.snapshot.current?.id === id)) {
+    if (id) syncHistory(data.snapshot.current)
+    render()
+  } else add(content, 'p', 'Loading…')
   if (restoring) main.scrollTop = listOffset
   connect()
 }
@@ -308,6 +313,128 @@ function approvalCard(card, runId, tool) {
     connect()
   }
 }
+// Only merge windows with a common message. A long disconnect may leave a gap.
+let thread
+function syncHistory(current) {
+  if (!current) {
+    thread = undefined
+    return
+  }
+  const first = current.messages[0]?.id
+  const overlap = first && thread?.id === current.id ? thread.messages.findIndex((m) => m.id === first) : -1
+  if (overlap >= 0) {
+    thread.messages.splice(overlap, Infinity, ...current.messages)
+    return
+  }
+  thread = { id: current.id, messages: [...current.messages], more: current.hasMore, rows: new Map() }
+}
+async function historyPage(mode, id) {
+  const response = await fetch('/history/' + selected + '/' + mode + '/' + id, {
+    headers: { Authorization: 'Bearer ' + credential },
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!response.ok) throw Error()
+  return response.json()
+}
+function savedMessage(m) {
+  const mine = m.from === 'user'
+  const { row, block } = messageRow(mine ? 'You → ' + m.to : m.from, m.at, mine)
+  const body = add(block, mine ? 'p' : 'div', '', mine ? '' : 'markdown')
+  function display(value) {
+    if (mine) body.textContent = value
+    else {
+      body.replaceChildren()
+      globalThis.renderMarkdown(body, value)
+    }
+  }
+  display(m.body)
+  if (m.truncated) {
+    let full,
+      expanded = false
+    const toggle = button(
+      block,
+      'Show more',
+      async () => {
+        if (toggle.disabled) return
+        toggle.disabled = true
+        try {
+          if (!full) {
+            toggle.textContent = 'Loading…'
+            const page = await historyPage('message', m.id)
+            if (!row.isConnected || page.messages[0]?.id !== m.id) throw Error()
+            full = page.messages[0].body
+          }
+          expanded = !expanded
+          display(expanded ? full : m.body)
+          toggle.textContent = expanded ? 'Show less' : 'Show more'
+          toggle.setAttribute('aria-expanded', String(expanded))
+          if (!expanded && toggle.getBoundingClientRect().top < main.getBoundingClientRect().top)
+            main.scrollTop += row.getBoundingClientRect().top - main.getBoundingClientRect().top
+        } catch {
+          toggle.textContent = 'Retry loading full message'
+        } finally {
+          toggle.disabled = false
+        }
+      },
+      'history-link',
+    )
+    toggle.setAttribute('aria-expanded', 'false')
+  }
+  return row
+}
+function showHistory() {
+  if (!thread.messages.length) add(content, 'p', 'No recent messages.')
+  if (thread.more) {
+    if (thread.control) content.append(thread.control)
+    else thread.control = button(content, 'Load earlier messages', loadEarlier, 'history-link earlier')
+  }
+  for (const m of thread.messages) {
+    const row = thread.rows.get(m.id)
+    if (row) content.append(row)
+    else {
+      const created = savedMessage(m)
+      if (m.id) thread.rows.set(m.id, created)
+    }
+  }
+}
+async function loadEarlier() {
+  const current = thread
+  const control = current.control
+  if (control.disabled) return
+  control.disabled = true
+  control.textContent = 'Loading…'
+  const first = current.messages[0].id
+  try {
+    const page = await historyPage('before', first)
+    if (current !== thread) return
+    if (document.hidden) {
+      control.textContent = 'Load earlier messages'
+      control.disabled = false
+      return
+    }
+    const anchor = current.rows.get(first)
+    const top = anchor.getBoundingClientRect().top
+    current.messages.unshift(...page.messages)
+    current.failed = false
+    current.more = page.hasMore
+    current.control = undefined
+    render()
+    main.scrollTop += anchor.getBoundingClientRect().top - top
+  } catch {
+    control.disabled = false
+    control.textContent = 'Retry loading earlier messages'
+    current.failed = true
+  }
+}
+let lastScroll = 0
+main.addEventListener('scroll', () => {
+  const up = main.scrollTop < lastScroll
+  lastScroll = main.scrollTop
+  if (!up || !data || !thread?.more || thread.failed || thread.control.disabled) return
+  const distance = thread.control.getBoundingClientRect().bottom - main.getBoundingClientRect().top
+  if (distance >= 0 && distance < main.clientHeight) loadEarlier()
+})
 function conversation(run, current) {
   if (!current) {
     add(content, 'p', 'Run unavailable. Return to Runs to refresh.')
@@ -368,13 +495,7 @@ function conversation(run, current) {
   if (!data.allow.length) icon(add(heading, 'small', 'Read only'), 'eye')
   const pending = sessionStorage.getItem(pendingKey(data.device, run.id))
   if (pending) button(heading, 'Check delivery', () => checkDelivery(run.id, pending))
-  if (!current.messages.length) add(content, 'p', 'No recent messages.')
-  for (const m of current.messages) {
-    const mine = m.from === 'user'
-    const { block } = messageRow(mine ? 'You → ' + m.to : m.from, m.at, mine)
-    if (mine) add(block, 'p', m.body)
-    else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), m.body)
-  }
+  showHistory()
   if (current.active && !current.decisions.length) {
     const running = current.participants.some((p) => p.name === 'leader' && p.state === 'running')
     replyStatus = add(content, 'p', running ? 'Agent working…' : 'Message queued…', 'reply-status')
@@ -412,6 +533,8 @@ function render() {
   if (!data) return
   const offset = main.scrollTop
   const pinned = selected && content.querySelector('article') && atBottom()
+  const opening =
+    selected && !content.querySelector('article') && thread?.more && !data.snapshot.current?.decisions.length
   const { workspace, device, snapshot } = data
   const { runs, current, unavailable } = snapshot
   if (selected && current && current.id !== selected) return
@@ -436,7 +559,7 @@ function render() {
       current,
     )
     showReplyPreview()
-    main.scrollTop = pinned ? main.scrollHeight : offset
+    main.scrollTop = pinned || opening ? main.scrollHeight : offset
     return
   }
   const heading = add(content, 'h1', ['Runs', 'Needs you', 'This device'][tab])

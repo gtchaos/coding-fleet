@@ -72,8 +72,10 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   openGate(dir, 'docs', 'sensitive approval', { approval: true })
   const { edit } = await import('../src/store/store.ts')
   const { post } = await import('../src/orchestration/protocol.ts')
+  const long = 'x'.repeat(1999) + '🚀' + ' end of reply'
   edit(dir, (s) => {
-    for (let i = 0; i < 125; i++) post(s, 'user', 'api', 'History ' + i)
+    for (let i = 0; i < 125; i++) post(s, 'user', 'api', i === 82 ? long : 'History ' + i)
+    for (let i = 0; i < 123; i++) post(s, 'api', 'docs', 'Private note')
   })
   const before = r.history()
   const probe = net.createServer().listen(0, '127.0.0.1')
@@ -134,6 +136,34 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     ['Which format?'],
   )
   assert.ok(!JSON.stringify(detail.frame).includes('sensitive approval'))
+  const history = '/history/' + run.id
+  const latest = detail.frame.snapshot.current
+  assert.equal(latest.messages.length, 40)
+  assert.equal(latest.messages[0].body, 'History 85')
+  assert.equal(latest.hasMore, true)
+  const earlier = history + '/before/' + latest.messages[0].id
+  assert.equal((await get(earlier)).status, 401)
+  assert.equal((await get(earlier + '?limit=500', token)).status, 404)
+  const older = await (await get(earlier, token)).json()
+  assert.equal(older.messages.length, 40)
+  assert.equal(older.messages[0].body, 'History 45')
+  assert.equal(older.messages.at(-1).body, 'History 84')
+  const truncated = older.messages[37]
+  assert.equal(truncated.truncated, true)
+  assert.equal(truncated.body, 'x'.repeat(1999))
+  const full = await (await get(history + '/message/' + truncated.id, token)).json()
+  assert.equal(full.messages[0].body, long)
+  assert.equal(full.messages[0].truncated, false)
+  for (const privateMessage of before.mail
+    .filter((m: Fields) => m.kind === 'decision_gate' || m.body === 'Private note')
+    .slice(0, 3)) {
+    assert.equal((await get(history + '/message/' + privateMessage.id, token)).status, 404)
+  }
+  const previous = await (await get(history + '/before/' + older.messages[0].id, token)).json()
+  const oldest = await (await get(history + '/before/' + previous.messages[0].id, token)).json()
+  assert.equal(oldest.hasMore, false)
+  assert.equal(oldest.messages[0].body, 'History 0')
+  assert.equal(oldest.messages.length, 5)
   assert.equal(watched(dir), false)
   assert.deepEqual(r.history(), before)
   r.call('send', 'api', '--message', 'Please check compatibility.')
@@ -142,6 +172,7 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const updated = r.history()
   assert.ok(local('devices').includes(frame.device))
   local('revoke', frame.device)
+  assert.equal((await get(earlier, token)).status, 401)
   assert.match(new TextDecoder().decode((await detail.reader.read()).value), /expired/)
   assert.ok((await detail.reader.read()).done)
   assert.equal((await get('/events', token)).status, 401)
@@ -236,6 +267,13 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   assert.ok(fs.existsSync(log + '.stop'))
   assert.equal((await post(chat, 'chat', { ...send, requestId: randomUUID() })).status, 422)
   assert.equal((await post(chat, 'chat', send)).status, 200)
+  fs.renameSync(ws.home, ws.home + '-original')
+  fs.symlinkSync(ws.home + '-original', ws.home)
+  const unsafe = await fetch(origin.origin + '/history/' + runId + '/message/' + question.id, {
+    headers: { authorization: 'Bearer ' + chat },
+  })
+  assert.equal(unsafe.status, 403)
+  assert.equal((await fetch(origin.origin + '/')).status, 200)
 })
 
 test('leader chat replays across state changes and cannot unpause a stopped leader', async (t) => {

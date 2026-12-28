@@ -1,8 +1,8 @@
 import { remoteTargets } from '../../../../orchestration/remote.ts'
-import { loadRun } from '../../../../store/db/runs/run-store.ts'
+import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import type { selectRuns } from '../../../../store/store.ts'
 import { progressSteps, replyPreview } from '../../../../orchestration/logs.ts'
-import type { Run, Fleet } from '../../../../types.ts'
+import type { Run, Fleet, Message } from '../../../../types.ts'
 import { clean, prose } from '../../../../tui/format.ts'
 
 function gates(state: Fleet) {
@@ -65,23 +65,44 @@ function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
       const q = questions.find((m) => m.id === id)
       return q && !q.permission && !q.approval ? clean(q.body).slice(0, 500) : 'Review on host'
     }),
-    messages: mail
-      .filter(
-        (m) =>
-          m.kind === 'worker_done' ||
-          (['message', 'objective'].includes(m.kind) && (m.from === 'user' || m.to === 'user')),
-      )
-      .slice(-40)
-      .map((m) => ({
-        from: m.from,
-        to: m.to,
-        at: m.at,
-        body:
-          m.kind === 'worker_done'
-            ? 'Worker ' + (m.outcome === 'succeeded' ? 'succeeded' : 'failed')
-            : prose(m.body).slice(0, 2000),
-      })),
+    ...conversationPage(mail),
   }
+}
+
+const pageSize = 40
+function conversationPage(mail: Message[], full = false) {
+  const messages = mail.slice(-pageSize).map((m) => {
+    const text =
+      m.kind === 'worker_done' ? 'Worker ' + (m.outcome === 'succeeded' ? 'succeeded' : 'failed') : prose(m.body)
+    const body = full ? text : text.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '')
+    return { id: m.id, from: m.from, to: m.to, at: m.at, body, truncated: body.length < text.length }
+  })
+  return { messages, hasMore: mail.length > pageSize }
+}
+
+export function chatHistory(
+  ws: ReturnType<typeof selectRuns>,
+  selected: string,
+  mode: 'before' | 'message',
+  cursor: string,
+) {
+  if (!cursor || (mode !== 'message' && mode !== 'before')) return null
+  for (const name of ws.list) {
+    const dir = ws.runDir(name)
+    try {
+      if (runId(dir) !== selected) continue
+    } catch {
+      continue
+    }
+    const full = mode === 'message'
+    const result = loadRun(
+      dir,
+      full ? { conversation: true, id: cursor } : { conversation: true, before: cursor, limit: pageSize + 1 },
+    )
+    if (result.id !== selected || !result.state.mail.length) return null
+    return conversationPage(result.state.mail, full)
+  }
+  return null
 }
 
 // Project at the Runtime boundary. Reading a phone snapshot must not register
@@ -124,7 +145,7 @@ export async function observe(
         agents: s.tasks.length + Number(!!s.leader),
       })
       if (selected === id) {
-        const next = loadRun(dir, { limit: 120 })
+        const next = loadRun(dir, { conversation: true, limit: pageSize + 1 })
         if (next.id === selected) current = { id, ...detail(next.state, dir, id, allowTools) }
       }
     } catch {

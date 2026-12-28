@@ -13,12 +13,22 @@ export interface MailFilter {
   queued?: boolean
   pending?: boolean
   limit?: number
+  conversation?: boolean
+  before?: string
   exclude?: string[]
   turn?: string
 }
 export function loadMessages(db: DatabaseSync, run: string, filter: MailFilter = {}) {
   const where = ['m.run_id=?']
   const values = [run]
+  if (filter.conversation)
+    where.push(
+      "(m.type='worker_done' OR (m.type IN ('message','objective') AND (m.from_handle='user' OR m.to_handle='user')))",
+    )
+  if (filter.before !== undefined) {
+    where.push('m.sequence < (SELECT sequence FROM messages WHERE run_id=? AND id=?)')
+    values.push(run, filter.before)
+  }
   if (filter.recipient !== undefined) {
     where.push('m.to_handle=?')
     values.push(filter.recipient)

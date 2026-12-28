@@ -94,6 +94,11 @@ export async function inspect(
   const ws = selectRuns(workspace, a.op === 'list' || a.resume ? undefined : fleet)
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
+  if (a.op === 'chatHistory') {
+    need(!role, 'Only a user can observe Runs')
+    const { chatHistory } = await import('./observe.ts')
+    return chatHistory(ws, a.selected, a.mode, a.cursor)
+  }
   if (a.op === 'observe') {
     need(!role, 'Only a user can observe Runs')
     const { deviceDirectory, registry, scope } = await import('../../../../remote/devices.ts')

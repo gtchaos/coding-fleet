@@ -31,6 +31,13 @@ const assets = new Map([
 
 export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: ReturnType<typeof registry>) {
   const key = scope(ws, origin.origin)
+  function active(device: string) {
+    try {
+      return devices.active(device) && key === scope(ws, origin.origin)
+    } catch {
+      return false
+    }
+  }
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
@@ -46,7 +53,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     let previous = ''
     let previousPreview = ''
     while (!signal.aborted) {
-      if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
+      if (!active(id)) return res.end('event: expired\ndata: {}\n\n')
       const { value } = await callRuntime(
         {
           method: 'inspect',
@@ -61,7 +68,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
         signal,
       )
       if (signal.aborted || streams.get(res) !== id) return
-      if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
+      if (!active(id)) return res.end('event: expired\ndata: {}\n\n')
       const { current, ...outline } = value as Awaited<ReturnType<typeof observe>>
       const { preview, ...detail } = current ?? {}
       const snapshot = {
@@ -149,7 +156,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
         }
         if (!valid(action, input)) return deny(400)
         try {
-          if (!devices.active(device) || scope(ws, origin.origin) !== key) return deny(403)
+          if (!active(device)) return deny(403)
           let agent =
             action === 'create' && availableAgents().includes(input.agent)
               ? agentRoute({ tool: input.agent })
@@ -210,6 +217,28 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       } catch {
         return deny(500)
       }
+    }
+    const history =
+      /^\/history\/(run_[a-f0-9]{24})\/(before|message)\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(url)
+    if (history) {
+      const device = identify()
+      if (!device) return deny(401)
+      if (!active(device)) return deny(403)
+      const [, selected, mode, cursor] = history
+      const abort = new AbortController()
+      res.once('close', () => abort.abort())
+      void callRuntime(
+        { method: 'inspect', workspace: ws, args: { op: 'chatHistory', selected, mode, cursor } },
+        undefined,
+        abort.signal,
+      )
+        .then(({ value }) => {
+          if (!active(device)) return deny(403)
+          if (!value) return deny(404)
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+        })
+        .catch(() => deny(503))
+      return
     }
     const route = /^\/events(?:\/(run_[a-f0-9]{24}))?$/.exec(url)
     if (!route) return deny(404)
