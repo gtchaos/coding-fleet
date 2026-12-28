@@ -606,15 +606,17 @@ test('a cold start keeps the first message above progress on the same row throug
   await screen.see('❯ hello')
   const editable = performance.now()
   const row = (frame: string, text = '❯ hello') => frame.split('\n').findIndex((line) => line.includes(text))
+  const reportTimings = process.env.FLEET_TEST_STARTUP_TIMINGS === '1'
   const submitted = performance.now()
   screen.type('\r')
-  const queued = await screen.see('Queued')
-  const observedQueued = performance.now()
-  if (process.env.FLEET_TEST_STARTUP_TIMINGS === '1') {
+  if (reportTimings) {
+    await screen.see(/Sending…|Queued/)
     t.diagnostic(`launch to editable: ${Math.round(editable - started)} ms`)
-    t.diagnostic(`submit to queued: ${Math.round(observedQueued - submitted)} ms`)
+    t.diagnostic(`submit to feedback: ${Math.round(performance.now() - submitted)} ms`)
   }
-  assert.doesNotMatch(queued, /You · waiting|1 queued/)
+  const queued = await screen.see('Queued')
+  if (reportTimings) t.diagnostic(`submit to queued: ${Math.round(performance.now() - submitted)} ms`)
+  assert.doesNotMatch(queued, /You · waiting|1 queued|Sending…/)
   assert.ok(row(queued) >= 0)
   assert.equal(row(queued, 'Queued'), row(queued) + 3, queued)
   assert.equal(row(queued, 'Ask Fleet anything'), row(queued, 'Queued') + 3, queued)
@@ -1551,9 +1553,9 @@ test('/new keeps the blank chat and draft when an earlier creation finishes late
   try {
     db.exec('BEGIN IMMEDIATE')
     screen.type('start earlier work\r')
-    await wait(200)
+    assert.doesNotMatch(await screen.see('Sending…'), /Queued/)
     screen.type('/new\rkeep latest draft')
-    await screen.see('keep latest draft')
+    assert.doesNotMatch(await screen.see('keep latest draft'), /Sending…|Queued/)
   } finally {
     db.close()
   }
