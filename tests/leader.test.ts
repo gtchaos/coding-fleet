@@ -156,6 +156,8 @@ test('agent override and missing ID never trigger fallback or replay', (t) => {
   const r = repo(t)
   mock(r, 'gemini', "emit({type:'result',status:'success'})")
   mock(r, 'codex', "fs.writeFileSync('unexpected','bad')")
+  assert.match(r.fail('run', 'goal', '--agent', 'unknown').message, /No direct leader/)
+  assert.deepEqual(r.call('list'), [])
   r.fail('run', '开发登录功能', '--agent', 'gemini', '-f', 'demo')
   r.call('wake')
   assert.equal(state(r).leader.agent.tool, 'gemini')
@@ -306,23 +308,6 @@ test('worker mail is task-scoped and worker replies stay in private history', (t
   assert.equal(r.call('history').tasks[1].runs.length, 0)
 })
 
-test('reserved participant IDs, bad routes and missing binaries fail before launch', (t) => {
-  const r = repo(t)
-  r.fail('run', 'goal', '--agent', 'unknown')
-  assert.deepEqual(r.call('list'), [])
-  for (const id of ['leader', 'user', 'review']) {
-    r.fail(
-      'init',
-      r.file({
-        name: 'demo',
-        branch: 'integration',
-        base: r.base,
-        tasks: [{ id, goal: 'x', paths: ['api'], agent: { tool: 'native', provider: 'openai' } }],
-      }),
-    )
-  }
-})
-
 test('doctor runs the local probe without a model and denies a blocked leader before bootstrap', (t) => {
   const r = repo(t)
   const unexpected = "require('fs').writeFileSync('unexpected','model')"
@@ -411,7 +396,7 @@ test('user resumes a failed leader once without replaying the original event', (
     [
       "emit({type:'thread.started',thread_id:sid})",
       "if(!process.argv.includes('resume')) process.exit(1)",
-      "if(!process.argv.includes(sid)||events().length!==1||events()[0].type!=='resume')process.exit(3)",
+      "if(!process.argv.includes(sid)||process.env.FLEET_ROLE!=='leader'||events().length!==1||events()[0].type!=='resume')process.exit(3)",
       "answer('reconciled')",
     ].join('\n'),
   )
@@ -421,8 +406,13 @@ test('user resumes a failed leader once without replaying the original event', (
   const resumed = r.call('resume', 'leader')
   assert.equal(resumed.answer, 'reconciled')
   assert.equal(resumed.turns, 2)
-  assert.equal(state(r).mail[0].status, 'uncertain')
-  assert.equal(state(r).leader.runs[1].evidence, 'confirmed')
+  const updated = state(r)
+  assert.equal(updated.leader.id, 'leader')
+  assert.equal(updated.mail[0].to, 'leader')
+  assert.equal(updated.mail[0].body, 'do work')
+  assert.equal(updated.mail[0].status, 'uncertain')
+  assert.equal(updated.leader.runs[1].evidence, 'confirmed')
+  assert.equal(r.call('status', 'leader').tasks[0].session, sid)
   r.fail('resume', 'leader')
 })
 
@@ -465,27 +455,6 @@ test('managed host relays native briefs for work and independent SHA review', (t
     ].join('\n'),
   )
   assert.equal(r.call('run', 'native workflow', '--agent', 'codex', '-f', 'demo').answer, 'pass')
-})
-
-test('resume restores the original leader and preserves user text', (t) => {
-  const r = repo(t)
-  mock(
-    r,
-    'codex',
-    [
-      "emit({type:'thread.started',thread_id:sid})",
-      "if(!process.argv.includes('resume'))process.exit(1)",
-      "if(!process.argv.includes(sid)||process.env.FLEET_ROLE!=='leader')process.exit(2)",
-      "answer('continued')",
-    ].join('\n'),
-  )
-  r.fail('run', 'leader notes', '-f', 'demo')
-  assert.equal(r.call('resume', 'leader').answer, 'continued')
-  const updated = state(r)
-  assert.equal(updated.leader.id, 'leader')
-  assert.equal(updated.mail[0].to, 'leader')
-  assert.equal(updated.mail[0].body, 'leader notes')
-  assert.equal(r.call('status', 'leader').tasks[0].session, sid)
 })
 
 test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, then audits', async (t) => {

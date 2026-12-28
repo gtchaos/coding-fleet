@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { cli, repo, sid, task } from './helpers.ts'
+import { cli, repo, sid, task, testFolder } from './helpers.ts'
 import { pollView } from '../src/store/view.ts'
 import { commands, help } from '../src/cli/help.ts'
 import { adapters } from '../src/agents/adapters.ts'
@@ -44,14 +44,15 @@ test('concurrent keyed start launches once, verifies request and survives missin
       .message,
     /different/,
   )
-  assert.equal(r.call('list')[0].objective, 'Fix login')
-  assert.equal(r.call('list')[0].tokens, 27)
+  const [run] = r.call('list')
+  assert.equal(run.objective, 'Fix login')
+  assert.equal(run.tokens, 27)
   assert.match(r.invoke('list').stdout, /Fix login/)
   assert.equal(r.call('history').leader.runs.length, 1)
 })
 
 test('catalog discovery is explicit, scoped and never invents authorization', (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   r.stub('codex', "require('fs').writeFileSync('unexpected','x')")
   r.stub(
     'pi',
@@ -70,13 +71,19 @@ test('catalog discovery is explicit, scoped and never invents authorization', (t
   assert.equal(row('opencode').models[0].provider, 'zai')
   assert.equal(row('agy').models[0].model, 'Gemini High')
   assert.ok(!fs.existsSync(r.cwd + '/unexpected'))
+  r.stub('pi', "require('fs').writeFileSync('unexpected','x')")
+  const selected = r.call('discover', '--models', '--agent', 'agy')
+  assert.equal(selected.length, 1)
+  assert.equal(selected[0].tool, 'agy')
+  assert.equal(selected[0].models[0].model, 'Gemini High')
+  assert.ok(!fs.existsSync(r.cwd + '/unexpected'))
   r.stub('agy', "console.error('private failure');process.exit(1)")
   assert.equal(r.call('discover', '--models', '--agent', 'agy')[0].source, 'unknown')
   r.fail('discover', '--models', '--agent', 'unknown')
 })
 
 test('the CLI index fits one 80×24 screen with common commands first and every command listed once', (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   const index = r.invoke('--help').stdout.trimEnd()
   const lines = index.split('\n')
   // Leave a line for the command and one for the next shell prompt.
@@ -165,20 +172,6 @@ test('active notes overwrite without mail, and follow drains only this attempt',
   assert.match(r.fail('send', 'leader', '--note', 'late').message, /Stale/)
 })
 
-test('agent selection narrows catalog calls and rejects misplaced flags', (t) => {
-  const r = repo(t)
-  r.stub('agy', "console.log('Gemini High')")
-  r.stub('pi', "require('fs').writeFileSync('unexpected','x')")
-  const rows = r.call('discover', '--models', '--agent', 'agy')
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].models[0].model, 'Gemini High')
-  assert.ok(!fs.existsSync(r.cwd + '/unexpected'))
-  r.fail('discover', '--agent', 'agy')
-  r.fail('discover', '--models', '--agent', 'agy', '--agent', 'pi')
-  r.fail('discover', '--models', '--model', 'unknown')
-  r.fail('discover', '--models', '--timeout', '7')
-})
-
 test('an unreadable run is isolated but its exact key cannot be reused', (t) => {
   const r = repo(t)
   r.stub('codex', begin + end)
@@ -190,6 +183,7 @@ test('an unreadable run is isolated but its exact key cannot be reused', (t) => 
   const args = ['run', 'second', '--key', 'two', '--run', 'healthy']
   r.call(...args)
   assert.equal(r.call(...args).duplicate, true)
+  assert.equal(r.history('healthy').leader.runs.length, 1)
   const rows = r.call('list')
   assert.equal(rows.length, 2)
   assert.equal(rows[1].state, 'unavailable')
@@ -224,43 +218,36 @@ test('follow binds to the dispatch immediately and consistently tails an untermi
   assert.doesNotMatch(r.call('logs', 'api'), /private-output/)
 })
 
-test('launch receipts survive restart without a file index', (t) => {
-  const r = repo(t)
-  r.stub('codex', begin + end)
-  const args = ['run', 'first', '--key', 'one', '--run', 'original']
-  r.call(...args)
-  assert.ok(!fs.existsSync(r.cwd + '/.git/fleet-node/.requests'))
-  assert.equal(r.call(...args).duplicate, true)
-  assert.equal(r.call('history').leader.runs.length, 1)
-})
-
 test('command paths reject typos, misplaced flags and duplicate selectors before startup', (t) => {
-  const r = repo(t)
-  r.stub('codex', "require('fs').writeFileSync('unexpected','yes')")
+  const r = testFolder(t)
+  for (const tool of ['codex', 'agy', 'pi']) r.stub(tool, "require('fs').writeFileSync('unexpected','yes')")
   assert.match(r.invoke('fork', '--help').stdout, /fleet fork \[TASK\]/)
-  assert.equal(r.invoke('fork', 'api', 'web').status, 2)
   assert.equal(r.invoke('-V').stdout, r.invoke('--version').stdout)
   assert.match(r.invoke('pr', 'checks', '--help').stdout, /fleet pr checks/)
-  for (const args of [
-    ['status api'],
-    ['修复登录'],
-    ['run', 'Goal', '--run', 'a', '-f', 'b'],
-    ['status', '--message', 'x'],
-    ['pr', 'checks', '--draft'],
-    ['run', 'Goal', '--session', 's'],
-    ...'usage watch checks fix gate-create gate-resolve version'.split(' ').map((x) => [x]),
+  const invalid: [string[], RegExp][] = [
+    [['fork', 'api', 'web'], /fleet fork --help/],
+    [['discover', '--agent', 'agy'], /discover --models/],
+    [['discover', '--models', '--agent', 'agy', '--agent', 'pi'], /Duplicate --agent/],
+    [['discover', '--models', '--model', 'unknown'], /Unsupported --model/],
+    [['discover', '--models', '--timeout', '7'], /Unsupported --timeout/],
+    [['run', 'Goal', '--run', 'a', '-f', 'b'], /Duplicate --run/],
+    [['status', '--message', 'x'], /Unsupported --message/],
+    [['pr', 'checks', '--draft'], /Unsupported --draft/],
+    [['run', 'Goal', '--session', 's'], /Unsupported --session/],
+  ]
+  for (const name of [
+    'status api',
+    '修复登录',
+    ...'usage watch checks fix gate-create gate-resolve version'.split(' '),
   ])
-    assert.equal(r.invoke(...args).status, 2, args.join(' '))
+    invalid.push([[name], /Unknown command/])
+  for (const [args, reason] of invalid) {
+    const result = r.invoke(...args)
+    assert.equal(result.status, 2, args.join(' '))
+    assert.match(result.stderr, reason, args.join(' '))
+  }
   assert.equal(fs.existsSync(r.cwd + '/unexpected'), false)
   assert.deepEqual(r.call('list'), [])
-})
-
-test('native doctor does not require an ACP handshake', (t) => {
-  const r = repo(t)
-  r.stub('claude', 'process.exit(1)')
-  const d = r.call('doctor', '--agent', 'claude')
-  assert.deepEqual(Object.keys(d.tools), ['claude'])
-  assert.equal(d.acp, undefined)
 })
 
 test('doctor says which real CLI an adapter was checked on, and asks only a CLI known to answer for its version', (t) => {
@@ -296,6 +283,9 @@ test('doctor says which real CLI an adapter was checked on, and asks only a CLI 
   // Nothing was sent to a CLI whose version flag is unverified. An unknown flag could be taken for a prompt.
   const sent = fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean)
   assert.deepEqual(sent.filter((line) => line === '--version').length, 2)
+  const scoped = r.call('doctor', '--agent', 'claude')
+  assert.deepEqual(Object.keys(scoped.tools), ['claude'])
+  assert.equal(scoped.acp, undefined)
   assert.match(
     r.invoke('doctor').stdout,
     /codex +9\.9\.9 · .*Preview · protocol checked on [\d.]+ · try a small task first\n[\s\S]*kimi +.*Experimental · stand-in tests only[\s\S]*Supported = a real session recalled/,
@@ -315,24 +305,8 @@ test('the guide puts as many agents in each support tier as the adapters record'
   assert.deepEqual(listed, recorded)
 })
 
-test('status accounts for occupied slots even without dependencies', (t) => {
-  const r = repo(t)
-  r.init({ tasks: [task(), task('db')], limit: 1 })
-  r.call('claim', 'api')
-  const ready = r.call('status', '--ready'),
-    blocked = r.call('status', '--blocked')
-  assert.deepEqual(
-    ready.tasks.map((x: { task: string }) => x.task),
-    ['api'],
-  )
-  assert.deepEqual(blocked.progress.blocked, ['db'])
-  assert.equal(blocked.tasks[0].task, 'db')
-  assert.equal(blocked.tasks[0].state, 'blocked')
-  r.fail('claim', 'db')
-})
-
 test('global selectors apply only to commands with a run context', (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   for (const command of ['list', 'doctor', 'discover', 'verify', 'update']) {
     assert.doesNotMatch(help(command), /--run /)
     assert.match(r.fail(command, '-f', 'unknown').message, /Unsupported --run/)

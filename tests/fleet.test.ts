@@ -14,23 +14,39 @@ for (const scope of ['../escape', '.git/config', '/etc', './foo', 'a//b', '*.ts'
 test('dependency and shared-contract validation', () => {
   const a = task(),
     b = task('db')
+  for (const id of ['leader', 'user', 'review']) assert.throws(() => planTasks([task(id)]), /reserved/)
   assert.throws(() => planTasks([a, a]))
   assert.throws(() => planTasks([{ ...a, after: ['db'] }, b]))
   assert.throws(() => planTasks([a, { ...b, paths: ['API/x'] }]))
   assert.throws(() => planTasks([a, b].map((t) => ({ ...t, contracts: ['schema'] }))))
   assert.equal(planTasks([a, { ...b, after: ['api'], paths: ['api/x'] }]).length, 2)
 })
-test('atomic competing claims respect capacity', async (t) => {
+test('atomic competing claims respect capacity and block the other ready task', async (t) => {
   const r = repo(t)
   r.init({ limit: 1, tasks: [task(), task('db')] })
+  const ids = ['api', 'db']
   const codes = await Promise.all(
-    ['api', 'db'].map(async (k) => {
+    ids.map(async (k) => {
       const p = spawn(process.execPath, [cli, 'claim', k], { cwd: r.cwd, env: r.env, stdio: 'ignore' })
       return (await once(p, 'exit'))[0]
     }),
   )
-  assert.deepEqual(codes.sort(), [0, 2])
-  assert.equal(r.call('status').slots, 0)
+  assert.deepEqual([...codes].sort(), [0, 2])
+  const winner = ids[codes.indexOf(0)]
+  const waiting = ids[codes.indexOf(2)]
+  const ready = r.call('status', '--ready')
+  const blocked = r.call('status', '--blocked')
+  assert.equal(ready.slots, 0)
+  assert.deepEqual(
+    ready.tasks.map((row: { task: string }) => row.task),
+    [winner],
+  )
+  assert.deepEqual(blocked.progress.blocked, [waiting])
+  assert.deepEqual(
+    blocked.tasks.map((row: { task: string; state: string }) => [row.task, row.state]),
+    [[waiting, 'blocked']],
+  )
+  assert.match(r.fail('claim', waiting).message, /concurrency limit reached/)
 })
 test('native references, dependencies, stale review, clean worktree retention', (t) => {
   const r = repo(t)
