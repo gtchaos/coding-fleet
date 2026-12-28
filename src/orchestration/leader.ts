@@ -593,8 +593,6 @@ export function finishLeaderTurn(s: Fleet, run: Run) {
   // Successful work commands count even if the agent later fails in the same turn.
   run.progressed = !!stored.progressed || (leader.actions ?? 0) > (run.mark ?? 0)
   Object.assign(stored, run)
-  delete stored.mark
-  delete stored.live
   settle(s, stored)
   if (run.state === 'passed') offerAgain(s, run.id)
   leader.state = run.state === 'passed' && !leader.userStopped ? 'idle' : 'blocked'

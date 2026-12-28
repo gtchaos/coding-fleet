@@ -265,6 +265,7 @@ export interface Message {
   gateId?: string
   question?: string
   // worker_done and dispatch_failed
+  dispatchOwner?: number
   outcome?: 'succeeded' | 'failed'
   phase?: Phase
   failure?: Run['failure']

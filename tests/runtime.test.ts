@@ -17,6 +17,7 @@ import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { acquire } from '../src/store/lock.ts'
 import { edit, read, savedRuns } from '../src/store/store.ts'
+import { unwatched } from '../src/orchestration/follow-pr.ts'
 import { post } from '../src/orchestration/protocol.ts'
 
 function owner(dir: string) {
@@ -524,7 +525,9 @@ test('runtime protects a PR monitor from duplicate claims and stale release', as
   })
   const host = { method: 'prMonitor' as const, dir, pid: process.pid }
   const claim = () => callRuntime({ ...host, action: { op: 'claim', retry: false } })
+  assert.equal(unwatched(read(dir)), true)
   await claim()
+  assert.equal(unwatched(read(dir)), false)
   await assert.rejects(claim(), /already running/)
   await callRuntime({ ...host, action: { op: 'release', startedAt: 'previous', error: 'old failure' } })
   assert.equal(read(dir).follow?.pid, process.pid)
@@ -532,6 +535,7 @@ test('runtime protects a PR monitor from duplicate claims and stale release', as
   await callRuntime({ ...host, action: { op: 'pause' } })
   assert.equal(read(dir).follow?.pid, undefined)
   assert.equal(read(dir).follow?.phase, 'paused')
+  assert.equal(unwatched(read(dir)), false)
   await assert.rejects(claim(), /stopped/)
 })
 

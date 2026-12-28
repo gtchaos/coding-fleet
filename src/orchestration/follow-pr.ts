@@ -47,9 +47,14 @@ export function reviewAction(p: Fields, head: string) {
   return p.mergeStateStatus === 'CLEAN' && p.isDraft === false ? 'merge' : 'blocked'
 }
 
-/** Whether a follow-up that should go on has lost its monitor. A monitor that ends by itself releases the PR. */
+/** The first host can die between saving the PR and claiming the monitor. A replacement
+ * still has to win the same exclusive claim as every other host. */
 export const unwatched = (s: Fleet) =>
-  !!s.follow?.pid && !finished.includes(s.follow.phase) && !alive(s.follow.pid, s.follow.startedAt)
+  s.autoPublish === 'merge' &&
+  !!s.follow?.url &&
+  s.pr?.url === s.follow.url &&
+  !finished.includes(s.follow.phase) &&
+  (!s.follow.pid || !alive(s.follow.pid, s.follow.startedAt))
 const finished = ['paused', 'merged', 'closed', 'exhausted', 'failed']
 function updateReview(s: Fleet, p: Fields) {
   const state = p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state

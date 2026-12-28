@@ -323,6 +323,9 @@ export function owedMail(s: Fleet, name: string, turn: string) {
 }
 
 export function settle(s: Fleet, run: Run) {
+  // No settled turn still owns a live session, including after its controller died.
+  delete run.mark
+  delete run.live
   // The ACP process is gone. Keep the request in history without fabricating a human answer.
   for (const t of [s.leader, ...s.tasks]) {
     if (!t?.gate) continue
@@ -570,7 +573,12 @@ export function failedDispatch(t: Task, error: string) {
   t.state = 'dispatch_failed'
   if (!t.dispatchFailures) t.separateStartFailures = true
   t.dispatchFailures = (t.dispatchFailures ?? 0) + 1
-  t.dispatchError = error.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 500) || 'Launch failed'
+  t.dispatchError =
+    error
+      .replace(/[\x00-\x1f\x7f]/g, ' ')
+      .slice(0, 500)
+      .toWellFormed()
+      .trim() || 'Launch failed'
   delete t.dispatch
   return { state: t.state, error: t.dispatchError }
 }
