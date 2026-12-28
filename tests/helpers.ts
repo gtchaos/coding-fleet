@@ -33,7 +33,8 @@ export const pty = (command: string): [string, string[]] =>
         ],
       ]
     : mac
-      ? ['sh', ['-c', 'cat | script -q /dev/null sh -c "$0"', command]]
+      ? // cat would wait for input after the command has ended, and the pipeline with it.
+        ['sh', ['-c', 'cat | { script -q /dev/null sh -c "$0"; code=$?; pkill -P $$ -x cat; exit $code; }', command]]
       : ['script', ['-qec', command, '/dev/null']]
 export function openTerminal(command: string, options: SpawnOptionsWithoutStdio = {}) {
   const child = spawn(...pty(command), { ...options, detached: mac })
