@@ -92,11 +92,13 @@ Leave layout to the formatter. Never align code by hand or switch the formatter 
 - Skip unrelated, unchanged modules locally. Use `node --test --test-name-pattern='…' tests/<name>.test.ts` for a narrow change. Check that the intended tests actually ran. Report skipped or unverified behavior.
 - For presentation-only changes, a focused terminal check can suffice. Check affected frames during startup, streaming, queueing and completion. Verify spacing, message order, scroll position and drafts where relevant. For keyboard changes exercise the affected shortcuts in a pseudo-terminal.
 - For messaging or lifecycle changes test affected senders, recipients and recovery paths. Cover both live and background execution when shared turn handling changes, including disconnects and interruption. Broaden testing for shared dependencies or unclear impact. Run the full offline suite before releases and after major cross-module refactors.
-- Keep regression coverage for data integrity, permissions, audit evidence and delivery gates. Always run the relevant checks when a change can affect these boundaries. Local test selection never overrides required CI, audit or publication checks.
+- Always run the relevant checks when a change can affect data integrity, permissions, audit evidence or delivery gates. Local test selection never overrides required CI, audit or publication checks.
 
 ### Maintain the suite
 
-Prefer assertions on observable behavior. Extend an existing test when it covers the same risk. During maintenance, consolidate duplicates and retire obsolete or low-value checks, including tests of stable, isolated helpers whose behavior is already covered through callers. State what coverage remains or why the behavior no longer applies. Age and a long passing streak alone do not justify deletion.
+- Test each shared business rule where it is owned. Cover its edge cases there once. At each entry point, verify wiring and behavior specific to that interface, such as CLI exit codes or TUI input handling.
+- Assert observable outcomes. Extend an existing test when it covers the same risk. Remove duplicate checks of simple helpers when callers already cover their behavior. Avoid assertions tied to internal file paths or tests that repeat the implementation.
+- Keep long-term regression coverage for data integrity, permissions, audit evidence and delivery gates. When merging or retiring tests, state which checks still cover the risk or why the behavior no longer applies. Age and a long passing streak alone do not justify deletion.
 
 For a chat spacing change, check short and long replies locally. On macOS use Python 3.9+ to enable keyboard input in the pseudo-terminal. On Linux omit the environment variable.
 
