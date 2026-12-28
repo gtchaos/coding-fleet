@@ -145,6 +145,7 @@ export interface Run extends Supervision, Isolated {
   autoApproved?: number
   // A worker's checkout before and after.
   before?: string
+  indexTree?: string
   tree?: string
   head?: string
   dirty?: boolean

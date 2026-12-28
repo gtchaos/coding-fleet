@@ -282,11 +282,17 @@ test('finish repeats after an interruption and never touches an unfinished merge
   const r = managed(t, { tasks })
   r.go()
   for (const name of ['api', 'web']) r.call('dispatch', name, '--wait')
-  const { worktree } = r.history().tasks[0]
-  const lock = path.join(r.git(worktree, 'rev-parse', '--absolute-git-dir'), 'index.lock')
-  fs.writeFileSync(lock, '')
-  r.fail('finish', 'api')
-  fs.unlinkSync(lock)
+  const { worktree, runs } = r.history().tasks[0]
+  const run = runs.at(-1)
+  // Interrupt after the ref moves but before the index is refreshed.
+  const sealed = r.git(worktree, 'commit-tree', run.tree, '-p', run.head, '-m', 'api')
+  r.git(worktree, 'update-ref', 'HEAD', sealed, run.head)
+  fs.writeFileSync(path.join(worktree, 'api'), 'only in index')
+  r.git(worktree, 'add', 'api')
+  fs.writeFileSync(path.join(worktree, 'api'), 'work')
+  assert.match(r.fail('finish', 'api').message, /index changed/)
+  assert.equal(r.git(worktree, 'show', ':api'), 'only in index')
+  r.git(worktree, 'read-tree', 'HEAD^')
   fs.writeFileSync(path.join(r.cwd, 'README'), 'changed meanwhile\n')
   r.commit(r.cwd)
   const api = r.call('finish', 'api')
