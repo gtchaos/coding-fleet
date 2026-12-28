@@ -6,16 +6,16 @@ Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. 
 
 ## Try it locally
 
-Run these commands from the development checkout with dependencies installed. Use the workspace where your Runs live.
+Use Fleet v0.6.0 or later. From a source checkout with dependencies installed, substitute `node bin/fleet.ts` for `fleet`. Use the workspace where your Runs live.
 
 ```sh
-node bin/fleet.ts remote serve --workspace ~/coding-fleet --port 8765
+fleet remote serve --workspace ~/coding-fleet --port 8765
 ```
 
-Leave that terminal open. In another terminal in the same checkout, run:
+Leave that terminal open. In another terminal on the same host, run:
 
 ```sh
-node bin/fleet.ts remote pair
+fleet remote pair
 ```
 
 Open the printed address and enter the code. Each code works once, expires in five minutes and replaces any older unused code for that origin. If the response is lost, check the device list, revoke the unrecognized grant and issue another code.
@@ -28,7 +28,7 @@ The gateway always listens on IPv4 loopback. Choose one of these private routes.
 - With [Tailscale Serve](https://tailscale.com/kb/1312/serve), use a dedicated private HTTPS origin. Proxy its root to the loopback listener. Start the gateway with the exact browser origin, for example:
 
 ```sh
-node bin/fleet.ts remote serve --workspace ~/coding-fleet --origin https://aws-dev.example.ts.net
+fleet remote serve --workspace ~/coding-fleet --origin https://aws-dev.example.ts.net
 ```
 
 Keep the original Host header, Authorization header and unbuffered SSE responses. Pair after choosing the origin. The host rejects unexpected origins and hosts. Never expose the listener publicly. Add the page to the home screen if your browser supports it. A standalone browser profile may require its own pairing.
@@ -38,10 +38,10 @@ Keep the original Host header, Authorization header and unbuffered SSE responses
 Keep Tailscale Serve on port 8765. Use a [named Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) on a separate port for phones using another VPN. [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) lack SSE support. Cloudflare terminates HTTPS and can see traffic including Fleet credentials. Use this route only if you trust that service.
 
 1. Before routing any traffic, protect the entire dedicated hostname with a Cloudflare Access self-hosted application. Allow only your intended identities. Do not use a bypass policy. Configure the tunnel connector to [validate the Access token](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) for that team and application audience.
-2. Replace both example origins below. Stop the old gateway with `node bin/fleet.ts remote stop` before starting the new one. Use the same workspace and primary origin to retain existing Tailscale grants.
+2. Replace both example origins below. Stop the old gateway with `fleet remote stop` before starting the new one. Use the same workspace and primary origin to retain existing Tailscale grants.
 
 ```sh
-node bin/fleet.ts remote serve --workspace ~/coding-fleet \
+fleet remote serve --workspace ~/coding-fleet \
   --port 8765 --origin https://aws-dev.example.ts.net \
   --extra-port 8766 --extra-origin https://fleet.example.com
 ```
@@ -64,7 +64,7 @@ ingress:
 4. Check in a private browser that Access requires sign-in before Fleet loads. Sign in, then obtain a fresh code in a second terminal. Verify live updates after pairing. If Access expires, reload to sign in again.
 
 ```sh
-node bin/fleet.ts remote pair --origin https://fleet.example.com
+fleet remote pair --origin https://fleet.example.com
 ```
 
 Without `--origin`, pairing targets the primary listener. Invitations, devices and permissions are separate for each origin. Both show the same workspace. In dual mode, `remote devices` includes each origin. Revoke by device ID from either list. Stopping Fleet Remote closes both listeners and leaves proxy configuration intact. To disable only Cloudflare, disable its tunnel route and retain the Access policy until the hostname is no longer routed.
@@ -74,9 +74,9 @@ Without `--origin`, pairing targets the primary listener. Invitations, devices a
 One gateway runs per local user profile. The commands below talk to the running gateway over a private Unix socket. The Device tab shows the current browser's ID.
 
 ```sh
-node bin/fleet.ts remote devices
-node bin/fleet.ts remote revoke DEVICE_ID
-node bin/fleet.ts remote stop
+fleet remote devices
+fleet remote revoke DEVICE_ID
+fleet remote stop
 ```
 
 Revocation closes live streams. Stopping the gateway invalidates outstanding codes and preserves paired devices. Restart with the same workspace and origin to manage those grants again. Credentials expire after 30 days. The host keeps digests under `~/.coding-fleet/remote`. The browser stores a bearer credential in origin-local storage. Reserve the origin for Fleet, including the loopback port. Other scripts served from that origin could read the credential. Revoke access before reusing the origin.
@@ -86,9 +86,9 @@ Revocation closes live streams. Stopping the gateway invalidates outstanding cod
 Run one pairing command on the host. Use a comma-separated subset of the grants below. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access on a trusted browser, choose **Device → Update pairing**. A valid new code replaces the old credential and grants in one write. Revoke lost devices from the host.
 
 ```sh
-node bin/fleet.ts remote pair --allow decision
-node bin/fleet.ts remote pair --allow chat,create,decision,approval
-node bin/fleet.ts remote pair --allow chat,decision,stop
+fleet remote pair --allow decision
+fleet remote pair --allow chat,create,decision,approval
+fleet remote pair --allow chat,decision,stop
 ```
 
 | Grant | On the phone | Boundary |

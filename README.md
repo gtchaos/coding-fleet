@@ -23,9 +23,9 @@ fleet
 
 The installer links the [Fleet skill](skills/fleet/SKILL.md) into each installed agent's own folder and names the agents it linked. Install with `FLEET_SKILLS=skip` to leave them untouched, or run `fleet skills remove` later.
 
-The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). To try the interface shown above, [run from source](#development).
+The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). **Upgrading from v0.5.0 or earlier?** Finish active Runs first. Fleet now uses SQLite and does not import old JSON Runs.
 
-**Permissions.** Agents can run commands, edit files and use paid quota. The development build asks you to choose **Ask me** or **Auto** before sending your first chat message. On v0.5.0, start with `fleet --permissions ask` to review requests. Use trusted code and agents. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
+**Permissions.** Agents can run commands, edit files and use paid quota. Fleet asks you to choose **Ask me** or **Auto** before sending your first chat message. Use trusted code and agents. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
 
 ## Work with your team
 

@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+## v0.6.0 — 2026-12-28
+
 - **Before upgrading from JSON storage**, finish active Runs with the old build. The shared local Runtime uses [SQLite](docs/design.md#what-survives-when-you-leave) across projects and does not import old Runs. Reopen a saved SQLite Run with `/resume`.
 
-- Check a Run from a paired phone with [Fleet Remote](docs/remote.md). Pairing starts read-only. The host can grant chat, ordinary decisions and stopping a specific attempt separately.
+- Check a Run from a paired phone with [Fleet Remote](docs/remote.md). Pairing starts read-only. The host can grant chat, new conversations, ordinary decisions, one-time command approvals and stopping a specific attempt. Tailscale and Cloudflare Access can serve the same workspace with separate device grants.
 
 - Switch Coding Fleet to the [MIT License](LICENSE). Release archives include [third-party notices](THIRD_PARTY_NOTICES.md).
 
