@@ -564,7 +564,7 @@ async function checkDelivery(runId, requestId) {
     sessionStorage.removeItem(key)
     for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
     if (!runId) return openCreated(result)
-    notify('Message queued')
+    notify('Delivery confirmed')
     render()
   } else if (!sheet.open) {
     sheet.replaceChildren()
@@ -815,7 +815,8 @@ function compose(action, target, gate) {
         sizeField()
       }
       if (create) return openCreated(result)
-      notify({ queued: 'Message queued', recorded: 'Decision recorded', requested: 'Stop requested' }[result.status])
+      if (result.status === 'recorded') notify('Decision recorded')
+      if (result.status === 'requested') notify('Stop requested')
       connect()
       return
     }

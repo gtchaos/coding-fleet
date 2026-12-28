@@ -163,7 +163,9 @@ function remotePage(t: TestContext, hash = '') {
         current: run && {
           id: run,
           decisions: [],
-          participants: [],
+          participants: allow.includes('chat')
+            ? [{ name: 'leader', tool: 'codex', state: 'idle', expected: 'turn' }]
+            : [],
           active: !body,
           messages: [
             ...(prompt ? [{ from: 'user', to: 'leader', body: prompt }] : []),
@@ -264,6 +266,32 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   stream(3)('Back at the same Run', 'demo')
   await setImmediate()
   assert.equal(scroller.scrollTop, 120)
+})
+
+test('Remote shows queue status only in the conversation until the reply starts', async (t) => {
+  const { element, select, requests, stream } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  stream(1)('Ready', 'demo', ['chat'])
+  await setImmediate()
+  const dock = element('#dock')
+  dock.querySelector('textarea')!.value = 'Hello'
+  const sent = click(dock, '')
+  assert.equal(requests[2].url, '/actions/chat')
+  requests[2].reply(Response.json({ status: 'queued', id: 'message' }))
+  await sent
+  assert.ok(element('#notice').hidden)
+  const live = stream(3)
+  live('', 'demo', ['chat'], 'Hello')
+  await setImmediate()
+  const status = element('#content').find((el) => el.className === 'reply-status')
+  assert.equal(status?.textContent, 'Message queued…')
+  assert.equal(status.hidden, false)
+  live.preview('Hi there!')
+  await setImmediate()
+  assert.ok(status.hidden)
+  assert.ok(element('#notice').hidden)
 })
 
 test('Remote replaces a streamed reply in place and reconciles it with the saved reply', async (t) => {
