@@ -1,15 +1,19 @@
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from 'node:crypto'
+import os from 'node:os'
+import { type Capability, capabilities } from './access.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { directory } from '../store/db/runs/home.ts'
 import { folderHome, type workspace } from '../store/workspace.ts'
 
+export const deviceDirectory = () => path.join(os.homedir(), '.coding-fleet', 'remote')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Device {
   id: string
   digest: string
   paired: string
+  allow?: Capability[]
 }
 export function scope(ws: ReturnType<typeof workspace>, origin: string) {
   for (const home of new Set([ws.home, folderHome(ws.root)])) {
@@ -34,11 +38,17 @@ export function registry(dir: string, key: string) {
   let devices: Device[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []
   need(
     Array.isArray(devices) &&
-      devices.every((d) => typeof d.id === 'string' && /^[a-f0-9]{64}$/.test(d.digest) && typeof d.paired === 'string'),
+      devices.every(
+        (d) =>
+          typeof d.id === 'string' &&
+          /^[a-f0-9]{64}$/.test(d.digest) &&
+          typeof d.paired === 'string' &&
+          (d.allow === undefined || (Array.isArray(d.allow) && d.allow.every((c) => capabilities.includes(c)))),
+      ),
     'Invalid device registry',
   )
   const valid = (d: Device) => Date.now() < Date.parse(d.paired) + 30 * 86400000
-  let offer: { code: string; expires: number } | undefined
+  let offer: { code: string; expires: number; allow: Capability[] } | undefined
   function save(next: Device[]) {
     const tmp = file + '.' + randomUUID()
     fs.writeFileSync(tmp, JSON.stringify(next), { flag: 'wx', mode: 0o600, flush: true })
@@ -46,8 +56,8 @@ export function registry(dir: string, key: string) {
     devices = next
   }
   return {
-    invite() {
-      offer = { code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
+    invite(allow: Capability[] = []) {
+      offer = { allow, code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
       return offer.code
     },
     exchange(code: string) {
@@ -59,7 +69,10 @@ export function registry(dir: string, key: string) {
       )
         return
       const token = randomBytes(32).toString('base64url')
-      save([...devices.filter(valid), { id: randomUUID(), paired: new Date().toISOString(), digest: hash(token) }])
+      save([
+        ...devices.filter(valid),
+        { id: randomUUID(), paired: new Date().toISOString(), digest: hash(token), allow: offer.allow },
+      ])
       offer = undefined
       return token
     },
@@ -69,7 +82,8 @@ export function registry(dir: string, key: string) {
       return devices.find((d) => valid(d) && timingSafeEqual(Buffer.from(d.digest), digest))?.id
     },
     active: (id: string) => devices.some((d) => d.id === id && valid(d)),
-    list: () => devices.filter(valid).map(({ id, paired }) => ({ id, paired })),
+    permissions: (id: string) => devices.find((d) => d.id === id && valid(d))?.allow ?? [],
+    list: () => devices.filter(valid).map(({ id, paired, allow = [] }) => ({ id, paired, allow })),
     revoke(id: string) {
       const next = devices.filter((d) => d.id !== id)
       need(next.length < devices.length, 'Unknown device')

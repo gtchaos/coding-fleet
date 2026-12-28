@@ -1,3 +1,4 @@
+import { remoteTargets } from '../../../../orchestration/remote.ts'
 import { loadRun } from '../../../../store/db/runs/run-store.ts'
 import type { selectRuns } from '../../../../store/store.ts'
 import { progressSteps } from '../../../../orchestration/logs.ts'
@@ -14,17 +15,32 @@ function participant(name: string, tool: string, state: string, run?: Run) {
   return { name, tool, state, actions: steps.length, recent: steps.slice(-6).map((step) => step.result ?? 'started') }
 }
 
-function detail(state: Fleet) {
+function detail(state: Fleet, dir: string, id: string) {
   const { leader, tasks, mail } = state
   const audit = state.audits.at(-1)
+  // Pending decisions can predate the bounded chat window.
+  const missing = gates(state).filter((id) => !mail.some((m) => m.id === id))
+  const older = missing.length ? loadRun(dir, { ids: missing }) : undefined
+  const questions = [...mail, ...(older?.id === id ? older.state.mail : [])].filter((m) => m.kind === 'decision_gate')
   return {
     participants: [
-      ...(leader ? [participant('leader', leader.agent.tool, leader.state, leader.runs.at(-1))] : []),
-      ...tasks.map((t) => participant(t.id, t.agent.tool, t.state, t.runs.at(-1))),
+      ...(leader
+        ? [
+            {
+              ...participant('leader', leader.agent.tool, leader.state, leader.runs.at(-1)),
+              ...remoteTargets('leader', leader),
+            },
+          ]
+        : []),
+      ...tasks.map((t) => ({ ...participant(t.id, t.agent.tool, t.state, t.runs.at(-1)), ...remoteTargets(t.id, t) })),
       ...(audit ? [participant('review', state.reviewer?.tool ?? 'native', audit.state, audit.run)] : []),
     ],
+    questions: gates(state).flatMap((id, index) => {
+      const q = questions.find((m) => m.id === id)
+      return q && !q.permission && !q.approval ? [{ index, id, body: clean(q.body), options: q.options ?? [] }] : []
+    }),
     decisions: gates(state).map((id) => {
-      const q = mail.find((m) => m.id === id && m.kind === 'decision_gate')
+      const q = questions.find((m) => m.id === id)
       return q && !q.permission && !q.approval ? clean(q.body).slice(0, 500) : 'Review on host'
     }),
     messages: mail
@@ -71,7 +87,7 @@ export async function observe(ws: ReturnType<typeof selectRuns>, selected: strin
       })
       if (selected === id) {
         const next = loadRun(dir, { limit: 120 })
-        if (next.id === selected) current = { id, ...detail(next.state) }
+        if (next.id === selected) current = { id, ...detail(next.state, dir, id) }
       }
     } catch {
       unavailable++

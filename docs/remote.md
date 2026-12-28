@@ -1,6 +1,6 @@
 # Fleet Remote
 
-Check saved Runs from a trusted phone browser. This development build supports **Observe** only. Use the host TUI to send instructions, answer decisions, stop work and approve tools. Closing the page or stopping the gateway leaves the Runtime and agents alone.
+Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant messaging, ordinary decisions and stopping individual attempts. Tool permissions, approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
 ## Try it locally
 
@@ -42,6 +42,31 @@ node bin/fleet.ts remote stop
 ```
 
 Revocation closes live streams. Stopping the gateway invalidates outstanding codes and preserves paired devices. Restart with the same workspace and origin to manage those grants again. Credentials expire after 30 days. The host keeps digests under `~/.coding-fleet/remote`. The browser stores a bearer credential in origin-local storage. Reserve the origin for Fleet, including the loopback port. Other scripts served from that origin could read the credential. Revoke access before reusing the origin.
+
+## Grant control to a trusted browser
+
+Run one pairing command on the host. Use a comma-separated subset of the three grants. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access, revoke the old device and pair again.
+
+```sh
+node bin/fleet.ts remote pair --allow decision
+node bin/fleet.ts remote pair --allow chat,decision,stop
+```
+
+| Grant | On the phone | Boundary |
+| --- | --- | --- |
+| chat | Tap Message beside an eligible participant. | Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
+| decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. Approval and tool permission gates remain host-only. |
+| stop | Tap Stop and confirm the named participant. | Request interruption of that supervised attempt. Stopping the Leader leaves its Workers running. Check the subsequent state for completion. |
+
+The gateway accepts no terminal, PID, environment, filesystem path or arbitrary Runtime method from the browser. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
+
+### Delivery after a disconnect
+
+A queued message has a durable receipt. It does not promise the agent has read the message or completed the task. If a reply is lost, the phone asks for the receipt before offering a retry with the same request ID and target. The browser keeps drafts in memory and the pending request ID in tab storage. After a reload, use **Check delivery**. If the result is still unknown, check host history before clearing the warning. Clearing the warning cannot cancel an in-flight request. Only send a new message if you are sure the original is no longer outstanding.
+
+A decision uses the original gate ID. A stop uses the displayed attempt ID. Neither automatically retargets a later attempt. If the outcome is unclear, check current state before acting again.
+
+The implementation follows Orca's [mutation admission](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-admission.ts) and [unknown delivery handling](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/mobile/src/transport/rpc/rpc-delivery-ambiguity.ts). Fleet keeps the message and its receipt in the existing SQLite transaction.
 
 ## What the phone can see
 

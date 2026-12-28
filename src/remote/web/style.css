@@ -452,3 +452,87 @@ form button {
   color: var(--amber);
   background: var(--sand);
 }
+.actions {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  margin-top: 8px;
+}
+.action {
+  background: var(--lavender);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 10px;
+  min-height: 44px;
+  padding: 0 16px;
+  flex: 1;
+}
+.action.stop {
+  color: var(--red);
+  background: var(--soft);
+}
+.action.primary {
+  color: white;
+  background: #6254ce;
+}
+aside .action {
+  color: var(--amber);
+  background: var(--surface);
+  width: 100%;
+  margin-top: 8px;
+}
+.action:disabled {
+  opacity: 0.55;
+}
+dialog {
+  width: min(100%, 500px);
+  bottom: 0;
+  top: auto;
+  margin: 0 auto;
+  border: none;
+  border-radius: 22px 22px 0 0;
+  color: var(--ink);
+  background: var(--surface);
+  padding: 22px 20px calc(24px + env(safe-area-inset-bottom));
+  max-height: 85dvh;
+}
+dialog::backdrop {
+  background: #11131766;
+}
+dialog h2 {
+  margin: 0;
+  font-size: 20px;
+}
+dialog :is(input, textarea, select) {
+  font: inherit;
+  line-height: 1.5;
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 12px;
+  width: 100%;
+  font-size: 16px;
+  margin: 8px 0;
+}
+dialog textarea {
+  min-height: 120px;
+  font-family: inherit;
+}
+.feedback {
+  color: var(--amber);
+}
+#notice {
+  position: fixed;
+  bottom: calc(92px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 12px;
+  padding: 12px 18px;
+  background: var(--ink);
+  color: var(--bg);
+  width: max-content;
+  max-width: 90%;
+  z-index: 2;
+}

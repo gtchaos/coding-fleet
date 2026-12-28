@@ -7,6 +7,7 @@ export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
   return methods.some((m) => m === cmd)
 }
 export type DashboardMethod =
+  | 'remote'
   | 'watch'
   | 'screen'
   | 'inspect'

@@ -65,7 +65,7 @@ export const commands: Record<string, CommandSpec> = {
   }),
   remote: spec('Observe a workspace from a paired browser', '', '', {
     serve: spec('Run a loopback gateway in the foreground', '', 'workspace port origin'),
-    pair: spec('Issue a single-use pairing code for five minutes'),
+    pair: spec('Issue a single-use code. Observe only unless explicitly granted', '', 'allow'),
     devices: spec('List paired browsers'),
     revoke: spec('Disconnect and forget a browser', 'DEVICE'),
     stop: spec('Close remote access and leave agents running'),
@@ -158,6 +158,7 @@ export const bool = new Set(
 )
 export const many = new Set(['option', 'protect', 'ack'])
 const labels: Record<string, string> = {
+  allow: 'chat,decision,stop',
   agent: 'TOOL',
   timeout: 'SECONDS',
   resume: 'ID',

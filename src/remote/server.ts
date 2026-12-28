@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
-import { callRuntime } from '../runtime/rpc/client.ts'
+import { cleanEnv } from '../agents/stream.ts'
+import { isAction, methods, valid } from './access.ts'
+import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { scope, type registry } from './devices.ts'
 
@@ -39,7 +41,12 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       )
       if (signal.aborted || streams.get(res) !== id) return
       if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
-      const frame = JSON.stringify({ workspace: basename(ws.root), device: id, snapshot: value })
+      const frame = JSON.stringify({
+        workspace: basename(ws.root),
+        device: id,
+        allow: devices.permissions(id),
+        snapshot: value,
+      })
       if (!res.write(previous === frame ? ': alive\n\n' : 'data: ' + frame + '\n\n'))
         await once(res, 'drain', { signal })
       previous = frame
@@ -77,6 +84,66 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       })
       return
     }
+    const identify = () => {
+      const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
+      return devices.identify(token ?? '')
+    }
+    if (req.method === 'POST' && url.startsWith('/actions/')) {
+      const action = url.slice('/actions/'.length)
+      if (!isAction(action)) return deny(404)
+      const device = identify()
+      if (!device) return deny(401)
+      if (req.headers.origin !== origin.origin || !devices.permissions(device).includes(methods[action].permission))
+        return deny(403)
+      const size = Number(req.headers['content-length'])
+      if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= 24576)) return deny(400)
+      let body = ''
+      req.setEncoding('utf8')
+      req.on('data', (chunk) => {
+        body += chunk
+      })
+      req.on('end', async () => {
+        let input
+        try {
+          input = JSON.parse(body)
+        } catch {
+          return deny(400)
+        }
+        if (!valid(action, input)) return deny(400)
+        try {
+          if (!devices.active(device) || scope(ws, origin.origin) !== key) return deny(403)
+          const { value } = await callRuntime({
+            method: 'remote',
+            runId: input.runId,
+            workspace: ws,
+            args: { action, input, device, origin: origin.origin },
+            wakeEnv: action === 'decision' || (action === 'chat' && input.name === 'leader') ? cleanEnv() : undefined,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+        } catch (error) {
+          // Never echo Runtime diagnostics, paths or native output to a phone.
+          if (error instanceof UncertainDelivery) return deny(503)
+          const message = error instanceof Error ? error.message : ''
+          if (message === 'Request changed') return deny(409)
+          if (
+            [
+              'Recipient changed',
+              'Attempt changed. Refresh first',
+              'Review on host',
+              'Unknown Run',
+              'Stale decision',
+              'Decision already recorded',
+              'Unknown decision',
+              'Choose a listed decision option',
+              'Access revoked',
+            ].includes(message)
+          )
+            return deny(422)
+          deny(503)
+        }
+      })
+      return
+    }
     if (req.method !== 'GET') return deny(405)
     const asset = assets.get(url)
     if (asset) {
@@ -89,10 +156,8 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     }
     const route = /^\/events(?:\/(run_[a-f0-9]{24}))?$/.exec(url)
     if (!route) return deny(404)
-    const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
-    const id = devices.identify(token ?? '')
+    const id = identify()
     if (!id) return deny(401)
-
     void stream(res, id, route[1]).catch(() => res.destroy())
   })
   server.maxConnections = 48

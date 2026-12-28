@@ -1,10 +1,18 @@
+import { randomUUID } from 'node:crypto'
+import { gateway } from '../src/remote/server.ts'
+import { deviceDirectory } from '../src/remote/devices.ts'
+import type { Capability } from '../src/remote/access.ts'
+import type { Fields } from '../src/types.ts'
+import { runId as identity } from '../src/store/db/runs/run-store.ts'
+import { acquire } from '../src/store/lock.ts'
+import { callRuntime, openRuntime } from '../src/runtime/rpc/client.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import net from 'node:net'
-import { cli, repo, task } from './helpers.ts'
+import { cli, repo, task, until, sid } from './helpers.ts'
 import { registry, scope } from '../src/remote/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
@@ -39,6 +47,11 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const dir = r.cwd + '/.git/fleet-node/demo'
   openGate(dir, 'api', 'Which format?', { option: ['JSON', 'CSV'] })
   openGate(dir, 'docs', 'sensitive approval', { approval: true })
+  const { edit } = await import('../src/store/store.ts')
+  const { post } = await import('../src/orchestration/protocol.ts')
+  edit(dir, (s) => {
+    for (let i = 0; i < 125; i++) post(s, 'user', 'api', 'History ' + i)
+  })
   const before = r.history()
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
@@ -90,6 +103,10 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   await reader.cancel()
   const detail = await read(await get('/events/' + run.id, token))
   assert.deepEqual(detail.frame.snapshot.current.decisions, ['Which format?', 'Review on host'])
+  assert.deepEqual(
+    detail.frame.snapshot.current.questions.map((q: Fields) => q.body),
+    ['Which format?'],
+  )
   assert.ok(!JSON.stringify(detail.frame).includes('sensitive approval'))
   assert.equal(watched(dir), false)
   assert.deepEqual(r.history(), before)
@@ -106,4 +123,165 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   local('stop')
   assert.equal((await exit)[0], 0)
   assert.deepEqual(r.history(), updated)
+})
+
+test('remote writes enforce scoped grants, replay chat receipts and fence stale attempts', async (t) => {
+  const r = repo(t)
+  r.init({ tasks: [task(), task('ready'), task('decision'), task('approval')] })
+  const ws = workspace(r.cwd)
+  const dir = ws.home + '/demo'
+  const log = r.tmp + '/attempt.log'
+  fs.writeFileSync(log, '')
+  const setup = r.history()
+  setup.tasks[0].state = 'running'
+  setup.tasks[0].runs = [{ id: 'first', state: 'running', owner: process.pid, log }]
+  r.replaceState(setup)
+  const question = openGate(dir, 'decision', 'Choose', { option: ['A', 'B'] })
+  const approval = openGate(dir, 'approval', 'Approve?', { approval: true })
+  const runId = identity(dir)
+  const probe = net.createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const { port } = probe.address() as net.AddressInfo
+  probe.close()
+  await once(probe, 'close')
+  const origin = new URL('http://127.0.0.1:' + port)
+  fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
+  const devices = registry(deviceDirectory(), scope(ws, origin.origin))
+  const { server, revoke } = gateway(ws, origin, devices)
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const grant = (...access: Capability[]) => devices.exchange(devices.invite(access))!
+  const post = (token: string, action: string, input: object) =>
+    fetch(origin.origin + '/actions/' + action, {
+      method: 'POST',
+      headers: { origin: origin.origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ runId, ...input }),
+    })
+  const chat = grant('chat')
+  const other = grant('chat')
+  const stop = grant('stop')
+  const decide = grant('decision')
+  const send = { requestId: randomUUID(), name: 'api', expected: 'first', message: 'Implement\nnow' }
+  const query = { requestId: send.requestId }
+  assert.equal((await post(grant(), 'chat', send)).status, 403)
+  assert.equal((await post(chat, 'stop', { name: 'api', attempt: 'first' })).status, 403)
+  for (const extra of [{ env: {} }, { pid: 1 }, { dir }, { device: 'other' }, { role: 'leader' }, { images: [] }]) {
+    assert.equal((await post(chat, 'chat', { ...send, ...extra })).status, 400)
+  }
+  assert.equal((await post(chat, 'chat', { ...send, name: 'ready' })).status, 422)
+  assert.equal((await post(chat, 'chat', { ...send, runId: 'run_' + '1'.repeat(24) })).status, 422)
+  const replies = await Promise.all([post(chat, 'chat', send), post(chat, 'chat', send)])
+  assert.deepEqual(
+    replies.map((r) => r.status),
+    [200, 200],
+  )
+  const receipts = (await Promise.all(replies.map((r) => r.json()))) as Fields[]
+  assert.equal(receipts[0].id, receipts[1].id)
+  assert.equal(receipts.filter((r) => r.duplicate).length, 1)
+  assert.deepEqual(await (await post(chat, 'receipt', query)).json(), { status: 'queued', id: receipts[0].id })
+  assert.deepEqual(await (await post(other, 'receipt', query)).json(), { status: 'unknown' })
+  for (const patch of [{ message: 'different' }, { expected: 'second' }, { name: 'ready' }])
+    assert.equal((await post(chat, 'chat', { ...send, ...patch })).status, 409)
+  assert.equal(r.history().mail.filter((m: Fields) => m.body === send.message).length, 1)
+  assert.equal((await post(decide, 'decision', { gate: approval.id, message: 'approve' })).status, 422)
+  assert.equal((await post(decide, 'decision', { gate: question.id, message: 'A' })).status, 200)
+  assert.equal((await post(decide, 'decision', { gate: question.id, message: 'B' })).status, 422)
+  assert.equal((await post(decide, 'decision', { gate: question.id, message: 'A' })).status, 200)
+  const release = acquire(dir, 'writing')!
+  const pending = post(other, 'chat', send)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  revoke(devices.identify(other)!)
+  release()
+  assert.ok([401, 403, 422].includes((await pending).status))
+  assert.equal(r.history().mail.filter((m: Fields) => m.body === send.message).length, 1)
+  assert.equal((await post(stop, 'stop', { name: 'api', attempt: 'other' })).status, 422)
+  assert.equal(fs.existsSync(log + '.stop'), false)
+  assert.equal((await post(stop, 'stop', { name: 'api', attempt: 'first' })).status, 200)
+  assert.ok(fs.existsSync(log + '.stop'))
+  assert.equal((await post(chat, 'chat', { ...send, requestId: randomUUID() })).status, 422)
+  assert.equal((await post(chat, 'chat', send)).status, 200)
+})
+
+test('leader chat replays across state changes and cannot unpause a stopped leader', async (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const dir = ws.home + '/demo'
+  const leader = { id: 'leader', goal: 'goal', agent: r.history().tasks[0].agent, state: 'idle', runs: [] }
+  r.replaceState({ leader })
+  const origin = 'https://host'
+  fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
+  const devices = registry(deviceDirectory(), scope(ws, origin))
+  const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  const runId = identity(dir)
+  const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
+  const send = (patch = {}) =>
+    callRuntime({
+      workspace: ws,
+      method: 'remote',
+      runId,
+      args: { action: 'chat', input: { ...input, ...patch }, device, origin },
+    })
+  const first = await send()
+  r.replaceState({ leader: { ...leader, state: 'blocked', userStopped: true } })
+  assert.deepEqual((await send()).value, { ...(first.value as Fields), duplicate: true })
+  await assert.rejects(send({ requestId: randomUUID() }), /Recipient changed/)
+  assert.equal(r.history().leader.userStopped, true)
+  assert.equal(r.history().mail.length, 1)
+})
+
+test('remote leader wakes after a lost socket reply and retry does not redeliver', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `require('fs').appendFileSync('invocations','start\\n')
+console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+console.log(JSON.stringify({type:'turn.completed'}))`,
+  )
+  const ws = workspace(r.cwd)
+  const created = await callRuntime({
+    method: 'create',
+    workspace: ws,
+    args: {
+      permissions: 'auto',
+      message: 'Initial goal',
+      timeout: 30,
+      agent: { tool: 'codex', vendor: 'openai', provider: 'openai', binary: r.bin + '/codex' },
+    },
+  })
+  const dir = String(created.value)
+  const origin = 'https://host'
+  fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
+  const devices = registry(deviceDirectory(), scope(ws, origin))
+  const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  const runId = identity(dir)
+  const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
+  const { edit, read } = await import('../src/store/store.ts')
+  edit(dir, (s) => {
+    s.leader.state = 'idle'
+  })
+  const request = {
+    workspace: ws,
+    method: 'remote' as const,
+    runId,
+    wakeEnv: r.env,
+    args: { action: 'chat', input, device, origin },
+  }
+  const peer = await openRuntime()
+  peer.on('error', () => {})
+  peer.end(JSON.stringify({ id: 'lost', request }) + '\n', () => peer.destroy())
+  const leader = await until(
+    () => read(dir).leader,
+    'remote wake',
+    (l) => l.runs.length > 0 && ['idle', 'blocked'].includes(l.state),
+    40000,
+  )
+  assert.equal(leader.state, 'idle', leader.error)
+  assert.equal(((await callRuntime(request)).value as Fields).duplicate, true)
+  assert.equal(read(dir).mail.filter((m) => m.body === 'Continue').length, 1)
+  assert.equal(fs.readFileSync(r.cwd + '/invocations', 'utf8'), 'start\n')
 })
