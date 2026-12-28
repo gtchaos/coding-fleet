@@ -1,23 +1,24 @@
-## Coding Fleet v0.5.0
+## Coding Fleet v0.6.0
 
-### Publish a PR, then ask a colleague to review or merge it
+**Before upgrading from v0.5.0 or another JSON build, finish active Runs with your current version.** Fleet now stores Runs in SQLite. It does not import old JSON Runs. Use `/resume` to reopen a saved SQLite Run.
 
-**Upgrading from v0.4.1** — Remove `--notify-feishu` from `fleet pr create`. Publish first, then run `fleet pr notify` for the open PR. Scripts using an interim build should also remove `--notify` and `--mention` from `pr create`.
+### Follow a Run from your phone
 
-In Fleet, ask “请在飞书上让老王帮忙合入这个 PR”. Check the channel, recipients and PR link, then choose **Send** or **Cancel**.
+Open [Fleet Remote](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/docs/remote.md) in a phone browser through Tailscale Serve, SSH or a Cloudflare Tunnel protected by Access. You can keep Tailscale and Cloudflare active together. Pair each address separately.
 
-In a shell, this command **sends immediately** to the configured group for the current Run’s PR.
+- Start with read-only access to Runs, agent activity, recent tool outcomes and pending requests.
+- Grant trusted devices permission to chat with a leader or worker, start a conversation, answer ordinary decisions or stop a specific attempt. Chat can cause agents to edit files and run commands.
+- Enable `approval` separately to allow a supported command once or deny it. Governance and publication approvals stay on the host.
 
-```sh
-fleet pr notify --channel=feishu --mention=Ada,Lin --request=review
-```
+The shared local Runtime keeps agents working when you close the browser or disconnect the dashboard.
 
-Use `--request=merge` to ask a colleague to merge. The request leaves GitHub approvals and merge status unchanged. [Configure member aliases and a group endpoint](https://github.com/gtchaos/coding-fleet/blob/v0.5.0/docs/guide.md#existing-pr-requests) for Feishu/Lark, Slack, Telegram, DingTalk or WeCom. Choose a channel for routine alerts with `/notify --channel=NAME`.
+### Changes in the terminal
 
-### Return to your draft and find stalled PRs
+- Choose permissions before your first message. Use `/agents` to switch conversations, `/model` to configure a new chat and `/notify` to test alerts.
+- Compare project and global token history in `/usage`. Open `fleet report` in a Run to inspect review and check evidence for the branch commit.
+- Use Command Center (← at an empty prompt) in place of `/team` and `/sidebar`. Stop a terminal from `/ps` instead of `/stop` and sign out through the native CLI instead of `/logout`.
 
-- Press **←** at an empty prompt to browse agents. **Tab** and **Shift+Tab** switch between **All** and **Needs you**. **Enter** opens the highlighted agent. **→** or **Esc** returns to your original conversation and draft.
-- When automatic PR follow-up exhausts its three repair rounds, **Needs you** now flags the leader once. Press **F2** to find the PR that needs manual review. The repair limit and merge checks stay in place.
+Fleet now ships under the [MIT License](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/LICENSE) with third-party notices.
 
 ### Install or update
 
@@ -29,4 +30,4 @@ fleet --version
 fleet doctor
 ```
 
-[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.5.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.5.0/CHANGELOG.md)
+[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.6.0/CHANGELOG.md)
