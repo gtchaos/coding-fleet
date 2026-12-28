@@ -17,6 +17,29 @@ import { registry, scope } from '../src/remote/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
 import { openGate } from '../src/orchestration/protocol.ts'
+import { replyPreview } from '../src/orchestration/logs.ts'
+import type { Run } from '../src/types.ts'
+
+test('background Pi previews only current assistant text, not thinking or tool output', (t) => {
+  const { tmp } = repo(t)
+  const log = tmp + '/pi.jsonl'
+  const run = { log, state: 'running', agent: { tool: 'pi' } } as Run
+  const event = (value: object) => fs.appendFileSync(log, JSON.stringify(value) + '\n')
+  const delta = (type: string, text: string) =>
+    event({ type: 'message_update', assistantMessageEvent: { type, delta: text } })
+  delta('thinking_delta', 'private reasoning')
+  delta('toolcall_delta', 'private arguments')
+  event({ type: 'tool_execution_end', result: { content: [{ type: 'text', text: 'private output' }] } })
+  assert.equal(replyPreview(run), undefined)
+  delta('text_delta', 'Hello')
+  assert.equal(replyPreview(run), 'Hello')
+  delta('text_delta', ' there')
+  assert.equal(replyPreview(run), 'Hello there')
+  event({ type: 'message_start', message: { role: 'assistant' } })
+  delta('text_delta', 'Next')
+  assert.equal(replyPreview(run), 'Next')
+  assert.equal(replyPreview({ ...run, state: 'passed' }), undefined)
+})
 
 test('remote invitations expire and credentials stay scoped to one workspace and origin', (t) => {
   const r = repo(t)
@@ -503,8 +526,13 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
  if(msg.id==='first'||msg.id==='second'){
  require('fs').appendFileSync('answers',msg.result.decision+'\n')
  if(msg.id==='first')return ask('second')
- send({method:'item/agentMessage/delta',params:{delta:'Done'}})
+ send({method:'item/agentMessage/delta',params:{delta:'Do'}})
+ const wait=setInterval(()=>{
+ if(!require('fs').existsSync('allow-final'))return
+ clearInterval(wait)
+ send({method:'item/agentMessage/delta',params:{delta:'ne'}})
  send({method:'turn/completed',params:{turn:{id:'t1',status:'completed'}}})
+ },20)
  }
  })`,
   )
@@ -599,6 +627,27 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   assert.equal((await post(phone, 'approval', { ...input, choice: 'reject_once' })).status, 422)
   assert.equal(read(dir).leader.gate, second)
   assert.equal((await post(phone, 'approval', { ...input, gate: second, choice: 'reject_once' })).status, 200)
+  const streaming = await fetch(origin.origin + '/events/' + runId, {
+    headers: { authorization: 'Bearer ' + other },
+    signal: AbortSignal.timeout(10000),
+  })
+  const reader = streaming.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let frame = ''
+  let preview
+  while (!preview) {
+    const { done, value } = await reader.read()
+    assert.equal(done, false)
+    frame += value
+    for (const record of frame.split('\n\n').slice(0, -1)) {
+      if (record.startsWith('data: ')) preview ??= JSON.parse(record.slice(6)).preview
+      if (record.startsWith('event: reply\ndata: ')) preview ??= JSON.parse(record.slice('event: reply\ndata: '.length))
+    }
+  }
+  await reader.cancel()
+  assert.equal(preview.body, 'Do')
+  assert.doesNotMatch(frame, /npm test|Needs network access/)
+  assert.equal(read(dir).leader.state, 'running')
+  fs.writeFileSync(r.cwd + '/allow-final', '')
   await until(
     () => read(dir).leader.state,
     'idle',
@@ -609,4 +658,9 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   assert.equal(fs.readFileSync(r.cwd + '/stale', 'utf8'), 'decline\ndecline\n')
   assert.equal(read(dir).mail.filter((m) => m.answeredByDevice === devices.identify(phone)).length, 2)
   assert.equal(read(dir).leader.runs.length, 1)
+  const finished = await snapshot(other)
+  assert.deepEqual(
+    finished.current.messages.map((m: { body: string }) => m.body),
+    ['Start', 'Done'],
+  )
 })

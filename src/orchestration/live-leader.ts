@@ -8,6 +8,7 @@ import { edit, read } from '../store/store.ts'
 import { mayTurn } from '../store/rules.ts'
 import { attached, cleanEnv, identified, stalled, witness } from '../agents/agents.ts'
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
+import { replyPreviewLimit } from './logs.ts'
 import { background } from '../runtime/jobs/client.ts'
 import { leaderResult } from '../runtime/rpc/protocol.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
@@ -328,7 +329,9 @@ export function createLiveLeader(
               onDelta(chunk) {
                 stream.progress = ''
                 stream.phase = 'streaming'
+                const previewRoom = replyPreviewLimit - stream.text.length
                 stream.text += chunk
+                if (previewRoom > 0) writeLog({ type: 'fleet.reply_delta', text: chunk.slice(0, previewRoom) })
                 notifyStream(false)
               },
               onTool(label, id) {

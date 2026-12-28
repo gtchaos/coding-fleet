@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
+import { lexer } from 'marked'
 
 // Exercise the page's event handlers and streamed snapshots, without a browser dependency.
 class Element extends EventTarget {
@@ -10,7 +11,13 @@ class Element extends EventTarget {
   textContent = ''
   value = ''
   hidden = true
+  scrollTop = 0
+  scrollHeight = 600
+  clientHeight = 300
+  parent?: Element
   open = false
+  className = ''
+  attributes = new Map<string, string>()
   isConnected = true
   style = {}
   onclick?: () => unknown
@@ -21,18 +28,28 @@ class Element extends EventTarget {
     this.tag = tag
   }
   append(...children: Element[]) {
+    for (const child of children) child.parent = this
     this.children.push(...children)
   }
   prepend(child: Element) {
+    child.parent = this
     this.children.unshift(child)
   }
   replaceChildren(...children: Element[]) {
-    this.children = children
+    for (const child of this.children) child.parent = undefined
+    this.children = []
+    this.append(...children)
   }
-  querySelector() {
-    return null
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this)
+    this.parent = undefined
   }
-  setAttribute() {}
+  querySelector(tag: string) {
+    return this.find((child) => child.tag === tag) ?? null
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value)
+  }
   focus() {}
   close() {
     this.open = false
@@ -64,9 +81,10 @@ function remotePage(t: TestContext) {
     hidden: false,
     querySelector: element,
     createElement: (tag: string) => new Element(tag),
+    createTextNode: (textContent: string) => Object.assign(new Element(), { textContent }),
     createElementNS: () => new Element(),
   })
-  const window = Object.assign(new EventTarget(), { scrollTo() {} })
+  const window = new EventTarget()
   const navigator = { onLine: true }
   const requests: { url: string; signal: AbortSignal; body?: string; reply: (response: Response) => void }[] = []
   const storage = new Map<string, string>()
@@ -74,7 +92,10 @@ function remotePage(t: TestContext) {
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  runInNewContext(readFileSync(new URL('../src/remote/web/app.js', import.meta.url), 'utf8'), {
+  const scripts = ['markdown.js', 'app.js'].map((name) =>
+    readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
+  )
+  runInNewContext(scripts.join('\n'), {
     AbortController,
     AbortSignal,
     crypto,
@@ -84,11 +105,12 @@ function remotePage(t: TestContext) {
     history: { pushState() {} },
     localStorage: { getItem: () => 'paired-device' },
     location: { protocol: 'http:' },
+    marked: { lexer },
     navigator,
+    URL,
     ResizeObserver: class {
       observe() {}
     },
-    scrollY: 0,
     sessionStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -117,20 +139,34 @@ function remotePage(t: TestContext) {
   function stream(index: number) {
     let output: ReadableStreamDefaultController<Uint8Array>
     requests[index].reply(new Response(new ReadableStream({ start: (controller) => (output = controller) })))
-    return (body: string, run?: string, allow: string[] = []) => {
+    const write = (frame: string) => output.enqueue(new TextEncoder().encode(frame + '\n\n'))
+    const snapshotFrame = (body: string, run?: string, allow: string[] = [], prompt?: string, partial?: string) => {
       const snapshot = {
         runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
-        current: run && { id: run, decisions: [], participants: [], messages: [{ from: 'leader', body }] },
+        current: run && {
+          id: run,
+          decisions: [],
+          participants: [],
+          active: !body,
+          messages: [
+            ...(prompt ? [{ from: 'user', to: 'leader', body: prompt }] : []),
+            ...(body ? [{ from: 'leader', body }] : []),
+          ],
+        },
       }
-      const frame = { workspace: body, allow, snapshot, device: 'phone', agents: ['codex'] }
-      output.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'))
+      const preview = partial ? { id: 'turn', body: partial } : undefined
+      const frame = { workspace: body, allow, snapshot, device: 'phone', agents: ['codex'], preview }
+      write('data: ' + JSON.stringify(frame))
     }
+    return Object.assign(snapshotFrame, {
+      preview: (body: string) => write('event: reply\ndata: ' + JSON.stringify({ id: 'turn', body })),
+    })
   }
   return { element, status, content, requests, network, select, visibility, stream }
 }
 
 test('Remote resumes a visible Run when network returns and ignores the superseded stream', async (t) => {
-  const { status, content, requests, network, select, visibility, stream } = remotePage(t)
+  const { element, status, content, requests, network, select, visibility, stream } = remotePage(t)
   assert.deepEqual(
     requests.map((r) => r.url),
     ['/events'],
@@ -160,13 +196,121 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   assert.match(content(), /Latest message/)
   assert.doesNotMatch(content(), /Stale message/)
 
+  const scroller = element('main')
+  scroller.scrollTop = 120
   visibility(true)
+  scroller.scrollTop = 0
   network(false)
   network(true)
   assert.equal(status(), 'Paused')
   assert.equal(requests.length, 3)
   visibility(false)
   assert.equal(requests[3].url, '/events/demo')
+  stream(3)('Back at the same Run', 'demo')
+  await setImmediate()
+  assert.equal(scroller.scrollTop, 120)
+})
+
+test('Remote replaces a streamed reply in place and reconciles it with the saved reply', async (t) => {
+  const { element, select, stream, visibility } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  live('', 'demo', [], 'Test prompt')
+  await setImmediate()
+  const content = element('#content')
+  assert.match(content.text, /Message queued/)
+  live.preview('First')
+  await setImmediate()
+  const reply = content.find((el) => el.className === 'reply')
+  assert.ok(reply)
+  assert.match(reply.text, /First/)
+  live.preview('First words')
+  await setImmediate()
+  assert.equal(
+    content.find((el) => el.className === 'reply'),
+    reply,
+  )
+  assert.match(reply.text, /First words/)
+
+  const main = element('main')
+  main.scrollTop = 120
+  visibility(true)
+  main.scrollTop = 0
+  visibility(false)
+  const resumed = stream(2)
+  resumed('', 'demo', [], 'Test prompt', 'First words')
+  await setImmediate()
+  assert.equal(main.scrollTop, 120)
+  assert.equal(content.children.filter((el) => el.className === 'reply').length, 1)
+
+  main.scrollTop = 300
+  visibility(true)
+  main.scrollTop = 0
+  main.scrollHeight = 800
+  visibility(false)
+  const pinned = stream(3)
+  pinned('', 'demo', [], 'Test prompt', 'First words, now longer')
+  await setImmediate()
+  assert.equal(main.scrollTop, 800)
+  pinned('First words, complete', 'demo', [], 'Test prompt')
+  await setImmediate()
+  const final = content.children.filter((el) => el.className === 'reply')
+  assert.equal(final.length, 1)
+  assert.match(final[0].text, /First words, complete/)
+  assert.doesNotMatch(final[0].text, /Replying/)
+})
+
+test('Remote formats agent prose without interpreting HTML, registering external images, or rewriting user text', async (t) => {
+  const { element, stream, select } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const reply = [
+    '## Result',
+    '',
+    '- **Done**',
+    '',
+    '| A | B |',
+    '| --- | --- |',
+    '| one | two |',
+    '',
+    '```sh',
+    'echo hello',
+    '```',
+    '',
+    '[docs](https://example.com) · [bad](data:text/plain,no) · ![image](https://example.com/image.png)',
+    '',
+    '<div>Literal HTML</div>',
+  ].join('\n')
+  stream(1)(reply, 'demo', [], '**my original text**')
+  await setImmediate()
+  const content = element('#content')
+  const markdown = content.find((el) => el.className === 'markdown')
+  assert.ok(markdown)
+  for (const [tag, text] of [
+    ['h3', 'Result'],
+    ['strong', 'Done'],
+    ['table', 'one'],
+    ['pre', 'echo hello'],
+  ])
+    assert.match(markdown.find((el) => el.tag === tag)?.text ?? '', new RegExp(text))
+  assert.equal(markdown.find((el) => el.tag === 'a')?.attributes.get('href'), 'https://example.com/')
+  assert.equal(
+    markdown.find((el) => el.tag === 'a' && el.text.includes('bad')),
+    undefined,
+  )
+  assert.equal(
+    markdown.find((el) => el.tag === 'img'),
+    undefined,
+  )
+  assert.match(markdown.text, /image/)
+  assert.match(markdown.text, /<div>Literal HTML<\/div>/)
+  assert.equal(
+    content.find((el) => el.tag === 'p' && el.textContent === '**my original text**')?.textContent,
+    '**my original text**',
+  )
 })
 
 function click(root: Element, label: string) {
