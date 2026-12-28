@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Install Fleet globally with npm from the GitHub release asset `coding-fleet.tgz`. Run `fleet skills link` to add the skill to installed agents.
+- When `fleet remote serve` refuses `~/.coding-fleet/settings.json`, it now says whether the owner, the file permissions or the contents are the problem. For permissions it gives the `chmod` command to run.
 
 ## v0.6.1 — 2026-12-28
 

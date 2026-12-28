@@ -58,9 +58,14 @@ function endpoint(value: string | undefined, port: number) {
 function remoteDefaults(): { port?: number; origin?: string } {
   const file = path.join(os.homedir(), '.coding-fleet', 'settings.json')
   if (!fs.existsSync(file)) return {}
+  const stat = fs.lstatSync(file)
+  need(stat.isFile() && stat.uid === process.getuid?.(), 'Use a regular ~/.coding-fleet/settings.json that you own')
+  // A umask of 002, the default on many Linux systems, creates this file group-writable.
+  need(
+    !(stat.mode & 0o022),
+    'Other users can change ~/.coding-fleet/settings.json. Run chmod 600 ~/.coding-fleet/settings.json',
+  )
   try {
-    const stat = fs.lstatSync(file)
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o022) throw Error()
     const { remote = {} } = JSON.parse(fs.readFileSync(file, 'utf8'))
     if (
       !remote ||
@@ -72,7 +77,7 @@ function remoteDefaults(): { port?: number; origin?: string } {
       throw Error()
     return remote
   } catch {
-    throw Error('Check remote settings and ownership of ~/.coding-fleet/settings.json')
+    throw Error('Check the remote port and origin in ~/.coding-fleet/settings.json')
   }
 }
 

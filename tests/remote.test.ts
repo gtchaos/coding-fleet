@@ -86,6 +86,13 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const origin = 'http://127.0.0.1:' + port
   const system = r.tmp + '/.coding-fleet/settings.json'
   fs.writeFileSync(system, JSON.stringify({ remote: { port }, chatPermissions: 'auto' }))
+  // The mode a umask of 002 leaves. Fleet names the fix and starts once it is applied.
+  fs.chmodSync(system, 0o664)
+  assert.match(
+    r.invoke('remote', 'serve', '--workspace', r.cwd).stderr,
+    /Run chmod 600 ~\/\.coding-fleet\/settings\.json/,
+  )
+  fs.chmodSync(system, 0o600)
   const host = spawn(process.execPath, [cli, 'remote', 'serve', '--workspace', r.cwd], {
     env: r.env,
     cwd: r.cwd,
@@ -370,6 +377,7 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   fs.writeFileSync(
     r.tmp + '/.coding-fleet/settings.json',
     JSON.stringify({ remote: { port: 1, origin: 'https://ignored.example' } }),
+    { mode: 0o600 },
   )
   const a = 'https://mac.example.ts.net'
   const b = 'https://fleet.example.org'
