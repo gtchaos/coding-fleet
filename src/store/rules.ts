@@ -69,13 +69,16 @@ export const leaderWork = (cmd: string, sub?: string, target?: string) =>
   (cmd === 'gates' && sub === 'create') ||
   (cmd === 'pr' && sub === 'create')
 export const runLimit = (t: Fields) => t.runLimit ?? 3
-// The breaker counts failures in a row: failed starts since the last attempt began, then attempts that
-// ended without a usable result. A completed attempt clears it. A user stop is not a failure.
+// Like Orca's Dispatch breaker, failed starts have their own streak. Fleet also bounds
+// attempts without a usable result. The first streak to hit the limit pauses this task.
 const struck = ['failed', 'timed_out', 'no_output', 'interrupted', 'inspection_required', 'modified', 'mismatch']
 export function strikes(t: Fields): number {
-  let n = t.dispatchFailures ?? 0
+  let n = 0
   for (let i = t.runs.length - 1; i >= 0 && struck.includes(t.runs[i].state); i--) if (!t.runs[i].userStopped) n++
-  return n
+  const starts = t.dispatchFailures ?? 0
+  // Older Runs may already have reassigned this checkout's slot under the combined limit.
+  if (!t.separateStartFailures && t.state === 'dispatch_failed' && n + starts >= runLimit(t)) return n + starts
+  return Math.max(n, starts)
 }
 export function independent(tasks: Task[], reviewer: { vendor: string }) {
   const authors = tasks.filter((t) => t.type === 'implement')

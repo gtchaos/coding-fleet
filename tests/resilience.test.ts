@@ -12,12 +12,21 @@ import { classifyFailure } from '../src/agents/stream.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { connectLeader } from '../src/orchestration/leader-host.ts'
 import { chatSendLeader, finishLeaderTurn, reply, send } from '../src/orchestration/leader.ts'
-import { inbox, noteStalled, owedMail, post, reserve, resting, waiting } from '../src/orchestration/protocol.ts'
+import {
+  failedDispatch,
+  inbox,
+  noteStalled,
+  owedMail,
+  post,
+  reserve,
+  resting,
+  waiting,
+} from '../src/orchestration/protocol.ts'
 import { control, finishWorker } from '../src/orchestration/workers.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import { acquire } from '../src/store/lock.ts'
-import { slots } from '../src/store/rules.ts'
+import { slots, strikes } from '../src/store/rules.ts'
 import { edit, read } from '../src/store/store.ts'
 import { progress, view } from '../src/store/view.ts'
 
@@ -317,6 +326,10 @@ test('a task out of attempts holds up neither a slot nor independent work', (t) 
   assert.deepEqual([progress(s).nextAction, progress(s).exhausted], ['dispatch_required', ['api']])
   s.tasks[1].state = 'running'
   assert.equal(progress(s).nextAction, 'running')
+  s.tasks[1].state = 'passed'
+  assert.equal(progress(s).nextAction, 'inspect_required')
+  s.tasks[1].state = 'done'
+  assert.equal(progress(s).nextAction, 'integration_required')
   s.tasks[1].gate = 'waiting'
   assert.equal(progress(s).nextAction, 'budget_exhausted')
 })
@@ -330,4 +343,40 @@ test('a spent allowance is no outage, and neither is a tool that failed', () => 
     ['hook exited with code 500', undefined],
   ])
     assert.equal(classifyFailure(notice!), failure, notice)
+})
+
+test('a retry must reclaim capacity even with a retained checkout and a user override', async (t) => {
+  const r = managed(t, { limit: 1, tasks: [{ ...task('api', codex), paths: ['api', 'README'] }, task('web', codex)] })
+  r.call('claim', 'api')
+  r.change((s) => Object.assign(s.tasks[0], { state: 'dispatch_failed', dispatchFailures: 3 }))
+  r.call('dispatch', 'web')
+  await until(() => fs.existsSync(path.join(r.tmp, 'child-web')), 'web starts')
+  try {
+    for (const flags of [[], ['--wait']])
+      assert.match(r.fail('dispatch', 'api', '--once', ...flags).message, /concurrency limit/i)
+    assert.equal(slots(r.state()), 0)
+    assert.equal(r.state().tasks[0].state, 'dispatch_failed')
+  } finally {
+    r.go()
+  }
+  await until(() => r.state().tasks[1].state === 'passed', 'web finished')
+  assert.equal(r.call('finish', 'web').integrated, true)
+  assert.equal(r.call('dispatch', 'api', '--once', '--wait').state, 'passed')
+  assert.equal(r.state().tasks[0].runLimit, undefined)
+})
+
+test('failed starts and unsuccessful work have separate limits', () => {
+  const runs = [{ state: 'failed' }, { state: 'interrupted' }]
+  const task = { runs, state: 'dispatch_failed', dispatchFailures: 1 } as Fleet['tasks'][number]
+  // Already paused under the previous combined limit.
+  assert.equal(strikes(task), 3)
+  failedDispatch(task, 'legacy retry failed')
+  assert.ok(strikes(task) >= 3)
+  delete task.dispatchFailures
+  failedDispatch(task, 'first start failed')
+  failedDispatch(task, 'new launch failed')
+  assert.equal(strikes(task), 2)
+  failedDispatch(task, 'third start failed')
+  assert.equal(strikes(task), 3)
+  assert.equal(strikes({ runs: [...runs, { state: 'failed' }], dispatchFailures: 1 }), 3)
 })

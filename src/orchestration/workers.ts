@@ -1,3 +1,4 @@
+import { caller } from './caller.ts'
 import { remoteTargets } from './remote.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
@@ -138,6 +139,8 @@ export function bind(dir: string, name: string, a: Fields) {
     need(a.brief === nativeBrief(s, t).id, 'Require the native worker receipt from fleet brief TASK')
     if (t.state === 'claimed') {
       need(strikes(t) < runLimit(t), 'Task budget exhausted')
+      delete t.runLimit
+      delete t.dispatchFailures
       t.runs.push({ id: randomUUID(), session: a.session, evidence: 'host', agent: t.agent })
     }
     const run = t.runs.at(-1)!
@@ -342,10 +345,13 @@ export function control(dir: string, name: string, a: Fields, command: string) {
   })
 }
 
-function authorizeAttempt(t: Task, a: Fields) {
-  if (t.userStopped) need(!process.env.FLEET_ROLE, 'Stopped by user. Wait for a manual resume or handoff')
+export function authorizeAttempt(s: Fleet, t: Task, a: Fields) {
+  if (t.userStopped) need(!caller().role, 'Stopped by user. Wait for a manual resume or handoff')
   if (strikes(t) >= runLimit(t)) {
-    need(a.once && !process.env.FLEET_ROLE, 'Task budget exhausted. A user may authorize --once')
+    const next = t.state === 'dispatch_failed' ? 'fleet dispatch ' + t.id + ' --once' : '--once'
+    need(a.once && !caller().role, 'Task budget exhausted. A user may authorize ' + next)
+    // An exhausted checkout gave up its slot. Take it back in the same write as the attempt.
+    need(slots(s) > 0, 'Concurrency limit reached. Wait for a slot before retrying')
     t.runLimit = strikes(t) + 1
   }
   delete t.userStopped
@@ -358,7 +364,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
     if (a.dispatch)
       need(t.dispatch && t.dispatch.id === a.dispatch && t.dispatch.pid === process.pid, 'Stale dispatcher')
     need(t.agent.tool !== 'native', 'Use the original native host')
-    authorizeAttempt(t, a)
+    authorizeAttempt(s, t, a)
     const resume = command === 'resume'
     const last = resume ? selected(t, a) : undefined
     let retryStart = false
@@ -441,6 +447,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
     delete t.dispatch
     delete t.dispatchError
     delete t.dispatchFailures
+    delete t.runLimit
     t.runs.push(run)
     t.state = 'running'
     const writer = claim(name, t.agent, run.session, { fresh: !run.resuming })
@@ -554,7 +561,7 @@ export function handoff(dir: string, name: string, a: Fields) {
         (foreign && t.state === 'verification_failed'),
       'Require a stopped assignment',
     )
-    authorizeAttempt(t, a)
+    authorizeAttempt(s, t, a)
     if (t.state === 'native' || (foreign && t.state === 'verification_failed'))
       need(a['native-stopped'] && a.session === selected(t, a).session, 'Confirm the native session stopped')
     const unavailable =
