@@ -64,17 +64,22 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
       const { current, ...outline } = value as Awaited<ReturnType<typeof observe>>
       const { preview, ...detail } = current ?? {}
-      const frame = JSON.stringify({
+      const snapshot = {
         workspace: basename(ws.root),
         device: id,
         allow: devices.permissions(id),
         agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
         snapshot: { ...outline, current: current ? detail : undefined },
-      })
+      }
+      const frame = JSON.stringify(snapshot)
       const reply = preview ? JSON.stringify(preview) : ''
-      let events = previous === frame ? '' : 'data: ' + frame + '\n\n'
-      // Preview frames replace one transient reply. The saved conversation remains authoritative.
-      if (reply !== previousPreview || (events && reply)) events += 'event: reply\ndata: ' + (reply || 'null') + '\n\n'
+      // Send both together on state changes so the browser can restore its scroll against the full chat.
+      const events =
+        previous !== frame
+          ? 'data: ' + (preview ? JSON.stringify({ ...snapshot, preview }) : frame) + '\n\n'
+          : reply !== previousPreview
+            ? 'event: reply\ndata: ' + (reply || 'null') + '\n\n'
+            : ''
       if (!res.write(events || ': alive\n\n')) await once(res, 'drain', { signal })
       previous = frame
       previousPreview = reply

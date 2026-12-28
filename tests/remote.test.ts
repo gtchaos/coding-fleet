@@ -633,13 +633,17 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   })
   const reader = streaming.body!.pipeThrough(new TextDecoderStream()).getReader()
   let frame = ''
-  while (!frame.includes('event: reply\ndata: ') || !frame.split('event: reply\n')[1]?.includes('\n\n')) {
+  let preview
+  while (!preview) {
     const { done, value } = await reader.read()
     assert.equal(done, false)
     frame += value
+    for (const record of frame.split('\n\n').slice(0, -1)) {
+      if (record.startsWith('data: ')) preview ??= JSON.parse(record.slice(6)).preview
+      if (record.startsWith('event: reply\ndata: ')) preview ??= JSON.parse(record.slice('event: reply\ndata: '.length))
+    }
   }
   await reader.cancel()
-  const preview = JSON.parse(frame.split('event: reply\ndata: ')[1].split('\n')[0])
   assert.equal(preview.body, 'Do')
   assert.doesNotMatch(frame, /npm test|Needs network access/)
   assert.equal(read(dir).leader.state, 'running')

@@ -131,12 +131,12 @@ async function connect() {
           continue
         }
         if (!record.startsWith('data: ')) continue
-        replyPreview = undefined
         data = JSON.parse(record.slice(6))
+        replyPreview = data.preview
         status('Live')
         render()
         if (hiddenOffset !== undefined) {
-          main.scrollTop = hiddenOffset
+          main.scrollTop = hiddenOffset === null ? main.scrollHeight : hiddenOffset
           hiddenOffset = undefined
         }
       }
@@ -823,7 +823,7 @@ document.addEventListener('visibilitychange', () => {
     sheet.close()
     disconnect()
     hideDock()
-    if (data) hiddenOffset = main.scrollTop
+    if (data) hiddenOffset = selected && atBottom() ? null : main.scrollTop
     content.replaceChildren()
     replyPreview = replyView = replyStatus = undefined
     data = undefined

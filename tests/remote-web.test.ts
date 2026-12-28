@@ -140,7 +140,7 @@ function remotePage(t: TestContext) {
     let output: ReadableStreamDefaultController<Uint8Array>
     requests[index].reply(new Response(new ReadableStream({ start: (controller) => (output = controller) })))
     const write = (frame: string) => output.enqueue(new TextEncoder().encode(frame + '\n\n'))
-    const snapshotFrame = (body: string, run?: string, allow: string[] = [], prompt?: string) => {
+    const snapshotFrame = (body: string, run?: string, allow: string[] = [], prompt?: string, partial?: string) => {
       const snapshot = {
         runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
         current: run && {
@@ -154,7 +154,8 @@ function remotePage(t: TestContext) {
           ],
         },
       }
-      const frame = { workspace: body, allow, snapshot, device: 'phone', agents: ['codex'] }
+      const preview = partial ? { id: 'turn', body: partial } : undefined
+      const frame = { workspace: body, allow, snapshot, device: 'phone', agents: ['codex'], preview }
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
@@ -233,14 +234,27 @@ test('Remote replaces a streamed reply in place and reconciles it with the saved
   )
   assert.match(reply.text, /First words/)
 
+  const main = element('main')
+  main.scrollTop = 120
   visibility(true)
+  main.scrollTop = 0
   visibility(false)
   const resumed = stream(2)
-  resumed('', 'demo', [], 'Test prompt')
-  resumed.preview('First words')
+  resumed('', 'demo', [], 'Test prompt', 'First words')
   await setImmediate()
+  assert.equal(main.scrollTop, 120)
   assert.equal(content.children.filter((el) => el.className === 'reply').length, 1)
-  resumed('First words, complete', 'demo', [], 'Test prompt')
+
+  main.scrollTop = 300
+  visibility(true)
+  main.scrollTop = 0
+  main.scrollHeight = 800
+  visibility(false)
+  const pinned = stream(3)
+  pinned('', 'demo', [], 'Test prompt', 'First words, now longer')
+  await setImmediate()
+  assert.equal(main.scrollTop, 800)
+  pinned('First words, complete', 'demo', [], 'Test prompt')
   await setImmediate()
   const final = content.children.filter((el) => el.className === 'reply')
   assert.equal(final.length, 1)
