@@ -264,6 +264,7 @@ export function control(dir: string, name: string, a: Fields, command: string) {
     if (name === 'leader') {
       const c = s.leader
       if (command === 'stop' && c?.state === 'idle' && resting(s)) {
+        selected(c, a)
         // The turn it would continue after an outage has not started, so there is only an event to withdraw.
         for (const m of waiting(s, Infinity)) if (m.notBefore) m.status = 'cancelled'
         c.userStopped = true

@@ -56,11 +56,13 @@ if(args[2]==='app-server'){
     if(m.method==='initialize')send({id:m.id,result:{userAgent:'x'}})
     if(m.method==='thread/resume')send({id:m.id,result:{thread:{id:m.params.threadId}}})
     if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'${sid}'}}})
+    if(m.method==='turn/interrupt')send({method:'turn/completed',params:{turn:{id:m.params.turnId,status:'interrupted'}}})
     if(m.method==='turn/start'){
       const id='t'+(++n)
       log(m.params.input[0].text)
       send({id:m.id,result:{turn:{id,status:'inProgress'}}})
       send({method:'turn/started',params:{threadId:'${sid}',turn:{id}}})
+      if(fs.existsSync(home+'/hang'))return
       send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'ok'}}})
       send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
     }
@@ -160,6 +162,29 @@ test('a live leader takes events while its dashboard asks for nothing', async (t
   await r.heard('progress in the background')
 })
 
+test('a live timeout schedules a retry of the same confirmed session', async (t) => {
+  const r = managed(t)
+  lead(r)
+  fs.writeFileSync(path.join(r.tmp, 'hang'), '')
+  r.change((s) => {
+    s.leader.timeout = 1
+    post(s, 'user', 'leader', 'hello')
+  })
+  const channel = connectLeader(
+    r.dir,
+    r.cwd,
+    () => {},
+    () => {},
+  )
+  t.after(() => channel.detach())
+  const paused = await until(r.state, 'a timed-out turn', (s) => s.leader.runs[0]?.state === 'timed_out')
+  assert.ok(resting(paused) > 0)
+  fs.unlinkSync(path.join(r.tmp, 'hang'))
+  const done = await until(r.state, 'a resumed live turn', (s) => s.leader.runs[1]?.state === 'passed')
+  assert.equal(done.leader.runs[1].requested, sid)
+  assert.equal(done.leader.runs[1].evidence, 'confirmed')
+})
+
 test('a person can stop a leader that waits out an outage', (t) => {
   const r = managed(t)
   const last = { id: 'cut', session: sid, evidence: 'observed' as const, state: 'failed' as const, startedAt: at() }
@@ -174,7 +199,9 @@ test('a person can stop a leader that waits out an outage', (t) => {
   const due = Date.parse(s.mail[0].notBefore!)
   assert.deepEqual([waiting(s, due - 1).length, resting(s, due - 1)], [0, 1])
   assert.deepEqual([waiting(s, due).length, resting(s, due)], [1, 0])
-  assert.match(String(control(r.dir, 'leader', {}, 'stop')), /stopped before its next turn/)
+  assert.throws(() => control(r.dir, 'leader', { attempt: 'earlier' }, 'stop'), /Attempt changed/)
+  assert.ok(resting(r.state()) > 0)
+  assert.match(String(control(r.dir, 'leader', { attempt: 'cut' }, 'stop')), /stopped before its next turn/)
   const { leader } = r.state()
   assert.deepEqual([leader.state, leader.userStopped, resting(r.state())], ['blocked', true, 0])
   assert.deepEqual(waiting(r.state(), Infinity), [])

@@ -1363,6 +1363,7 @@ test('a live turn that runs out of time is over before the session takes another
     const polite = await openLiveSession(route(agent), r.cwd, { ...r.env, CONFIRM: '1' }, { auto: true, token: 'test' })
     try {
       const late = await polite.turn('hang', {}, 300)
+      assert.equal(late.timedOut, true)
       assert.deepEqual([late.ok, late.error, polite.closed], [false, 'Leader turn timed out', false], agent.tool)
       if (agent.tool === 'codex') assert.ok((await polite.turn('go', {}, 5000)).ok)
     } finally {
@@ -1373,6 +1374,7 @@ test('a live turn that runs out of time is over before the session takes another
     try {
       const started = Date.now(),
         late = await deaf.turn('hang', {}, 300)
+      assert.equal(late.timedOut, true)
       assert.deepEqual([late.ok, late.error, deaf.closed], [false, 'Leader turn timed out', true], agent.tool)
       assert.ok(Date.now() - started < 10000)
       await until(() => !running(deaf.pid!), 'the agent process to end')

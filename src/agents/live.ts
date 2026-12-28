@@ -191,7 +191,13 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
         send({ method: 'session/cancel', params: { sessionId } })
         grace = setTimeout(() => killGroup(child.pid), stopGrace)
       })
-      const timedOut = () => ({ ok: false, session: sessionId, answer: streamed, error: 'Leader turn timed out' })
+      const timedOut = () => ({
+        ok: false,
+        session: sessionId,
+        answer: streamed,
+        timedOut: true,
+        error: 'Leader turn timed out',
+      })
       try {
         const parts = acceptsImages
           ? images.map((image) => ({

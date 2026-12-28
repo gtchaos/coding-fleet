@@ -119,6 +119,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     session: threadId,
     answer: done.finalText ?? done.streamed,
     tokens: done.tokens,
+    timedOut: true,
     error: 'Leader turn timed out',
   })
   const requests = permissionQueue(

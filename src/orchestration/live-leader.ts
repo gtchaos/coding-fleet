@@ -215,12 +215,7 @@ export function createLiveLeader(
         }
         if (!mayTurn(c, pending)) {
           // A human message may have arrived since the snapshot. Retry with fresh state.
-          if (
-            edit(
-              dir,
-              (s) => s.leader?.state === c.state && !attached(s.leader) && checkTurnBudget(s.leader, waiting(s)),
-            )
-          )
+          if (edit(dir, (s) => s.leader?.state === c.state && !attached(s.leader) && checkTurnBudget(s, waiting(s))))
             continue
           onState()
           return
@@ -237,7 +232,7 @@ export function createLiveLeader(
           const leader = s.leader
           if (!leader || leader.state === 'running' || leader.state === 'blocked' || attached(leader)) return
           const due = waiting(s)
-          if (!due.length || !checkTurnBudget(leader, due)) return
+          if (!due.length || !checkTurnBudget(s, due)) return
           const batch = promptBatch(due, 8)
           const old = latestSession(leader)
           if (opened && leader.runs.at(-1)?.id !== lastRun) return
@@ -379,7 +374,7 @@ export function createLiveLeader(
         }
         if (result.session && !witness(run, result.session)) run.error ??= sessionConflict(result.session)
         if (run.evidence === 'mismatch') result = { ok: false, answer: '', tokens: result.tokens, error: run.error }
-        run.state = result.ok ? 'passed' : 'failed'
+        run.state = result.ok ? 'passed' : result.timedOut ? 'timed_out' : 'failed'
         run.success = result.ok
         if (result.tokens !== undefined) run.tokens = result.tokens
         if (result.failure) run.failure = result.failure
