@@ -43,7 +43,8 @@ function admit(dir: string, job: BackgroundJob) {
 
 // Coalesce only automatic wakes. A wake arriving after the host's last scan
 // must cause one more check, even if its process has not exited yet.
-const waking = new Map<string, { pid: number; next?: NodeJS.ProcessEnv }>()
+type Wake = { pid: number; next?: { env: NodeJS.ProcessEnv; live?: boolean } }
+const waking = new Map<string, Wake>()
 
 export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.ProcessEnv): Promise<{ value: Fields }> {
   const admitted = admit(dir, job)
@@ -51,7 +52,7 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
   const { root, id } = admitted
   const pending = job.kind === 'wake' && waking.get(id)
   if (pending) {
-    pending.next = env
+    pending.next = { env, live: job.live || pending.next?.live }
     return { value: { pid: pending.pid, coalesced: true } }
   }
   for (const key of turnEnv) delete env[key]
@@ -61,12 +62,15 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
   if (job.kind === 'wake' && host.pid) {
     // We disconnect IPC as soon as submission succeeds. Track process exit
     // independently of the channel's close event.
-    const active = { pid: host.pid, next: undefined as NodeJS.ProcessEnv | undefined }
+    const active: Wake = { pid: host.pid }
     waking.set(id, active)
     host.once('exit', () => {
       waking.delete(id)
       const next = active.next
-      if (next) void binding.run({ dir, id }, () => scheduleJob(dir, { kind: 'wake' }, next)).catch(() => {})
+      if (next)
+        void binding
+          .run({ dir, id }, () => scheduleJob(dir, { kind: 'wake', live: next.live }, next.env))
+          .catch(() => {})
     })
   }
   const wait = job.kind !== 'wake' && job.kind !== 'follow'

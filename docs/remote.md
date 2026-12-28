@@ -2,7 +2,7 @@
 
 [User guide](guide.md) · [Gateway architecture](design.md#fleet-remote)
 
-Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions and stopping individual attempts. Tool permissions, approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
+Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions, one-time command approvals and stopping individual attempts. Governance approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
 ## Try it locally
 
@@ -87,7 +87,7 @@ Run one pairing command on the host. Use a comma-separated subset of the grants 
 
 ```sh
 node bin/fleet.ts remote pair --allow decision
-node bin/fleet.ts remote pair --allow chat,create,decision
+node bin/fleet.ts remote pair --allow chat,create,decision,approval
 node bin/fleet.ts remote pair --allow chat,decision,stop
 ```
 
@@ -95,12 +95,21 @@ node bin/fleet.ts remote pair --allow chat,decision,stop
 | --- | --- | --- |
 | create | Tap **New chat**, choose an installed agent and send the first message. | Requires chat. Creates a fresh Run with the ask policy. The phone cannot set a model, command, publication policy or workspace. |
 | chat | Type in the bottom composer. Tap Message beside another eligible participant to switch recipients. Check the @name before sending. | Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
-| decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. Approval and tool permission gates remain host-only. |
+| decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. This cannot authorize tools or governance approvals. |
+| approval | Read the command and requester, then choose **Deny** or **Allow once**. | Only a pending native command request for this Run and attempt. No session-wide permission, publication or policy changes. |
 | stop | Tap Stop and confirm the named participant. | Request interruption of that supervised attempt. Stopping the Leader leaves its Workers running. Check the subsequent state for completion. |
 
 The gateway accepts no terminal, PID, environment, filesystem path or arbitrary Runtime method from the browser. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
 
 New chat lists installed CLI adapters that can launch without extra model or provider parameters. Sign in on the host first. Selecting a tool does not launch it. The first message uses the same launch receipt as a keyed local start. A matching retry opens the same Run. Check the **Needs you** tab for outstanding decisions. Items labeled **on host** require review in the host TUI.
+
+### Review a tool request
+
+Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **Device → Update pairing** to replace an existing grant with a fresh code.
+
+In an ask-mode conversation, a wake from an approval-enabled device prefers Fleet's live leader controller. It can receive native requests without an open TUI. Keep the host online. Open **Needs you** and select a Run. Review the command, its requester and any agent-supplied reason. The reason is untrusted text. Approval can permit execution outside the sandbox. A choice applies once to that native prompt. Reload if the response is uncertain and check the current state before acting again. Closing the page cannot cancel a submitted choice.
+
+The agent must supply a clear execution request, a complete single-line command and unique one-time allow and reject options. Unsupported tools, ambiguous commands, commands naming Fleet, explicit Claude sandbox bypasses and approval gates remain on the host. A CLI that cannot offer interactive permission requests may decline the operation itself. Pairing does not change an existing Run's automatic tool policy.
 
 ### Delivery after a disconnect
 
@@ -112,7 +121,7 @@ The implementation follows Orca's [mutation admission](https://github.com/stably
 
 ## What the phone can see
 
-All saved Runs in the selected workspace are visible, including other worktrees sharing the Git common directory. Titles, ordinary decision text and chat may contain sensitive information. Only pair trusted browsers. Tool permissions and approval requests show a local review prompt. Raw logs, tool arguments and native session metadata stay on the host.
+All saved Runs in the selected workspace are visible, including other worktrees sharing the Git common directory. Titles, ordinary decision text and chat may contain sensitive information. Only pair trusted browsers. Only devices with approval access see eligible pending commands. Raw logs, full tool payloads and native session metadata stay on the host.
 
 While visible, the page receives changed snapshots over SSE, sampled every three seconds. Run detail shows up to six recent tool outcomes per participant and up to 40 user-facing messages and worker results from the last 120 events. Each message is limited to 2,000 characters. Reopening a page fetches fresh state. Viewing does not mark messages read or suppress local notifications. There is no background push or offline Run cache.
 

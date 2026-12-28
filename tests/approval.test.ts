@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ownCommand, autoAllow, tokenize } from '../src/governance/approval.ts'
+import { ownCommand, autoAllow, tokenize, mobileCommand } from '../src/governance/approval.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -154,4 +154,22 @@ test('the automatic policy allows once unless Fleet runs inside a shell or behin
     assert.equal(auto(line), undefined, line)
   assert.equal(auto('npm test', { commandLine: 'fleet approve' }), undefined)
   assert.equal(autoAllow({ toolCall: { rawInput: { command: 'npm test' } }, options: options.slice(1) }), undefined)
+})
+
+test('only unambiguous execution previews can be approved once on a phone', () => {
+  const command = 'npm test'
+  const request = { toolCall: { kind: 'execute', rawInput: { command } } }
+  assert.equal(mobileCommand(request), command)
+  assert.equal(mobileCommand({ ...request, localOnly: true }), undefined)
+  assert.equal(mobileCommand({ toolCall: { kind: 'edit', rawInput: { command } } }), undefined)
+  for (const rawInput of [
+    { command, commandLine: 'other' },
+    { command, dangerouslyDisableSandbox: true },
+    { command, run_in_background: true },
+    { command: 'line\nsecond' },
+    { command: 'x'.repeat(3001) },
+    { command: 'fleet gates resolve' },
+    { command: 'bad\u202eorder' },
+  ])
+    assert.equal(mobileCommand({ toolCall: { kind: 'execute', rawInput } }), undefined)
 })

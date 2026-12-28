@@ -188,6 +188,12 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   for (const patch of [{ message: 'different' }, { expected: 'second' }, { name: 'ready' }])
     assert.equal((await post(chat, 'chat', { ...send, ...patch })).status, 409)
   assert.equal(r.history().mail.filter((m: Fields) => m.body === send.message).length, 1)
+  for (const gate of [question.id, approval.id]) {
+    assert.equal(
+      (await post(grant('approval'), 'approval', { gate, attempt: 'first', choice: 'allow_once' })).status,
+      422,
+    )
+  }
   assert.equal((await post(decide, 'decision', { gate: approval.id, message: 'approve' })).status, 422)
   assert.equal((await post(decide, 'decision', { gate: question.id, message: 'A' })).status, 200)
   assert.equal((await post(decide, 'decision', { gate: question.id, message: 'B' })).status, 422)
@@ -223,9 +229,9 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   const send = (patch = {}) =>
     callRuntime({
       workspace: ws,
-      method: 'remote',
+      method: 'remote.chat',
       runId,
-      args: { action: 'chat', input: { ...input, ...patch }, device, origin },
+      args: { input: { ...input, ...patch }, device, origin },
     })
   const first = await send()
   r.replaceState({ leader: { ...leader, state: 'blocked', userStopped: true } })
@@ -267,10 +273,10 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   })
   const request = {
     workspace: ws,
-    method: 'remote' as const,
+    method: 'remote.chat' as const,
     runId,
     wakeEnv: r.env,
-    args: { action: 'chat', input, device, origin },
+    args: { input, device, origin },
   }
   const peer = await openRuntime()
   peer.on('error', () => {})
@@ -464,4 +470,136 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.equal((await (await post(token, 'create', input)).json()).runId, first.runId)
   assert.equal((await post(token, 'create', { ...input, requestId: randomUUID() })).status, 422)
   assert.equal(fs.readFileSync(r.cwd + '/invocations', 'utf8'), 'start\n')
+})
+
+test('an approval-capable phone starts a live leader, reconnects and answers only that native request', {
+  timeout: 55000,
+}, async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    String.raw`
+ const send=m=>console.log(JSON.stringify(m))
+ const ask=(id,extra={})=>send({id,method:'item/commandExecution/requestApproval',params:{threadId:'${sid}',turnId:'t1',command:'npm test -- '+id,reason:'Needs network access',...extra}})
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ const msg=JSON.parse(line)
+ if(msg.method==='initialize') return send({id:msg.id,result:{}})
+ if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:'${sid}'}}})
+ if(msg.method==='turn/start'){
+ send({id:msg.id,result:{turn:{id:'t1'}}})
+ send({method:'turn/started',params:{turn:{id:'t1'}}})
+ ask('old-thread',{threadId:'other'})
+ ask('old-turn',{turnId:'t0'})
+ return ask('first')
+ }
+ if(msg.id==='old-thread'||msg.id==='old-turn')require('fs').appendFileSync('stale',msg.result.decision+'\n')
+ if(msg.id==='first'||msg.id==='second'){
+ require('fs').appendFileSync('answers',msg.result.decision+'\n')
+ if(msg.id==='first')return ask('second')
+ send({method:'item/agentMessage/delta',params:{delta:'Done'}})
+ send({method:'turn/completed',params:{turn:{id:'t1',status:'completed'}}})
+ }
+ })`,
+  )
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  const ws = workspace(r.cwd)
+  const probe = net.createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const port = (probe.address() as net.AddressInfo).port
+  await once(probe.close(), 'close')
+  const origin = new URL('http://127.0.0.1:' + port)
+  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(deviceDirectory(), scope(ws, origin.origin))
+  const { server, revoke } = gateway(ws, origin, devices)
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const grant = (...allow: Capability[]) => devices.exchange(devices.invite(allow))!
+  const post = (token: string, action: string, input: object) =>
+    fetch(origin.origin + '/actions/' + action, {
+      method: 'POST',
+      headers: { origin: origin.origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify(input),
+    })
+  const phone = grant('chat', 'create', 'approval', 'decision')
+  const other = grant('chat', 'decision')
+  const { runId } = await (
+    await post(phone, 'create', { agent: 'codex', message: 'Start', requestId: randomUUID() })
+  ).json()
+  assert.ok(runId)
+  const { read, selectRuns } = await import('../src/store/store.ts')
+  const runs = selectRuns(ws)
+  const dir = runs.runDir(runs.list[0])
+  const snapshot = async (token: string) => {
+    const res = await fetch(origin.origin + '/events/' + runId, {
+      headers: { authorization: 'Bearer ' + token },
+      signal: AbortSignal.timeout(8000),
+    })
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let frame = ''
+    while (!frame.includes('\n\n')) {
+      const { value, done } = await reader.read()
+      assert.ok(!done)
+      frame += value
+    }
+    await reader.cancel()
+    return JSON.parse(frame.slice(6)).snapshot
+  }
+  const first = await until(() => read(dir).leader.gate, 'first tool request', Boolean, 16000)
+  assert.doesNotMatch(JSON.stringify(await snapshot(other)), /npm test|Needs network access/)
+  const view = await snapshot(phone)
+  assert.equal(view.runs[0].tools, 1)
+  const tool = view.current.approvals[0]
+  assert.match(tool.body, /npm test -- first/)
+  assert.equal(tool.reason, 'Needs network access')
+  assert.equal(tool.gate, first)
+  const input = { runId, gate: first, attempt: tool.attempt, choice: 'allow_once' }
+  assert.equal((await post(other, 'approval', input)).status, 403)
+  assert.equal((await post(phone, 'decision', { runId, gate: first, message: 'Allow once' })).status, 422)
+  assert.equal((await post(phone, 'approval', { ...input, choice: 'allow_always' })).status, 400)
+  assert.equal((await post(phone, 'approval', { ...input, attempt: 'old' })).status, 422)
+  const rpc = {
+    method: 'remote.approval' as const,
+    workspace: ws,
+    runId,
+    args: { input, device: devices.identify(other), origin: origin.origin },
+  }
+  await assert.rejects(callRuntime(rpc), /Access revoked/)
+  await assert.rejects(callRuntime({ ...rpc, method: 'remote.chat' }), /Invalid remote request/)
+  await assert.rejects(callRuntime({ ...rpc, args: { ...rpc.args, action: 'chat' } }), /Invalid remote request/)
+  const disposable = grant('approval')
+  const release = acquire(dir, 'writing')!
+  const pending = post(disposable, 'approval', input)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  revoke(devices.identify(disposable)!)
+  release()
+  assert.ok([401, 403, 422].includes((await pending).status))
+  assert.equal((await post(phone, 'approval', input)).status, 200)
+  const second = await until(
+    () => read(dir).leader.gate,
+    'second request',
+    (v) => v && v !== first,
+    10000,
+  )
+  assert.equal((await (await post(phone, 'approval', input)).json()).duplicate, true)
+  assert.equal((await post(phone, 'approval', { ...input, choice: 'reject_once' })).status, 422)
+  assert.equal(read(dir).leader.gate, second)
+  assert.equal((await post(phone, 'approval', { ...input, gate: second, choice: 'reject_once' })).status, 200)
+  await until(
+    () => read(dir).leader.state,
+    'idle',
+    (v) => v === 'idle',
+    10000,
+  )
+  assert.equal(fs.readFileSync(r.cwd + '/answers', 'utf8'), 'accept\ndecline\n')
+  assert.equal(fs.readFileSync(r.cwd + '/stale', 'utf8'), 'decline\ndecline\n')
+  assert.equal(read(dir).mail.filter((m) => m.answeredByDevice === devices.identify(phone)).length, 2)
+  assert.equal(read(dir).leader.runs.length, 1)
 })

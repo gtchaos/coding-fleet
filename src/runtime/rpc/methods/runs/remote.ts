@@ -4,7 +4,7 @@ import { need } from '../../../../governance/git.ts'
 import { start, send } from '../../../../orchestration/leader.ts'
 import { control } from '../../../../orchestration/workers.ts'
 import { resolveGate } from '../../../../orchestration/protocol.ts'
-import { isAction, methods, valid } from '../../../../remote/access.ts'
+import { remoteAction, methods, valid } from '../../../../remote/access.ts'
 import { registry, scope, deviceDirectory } from '../../../../remote/devices.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import { binding } from '../../../../store/db/runs/binding.ts'
@@ -13,18 +13,21 @@ import { withWriteSlot } from '../../../../store/lock.ts'
 import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
 export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): Promise<RuntimeResult> {
-  const { action, input: a, device, origin } = req.args
+  const action = remoteAction(req.method)
+  const { input: a, device, origin } = req.args
   need(
-    !req.role && !req.turn && isAction(action) && valid(action, a) && req.runId === a.runId,
+    !req.role && !req.turn && action && !Object.hasOwn(req.args, 'action') && valid(action, a) && req.runId === a.runId,
     'Invalid remote request',
   )
   const authorize = () => {
     const devices = registry(deviceDirectory(), scope(req.workspace, origin))
-    need(devices.permissions(device).includes(methods[action].permission), 'Access revoked')
+    const permissions = devices.permissions(device)
+    need(permissions.includes(methods[action].permission), 'Access revoked')
+    return permissions.includes('approval')
   }
   const ws = selectRuns(req.workspace)
   if (action === 'create' || action === 'created') {
-    authorize()
+    const liveWake = authorize()
     const key =
       'mobile.' +
       createHash('sha256')
@@ -41,7 +44,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       { agent: req.args.agent, home: ws.home, authorize },
     )
     const id = runId(dir)
-    return { value: { status: 'queued', runId: id, duplicate }, runId: id, wake: duplicate ? undefined : dir }
+    return { value: { status: 'queued', runId: id, duplicate }, runId: id, liveWake, wake: duplicate ? undefined : dir }
   }
   const dir = ws.list.map(ws.runDir).find((path) => {
     try {
@@ -57,7 +60,11 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       dir,
       () => {
         // Recheck after waiting for the writer. Revocation must fence queued requests.
-        authorize()
+        const liveWake = authorize()
+        if (action === 'approval') {
+          const answer = resolveGate(dir, a.gate, a.choice, () => {}, { attempt: a.attempt, device })
+          return { value: { status: 'recorded', duplicate: !!answer.duplicate } }
+        }
         if (action === 'decision') {
           let wake
           const answer = resolveGate(
@@ -69,7 +76,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
             },
             'remote',
           )
-          return { value: { status: 'recorded', duplicate: !!answer.duplicate }, wake }
+          return { value: { status: 'recorded', duplicate: !!answer.duplicate }, liveWake, wake }
         }
         if (action === 'stop') {
           control(dir, a.name, { attempt: a.attempt, remote: true }, 'stop')
@@ -88,7 +95,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
         }
         const message = send(dir, a.name, a.message, { key, multiline: true, remoteTarget: a.expected })
         const wake = a.name === 'leader' && !message.duplicate ? dir : undefined
-        return { value: { status: 'queued', id: message.id, duplicate: !!message.duplicate }, wake }
+        return { value: { status: 'queued', id: message.id, duplicate: !!message.duplicate }, liveWake, wake }
       },
       signal,
     ),

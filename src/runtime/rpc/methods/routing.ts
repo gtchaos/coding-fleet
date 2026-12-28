@@ -1,3 +1,4 @@
+import { remoteAction } from '../../../remote/access.ts'
 import { remoteRequest } from './runs/remote.ts'
 import { inspect, screen } from './runs/inspect.ts'
 import { scheduleJob } from '../../jobs/scheduler.ts'
@@ -15,22 +16,22 @@ import { isMailboxMethod, type HostRequest, type RuntimeRequest, type RuntimeRes
 // Give the live subscription first chance to stream the turn. A closed
 // dashboard may never receive the new directory or send its pump command.
 // Only retry a wake for the same Run with pending work, never the mutation.
-const pending = new Map<string, NodeJS.Timeout>()
-function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv) {
-  clearTimeout(pending.get(id))
+const pending = new Map<string, { timer: NodeJS.Timeout; live: boolean }>()
+function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv, live = false) {
+  const earlier = pending.get(id)
+  clearTimeout(earlier?.timer)
+  live ||= !!earlier?.live
   const wake = async () => {
     pending.delete(id)
     try {
       const current = loadRun(dir, { recipient: 'leader', queued: true, limit: 1 })
-      if (current.state.mail.length) await scheduleJob(dir, { kind: 'wake' }, env)
+      if (current.state.mail.length)
+        await scheduleJob(dir, { kind: 'wake', live: live && current.state.permissions === 'ask' }, env)
     } catch {
       // A removed Run cannot be resumed. Otherwise the event remains durable.
     }
   }
-  pending.set(
-    id,
-    setTimeout(() => binding.run({ dir, id }, wake), 2000),
-  )
+  pending.set(id, { live, timer: setTimeout(() => binding.run({ dir, id }, wake), 2000) })
 }
 
 // Once a write commits the sender may have already disconnected. Submit the
@@ -42,10 +43,10 @@ export async function dispatch(
 ): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
-  if (req.method === 'remote') {
+  if ('workspace' in req && remoteAction(req.method)) {
     const result = await remoteRequest(req, signal)
     const id = result.runId ?? req.runId
-    if (result.wake && id && wakeEnv) ensureWake(result.wake, id, wakeEnv)
+    if (result.wake && id && wakeEnv) ensureWake(result.wake, id, wakeEnv, result.liveWake)
     return { value: result.value }
   }
   if (req.method === 'inspect') return { value: await inspect(req, signal, emit) }

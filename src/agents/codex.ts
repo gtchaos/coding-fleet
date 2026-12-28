@@ -44,6 +44,13 @@ function approvalRequest(method: string, params: Fields): Fields | undefined {
   const command = Array.isArray(params.command) ? params.command.join(' ') : params.command
   const reason = typeof params.reason === 'string' && params.reason.trim() ? params.reason.trim() : undefined
   return {
+    // A flattened argv or an additional permission scope cannot be reviewed as one command.
+    localOnly:
+      typeof params.command !== 'string' ||
+      !!params.additionalPermissions ||
+      !!params.networkApprovalContext ||
+      (params.reason != null && typeof params.reason !== 'string'),
+    reason,
     toolCall: {
       kind: approval.kind,
       title: reason ? approval.title + ' (' + reason + ')' : approval.title,
@@ -187,19 +194,23 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
       else p.resolve(msg.result ?? {})
       return
     }
+    const params = msg.params ?? {}
+    const turnId = params.turnId ?? params.turn?.id
+    const current =
+      (params.threadId === undefined || params.threadId === threadId) &&
+      (turnId === undefined || turnId === activeTurnId)
     if (msg.id !== undefined && typeof msg.method === 'string') {
       const request = approvalRequest(msg.method, msg.params ?? {})
       if (!request) send({ id: msg.id, error: { code: -32601, message: 'Unsupported client method' } })
       // Only the turn in progress can ask.
-      else if (activeTurn) requests.ask(msg.id, request)
+      else if (activeTurn && current) requests.ask(msg.id, request)
       else send({ id: msg.id, result: { decision: approvals[msg.method].refuse } })
       return
     }
-    const method = msg.method,
-      params = msg.params ?? {}
+    const method = msg.method
     // Codex withdrew a request, for instance because the turn was interrupted.
     if (method === 'serverRequest/resolved') {
-      requests.withdraw(params.requestId)
+      if (current) requests.withdraw(params.requestId)
       return
     }
     if (!activeTurn || typeof method !== 'string') return
@@ -207,7 +218,6 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     // that is over, must not reach the turn in progress, least of all end it. A turn is first named by the
     // answer to its request or by its own start.
     if (typeof params.threadId === 'string' && params.threadId !== threadId) return
-    const turnId = params.turnId ?? params.turn?.id
     if (typeof turnId === 'string' && turnId !== activeTurnId && (activeTurnId || method !== 'turn/started')) return
     activeTurn.hooks.onLog?.(msg)
     if (method === 'turn/started' && typeof turnId === 'string') {

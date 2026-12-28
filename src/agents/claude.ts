@@ -149,7 +149,10 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
       // Only the turn in progress can ask, and only about a tool call.
       if (subtype !== 'can_use_tool' || !activeTurn) return refuse(msg.request_id)
       return requests.ask(msg.request_id, {
+        reason:
+          typeof input?.description === 'string' && input.description.trim() ? input.description.trim() : undefined,
         toolCall: {
+          kind: tool_name === 'Bash' ? 'execute' : undefined,
           title: String(msg.request.display_name ?? tool_name ?? 'tool call'),
           rawInput: input && typeof input === 'object' ? input : {},
         },

@@ -44,7 +44,15 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     while (!signal.aborted) {
       if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
       const { value } = await callRuntime(
-        { method: 'inspect', workspace: ws, args: { op: 'observe', selected } },
+        {
+          method: 'inspect',
+          workspace: ws,
+          args: {
+            op: 'observe',
+            selected,
+            approval: devices.permissions(id).includes('approval') ? { device: id, origin: origin.origin } : undefined,
+          },
+        },
         undefined,
         signal,
       )
@@ -137,10 +145,10 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
             }
           }
           const { value } = await callRuntime({
-            method: 'remote',
+            method: `remote.${action}`,
             runId: input.runId,
             workspace: ws,
-            args: { action, input, device, agent, origin: origin.origin },
+            args: { input, device, agent, origin: origin.origin },
             wakeEnv:
               action === 'create' || action === 'decision' || (action === 'chat' && input.name === 'leader')
                 ? cleanEnv()
@@ -162,6 +170,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
               'Review on host',
               'Unknown Run',
               'Stale decision',
+              'Stale tool request',
               'Decision already recorded',
               'Unknown decision',
               'Choose a listed decision option',

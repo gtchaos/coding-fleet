@@ -1,3 +1,4 @@
+import { deviceDirectory, registry, scope } from '../../../../remote/devices.ts'
 import { observe } from './observe.ts'
 import { actor } from '../../../../orchestration/protocol.ts'
 import { callers } from '../../../../orchestration/caller.ts'
@@ -104,7 +105,12 @@ export async function inspect(
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
   if (a.op === 'observe') {
     need(!role, 'Only a user can observe Runs')
-    return observe(ws, a.selected, signal)
+    const allowed =
+      a.approval &&
+      registry(deviceDirectory(), scope(workspace, a.approval.origin))
+        .permissions(a.approval.device)
+        .includes('approval')
+    return observe(ws, a.selected, signal, !!allowed)
   }
   if (a.op === 'list') {
     need(!role, 'Only a user can list Runs')

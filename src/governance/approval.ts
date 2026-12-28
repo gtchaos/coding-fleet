@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Fields } from '../types.ts'
 import { commands, bool, many, fileText } from '../cli/help.ts'
+import { text } from './git.ts'
 import { cli } from '../paths.ts'
 
 // Excludes init and repair: a plan names the check commands that audit and finish later run, so a person
@@ -99,6 +100,34 @@ const once = (request: Fields) => {
 }
 // The Fleet CLI as a word of its own: `fleet` or a path ending in fleet.ts. A worktree path or a branch name is not one.
 const namesFleet = /(?:^|[\s;&|(`$'"=/])fleet(?:\.ts)?(?=$|[\s;&|)`'"])/
+
+// A phone sees the command and reason, never a full tool payload or a shell reconstructed from argv.
+export function mobileCommand(request: Fields) {
+  const input = request.toolCall?.rawInput
+  if (
+    request.localOnly ||
+    request.toolCall?.kind !== 'execute' ||
+    input?.dangerouslyDisableSandbox ||
+    input?.run_in_background
+  )
+    return
+  if (
+    request.reason !== undefined &&
+    (!text(request.reason) ||
+      request.reason.length > 1000 ||
+      /[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/u.test(request.reason))
+  )
+    return
+  const line = commandLine(request)
+  if (
+    !text(line) ||
+    line.length > 3000 ||
+    namesFleet.test(line) ||
+    /[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/u.test(line)
+  )
+    return
+  return line
+}
 
 /** The automatic policy: allow a request once, like Orca's full access.
  *  This trusts the local agent inside the user's account and relies on delivery gates (audit, gate, pr)
