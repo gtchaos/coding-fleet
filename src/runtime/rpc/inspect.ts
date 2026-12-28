@@ -4,7 +4,7 @@ import { workspace } from '../../store/workspace.ts'
 import { callRuntime } from './client.ts'
 
 export function inspector(repo: string, fleet?: string) {
-  const ws = workspace(repo)
+  let ws: ReturnType<typeof workspace> | undefined
   return async function inspect<T = Fields>(
     op: string,
     name?: string,
@@ -14,7 +14,7 @@ export function inspector(repo: string, fleet?: string) {
     const { value } = await callRuntime(
       {
         method: 'inspect',
-        workspace: ws,
+        workspace: (ws ??= workspace(repo)),
         fleet: options.dir ? basename(options.dir) : fleet,
         name,
         role: process.env.FLEET_ROLE,

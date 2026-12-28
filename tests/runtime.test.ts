@@ -61,7 +61,7 @@ test('ten CLI clients share one runtime, claim once and recover a killed owner w
   process.kill(owner(dir), 'SIGTERM')
   await until(() => !fs.existsSync(socket), 'socket cleanup')
 })
-test('two attached clients keep the service alive until the last disconnect', async (t) => {
+test('two attached clients keep the runtime alive through its first request until the last disconnect', async (t) => {
   const r = repo(t)
   const { socket } = endpoint()
   const url = new URL('../src/runtime/server.ts', import.meta.url).href
@@ -79,11 +79,68 @@ test('two attached clients keep the service alive until the last disconnect', as
   a.end()
   await delay(750)
   assert.equal(runtime.exitCode, null)
+  assert.equal(owner(endpoint().dir), runtime.pid)
+  assert.deepEqual(r.call('list'), [])
+  assert.equal(owner(endpoint().dir), runtime.pid)
   const done = once(runtime, 'exit')
   b.end()
   assert.equal((await done)[0], 0)
   assert.ok(!fs.existsSync(socket))
 })
+test('shutdown does not admit a first conversation while its handler loads', async (t) => {
+  const r = repo(t)
+  const ws = workspace(r.cwd)
+  const { socket } = endpoint()
+  const entered = path.join(r.cwd, 'loading')
+  const released = path.join(r.cwd, 'release')
+  const loaded = path.join(r.cwd, 'loaded')
+  const hook = path.join(r.tmp, 'pause-create.cjs')
+  const pause = `
+    const gateFS = await import('node:fs');
+    gateFS.writeFileSync(${JSON.stringify(entered)}, '');
+    while (!gateFS.existsSync(${JSON.stringify(released)})) await new Promise(resolve => setTimeout(resolve, 10));
+    setImmediate(() => gateFS.writeFileSync(${JSON.stringify(loaded)}, ''));
+  `
+  fs.writeFileSync(
+    hook,
+    `require('node:module').registerHooks({
+      load(url, context, next) {
+        const result = next(url, context);
+        if (url.endsWith('/methods/runs/conversation.ts')) result.source += ${JSON.stringify(pause)};
+        return result;
+      }
+    });`,
+  )
+  const runtime = spawn(process.execPath, ['--require', hook, path.join(root, 'src/runtime/server.ts')], {
+    env: r.env,
+    cwd: r.cwd,
+    stdio: 'ignore',
+  })
+  t.after(() => runtime.kill())
+  const done = once(runtime, 'exit')
+  await until(() => fs.existsSync(socket), 'runtime start')
+  // Hold the server open during shutdown, without keeping the request socket open.
+  const lease = createConnection({ path: socket, allowHalfOpen: true })
+  t.after(() => lease.destroy())
+  await once(lease, 'connect')
+  lease.write('attach\n')
+  const drained = once(lease, 'end')
+  const disconnected = assert.rejects(
+    callRuntime({ method: 'create', workspace: ws, args: { permissions: 'auto', remember: true, message: 'Ship it' } }),
+    /disconnected/,
+  )
+  await until(() => fs.existsSync(entered), 'first handler import')
+  runtime.kill('SIGTERM')
+  await drained
+  await disconnected
+  fs.writeFileSync(released, '')
+  await until(() => fs.existsSync(loaded), 'handler loaded after shutdown')
+  lease.end()
+  assert.equal((await done)[0], 0)
+  assert.deepEqual(savedRuns(ws).list, [])
+  assert.equal(settings().chatPermissions, undefined)
+})
+
 test('a busy Run does not block another mailbox, and caller roles never leak between clients', async (t) => {
   const r = repo(t)
   r.init()

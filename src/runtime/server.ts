@@ -6,6 +6,7 @@ import { endpoint } from './rpc/endpoint.ts'
 import { requestLimit, requestTimeout } from './rpc/protocol.ts'
 import { UncertainDelivery } from './rpc/client.ts'
 import { binding } from '../store/db/runs/binding.ts'
+import { retainConnections } from '../store/db/orchestration-connection.ts'
 import { acquire } from '../store/lock.ts'
 
 // A profile's host outlives individual commands. Hold the election lock until
@@ -23,9 +24,6 @@ export async function serve(idleMs = 60000) {
     }
   })
   process.umask(0o077)
-  const { serveSession } = await import('./rpc/methods/sessions.ts')
-  const { dispatch } = await import('./rpc/methods/routing.ts')
-  const { retainConnections } = await import('../store/db/orchestration-connection.ts')
   const close = retainConnections()
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
@@ -80,13 +78,20 @@ export async function serve(idleMs = 60000) {
         peer.once('close', () => disconnected.abort())
         peer.once('end', () => disconnected.abort())
         const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
-        const invoke = () =>
-          streaming
-            ? serveSession(parsed.request, peer, id, signal)
-            : dispatch(parsed.request, signal, async (line) => {
-                signal.throwIfAborted()
-                if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
-              })
+        // A dashboard lease needs only the listener. Load the relevant handler on the first request.
+        const invoke = async () => {
+          if (streaming) {
+            const { serveSession } = await import('./rpc/methods/sessions.ts')
+            signal.throwIfAborted()
+            return serveSession(parsed.request, peer, id, signal)
+          }
+          const { dispatch } = await import('./rpc/methods/routing.ts')
+          shutdown.signal.throwIfAborted()
+          return dispatch(parsed.request, signal, shutdown.signal, async (line) => {
+            signal.throwIfAborted()
+            if (!peer.write(JSON.stringify({ id, line }) + '\n')) await once(peer, 'drain', { signal })
+          })
+        }
         const { runId, dir, args } = parsed.request
         const result = await (runId ? binding.run({ dir: dir ?? args?.dir, id: runId }, invoke) : invoke())
         if (peer.writableEnded) return
