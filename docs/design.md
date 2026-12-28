@@ -40,7 +40,7 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 
 | Part | Responsibility |
 | --- | --- |
-| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) connects views to the [Run monitor](../src/orchestration/run-monitor.ts). |
+| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) assembles its [parts](../src/tui/dashboard) and connects them to the [Run monitor](../src/orchestration/run-monitor.ts). |
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
 | [Fleet Remote](../src/remote/server.ts) | Serves a limited view of one workspace and forwards permitted actions from paired browsers. |
 | [RPC server](../src/runtime/server.ts) | Accepts local connections, routes requests and reuses SQLite connections. |

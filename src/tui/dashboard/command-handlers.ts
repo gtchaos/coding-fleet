@@ -1,0 +1,361 @@
+import { sessionActions, type newFork } from '../../orchestration/attach.ts'
+import { type CommandName, slashCommands, type CommandHandlers, runCommand } from '../commands.ts'
+import { canDiff } from '../../orchestration/workers.ts'
+import { clean } from '../format.ts'
+import { channel } from '../thread.ts'
+import { truncateToWidth } from '@earendil-works/pi-tui'
+import { confirmAction, modelPicker, agentPicker, authPicker, diagnostics } from '../agent-controls.ts'
+import type { Tool } from '../../types.ts'
+import { choose } from '../../orchestration/leader.ts'
+import { operate } from '../../runtime/jobs/client.ts'
+import { type NotificationView, notificationPicker } from '../notify.ts'
+import { nextLabel } from '../words.ts'
+import type { chatThreads } from './chats.ts'
+import type { composer } from './composer.ts'
+import type { decisionPrompts } from './decisions.ts'
+import type { navigation } from './navigation.ts'
+import type { runSession } from './run.ts'
+import type { nativeSessions } from './sessions.ts'
+import type { agentTools } from './tools.ts'
+import type { pendingWork } from './work.ts'
+import type { DashboardState } from './state.ts'
+import type { Board, Host, Panes, Runtime } from './host.ts'
+
+interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth'> {
+  runtime: Runtime
+  panes: Panes
+  board: Board
+  tools: ReturnType<typeof agentTools>
+  work: ReturnType<typeof pendingWork>
+  nav: ReturnType<typeof navigation>
+  run: ReturnType<typeof runSession>
+  chats: ReturnType<typeof chatThreads>
+  decisions: ReturnType<typeof decisionPrompts>
+  sessions: ReturnType<typeof nativeSessions>
+  compose: ReturnType<typeof composer>
+}
+
+/** What each slash command does in the dashboard, and which ones apply now. */
+export function commandHandlers(
+  ui: DashboardState,
+  {
+    runtime,
+    panes,
+    board,
+    tools,
+    work,
+    nav,
+    run: session,
+    chats,
+    decisions,
+    sessions,
+    compose,
+    draw,
+    refresh,
+    show,
+    chatWidth,
+  }: Deps,
+) {
+  // A lost terminal directory or unreadable history must not disable the rest of completion.
+  function canSuggest(probe: () => boolean) {
+    try {
+      return probe()
+    } catch {
+      return false
+    }
+  }
+  function available() {
+    const row = ui.row
+    const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
+    const jobs =
+      chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
+    const resume = ui.catalog.names.some((name) => !ui.dir || name !== ui.data.fleet)
+    const ready: Partial<Record<CommandName, boolean>> = {
+      rename: !!ui.dir,
+      attach: !!session?.attach,
+      fork: !!session?.fork,
+      diff: canDiff(ui.currentWorker()),
+      decide: decisions.list().length > 0,
+      resume,
+      ps: jobs,
+      login: tools.installed.length > 0,
+      model: !ui.dir && !!ui.draftAgent,
+      permissions: !ui.dir && !ui.options.permissions && !!ui.catalog.permissions,
+      agents: !!ui.dir || tools.eligible().length > 0,
+    }
+    const commands = slashCommands.filter((c) => ready[c.name] !== false)
+    if (ready.decide) commands.sort((a, b) => Number(b.name === 'decide') - Number(a.name === 'decide'))
+    return commands
+  }
+  function terminalMenu() {
+    const targets = panes.targets(nav.openChat)
+    for (const { key, talk, task } of chats.runningShells()) {
+      const entry = talk.shell.history.at(-1)!
+      targets.push({
+        label: '! @' + task,
+        description: clean(entry.body.slice(1).trim()),
+        select(action) {
+          const next = ui.data.tasks.findIndex((row) => channel(row) === key)
+          if (next < 0 || !talk.shell.running || talk.shell.history.at(-1) !== entry)
+            throw Error('Command already finished')
+          if (action === 'stop') return talk.shell.stop()
+          nav.openChat(next)
+          talk.scroll.scrollToEnd()
+        },
+      })
+    }
+    if (!targets.length) {
+      ui.notice = 'No background terminals'
+      return
+    }
+    show({
+      id: 'ps',
+      title: 'Background terminals',
+      items: targets.map(({ label, description }, i) => ({ value: String(i), label, description })),
+      hint: '↑↓ select · Enter view · s stop · Esc cancel',
+      pick: (value) => targets[Number(value)].select('view'),
+      stop(value) {
+        const target = targets[Number(value)]
+        const detail = truncateToWidth(target.description, Math.max(12, chatWidth() - 6), '…')
+        confirmAction(show, 'Stop ' + target.label + '?', detail, 'Stop', () => target.select('stop'))
+      },
+    })
+  }
+  function selectAgentTool(tool: Tool | 'auto', pickModel: boolean) {
+    function apply(provider?: string, model?: string, effort?: string) {
+      const agent = choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: tool, provider, model, effort })
+      if (tools.allowed.length && !tools.allowed.includes(agent.vendor))
+        throw Error('Provider outside authorized vendors')
+      if (!ui.dir) return session.setDraftAgent(agent)
+      chats.requireNoDrafts()
+      confirmAction(
+        show,
+        'Start a new chat?',
+        'The current run keeps its agent and can be reopened with /resume.',
+        'Use ' + agent.tool + ' · ' + (model ?? 'default'),
+        () => session.resetComposer(agent),
+      )
+    }
+    if (pickModel && tool !== 'auto')
+      modelPicker(ui.repo, tool, !ui.dir && ui.draftAgent?.tool === tool ? ui.draftAgent : undefined, show, apply)
+    else apply()
+  }
+  function switchAgent() {
+    const eligible = tools.eligible()
+    if (!ui.dir && !eligible.length) throw Error('No eligible agent · /doctor')
+    // A CLI that needs a model can still use Auto when a previous Run confirmed one.
+    const auto =
+      !ui.dir &&
+      canSuggest(
+        () =>
+          !!choose(
+            ui.repo,
+            { catalog: ui.catalog, vendors: ui.options.vendors, transport: ui.options.transport },
+            true,
+          ),
+      )
+    show(
+      agentPicker({
+        repo: ui.repo,
+        tasks: ui.dir || ui.draftAgent ? ui.data.tasks : [],
+        index: ui.index,
+        tools: eligible,
+        participant: (task) => ui.participant(task),
+        draw,
+        auto,
+        select: selectAgentTool,
+        open(task) {
+          const next = ui.data.tasks.findIndex((t) => t.task === task)
+          if (next < 0) throw Error('Agent no longer available')
+          nav.selectAgent(next)
+        },
+      }),
+    )
+  }
+  /** What each chat command does here. The registry requires an entry for every command it declares. */
+  const handlers: CommandHandlers = {
+    login(arg) {
+      authPicker(
+        ui.repo,
+        arg,
+        ui.data.tasks.flatMap((t) => ui.participant(t.task) ?? []),
+        show,
+        draw,
+        sessions.signIn,
+      )
+    },
+    model() {
+      if (ui.dir) {
+        ui.notice = 'Model fixed for this run · use /new then /model'
+        return
+      }
+      if (!ui.draftAgent || ui.draftAgent.tool === 'native') {
+        ui.notice = 'Choose an agent with /agents first'
+        return
+      }
+      selectAgentTool(ui.draftAgent.tool, true)
+    },
+    permissions() {
+      if (ui.dir) ui.notice = 'Permissions fixed for this run · use /new then /permissions'
+      else if (ui.options.permissions) ui.notice = 'Restart without --permissions to change the saved choice'
+      else {
+        compose.askPermissions()
+        ui.notice = 'Choose permissions when you send your next message'
+      }
+    },
+    usage() {
+      refresh()
+      board.usage(runtime.usage, draw)
+      ui.chat = ''
+      draw()
+    },
+    doctor() {
+      const request = ui.inputSequence
+      ui.notice = 'Checking local environment…'
+      void diagnostics(ui.repo).then(
+        (result) => {
+          if (request !== ui.inputSequence) return
+          ui.notice = ''
+          show(result)
+          draw()
+        },
+        (error) => {
+          if (request === ui.inputSequence) {
+            ui.notice = clean(error)
+            draw()
+          }
+        },
+      )
+    },
+    ps: terminalMenu,
+    rename(arg) {
+      if (!ui.dir) throw Error('Start or resume a thread before renaming it')
+      const save = (value: string) => {
+        const destination = ui.dir
+        work.queue(async () => {
+          const title = await runtime.rename(destination, value)
+          if (ui.dir === destination) {
+            ui.noticeOnRefresh = 'Renamed thread to ' + title
+            refresh()
+          }
+        })
+      }
+      if (arg) save(arg)
+      else
+        show({
+          id: 'rename',
+          title: 'Rename thread',
+          items: [],
+          hint: 'Enter save · Esc cancel',
+          initial: clean(
+            ui.snapshot.title ?? ui.snapshot.leader?.goal ?? ui.snapshot.tasks[0]?.goal ?? ui.data.fleet,
+          ).trim(),
+          pick: save,
+        })
+    },
+    fork(arg) {
+      if (!ui.dir) throw Error('Open a saved conversation before forking')
+      const row = ui.row,
+        target = arg ? arg.replace(/^@/, '') : row.task
+      if (target === row.task && ui.changed()) throw Error('Worker changed. Reopen the conversation.')
+      const attempt = ui.data.tasks.find((t) => t.task === target)?.attempt
+      const origin = ui.dir,
+        ticket = ui.navigation
+      work.queue(async () => {
+        const fork = await operate<ReturnType<typeof newFork>>(
+          'fork',
+          origin,
+          { attempt },
+          target,
+          undefined,
+          runtime.runId(origin),
+        )
+        if (ticket === ui.navigation && ui.dir === origin) panes.enter(fork.name, undefined, fork.attempt)
+      })
+    },
+    new(arg) {
+      if (arg) compose.startNewRun(arg, choose(ui.repo, { ...ui.options, catalog: ui.catalog }), true)
+      else session.resetComposer()
+    },
+    notify(arg) {
+      function run(words: string[], revision?: string) {
+        const request = ui.inputSequence
+        ui.notice = 'Notifications · working…'
+        void operate<string>('notify', '', { words, chat: true, revision }).then(
+          (text) => report(text),
+          (error) => report(clean(error)),
+        )
+        function report(text: string) {
+          if (request !== ui.inputSequence) return
+          ui.notice = text
+          draw()
+        }
+      }
+      if (arg) run(arg.split(/\s+/))
+      else {
+        const ticket = ui.inputSequence
+        work.queue(async () => {
+          const active = await operate<NotificationView>('notify', '', { preview: true })
+          if (ticket === ui.inputSequence) {
+            notificationPicker(show, run, active)
+            draw()
+          }
+        })
+      }
+    },
+    quit: () => session.quit(),
+    diff() {
+      if (!canDiff(ui.currentWorker())) throw Error('Open a worker with an active worktree to view its changes')
+      board.output(true, ui.index)
+      ui.chat = ''
+      refresh()
+    },
+    agents: () => switchAgent(),
+    decide() {
+      if (!decisions.list().length) throw Error('No pending decisions')
+      decisions.reopen()
+      refresh()
+    },
+    resume() {
+      const ticket = ui.inputSequence
+      work.queue(async () => {
+        const runs = await runtime.list()
+        if (ticket !== ui.inputSequence) return
+        const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.fleet !== ui.data.fleet))
+        if (!available.length) throw Error('No other runs in this repository')
+        show({
+          id: 'resume',
+          title: 'Open a run',
+          search: 'Search runs',
+          hint: '↑↓ choose · Enter open · Esc cancel',
+          items: available.map((r) => ({
+            value: r.fleet,
+            label: clean(r.title ?? r.objective ?? r.fleet),
+            description: [
+              nextLabel(r.state),
+              r.tasks ? r.done + '/' + r.tasks + ' done' : '',
+              r.fleet,
+              r.title && r.objective ? clean(r.objective) : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          })),
+          pick: (name) => work.queue(() => session.openRun(available.find((r) => r.fleet === name)!.dir)),
+        })
+        draw()
+      })
+    },
+    help() {
+      board.commands(ui.index)
+      ui.chat = ''
+      refresh()
+    },
+    attach() {
+      if (!ui.dir) throw Error('No active session to attach yet')
+      sessions.attachSession(ui.row)
+    },
+  }
+  /** Run a line that is a command, wherever it was typed. Anything else is for whoever the line was typed to. */
+  const run = (text: string) => runCommand(text, handlers)
+  return { run, available }
+}
