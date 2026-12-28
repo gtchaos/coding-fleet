@@ -8,6 +8,7 @@ import { capabilities, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
 import { isAction, methods, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
+import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
 import { scope, type registry } from './devices.ts'
 
@@ -21,6 +22,8 @@ function availableAgents() {
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/markdown.js', ['markdown.js', 'text/javascript']],
+  ['/marked.js', [new URL('./lib/marked.umd.js', import.meta.resolve('marked/package.json')).href, 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.webmanifest', ['app.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
@@ -41,6 +44,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
     res.flushHeaders()
     let previous = ''
+    let previousPreview = ''
     while (!signal.aborted) {
       if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
       const { value } = await callRuntime(
@@ -58,17 +62,23 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       )
       if (signal.aborted || streams.get(res) !== id) return
       if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
+      const { current, ...outline } = value as Awaited<ReturnType<typeof observe>>
+      const { preview, ...detail } = current ?? {}
       const frame = JSON.stringify({
         workspace: basename(ws.root),
         device: id,
         allow: devices.permissions(id),
         agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
-        snapshot: value,
+        snapshot: { ...outline, current: current ? detail : undefined },
       })
-      if (!res.write(previous === frame ? ': alive\n\n' : 'data: ' + frame + '\n\n'))
-        await once(res, 'drain', { signal })
+      const reply = preview ? JSON.stringify(preview) : ''
+      let events = previous === frame ? '' : 'data: ' + frame + '\n\n'
+      // Preview frames replace one transient reply. The saved conversation remains authoritative.
+      if (reply !== previousPreview || (events && reply)) events += 'event: reply\ndata: ' + (reply || 'null') + '\n\n'
+      if (!res.write(events || ': alive\n\n')) await once(res, 'drain', { signal })
       previous = frame
-      await delay(3000, undefined, { signal })
+      previousPreview = reply
+      await delay(current?.active ? 700 : 3000, undefined, { signal })
     }
   }
   const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, (req, res) => {
@@ -187,7 +197,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     const asset = assets.get(url)
     if (asset) {
       try {
-        const body = readFileSync(new URL('./web/' + asset[0], import.meta.url))
+        const body = readFileSync(new URL(asset[0], new URL('./web/', import.meta.url)))
         return res.writeHead(200, { 'Content-Type': asset[1] }).end(body)
       } catch {
         return deny(500)

@@ -59,6 +59,8 @@ function summary(code: unknown, failed: boolean, output: unknown) {
     )?.[0]
   return [exit || 'failed', reason].filter(Boolean).join(' · ')
 }
+export const replyPreviewLimit = 2000
+
 interface History extends Trail {
   ids: Map<string, number>
   legacy: number[]
@@ -72,6 +74,15 @@ function add(history: History, line: string, run: Run) {
     return
   }
   if (!e || typeof e !== 'object') return
+  const delta = run.live
+    ? e.type === 'fleet.reply_delta' && e.text
+    : run.agent?.tool === 'pi' && e.type === 'message_update' && e.assistantMessageEvent?.type === 'text_delta'
+      ? e.assistantMessageEvent.delta
+      : undefined
+  if (!run.live && run.agent?.tool === 'pi' && e.type === 'message_start' && e.message?.role === 'assistant')
+    history.reply = ''
+  if (typeof delta === 'string' && (history.reply?.length ?? 0) < replyPreviewLimit)
+    history.reply = ((history.reply ?? '') + delta).slice(0, replyPreviewLimit)
   updateUsage(history, e)
   const { steps, ids, legacy } = history
   const say = (text: string) => {
@@ -131,6 +142,7 @@ function add(history: History, line: string, run: Run) {
 // ended has nothing more coming: it is not opened again, and its last write is when the run's work ended.
 interface Trail extends UsageHistory {
   steps: Step[]
+  reply?: string
   ended?: number
 }
 const followed = new Map<string, History & { offset: number; rest: Buffer }>()
@@ -183,6 +195,8 @@ export function activity(run: Run, toolsOnly = false) {
 }
 export const recordedUsage = (run?: Run) => trail(run).stats
 export const progressSteps = (run: Run): readonly Step[] => trail(run).steps
+export const replyPreview = (run: Run) =>
+  run.state === 'running' && run.evidence !== 'mismatch' ? trail(run).reply : undefined
 const display = (step: Step) => step.line + (step.result ? '  · ' + step.result : '')
 const latest = (s: Fleet, name: string): Run | undefined =>
   name === 'review'

@@ -1,3 +1,4 @@
+const main = document.querySelector('main')
 const content = document.querySelector('#content')
 const form = document.querySelector('form')
 const nav = document.querySelector('nav')
@@ -15,7 +16,10 @@ let source,
   data,
   selected = '',
   tab = 0,
-  retry
+  retry,
+  replyPreview,
+  replyView,
+  replyStatus
 function status(text) {
   statusLabel.textContent = text
   statusLabel.classList.toggle('live', text === 'Live')
@@ -47,6 +51,7 @@ function pair(renew = false) {
   data = undefined
   selected = ''
   tab = 0
+  replyPreview = undefined
   content.replaceChildren()
   back.hidden = true
   nav.hidden = true
@@ -120,12 +125,18 @@ async function connect() {
       buffer = records.pop()
       for (const record of records) {
         if (record.startsWith('event: expired')) return pair()
+        if (record.startsWith('event: reply\ndata: ')) {
+          replyPreview = JSON.parse(record.slice('event: reply\ndata: '.length))
+          showReplyPreview()
+          continue
+        }
         if (!record.startsWith('data: ')) continue
+        replyPreview = undefined
         data = JSON.parse(record.slice(6))
         status('Live')
         render()
         if (hiddenOffset !== undefined) {
-          window.scrollTo(0, hiddenOffset)
+          main.scrollTop = hiddenOffset
           hiddenOffset = undefined
         }
       }
@@ -177,7 +188,7 @@ search.onclick = () => {
   filter.hidden = !filter.hidden
   filter.value = ''
   if (!filter.hidden) {
-    window.scrollTo(0, 0)
+    main.scrollTop = 0
     filter.focus()
   }
   render()
@@ -216,19 +227,20 @@ function go(index, id = '') {
   sheet.close()
   notice.hidden = true
   const restoring = selected && !id && tab === index
-  if (id && !selected) listOffset = scrollY
+  if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
   if (tab !== index) filter.value = ''
   tab = index
   selected = id
+  replyPreview = undefined
   filter.hidden = true
   search.hidden = !!id || index === 2
   back.hidden = !id
-  window.scrollTo(0, 0)
+  main.scrollTop = 0
   content.replaceChildren()
   if (data && (!id || data.snapshot.current?.id === id)) render()
   else add(content, 'p', 'Loading…')
-  if (restoring) window.scrollTo(0, listOffset)
+  if (restoring) main.scrollTop = listOffset
   connect()
 }
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
@@ -352,24 +364,54 @@ function conversation(run, current) {
   if (!current.messages.length) add(content, 'p', 'No recent messages.')
   for (const m of current.messages) {
     const mine = m.from === 'user'
-    const row = add(content, 'article', '', mine ? 'mine' : 'reply')
-    if (!mine) icon(add(row, 'span', '', 'avatar'), 'agent')
-    const block = add(row, 'div', '')
-    const meta = add(block, 'small', mine ? 'You → ' + m.to : m.from)
-    add(meta, 'time', stamp(m.at))
-    add(block, 'p', m.body)
+    const { block } = messageRow(mine ? 'You → ' + m.to : m.from, m.at, mine)
+    if (mine) add(block, 'p', m.body)
+    else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), m.body)
   }
+  if (current.active && !current.decisions.length) {
+    const running = current.participants.some((p) => p.name === 'leader' && p.state === 'running')
+    replyStatus = add(content, 'p', running ? 'Agent working…' : 'Message queued…', 'reply-status')
+    replyStatus.setAttribute('role', 'status')
+  }
+}
+function messageRow(label, at, mine = false) {
+  const row = add(content, 'article', '', mine ? 'mine' : 'reply')
+  if (!mine) icon(add(row, 'span', '', 'avatar'), 'agent')
+  const block = add(row, 'div', '')
+  const meta = add(block, 'small', label)
+  add(meta, 'time', stamp(at))
+  return { row, block }
+}
+function atBottom() {
+  return main.scrollHeight - main.clientHeight - main.scrollTop < 32
+}
+function showReplyPreview() {
+  if (!selected || replyView?.id !== replyPreview?.id) {
+    replyView?.row.remove()
+    replyView = undefined
+  }
+  if (replyStatus) replyStatus.hidden = !!replyPreview
+  if (!selected || !replyPreview) return
+  const pinned = atBottom()
+  if (!replyView) {
+    const { row, block } = messageRow('leader · Replying…', replyPreview.at)
+    replyView = { id: replyPreview.id, row, text: add(block, 'div', '', 'markdown') }
+  }
+  replyView.text.replaceChildren()
+  globalThis.renderMarkdown(replyView.text, replyPreview.body)
+  if (pinned) main.scrollTop = main.scrollHeight
 }
 function render() {
   if (!data) return
-  const pinned =
-    selected && content.querySelector('article') && document.documentElement.scrollHeight - innerHeight - scrollY < 32
+  const offset = main.scrollTop
+  const pinned = selected && content.querySelector('article') && atBottom()
   const { workspace, device, snapshot } = data
   const { runs, current, unavailable } = snapshot
   if (selected && current && current.id !== selected) return
   const needs = runs.reduce((n, r) => n + r.needs, 0)
   form.hidden = true
   content.replaceChildren()
+  replyView = replyStatus = undefined
   badge.hidden = !needs
   badge.textContent = String(needs)
   Array.from(nav.children).forEach((button, i) => {
@@ -386,7 +428,8 @@ function render() {
       runs.find((r) => r.id === selected),
       current,
     )
-    if (pinned) window.scrollTo(0, document.documentElement.scrollHeight)
+    showReplyPreview()
+    main.scrollTop = pinned ? main.scrollHeight : offset
     return
   }
   const heading = add(content, 'h1', ['Runs', 'Needs you', 'This device'][tab])
@@ -566,14 +609,12 @@ new ResizeObserver(() => {
 }).observe(dock)
 function fitKeyboard() {
   const viewport = window.visualViewport
-  const inset =
-    viewport && viewport.scale === 1 && dock.contains(document.activeElement)
-      ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop)
-      : 0
-  dock.style.bottom = inset + 'px'
+  const style = document.documentElement.style
+  if (viewport && viewport.scale === 1 && dock.contains(document.activeElement))
+    style.setProperty('--remote-height', Math.round(viewport.height) + 'px')
+  else style.removeProperty('--remote-height')
 }
 window.visualViewport?.addEventListener('resize', fitKeyboard)
-window.visualViewport?.addEventListener('scroll', fitKeyboard)
 dock.addEventListener('focusout', () => requestAnimationFrame(fitKeyboard))
 dock.addEventListener('focusin', fitKeyboard)
 
@@ -782,8 +823,9 @@ document.addEventListener('visibilitychange', () => {
     sheet.close()
     disconnect()
     hideDock()
-    if (data) hiddenOffset = scrollY
+    if (data) hiddenOffset = main.scrollTop
     content.replaceChildren()
+    replyPreview = replyView = replyStatus = undefined
     data = undefined
     status('Paused')
   } else if (form.hidden) connect()

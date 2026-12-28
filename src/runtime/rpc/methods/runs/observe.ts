@@ -1,7 +1,7 @@
 import { remoteTargets } from '../../../../orchestration/remote.ts'
 import { loadRun } from '../../../../store/db/runs/run-store.ts'
 import type { selectRuns } from '../../../../store/store.ts'
-import { progressSteps } from '../../../../orchestration/logs.ts'
+import { progressSteps, replyPreview } from '../../../../orchestration/logs.ts'
 import type { Run, Fleet } from '../../../../types.ts'
 import { clean, prose } from '../../../../tui/format.ts'
 
@@ -17,12 +17,18 @@ function participant(name: string, tool: string, state: string, run?: Run) {
 
 function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
   const { leader, tasks, mail } = state
+  const turn: Run | undefined = leader?.runs.at(-1)
+  const preview = turn && replyPreview(turn)
+  const active =
+    leader?.state === 'running' || mail.some((m) => m.from === 'user' && m.to === 'leader' && m.status === 'queued')
   const audit = state.audits.at(-1)
   // Pending decisions can predate the bounded chat window.
   const missing = gates(state).filter((id) => !mail.some((m) => m.id === id))
   const older = missing.length ? loadRun(dir, { ids: missing }) : undefined
   const questions = [...mail, ...(older?.id === id ? older.state.mail : [])].filter((m) => m.kind === 'decision_gate')
   return {
+    active,
+    preview: preview && turn ? { id: turn.id, at: turn.startedAt, body: prose(preview) } : undefined,
     participants: [
       ...(leader
         ? [
