@@ -56,12 +56,17 @@ export const commands: Record<string, CommandSpec> = {
   discover: spec('Find installed agents or query model catalogs', '', 'models agent transport'),
   doctor: spec('Check Git and native agents or explicitly probe ACP', '', 'agent transport'),
   // One action per channel, straight from the table that delivers them.
-  notify: spec('Show alerts or select one channel and test it. Use /notify → Channels to enable several.', '', '', {
+  notify: spec('Save a destination, then test or enable it independently.', '', '', {
     ...Object.fromEntries(
-      Object.entries(channels).map(([name, channel]) => [name, spec(channel.summary, channel.needs)]),
+      Object.entries(channels)
+        .filter(([, channel]) => channel.needs)
+        .map(([name, channel]) => [name, spec(channel.summary, channel.needs)]),
     ),
     events: spec('Choose what is announced: decision, blocked, done, waiting, delivery', 'LIST'),
-    test: spec('Send a test notification'),
+    off: spec('Pause automatic alerts on all channels'),
+    test: spec('Test one saved destination', 'CHANNEL'),
+    enable: spec('Enable automatic alerts on one channel', 'CHANNEL'),
+    disable: spec('Pause alerts and keep the destination', 'CHANNEL'),
   }),
   remote: spec('Observe a workspace from a paired browser', '', '', {
     serve: spec('Run a loopback gateway in the foreground', '', 'workspace port origin extra-origin extra-port'),
@@ -140,6 +145,8 @@ const examples: Record<string, string[]> = {
   notify: [
     'fleet notify --channel=feishu https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN',
     'fleet notify --channel=slack https://hooks.slack.com/services/T000/B000/TOKEN',
+    'fleet notify test feishu',
+    'fleet notify enable feishu',
     'fleet notify events decision,done',
   ],
   discover: ['fleet discover --models --agent pi'],
@@ -279,7 +286,10 @@ export function parseCommand(tty: boolean) {
   if (a.version) need(!positionals.length && seen.size === 1, 'Use fleet --version alone')
   // A channel flag selects the same action as the original positional form.
   if (positionals[0] === 'notify' && seen.delete('channel')) {
-    need(!['test', 'events', 'off'].includes(positionals[1]), 'Use --channel separately from test, events or off')
+    need(
+      !['test', 'enable', 'disable', 'events', 'off'].includes(positionals[1]),
+      'Use a channel name after the action',
+    )
     positionals.splice(1, 0, channelName(a.channel))
   }
   const [cmd = a.resume || (tty && !a.json) ? 'tui' : 'status', second, third] = positionals

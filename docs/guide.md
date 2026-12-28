@@ -157,7 +157,9 @@ Image paste uses the clipboard on the machine running Fleet. Sent images stay in
 
 Fleet defaults to desktop alerts for all five events. **Automatic alerts are quiet while any Fleet dashboard has that Run open.** Checking a Run from a paired phone leaves alerts active. A test sends immediately, even with the dashboard open.
 
-Open `/notify` → **Channels** and choose a service. Settings apply across repositories.
+Open `/notify` → **Channels** and choose a service. Settings apply across repositories. Each service has one saved destination, a contact list when supported and its own switch for automatic alerts.
+
+**Upgrading from separate alert and PR settings?** Set up your destinations and contacts again. The new channel list starts with desktop alerts enabled.
 
 - **Webhook URL** saves a bot address. Telegram uses **Bot URL** and local scripts use **Command**. Saving a new address leaves automatic alerts off. Replacing an address preserves its current on/off setting. Fleet hides pasted URLs and excludes `/notify` from prompt history.
 - **Send test** sends one message to the selected saved destination, even when paused. It does not mention contacts or change which channels are enabled.
@@ -173,11 +175,13 @@ The shell command `fleet notify` uses the same settings. For example, to hear ab
 
 ```sh
 fleet notify --channel=slack "$SLACK_WEBHOOK_URL"
+fleet notify test slack
+fleet notify enable slack
 fleet notify events decision,blocked,delivery
 fleet notify
 ```
 
-In the shell, setting a channel sends a test immediately and reports the outcome. Webhook replies are filtered to avoid printing secrets. The new setting stays saved even if the test fails. Run `fleet notify test` to try again or `fleet notify off` to stop alerts.
+Saving a destination never sends a test. Run `fleet notify test slack` to test Slack, `fleet notify disable slack` to pause it or `fleet notify off` to pause all automatic alerts. Your saved destinations and contacts stay available.
 
 ### Channels
 
@@ -185,7 +189,7 @@ Both commands accept `--channel=NAME` or the channel name as the first argument.
 
 | Destination | Shell example |
 | --- | --- |
-| Desktop on macOS or Linux (requires `notify-send` on Linux) | `fleet notify --channel=desktop` |
+| Desktop on macOS or Linux (requires `notify-send` on Linux) | `fleet notify enable desktop` |
 | Feishu / Lark (飞书) bot webhook | `fleet notify --channel=feishu "$FEISHU_WEBHOOK_URL"` |
 | DingTalk (钉钉) robot webhook | `fleet notify --channel=dingtalk "$DINGTALK_WEBHOOK_URL"` |
 | WeCom (企业微信) group robot webhook | `fleet notify --channel=wecom "$WECOM_WEBHOOK_URL"` |
@@ -214,7 +218,7 @@ The four webhook channels POST the service’s text JSON format. If your bot req
 /notify events decision,blocked,done,waiting,delivery
 ```
 
-For a temporary override, launch `FLEET_NOTIFY=off fleet` or `FLEET_NOTIFY="slack:$SLACK_WEBHOOK_URL" fleet`. The environment overrides all automatic alerts and the shell test for this session and keeps the event filter. **Channels** → **Send test** still targets the selected saved address. Check `fleet notify` for the active source. Use `unset FLEET_NOTIFY` before launching to return to saved settings.
+For a temporary override, launch `FLEET_NOTIFY=off fleet` or `FLEET_NOTIFY="slack:$SLACK_WEBHOOK_URL" fleet`. The environment overrides automatic alerts for this session and keeps the event filter. Tests from the menu and shell always target the selected saved address. Check `fleet notify` for the active source. Use `unset FLEET_NOTIFY` before launching to return to saved settings.
 
 ## Leave and return
 
@@ -265,13 +269,13 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 fleet pr notify 42 --channel=slack --mention=Ada,Lin
 ```
 
-Use the same bot URL for PR requests and [Run alerts](#notifications). An older profile with separate destinations keeps both. **PR requests** appears inside that channel to manage its separate address.
+Use the same bot URL for PR requests and [Run alerts](#notifications). You can send a confirmed PR request while automatic alerts are paused.
 
 1. Open `/notify` → **Channels** → **feishu** → **Webhook URL**. Paste the group bot URL in the hidden field. Saving makes no request.
 2. Open `/notify` → **Channels** → **feishu** → **Contacts** → **Add contact**. Enter `老王`, then the matching Feishu Open ID. Select an existing name to replace its ID or remove it.
 3. To check connectivity, open **Channels** → **feishu** → **Send test**. This contacts the saved group without mentioning anyone. Verify the group before sending PR details.
 
-Replacing a webhook keeps aliases. Removing the channel deletes them. Changing a saved group or its members invalidates a pending request for that group.
+Replacing a webhook keeps aliases. Removing the channel deletes them. Changing the channel or its contacts invalidates pending requests for that channel.
 
 For automation, you can supply the following environment variables before launching Fleet. Setting either variable overrides the entire saved group for PR requests. Supply both together. A partial override fails closed. Channel tests use saved addresses. Never paste credentials into chat or commit them.
 
@@ -290,7 +294,7 @@ export FLEET_FEISHU_MEMBERS='{"老王":"ou_example"}'
 
 Append `WEBHOOK` and `MEMBERS` to the prefix. For group requests, use named aliases only. Unknown names cancel the request. The bot posts to the group. A successful response does not confirm that anyone read the message. Check the `notification` result before sending again. Fleet never retries automatically or changes GitHub review or merge status.
 
-For a local reminder omit `--mention`. Use `--channel=desktop` or `--channel=command` for a trusted script previously saved through `fleet notify --channel=command COMMAND`.
+For a local reminder omit `--mention`. Use `--channel=desktop` or `--channel=command` for a trusted script saved through `fleet notify --channel=command COMMAND` and enabled with `fleet notify enable command`.
 
 ### Automatic follow-up
 

@@ -835,7 +835,7 @@ test('first chat preserves notification settings and a startup override leaves t
     console.log(JSON.stringify({type:'turn.completed'}))
   `,
   )
-  const notify = { channel: 'off' }
+  const notify = { events: ['decision'] }
   updateSettings((s) => {
     s.notify = notify
   })

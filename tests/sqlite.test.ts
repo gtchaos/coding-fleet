@@ -184,7 +184,7 @@ test('profile settings ignore JSON and keep simultaneous chat and notification c
   const { promisify } = await import('node:util')
   const store = new URL('../src/store/settings.ts', import.meta.url)
   await Promise.all(
-    ["s.chatPermissions='ask'", "s.notify={channel:'off'}"].map((change) =>
+    ["s.chatPermissions='ask'", "s.notify={events:['decision']}"].map((change) =>
       promisify(execFile)(process.execPath, [
         '--input-type=module',
         '-e',
@@ -192,7 +192,7 @@ test('profile settings ignore JSON and keep simultaneous chat and notification c
       ]),
     ),
   )
-  const expected = { chatPermissions: 'ask', notify: { channel: 'off' } }
+  const expected = { chatPermissions: 'ask', notify: { events: ['decision'] } }
   assert.deepEqual(settings(), expected)
   assert.throws(
     () =>

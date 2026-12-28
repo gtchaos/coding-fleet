@@ -19,7 +19,7 @@ const specs = {
   resume: { description: 'Open another run in this repository' },
   notify: {
     description: 'Show or choose how Fleet notifies you',
-    argumentHint: '[channel | events | test | off]',
+    argumentHint: '[test NAME | enable NAME | disable NAME | events LIST | off]',
     unrecalled: true,
   },
   help: { description: 'Show commands' },

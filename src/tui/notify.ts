@@ -1,12 +1,12 @@
-import type { notificationDetails } from '../orchestration/notification-groups.ts'
+import type { notificationDetails } from '../orchestration/notification-settings.ts'
 import { channels } from '../orchestration/channels.ts'
-import { type choice, events } from '../orchestration/notify.ts'
+import { events } from '../orchestration/notify.ts'
 import { confirmAction } from './agent-controls.ts'
 import type { Choice } from './chat.ts'
 import { clean } from './format.ts'
 
 type Show = (menu: Choice) => void
-type Run = (words: string[], expected?: string, group?: boolean) => void
+type Run = (words: string[], revision?: string) => void
 const hint = '↑↓ choose · Enter select · Esc cancel'
 
 const eventLabels: Record<string, string> = {
@@ -45,8 +45,7 @@ function chooseEvents(show: Show, run: Run, selected: string[]) {
   draw()
 }
 
-export type NotificationView = Omit<ReturnType<typeof choice>, 'target'> & ReturnType<typeof notificationDetails>
-type Group = NotificationView['groups'][number]
+export type NotificationView = ReturnType<typeof notificationDetails>
 type Channel = NotificationView['destinations'][number]
 
 function channelStatus(d: Channel) {
@@ -67,12 +66,12 @@ export function notificationPicker(show: Show, run: Run, active: NotificationVie
       .filter((d) => d.enabled)
       .map((d) => d.channel)
       .join(', ') || 'off'
-  const override = active.source === 'FLEET_NOTIFY'
+  const override = active.override
   const detail = [active.events.length + ' of ' + Object.keys(events).length + ' events enabled · All repositories']
   if (override) detail.push('FLEET_NOTIFY overrides saved alerts (' + saved + ') for this session.')
   show({
     id: 'notify',
-    title: 'Notifications · ' + (override ? active.channel : saved) + ' (' + active.source + ')',
+    title: 'Notifications · ' + (override ? override + ' (FLEET_NOTIFY)' : saved),
     detail: detail.join('\n'),
     hint,
     explain: true,
@@ -98,27 +97,21 @@ export function notificationPicker(show: Show, run: Run, active: NotificationVie
           label: d.channel + ' · ' + channelStatus(d),
         })),
         pick(name) {
-          channelMenu(
-            show,
-            run,
-            active.destinations.find((d) => d.channel === name)!,
-            active.groups.find((g) => g.channel === name),
-          )
+          channelMenu(show, run, active.destinations.find((d) => d.channel === name)!)
         },
       })
     },
   })
 }
 
-function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
-  const { channel, configured, enabled, locked, separate, key } = d
+function channelMenu(show: Show, run: Run, d: Channel) {
+  const { channel, configured, enabled, locked, revision } = d
   const definition = channels[channel]
   const url = definition.needs === 'URL'
   const field = url ? (channel === 'telegram' ? 'Bot URL' : 'Webhook URL') : 'Command'
-  const action = (name: string, ...args: string[]) => run([name, channel, ...args], key)
+  const action = (name: string, ...args: string[]) => run([name, channel, ...args], revision)
   const details = [channelHelp(d)]
-  if (g?.override) details.push('Environment settings override PR requests.')
-  if (separate) details.push('PR requests use a separate saved URL.')
+  if (d.override) details.push('Environment settings override PR requests.')
   show({
     id: 'notify-channel-' + channel,
     title: 'Channels · ' + channel,
@@ -132,17 +125,11 @@ function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
             {
               value: 'save',
               label: field,
-              description: separate
-                ? 'Change the alert URL'
-                : url
-                  ? 'Set where messages go'
-                  : 'Set a trusted local script',
+              description: url ? 'Set where messages go' : 'Set a trusted local script',
             },
           ]
         : []),
-      ...(g && d.canMention
-        ? [{ value: 'contacts', label: 'Contacts', description: 'Choose who you can @mention' }]
-        : []),
+      ...(d.canMention ? [{ value: 'contacts', label: 'Contacts', description: 'Choose who you can @mention' }] : []),
       ...(configured && !locked
         ? [
             {
@@ -161,7 +148,6 @@ function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
             },
           ]
         : []),
-      ...(separate ? [{ value: 'pr', label: 'PR requests', description: 'Manage the separate PR address' }] : []),
       ...(definition.needs && configured
         ? [{ value: 'remove', label: 'Remove', description: 'Delete settings and contacts' }]
         : []),
@@ -169,18 +155,7 @@ function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
     pick(value) {
       if (value === 'toggle') return action(enabled ? 'disable' : 'enable')
       if (value === 'test') return action('test')
-      if (value === 'pr' && g) return separateRequests(show, run, g)
-      if (value === 'contacts' && g) {
-        if (!g.revision)
-          return confirmAction(
-            show,
-            'Use this URL for PR requests?',
-            'You can add contacts after saving.',
-            'Use URL',
-            () => action('share'),
-          )
-        return chooseMember(show, run, g)
-      }
+      if (value === 'contacts') return chooseMember(show, run, d)
       if (value === 'remove')
         return confirmAction(
           show,
@@ -204,11 +179,9 @@ function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
             return confirmAction(
               show,
               'Replace the ' + channel + ' destination?',
-              separate
-                ? 'Only automatic alerts will change.'
-                : g?.revision
-                  ? 'PR requests and alerts will use the new URL.'
-                  : 'Future alerts will use the new destination.',
+              d.canMention
+                ? 'PR requests and alerts will use the new URL.'
+                : 'Future alerts will use the new destination.',
               'Replace',
               save,
             )
@@ -219,64 +192,7 @@ function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
   })
 }
 
-function separateRequests(show: Show, run: Run, g: Group) {
-  const { channel, revision } = g
-  const action = (name: string, ...args: string[]) => run([name, channel, revision, ...args], undefined, true)
-  show({
-    id: 'notify-pr',
-    title: channel + ' · PR requests',
-    detail: 'These requests use a different URL from automatic alerts.',
-    hint,
-    requireEnter: true,
-    items: [
-      { value: 'save', label: 'Replace URL' },
-      { value: 'test', label: 'Send test' },
-      { value: 'remove', label: 'Remove PR address' },
-    ],
-    pick(value) {
-      if (value === 'test')
-        return confirmAction(
-          show,
-          'Send a test to the saved ' + channel + ' group?',
-          'No contacts will be mentioned.',
-          'Send',
-          () => action('test-group'),
-        )
-      if (value === 'remove')
-        return confirmAction(
-          show,
-          'Remove ' + channel + ' group?',
-          'Deletes the saved webhook and its contacts.',
-          'Remove',
-          () => action('remove-group'),
-        )
-      show({
-        id: 'notify-group-url',
-        title: channel + ' · PR requests',
-        detail: 'Only for explicit PR requests. Use the group bot URL.',
-        initial: '',
-        masked: true,
-        placeholder: 'Paste URL · input hidden',
-        hint: 'Enter save · Esc cancel',
-        items: [],
-        pick(url) {
-          const save = () => action('save-group', url.trim())
-          if (revision)
-            return confirmAction(
-              show,
-              'Replace the ' + channel + ' webhook?',
-              'All saved contacts will use the new destination.',
-              'Replace',
-              save,
-            )
-          save()
-        },
-      })
-    },
-  })
-}
-
-function chooseMember(show: Show, run: Run, g: Group) {
+function chooseMember(show: Show, run: Run, g: Channel) {
   const { channel, revision, aliases } = g
   const examples: Record<string, string> = {
     feishu: 'Open ID · ou_…',
@@ -296,7 +212,7 @@ function chooseMember(show: Show, run: Run, g: Group) {
       hint: 'Enter save · Esc cancel',
       items: [],
       pick(value) {
-        run(['save-member', channel, revision, alias, value.trim()], undefined, true)
+        run(['save-member', channel, alias, value.trim()], revision)
       },
     })
   }
@@ -334,7 +250,7 @@ function chooseMember(show: Show, run: Run, g: Group) {
         pick(action) {
           if (action === 'edit') return edit(name)
           confirmAction(show, 'Remove ' + clean(name) + '?', channel + ' · Contacts', 'Remove', () =>
-            run(['remove-member', channel, revision, name], undefined, true),
+            run(['remove-member', channel, name], revision),
           )
         },
       })
