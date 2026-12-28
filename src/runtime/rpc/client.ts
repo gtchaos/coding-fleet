@@ -64,7 +64,7 @@ export class UncertainDelivery extends Error {
     super('Fleet runtime disconnected. Check fleet inbox or history before retrying.')
   }
 }
-async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: string) => void) {
+async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: string) => void, signal?: AbortSignal) {
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
@@ -94,6 +94,12 @@ async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: str
     })
     socket.once('end', () => (text.endsWith('\n') ? resolve(text) : reject(uncertain)))
     socket.once('error', () => reject(uncertain))
+    if (signal) {
+      const cancel = () => socket.destroy(uncertain)
+      if (signal.aborted) return cancel()
+      signal.addEventListener('abort', cancel, { once: true })
+      socket.once('close', () => signal.removeEventListener('abort', cancel))
+    }
     socket.write(line)
   })
   try {
@@ -110,8 +116,9 @@ async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: str
 export async function callRuntime(
   request: RuntimeRequest | HostRequest,
   emit?: (line: string) => void,
+  signal?: AbortSignal,
 ): Promise<RuntimeResult> {
-  const { result, socket } = await exchange(request, emit)
+  const { result, socket } = await exchange(request, emit, signal)
   socket.end()
   return result
 }

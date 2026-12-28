@@ -63,6 +63,13 @@ export const commands: Record<string, CommandSpec> = {
     events: spec('Choose what is announced: decision, blocked, done, waiting, delivery', 'LIST'),
     test: spec('Send a test notification'),
   }),
+  remote: spec('Observe a workspace from a paired browser', '', '', {
+    serve: spec('Run a loopback gateway in the foreground', '', 'workspace port origin'),
+    pair: spec('Issue a single-use pairing code for five minutes'),
+    devices: spec('List paired browsers'),
+    revoke: spec('Disconnect and forget a browser', 'DEVICE'),
+    stop: spec('Close remote access and leave agents running'),
+  }),
   update: spec('Install the latest stable GitHub Release'),
   skills: spec('Choose whether installed agents load the Fleet skill', '', '', {
     link: spec('Link the skill into each installed agent and keep it linked on update'),
@@ -184,14 +191,14 @@ const groups: [string, string[]][] = [
   ['Recovery', ['stop', 'resume', 'handoff', 'recover', 'cleanup']],
   ['Messages', ['send', 'inbox', 'ask', 'reply', 'gates']],
   ['Delivery', ['verify', 'audit', 'gate', 'approve', 'repair', 'pr']],
-  ['Setup', ['discover', 'notify', 'skills', 'update']],
+  ['Setup', ['discover', 'notify', 'remote', 'skills', 'update']],
   ['Agent protocol', ['init', 'dispatch', 'claim', 'brief', 'bind', 'finish', 'ack', 'wake']],
 ]
 const unscoped = new Set(['list', 'doctor', 'discover', 'update', 'skills', 'verify', 'notify', 'tui'])
 const globals = ['repo', 'run', 'json', 'help', 'version']
 function supported(name: string, key: string) {
   if (key === 'help' || key === 'version') return true
-  if (name === 'update' || name === 'skills') return false
+  if (name === 'update' || name === 'skills' || name === 'remote') return false
   if (key === 'run') return !!name && !unscoped.has(name)
   return key !== 'json' || (name !== 'tui' && name !== 'fork')
 }

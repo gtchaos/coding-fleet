@@ -4,7 +4,7 @@
 
 Ask one coding agent a question or let it split a task across your local agents. Coding Fleet keeps their sessions in one terminal, gives each worker a Git worktree and checks the exact commit you want to publish.
 
-[Install](#install) · [Guide](docs/guide.md) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Guide](docs/guide.md) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Fleet Remote](docs/remote.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
 
 ![Codex assigns two Claude Code tasks to fix duplicate orders. The first commit passes review. A follow-up fails review despite passing all 15 tests.](docs/images/checkout.svg)
 

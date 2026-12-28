@@ -1,0 +1,111 @@
+import { createServer, type ServerResponse } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { basename } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { once } from 'node:events'
+import { callRuntime } from '../runtime/rpc/client.ts'
+import type { workspace } from '../store/workspace.ts'
+import { scope, type registry } from './devices.ts'
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript']],
+  ['/style.css', ['style.css', 'text/css']],
+  ['/app.webmanifest', ['app.webmanifest', 'application/manifest+json']],
+  ['/icon.svg', ['icon.svg', 'image/svg+xml']],
+])
+
+export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: ReturnType<typeof registry>) {
+  const key = scope(ws, origin.origin)
+  const streams = new Map<ServerResponse, string>()
+  async function stream(res: ServerResponse, id: string, selected?: string) {
+    if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
+    const abort = new AbortController()
+    const { signal } = abort
+    streams.set(res, id)
+    res.once('close', () => {
+      streams.delete(res)
+      abort.abort()
+    })
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
+    res.flushHeaders()
+    let previous = ''
+    while (!signal.aborted) {
+      if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
+      const { value } = await callRuntime(
+        { method: 'inspect', workspace: ws, args: { op: 'observe', selected } },
+        undefined,
+        signal,
+      )
+      if (signal.aborted || streams.get(res) !== id) return
+      if (!devices.active(id) || key !== scope(ws, origin.origin)) return res.end('event: expired\ndata: {}\n\n')
+      const frame = JSON.stringify({ workspace: basename(ws.root), device: id, snapshot: value })
+      if (!res.write(previous === frame ? ': alive\n\n' : 'data: ' + frame + '\n\n'))
+        await once(res, 'drain', { signal })
+      previous = frame
+      await delay(3000, undefined, { signal })
+    }
+  }
+  const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    )
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    const deny = (status: number) => res.writeHead(status).end()
+    const url = req.url ?? ''
+    if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin))
+      return deny(403)
+    if (req.method === 'POST' && url === '/pair') {
+      if (Number(req.headers['content-length']) !== 16) return deny(400)
+      if (req.headers.origin !== origin.origin || req.headers['content-type'] !== 'text/plain') return deny(403)
+      let code = ''
+      req.setEncoding('utf8')
+      req.on('data', (chunk) => {
+        code = (code + chunk).slice(0, 17)
+      })
+      req.on('end', () => {
+        try {
+          const token = devices.exchange(code)
+          if (!token) return deny(401)
+          res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
+        } catch {
+          deny(503)
+        }
+      })
+      return
+    }
+    if (req.method !== 'GET') return deny(405)
+    const asset = assets.get(url)
+    if (asset) {
+      try {
+        const body = readFileSync(new URL('./web/' + asset[0], import.meta.url))
+        return res.writeHead(200, { 'Content-Type': asset[1] }).end(body)
+      } catch {
+        return deny(500)
+      }
+    }
+    const route = /^\/events(?:\/(run_[a-f0-9]{24}))?$/.exec(url)
+    if (!route) return deny(404)
+    const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
+    const id = devices.identify(token ?? '')
+    if (!id) return deny(401)
+
+    void stream(res, id, route[1]).catch(() => res.destroy())
+  })
+  server.maxConnections = 48
+  server.setTimeout(30000)
+  return {
+    server,
+    revoke(id: string) {
+      devices.revoke(id)
+      for (const [res, device] of streams)
+        if (device === id) {
+          streams.delete(res)
+          res.end('event: expired\ndata: {}\n\n')
+        }
+    },
+  }
+}
