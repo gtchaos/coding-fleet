@@ -1,6 +1,7 @@
 {
   "name": "coding-fleet",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=24"

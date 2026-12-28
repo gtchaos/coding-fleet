@@ -1,0 +1,58 @@
+// Render with Graphviz: dot -Tsvg docs/images/architecture.dot -o docs/images/architecture.svg
+digraph CodingFleet {
+  graph [bgcolor="#101824", pad=0.32, nodesep=0.46, ranksep=0.6, splines=polyline,
+         fontname="Arial", fontcolor="#85e3c7", fontsize=16, newrank=true,
+         tooltip="Coding Fleet architecture"]
+  node [shape=box, style="rounded,filled", fillcolor="#1c293c", color="#405775", penwidth=1.3,
+        fontname="Arial", fontsize=17, fontcolor="#ecf3ff", margin="0.19,0.13", width=2.1]
+  edge [color="#9eb3ce", arrowsize=0.75, penwidth=1.6]
+
+  { rank=same
+    tui [label=<<B>Fleet TUI</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Chat windows</FONT>>]
+    cli [label=<<B>Fleet CLI</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Agents and scripts</FONT>>]
+    gateway [label=<<B>Fleet Remote</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Optional gateway</FONT>>]
+    phone [label=<<B>Phone browser</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Paired device</FONT>>]
+    tui -> cli -> gateway [style=invis, weight=80]
+    gateway -> phone [dir=both, style=dashed]
+  }
+
+  subgraph cluster_runtime {
+    graph [label="", style="rounded,filled",
+           color="#387766", fillcolor="#102b2f", penwidth=1.5, margin=18]
+    node [fillcolor="#163d40", color="#438b7e", fontcolor="#c6fff0"]
+    rpc [width=5.67, label=<<B>Shared Fleet Runtime</B><BR/><FONT POINT-SIZE="14">Unix socket RPC  /  Runs, messages, jobs and sessions</FONT>>]
+    scheduler [label=<<B>Scheduler</B><BR/><FONT POINT-SIZE="14">Dispatch and wake-ups</FONT>>]
+    rules [label=<<B>Orchestration</B><BR/><FONT POINT-SIZE="14">Turns, messages and recovery</FONT>>]
+    rpc -> scheduler
+    rpc -> rules
+    { rank=same; scheduler -> rules [style=invis, weight=60] }
+  }
+
+  tui -> rpc:nw [dir=both]
+  cli -> rpc [dir=both]
+  gateway -> rpc [dir=both]
+
+  { rank=same
+    pty [label=<<B>PTY hosts</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Native panes</FONT>>]
+    hosts [label=<<B>Execution hosts</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Leaders, workers and PR jobs</FONT>>]
+    store [label=<<B>SQLite store</B><BR/><FONT POINT-SIZE="14" COLOR="#ccbff6">orchestration.db</FONT>>, fillcolor="#28243f",color="#8274b8",fontcolor="#ded5ff"]
+  }
+  pty -> hosts [style=invis, weight=60]
+  tui -> pty [dir=both, style=dashed, weight=100]
+  scheduler -> pty
+  scheduler -> hosts [weight=50]
+  rules -> hosts [dir=both]
+  rules -> store [dir=both, weight=50]
+  hosts -> store [dir=both]
+
+  agents [label=<<B>Agent adapters</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Codex, Claude Code, Gemini, Pi</FONT>>]
+  worktrees [label=<<B>Git worktrees</B><BR/><FONT POINT-SIZE="14" COLOR="#bdd0ea">Isolated worker edits</FONT>>]
+  delivery [label=<<B>GitHub PR</B><BR/><FONT POINT-SIZE="14">Checks, review, authorization</FONT>>,
+            fillcolor="#352c25", color="#ae854f",fontcolor="#ffdb9a"]
+  { rank=same; agents -> worktrees -> delivery [style=invis] }
+  pty -> agents [weight=45]
+  hosts -> agents
+  hosts -> worktrees [weight=60]
+  hosts -> delivery
+  store -> delivery [style=invis, weight=30]
+}
