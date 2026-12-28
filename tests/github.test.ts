@@ -12,7 +12,7 @@ import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { checks } from '../src/integrations/github.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'
-function fixture(t: Pick<import('node:test').TestContext, 'after'>) {
+function githubRepo(t: Pick<import('node:test').TestContext, 'after'>) {
   const r = repo(t)
   const bare = path.join(r.tmp, 'remote.git')
   r.git(r.cwd, 'init', '--bare', '-b', 'main', bare)
@@ -65,8 +65,6 @@ function fixture(t: Pick<import('node:test').TestContext, 'after'>) {
     ].join('\n'),
   )
   r.init()
-  const head = r.develop()
-  const audit = () => r.call('audit', '--review', r.review(head))
   const patch = (fields: object) =>
     fs.writeFileSync(r.env.PR!, JSON.stringify({ ...JSON.parse(fs.readFileSync(r.env.PR!, 'utf8')), ...fields }))
   const calls = () =>
@@ -75,10 +73,17 @@ function fixture(t: Pick<import('node:test').TestContext, 'after'>) {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-  return { ...r, bare, head, audit, patch, calls }
+  return { ...r, bare, patch, calls }
 }
 
-function mockFeishu(r: ReturnType<typeof fixture>) {
+function fixture(t: Pick<import('node:test').TestContext, 'after'>) {
+  const r = githubRepo(t)
+  const head = r.develop()
+  const audit = () => r.call('audit', '--review', r.review(head))
+  return { ...r, head, audit }
+}
+
+function mockFeishu(r: ReturnType<typeof repo>) {
   const mock = path.join(r.bin, 'fetch.cjs'),
     log = path.join(r.tmp, 'messages')
   fs.writeFileSync(
@@ -107,7 +112,7 @@ function mockFeishu(r: ReturnType<typeof fixture>) {
 }
 
 function existingPr(t: Pick<import('node:test').TestContext, 'after'>) {
-  const r = fixture(t),
+  const r = githubRepo(t),
     messages = mockFeishu(r)
   r.env.FLEET_FEISHU_MEMBERS = JSON.stringify({ 小李: 'ou_1' })
   fs.writeFileSync(
@@ -118,7 +123,7 @@ function existingPr(t: Pick<import('node:test').TestContext, 'after'>) {
       title: '修复缓存',
       state: 'OPEN',
       isDraft: false,
-      headRefOid: r.head,
+      headRefOid: r.base,
       headRefName: 'integration',
       baseRefName: 'main',
     }),
@@ -163,9 +168,9 @@ test('saved PR group works without exports and records no webhook or aliases in 
 for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
   test('Feishu leader asks a colleague to merge · ' + choice, async (t) => {
     const r = existingPr(t),
-      state = r.call('history')
+      state = r.history()
     state.permissions = 'auto'
-    state.pr = { url, number: 42, head: r.head, repo: 'acme/example', base: 'main', branch: 'integration' }
+    state.pr = { url, number: 42, head: r.base, repo: 'acme/example', base: 'main', branch: 'integration' }
     const run = {
       id: 'turn',
       log: path.join(r.tmp, 'turn.log'),
@@ -232,7 +237,7 @@ test('PR local reminders use only a saved script or the desktop, without group m
 })
 
 test('PR notification flags belong only to pr notify and invalid options never reach GitHub', (t) => {
-  const r = fixture(t)
+  const r = githubRepo(t)
   for (const cmd of ['notify', 'create']) assert.match(r.fail('pr', cmd, '--notify=feishu').message, /Unknown option/)
   for (const flag of ['--channel=feishu', '--mention=Ada', '--request=merge'])
     assert.match(r.fail('pr', 'create', flag).message, /Unsupported/)
@@ -341,7 +346,7 @@ test('only a GitHub origin prompts the leader to publish a gated commit', async 
   r.call('audit', '--review', r.review(head))
   r.call('gate')
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
-  const state = r.call('history')
+  const state = r.history()
   state.leader = { id: 'leader', state: 'idle', agent: { tool: 'codex', vendor: 'openai' }, runs: [] }
   r.replaceState(state)
   const check = async (expected?: string) => {
@@ -425,7 +430,7 @@ function managed(r: ReturnType<typeof repo>, code = '') {
       code +
       "\nconsole.log(JSON.stringify({type:'turn.completed'}))",
   )
-  const state = r.call('history')
+  const state = r.history()
   state.leader = {
     id: 'leader',
     state: 'idle',
@@ -468,29 +473,25 @@ test('fix wakes the original managed session once per PR head and does not publi
   managed(r)
   assert.equal(r.call('pr', 'fix').action, 'queued')
   assert.equal(r.call('pr', 'fix').action, 'already requested')
-  for (let n = 0; n < 40; n++) {
-    const c = r.call('history').leader
-    if (c.runs.length === 2 && c.state === 'idle') break
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  const c = r.call('history').leader
-  assert.equal(c.runs.length, 2)
+  const idleAfter = (count: number) =>
+    until(
+      () => r.history().leader,
+      'leader idle after run ' + count,
+      (c) => c.runs.length === count && c.state === 'idle',
+    )
+  const c = await idleAfter(2)
   assert.equal(c.runs[1].evidence, 'confirmed')
   assert.equal(r.call('pr', 'fix', '--retry').action, 'queued')
-  for (let n = 0; n < 40; n++) {
-    const c = r.call('history').leader
-    if (c.runs.length === 3 && c.state === 'idle') break
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
+  await idleAfter(3)
   assert.equal(r.call('pr', 'fix', '--retry').action, 'already requested')
-  assert.equal(r.call('history').leader.runs.length, 3)
+  assert.equal(r.history().leader.runs.length, 3)
   assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
 test('leader needs a human one-shot grant bound to audit, head and draft', (t) => {
   const r = fixture(t)
   r.audit()
-  const s = r.call('history')
+  const s = r.history()
   s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
   r.replaceState(s)
   Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
@@ -553,7 +554,7 @@ for (const [mode, ready] of [
   test('--publish ' + mode + ' at startup lets the leader publish without a separate grant', (t) => {
     const r = fixture(t)
     r.audit()
-    const s = r.call('history')
+    const s = r.history()
     s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
     s.autoPublish = mode
     r.replaceState(s)
@@ -569,14 +570,14 @@ for (const [mode, ready] of [
 test('edits outside Fleet revoke the audit before a push even when the integration SHA is unchanged', (t) => {
   const r = fixture(t)
   r.audit()
-  const worker = r.call('history').tasks[0]
+  const worker = r.history().tasks[0]
   const file = path.join(worker.worktree, 'api')
   const source = fs.readFileSync(file)
   fs.writeFileSync(file, 'manual edit')
   assert.match(r.fail('pr', 'create').message, /Worker checkout changed/)
   assert.equal(fs.existsSync(r.env.CALLS!), false)
   fs.writeFileSync(file, source)
-  assert.equal(r.call('history').audits.at(-1).state, 'superseded')
+  assert.equal(r.history().audits.at(-1).state, 'superseded')
   assert.match(r.fail('gate').message, /stale or failed audit/)
   r.audit()
   assert.equal(r.call('gate').state, 'pass')

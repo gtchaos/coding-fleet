@@ -8,12 +8,12 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { visibleWidth } from '@earendil-works/pi-tui'
-import { repo } from './helpers.ts'
+import { repo, testFolder } from './helpers.ts'
 import { workspaceUsage } from '../src/store/usage.ts'
 import { usageHistory } from '../src/tui/usage-history.ts'
 
 test('/usage reads saved attempts once per visit and sees changes on reopening', (t) => {
-  const { tmp } = repo(t)
+  const { tmp } = testFolder(t)
   const ws = { root: tmp, home: tmp, repository: false }
   const date = (day: number) => new Date(2026, 2, day, 0, 5).toISOString()
   const agent = { tool: 'codex', model: 'default' }
@@ -226,6 +226,12 @@ test('late global history cannot replace project results and scope failures stay
 test('linked worktrees share one project while same-named folder and Git Runs stay distinct', (t) => {
   const { cwd, tmp, git } = repo(t)
   const ws = workspace(cwd)
+  const nested = path.join(cwd, 'nested')
+  fs.mkdirSync(nested)
+  assert.deepEqual(workspace(nested), ws)
+  const multiline = path.join(tmp, 'linked\nworktree')
+  git(cwd, 'worktree', 'add', '-q', '--detach', multiline, 'HEAD')
+  assert.equal(workspace(multiline).home, ws.home)
   const linked = path.join(tmp, 'linked')
   git(cwd, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
   const worktree = workspace(linked)
@@ -259,7 +265,7 @@ test('linked worktrees share one project while same-named folder and Git Runs st
 
 test('native totals win and cache tokens count once when only a breakdown is reported', async (t) => {
   const { observe } = await import('../src/agents/agents.ts')
-  const { tmp } = repo(t)
+  const { tmp } = testFolder(t)
   function tokens(tool: string, ...events: object[]) {
     const log = path.join(tmp, tool + '.log')
     fs.writeFileSync(log, events.map((e) => JSON.stringify(e)).join('\n'))

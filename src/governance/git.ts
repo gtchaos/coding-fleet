@@ -54,11 +54,12 @@ export async function pollGit(repo: string, args: string[], gitPath = process.en
   return stdout.trim()
 }
 export function commit(repo: string, ref: string) {
-  // HEAD names a commit in every repository that has one.
-  need(
-    ref !== 'HEAD' || gitResult(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).status !== 1,
-    'This repository has no commits yet. Make a first commit, then run fleet again.',
-  )
+  if (ref === 'HEAD') {
+    const result = gitResult(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'])
+    need(result.status !== 1, 'This repository has no commits yet. Make a first commit, then run fleet again.')
+    if (result.status === 0) return result.stdout.toString().trim()
+    // Retry without --quiet for Git's original diagnostic.
+  }
   return git(repo, ...revision(ref)).trim()
 }
 export const ancestor = (repo: string, base: string, head: string) =>
@@ -157,8 +158,11 @@ function validChecks(checks: unknown) {
 }
 
 export function pinnedChecks(repo: string, base: string, checks: Checks = {}) {
-  const rules = policy(repo, base),
-    pinned = rules.checks ?? {}
+  return checkCommands(policy(repo, base), checks)
+}
+
+function checkCommands(rules: ReturnType<typeof policy>, checks: Checks) {
+  const pinned = rules.checks ?? {}
   need(validChecks(checks), 'Pin trusted checks as named argv arrays')
   need(
     (rules.required_checks ?? []).every((k: string) => Object.hasOwn(pinned, k)) &&
@@ -171,10 +175,11 @@ export function pinnedChecks(repo: string, base: string, checks: Checks = {}) {
   return { ...checks, ...pinned }
 }
 
-/** Commands that prepare a fresh checkout before anything runs in it, such as installing dependencies.
- *  A plan may add its own. What the base policy names stands as written. */
-export function pinnedSetup(repo: string, base: string, setup: Checks = {}) {
-  const pinned: Checks = policy(repo, base).setup ?? {}
+/** Pin checks and checkout setup from one reading of the trusted base. Audit reads the policy again. */
+export function planCommands(repo: string, base: string, checks: Checks = {}, setup: Checks = {}) {
+  const rules = policy(repo, base)
+  const trusted = checkCommands(rules, checks)
+  const pinned: Checks = rules.setup ?? {}
   need(validChecks(setup), 'Pin setup commands as named argv arrays')
   need(
     Object.entries(pinned).every(
@@ -182,7 +187,7 @@ export function pinnedSetup(repo: string, base: string, setup: Checks = {}) {
     ),
     'Changed setup command in base policy or plan',
   )
-  return { ...setup, ...pinned }
+  return { checks: trusted, setup: { ...setup, ...pinned } }
 }
 
 // Inspect each parent of merges, including commits whose changes were later undone.
@@ -244,7 +249,7 @@ function match(file: string, glob: string) {
 export function verify(repo: string, base: string, ref?: string, extra: string[] = []) {
   base = commit(repo, base)
   const head = commit(repo, ref ?? 'HEAD')
-  need(ancestor(repo, base, head), 'Base must be a trusted ancestor')
+  need(base === head || ancestor(repo, base, head), 'Base must be a trusted ancestor')
   const rules = policy(repo, base)
   const opts = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-relative', '--ignore-submodules=none']
   const changes: Record<string, string[]> = {},
@@ -264,9 +269,12 @@ export function verify(repo: string, base: string, ref?: string, extra: string[]
   }
   if (!ref) {
     untracked = records(git(repo, 'ls-files', '--others', '--exclude-standard', '-z'))
-    conflicts = unique(records(git(repo, 'ls-files', '--unmerged', '-z')).map((e) => e.slice(e.indexOf('\t') + 1)))
-    for (const entry of records(git(repo, 'ls-files', '-v', '-z')))
+    // -v marks unmerged paths with M once per index stage and lowercases assume-unchanged entries.
+    for (const entry of records(git(repo, 'ls-files', '-v', '-z'))) {
+      if (/^[Mm]/.test(entry)) conflicts.push(entry.slice(2))
       if (/^[a-zS]/.test(entry)) flags[entry.slice(2)] = entry[0]
+    }
+    conflicts = unique(conflicts)
   }
   const paths = unique([...Object.values(changes).flat(), ...untracked, ...conflicts]).sort()
   const select = (globs: string[]) => paths.filter((p) => globs.some((g) => match(p, g)))

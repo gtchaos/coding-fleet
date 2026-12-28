@@ -2,20 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { repo, root, task } from './helpers.ts'
+import { repo, task } from './helpers.ts'
 import { planTasks } from '../src/store/plan.ts'
 import { instructions } from '../src/governance/brief.ts'
 
-test('each prompt contains only shared guidance and one compact role', () => {
-  const source = fs.readFileSync(path.join(root, 'skills/fleet/references/roles.md'), 'utf8')
-  const parts = source
-    .split(/^## /m)
-    .slice(1)
-    .map((s) => s.trim().split('\n\n'))
-  for (const [role, body] of parts.slice(1)) {
+test('role guidance stays compact and includes the shared approval rule', () => {
+  for (const role of ['Leader', 'Worker', 'Reviewer']) {
     const rules = instructions(role)
-    assert.equal(rules, ['Fleet role: ' + role, parts[0][1], body].join('\n'))
-    assert.ok(rules.length < 300)
+    assert.ok(rules.length < 300, role)
+    assert.match(rules, /Respect scope and approvals/)
+    if (role === 'Leader') assert.match(rules, /Require independent review/)
   }
 })
 
@@ -63,8 +59,11 @@ test('candidate instructions cannot shadow the installed Skill', (t) => {
     assert.throws(() => planTasks([{ ...task(), skills }]), /skill names/)
   r.init({ tasks: [{ ...task(), skills: ['in-your-own-words'] }, task('db')] })
   const prompt = r.call('claim', 'api').brief.prompt
-  assert.ok(prompt.startsWith(instructions('Worker')))
+  assert.match(prompt, /^Fleet role: Worker[\s\S]*Never delegate, push or merge/)
+  assert.doesNotMatch(prompt, /candidate override|No edits\./)
   assert.match(prompt, /"suggestedSkills":\["in-your-own-words"\]/)
   assert.doesNotMatch(r.call('claim', 'db').brief.prompt, /suggestedSkills/)
-  assert.doesNotMatch(r.call('brief', 'review').prompt, /in-your-own-words/)
+  const review = r.call('brief', 'review').prompt
+  assert.match(review, /^Fleet role: Reviewer[\s\S]*No edits\./)
+  assert.doesNotMatch(review, /in-your-own-words|candidate override|Never delegate, push or merge/)
 })

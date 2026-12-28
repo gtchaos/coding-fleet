@@ -44,6 +44,8 @@ jobs:
       - name: Lint and formatting
         run: npm run lint
       - name: Node regression and end-to-end tests
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/fleet-test-compile
         run: node --test tests/*.test.ts
 
   release:

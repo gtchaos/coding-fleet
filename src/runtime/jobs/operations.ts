@@ -1,16 +1,9 @@
-import { attachTarget, newFork } from '../../orchestration/attach.ts'
 import { actor } from '../../orchestration/protocol.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
 import { leaderWork } from '../../store/rules.ts'
-import { dispatchedRun } from '../../orchestration/dispatch.ts'
 import { claim, bind, launch, handoff, finish, cleanup } from '../../orchestration/workers.ts'
-import { start, wake } from '../../orchestration/leader.ts'
-import { followPR, pausePR } from '../../orchestration/follow-pr.ts'
-import { requestPrHelp } from '../../orchestration/pr-notify.ts'
-import { delivery } from '../../orchestration/delivery.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
-import { configureGroup, notificationDetails } from '../../orchestration/notification-groups.ts'
 import { choice, configure, deliverNotice } from '../../orchestration/notify.ts'
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
@@ -19,11 +12,22 @@ import { vendorList } from '../../agents/agents.ts'
 import type { Fields } from '../../types.ts'
 import type { Operation } from '../rpc/protocol.ts'
 
+// A foreground client can disappear while the module loads. Check before starting
+// the operation, never halfway through recording its result.
+async function loadCommand<T>(loading: Promise<T>) {
+  const command = await loading
+  need(process.connected !== false, 'Runtime disconnected before command started')
+  return command
+}
+
 export async function perform(request: Operation) {
   const { op: cmd, args: a, dir } = request
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
   if (cmd === 'notice') return deliverNotice({ title: a.title, body: a.body }, a.run, a.root)
   if (cmd === 'notify') {
+    const { configureGroup, notificationDetails } = await loadCommand(
+      import('../../orchestration/notification-groups.ts'),
+    )
     if (a.group) return configureGroup(a.words)
     if (a.preview || a.expected) {
       need(!role, 'Only the user can change notifications')
@@ -59,6 +63,7 @@ async function execute(request: Operation) {
   const repo = a.repo ?? '.'
   if (cmd === 'start') {
     need(typeof name === 'string', 'Missing goal')
+    const { start } = await loadCommand(import('../../orchestration/leader.ts'))
     return start(repo, a, name)
   }
   let result: Fields
@@ -91,11 +96,18 @@ async function execute(request: Operation) {
 
 async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Promise<Fields> {
   switch (cmd) {
-    case 'pr':
-      if (sub === 'notify') return requestPrHelp(dir, name, a)
-      if (sub === 'follow') return followPR(dir, a.retry)
-      if (sub === 'pause') return pausePR(dir)
+    case 'pr': {
+      if (sub === 'notify') {
+        const { requestPrHelp } = await loadCommand(import('../../orchestration/pr-notify.ts'))
+        return requestPrHelp(dir, name, a)
+      }
+      if (sub === 'follow' || sub === 'pause') {
+        const { followPR, pausePR } = await loadCommand(import('../../orchestration/follow-pr.ts'))
+        return sub === 'follow' ? followPR(dir, a.retry) : pausePR(dir)
+      }
+      const { delivery } = await loadCommand(import('../../orchestration/delivery.ts'))
       return delivery(dir, sub ?? 'view', a)
+    }
     case 'approve':
     case 'repair':
       return amend(dir, cmd, a)
@@ -103,8 +115,10 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Pr
       return audit(dir, a)
     case 'gate':
       return gate(dir)
-    case 'wake':
+    case 'wake': {
+      const { wake } = await loadCommand(import('../../orchestration/leader.ts'))
       return wake(dir)
+    }
   }
   need(text(name), 'Missing task')
   if (cmd === 'resume') {
@@ -129,14 +143,16 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Pr
         a.agent && a.agent !== 'auto' && a.agent !== 'native' && !a.reviewer && !a['native-stopped'],
         'Select an explicit CLI leader',
       )
+    const { wake } = await loadCommand(import('../../orchestration/leader.ts'))
     return wake(dir, a, cmd === 'handoff')
   }
 
   switch (cmd) {
     case 'fork':
-      return newFork(read(dir), name, a.attempt)
-    case 'attachTarget':
-      return attachTarget(read(dir), name)
+    case 'attachTarget': {
+      const { newFork, attachTarget } = await loadCommand(import('../../orchestration/attach.ts'))
+      return cmd === 'fork' ? newFork(read(dir), name, a.attempt) : attachTarget(read(dir), name)
+    }
     case 'claim':
       return claim(dir, name)
     case 'finish':
@@ -148,8 +164,11 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Pr
     case 'handoff':
       return handoff(dir, name, a)
     case 'resume':
-    case 'dispatch':
-      return a.dispatch ? dispatchedRun(dir, name, a) : launch(dir, name, a, cmd)
+    case 'dispatch': {
+      if (!a.dispatch) return launch(dir, name, a, cmd)
+      const { dispatchedRun } = await loadCommand(import('../../orchestration/dispatch.ts'))
+      return dispatchedRun(dir, name, a)
+    }
     default:
       throw Error('Unknown Run operation')
   }

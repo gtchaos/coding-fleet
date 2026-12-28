@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { cli, openScreen, repo, task, typesKeys, until } from './helpers.ts'
+import { cli, openScreen, repo, testFolder, task, typesKeys, until } from './helpers.ts'
 import { edit, read } from '../src/store/store.ts'
 import { leave, watch, watched } from '../src/store/presence.ts'
 import http from 'node:http'
@@ -299,7 +299,7 @@ test('notify accepts channel flags in the CLI and dashboard without confusing ac
 })
 
 test('each chat service gets the message in the shape its webhook expects', (t) => {
-  const r = repo(t),
+  const r = testFolder(t),
     notice = { title: 'Fleet · demo: api finished', body: 'passed' },
     text = 'Fleet · demo: api finished\npassed'
   const sent = (name: string) => {
@@ -339,7 +339,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   skip: !typesKeys,
   timeout: 40000,
 }, async (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   r.stub('codex', 'process.exit(1)')
   delete r.env.FLEET_NOTIFY
   const requests: string[] = []
@@ -424,7 +424,7 @@ test('/notify distinguishes the environment override from the saved destination 
   skip: !typesKeys,
   timeout: 30000,
 }, async (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   r.stub('codex', 'process.exit(1)')
   r.env.FLEET_NOTIFY = 'off'
   const s = openScreen('node "' + cli + '"', 60, 22, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' } })
@@ -448,7 +448,7 @@ test('/notify distinguishes the environment override from the saved destination 
 })
 
 test('Group webhooks keep secrets out of previews, reject stale recipients and require a private key', async (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   const { configureGroup, notificationDetails } = await import('../src/orchestration/notification-groups.ts')
   const { prepareGroup } = await import('../src/integrations/pr-message.ts')
   const { perform } = await import('../src/runtime/jobs/operations.ts')
@@ -512,7 +512,7 @@ test('/notify configures a PR group, member and explicit test without showing ra
   skip: !typesKeys,
   timeout: 45000,
 }, async (t) => {
-  const r = repo(t)
+  const r = testFolder(t)
   r.stub('codex', 'process.exit(1)')
   delete r.env.FLEET_NOTIFY
   const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/hidden-group-token'

@@ -48,8 +48,11 @@ test('dispatch startup errors have a receipt and permit retry', async (t) => {
   const { worktree } = r.call('claim', 'api')
   fs.writeFileSync(path.join(worktree, 'api'), 'unexpected')
   r.call('dispatch', 'api')
-  await until(() => r.call('history').mail?.length, 'the failed dispatch report')
-  const s = r.call('history')
+  const s = await until(
+    () => r.history(),
+    'the failed dispatch report',
+    (state) => state.mail?.length,
+  )
   assert.equal(s.mail[0].kind, 'dispatch_failed')
   assert.equal(s.tasks[0].state, 'dispatch_failed')
   fs.unlinkSync(path.join(worktree, 'api'))
@@ -139,8 +142,12 @@ test('dispatch reserves the worktree of a ready external task and leaves native 
   r.call('dispatch', 'api', '--wait')
   assert.equal(r.call('history').tasks[0].runs.length, 1)
   r.call('dispatch', 'web')
-  await until(() => r.call('history').tasks[1].runs.length, 'the web attempt to start')
-  assert.equal(r.call('history').tasks[1].runs.length, 1)
+  const web = await until(
+    () => r.history().tasks[1],
+    'the web attempt to start',
+    (task) => task.runs.length,
+  )
+  assert.equal(web.runs.length, 1)
   r.fail('dispatch', 'docs')
   assert.equal(r.call('history').tasks[2].state, 'pending')
 })
@@ -246,9 +253,11 @@ test('three failed starts exhaust the budget and a user may dispatch once more',
   fs.writeFileSync(path.join(worktree, 'api'), 'unexpected')
   for (let i = 1; i <= 3; i++) {
     r.call('dispatch', 'api')
-    for (let n = 0; n < 60 && (r.call('history').tasks[0].dispatchFailures ?? 0) < i; n++)
-      await new Promise((f) => setTimeout(f, 80))
-    assert.equal(r.call('history').tasks[0].dispatchFailures, i)
+    await until(
+      () => r.history().tasks[0].dispatchFailures,
+      'failed dispatch ' + i,
+      (count) => count === i,
+    )
   }
   assert.equal(r.call('status').progress.nextAction, 'budget_exhausted')
   fs.unlinkSync(path.join(worktree, 'api'))

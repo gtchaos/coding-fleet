@@ -14,44 +14,47 @@ for (const scope of ['../escape', '.git/config', '/etc', './foo', 'a//b', '*.ts'
 test('dependency and shared-contract validation', () => {
   const a = task(),
     b = task('db')
+  for (const id of ['leader', 'user', 'review']) assert.throws(() => planTasks([task(id)]), /reserved/)
   assert.throws(() => planTasks([a, a]))
   assert.throws(() => planTasks([{ ...a, after: ['db'] }, b]))
   assert.throws(() => planTasks([a, { ...b, paths: ['API/x'] }]))
   assert.throws(() => planTasks([a, b].map((t) => ({ ...t, contracts: ['schema'] }))))
   assert.equal(planTasks([a, { ...b, after: ['api'], paths: ['api/x'] }]).length, 2)
 })
-test('atomic competing claims respect capacity', async (t) => {
+test('atomic competing claims respect capacity and block the other ready task', async (t) => {
   const r = repo(t)
   r.init({ limit: 1, tasks: [task(), task('db')] })
+  const ids = ['api', 'db']
   const codes = await Promise.all(
-    ['api', 'db'].map(async (k) => {
+    ids.map(async (k) => {
       const p = spawn(process.execPath, [cli, 'claim', k], { cwd: r.cwd, env: r.env, stdio: 'ignore' })
       return (await once(p, 'exit'))[0]
     }),
   )
-  assert.deepEqual(codes.sort(), [0, 2])
-  assert.equal(r.call('status').slots, 0)
+  assert.deepEqual([...codes].sort(), [0, 2])
+  const winner = ids[codes.indexOf(0)]
+  const waiting = ids[codes.indexOf(2)]
+  const ready = r.call('status', '--ready')
+  const blocked = r.call('status', '--blocked')
+  assert.equal(ready.slots, 0)
+  assert.deepEqual(
+    ready.tasks.map((row: { task: string }) => row.task),
+    [winner],
+  )
+  assert.deepEqual(blocked.progress.blocked, [waiting])
+  assert.deepEqual(
+    blocked.tasks.map((row: { task: string; state: string }) => [row.task, row.state]),
+    [[waiting, 'blocked']],
+  )
+  assert.match(r.fail('claim', waiting).message, /concurrency limit reached/)
 })
 test('native references, dependencies, stale review, clean worktree retention', (t) => {
   const r = repo(t)
   r.init({ tasks: [task(), { ...task('db'), after: ['api'] }] })
   r.fail('claim', 'db')
-  const { worktree } = r.call('claim', 'api')
-  r.call(
-    'bind',
-    'api',
-    '--brief',
-    r.call('brief', 'api').id,
-    '--session',
-    'host',
-    '--tokens',
-    '102',
-    '--effort',
-    'high',
-    '--model',
-    'x',
-  )
-  r.fail('bind', 'api', '--brief', r.call('brief', 'api').id, '--session', 'other')
+  const { worktree, brief } = r.call('claim', 'api')
+  r.call('bind', 'api', '--brief', brief.id, '--session', 'host', '--tokens', '102', '--effort', 'high', '--model', 'x')
+  r.fail('bind', 'api', '--brief', brief.id, '--session', 'other')
   r.fail('resume', 'api')
   assert.equal(r.call('status', 'api').tasks[0].reportedTokens, 102)
   fs.writeFileSync(path.join(worktree, 'api'), 'ok\n')
@@ -81,8 +84,8 @@ test('native references, dependencies, stale review, clean worktree retention', 
 test('protected change requires approval on the exact integration SHA', (t) => {
   const r = repo(t)
   r.init({ tasks: [{ ...task(), paths: ['package.json'] }] })
-  const { worktree } = r.call('claim', 'api')
-  r.call('bind', 'api', '--brief', r.call('brief', 'api').id, '--session', 'dev')
+  const { worktree, brief } = r.call('claim', 'api')
+  r.call('bind', 'api', '--brief', brief.id, '--session', 'dev')
   fs.writeFileSync(path.join(worktree, 'package.json'), '{}\n')
   r.commit(worktree)
   const head = r.integrate('api', '--session', 'dev')
@@ -202,9 +205,10 @@ test('a delivery report names the commit, its evidence and what still blocks it,
   r.init()
   const head = r.develop()
   const report = () => r.call('report')
-  assert.deepEqual([report().evidence, report().blocker], ['none', 'Needs an audit of this commit'])
-  r.call('audit', '--review', r.review(head, { coverage: 'tested | twice' }))
   let now = report()
+  assert.deepEqual([now.evidence, now.blocker], ['none', 'Needs an audit of this commit'])
+  r.call('audit', '--review', r.review(head, { coverage: 'tested | twice' }))
+  now = report()
   assert.deepEqual(
     [now.commit, now.evidence, now.gate, now.blocker],
     [head, 'current', false, 'Audit passed · run fleet gate'],
@@ -369,23 +373,40 @@ test('repair keeps scope, audit history and original trust root', (t) => {
   assert.equal(r.call('history').audits[0].state, 'superseded')
 })
 
-for (const file of [
-  '.github/workflows/build.yml',
-  'tools/AGENTS.md',
-  'src/package.json',
-  'skills/demo/SKILL.md',
-  'go.mod',
-]) {
-  test('untracked protection ' + file, (t) => {
-    const r = repo(t),
-      target = path.join(r.cwd, file)
+test('untracked protection covers each sensitive path in a mixed worktree', (t) => {
+  const r = repo(t)
+  fs.writeFileSync(path.join(r.cwd, 'go.mod'), 'test')
+  const single = verify(r.cwd, r.base)
+  assert.equal(single.code, 3)
+  assert.deepEqual(single.protected_paths, ['go.mod'])
+  const files = ['.github/workflows/build.yml', 'skills/demo/SKILL.md', 'src/package.json', 'tools/AGENTS.md']
+  for (const file of [...files, 'regular.txt']) {
+    const target = path.join(r.cwd, file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, 'test')
-    const check = verify(r.cwd, r.base)
-    assert.equal(check.code, 3)
-    assert.deepEqual(check.protected_paths, [file])
-  })
-}
+  }
+  const check = verify(r.cwd, r.base)
+  assert.equal(check.code, 3)
+  assert.deepEqual(check.protected_paths, [...files, 'go.mod'].sort())
+})
+
+test('verification reports each conflicted path once and keeps index flags separate', (t) => {
+  const r = repo(t)
+  const file = 'conflict\twith\nspaces'
+  fs.writeFileSync(path.join(r.cwd, file), 'first')
+  const first = r.commit(r.cwd)
+  fs.writeFileSync(path.join(r.cwd, file), 'second')
+  const second = r.commit(r.cwd)
+  r.git(r.cwd, 'read-tree', '-m', r.base, second, first)
+  const conflict = verify(r.cwd, r.base)
+  assert.equal(conflict.code, 1)
+  assert.deepEqual(conflict.unmerged_paths, [file])
+  r.git(r.cwd, 'update-index', '--assume-unchanged', 'README')
+  const hidden = verify(r.cwd, r.base)
+  assert.equal(hidden.code, 3)
+  assert.deepEqual(hidden.unmerged_paths, [file])
+  assert.deepEqual(Object.keys(hidden.index_visibility_flags), ['README'])
+})
 
 test('staged protected edit reversed on disk remains visible', (t) => {
   const r = repo(t)
@@ -413,8 +434,9 @@ test('advisory paths, hidden index and custom policy are distinct', (t) => {
   const r = repo(t)
   fs.writeFileSync(path.join(r.cwd, 'test.spec.ts'), 'test')
   fs.writeFileSync(path.join(r.cwd, 'go.sum'), 'test')
-  assert.deepEqual(verify(r.cwd, r.base).review_paths, ['go.sum', 'test.spec.ts'])
-  assert.equal(verify(r.cwd, r.base).code, 0)
+  const check = verify(r.cwd, r.base)
+  assert.deepEqual(check.review_paths, ['go.sum', 'test.spec.ts'])
+  assert.equal(check.code, 0)
   assert.equal(verify(r.cwd, r.base, undefined, ['*.ts']).code, 3)
   r.git(r.cwd, 'update-index', '--skip-worktree', 'README')
   assert.equal(verify(r.cwd, r.base).code, 3)
@@ -596,7 +618,7 @@ test('pinned commands prepare the audit checkout, run without Fleet identity and
   const pinned = repo(t)
   fs.writeFileSync(
     path.join(pinned.cwd, '.coding-fleet.json'),
-    JSON.stringify({ version: 1, setup: { deps: ['npm', 'ci'] } }),
+    JSON.stringify({ version: 1, setup: { deps: ['npm', 'ci'] }, checks: { lint: ['npm', 'run', 'lint'] } }),
   )
   const base = pinned.commit(pinned.cwd)
   assert.match(
@@ -616,7 +638,9 @@ test('pinned commands prepare the audit checkout, run without Fleet identity and
     /Changed setup command/,
   )
   pinned.init({ base })
-  assert.deepEqual(pinned.call('history').setup, { deps: ['npm', 'ci'] })
+  const pinnedPlan = pinned.history()
+  assert.deepEqual(pinnedPlan.setup, { deps: ['npm', 'ci'] })
+  assert.deepEqual(pinnedPlan.checks.lint, ['npm', 'run', 'lint'])
 })
 
 test('design findings block assignment, revision binds a new brief and code review remains separate', (t) => {

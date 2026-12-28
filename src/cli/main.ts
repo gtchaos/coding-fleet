@@ -6,13 +6,12 @@ import { stdin, stdout } from 'node:process'
 import { need, verify } from '../governance/git.ts'
 import { inspector } from '../runtime/rpc/inspect.ts'
 import { requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
-import { type view, type summaries, filtered } from '../store/view.ts'
-import { type deliveryReport, reportMarkdown } from '../store/report.ts'
+import type { view, summaries } from '../store/view.ts'
+import type { deliveryReport } from '../store/report.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
-import { doctor, checks, agentStatus, probeAcp, catalogs, type Diagnosis } from '../agents/doctor.ts'
+import type { Diagnosis } from '../agents/doctor.ts'
 import { attach } from '../runtime/rpc/session.ts'
 import type { attachMode, newFork } from '../orchestration/attach.ts'
-import { discover } from '../agents/agents.ts'
 import { startWorker, operate } from '../runtime/jobs/client.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
 
@@ -32,6 +31,11 @@ function overview(rows: ReturnType<typeof summaries>) {
       ].join(' '),
     ),
   ].join('\n')
+}
+
+function filtered(data: ReturnType<typeof view>, filter: 'ready' | 'blocked' | 'running') {
+  const ids = new Set(data.progress[filter])
+  return { ...data, tasks: data.tasks.filter((t) => ids.has(t.task) || (!t.type && t.state === filter)) }
 }
 
 type Command = ReturnType<typeof parseCommand> & { panel: boolean; filters: ('ready' | 'blocked' | 'running')[] }
@@ -65,6 +69,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
   const output = (data: unknown) =>
     console.log(a.json || typeof data === 'object' ? JSON.stringify(data, null, 2) : format(data))
   if (cmd === 'doctor') {
+    const { doctor, checks, agentStatus, probeAcp } = await import('../agents/doctor.ts')
     const d: Diagnosis & { acp?: Fields } = await doctor(repo, a.tool)
     if (a.transport) d.acp = await probeAcp(d, a.tool)
     const installed = d.agents.filter((x) => x.installed)
@@ -97,7 +102,11 @@ export async function runCommand(parsed: Command, tty: boolean) {
     )
   }
   if (cmd === 'discover') {
-    if (!a.models) return output(discover())
+    if (!a.models) {
+      const { discover } = await import('../agents/agents.ts')
+      return output(discover())
+    }
+    const { catalogs } = await import('../agents/doctor.ts')
     const rows = await catalogs(repo, a.tool, a.transport)
     if (a.json) return output(rows)
     console.log('AGENT       PROVIDER          MODEL                                   EFFORT  SOURCE')
@@ -228,7 +237,9 @@ export async function runCommand(parsed: Command, tty: boolean) {
   }
   if (cmd === 'report') {
     const report = await inspect<ReturnType<typeof deliveryReport>>('report')
-    return a.json ? output(report) : console.log(reportMarkdown(report))
+    if (a.json) return output(report)
+    const { reportMarkdown } = await import('../store/report.ts')
+    return console.log(reportMarkdown(report))
   }
   const dir =
     cmd === 'tui' && chatFirst && !a.resume && !a.fleet
