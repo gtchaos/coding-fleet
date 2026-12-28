@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { cli, openScreen, repo, sid, task, native, typesKeys } from './helpers.ts'
+import { cli, openScreen, testFolder, sid, task, native, typesKeys } from './helpers.ts'
 
 function folders(t: import('node:test').TestContext) {
-  const r = repo(t)
+  const r = testFolder(t)
   const cwd = path.join(r.tmp, 'ordinary folder')
   fs.mkdirSync(cwd)
   const env: NodeJS.ProcessEnv & { PATH: string } = { ...r.env, PATH: r.bin }

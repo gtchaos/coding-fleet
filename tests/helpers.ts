@@ -106,7 +106,7 @@ export const task = (id = 'api', agent: Record<string, string> = native) => ({
   paths: [id],
 })
 const profiles = new WeakSet<object>()
-export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
+export function testFolder(t: Pick<import('node:test').TestContext, 'after'>) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet test '))
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }))
   // Direct runtime calls and CLI children share the same isolated Fleet profile.
@@ -119,15 +119,6 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
     })
   }
   process.env.HOME = tmp
-  function withProfile<T>(fn: () => T) {
-    const previous = process.env.HOME!
-    process.env.HOME = tmp
-    try {
-      return fn()
-    } finally {
-      process.env.HOME = previous
-    }
-  }
   const cwd = path.join(tmp, 'repo'),
     bin = path.join(tmp, 'bin')
   for (const dir of [cwd, bin]) fs.mkdirSync(dir)
@@ -136,16 +127,6 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: tmp, GIT_CONFIG_NOSYSTEM: '1', PATH: bin + ':/usr/bin:/bin' }
   const git = (dir: string, ...args: string[]) =>
     execFileSync('git', args, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-  const commit = (dir: string) => {
-    git(dir, 'add', '.')
-    git(dir, 'commit', '-qm', 'test')
-    return git(dir, 'rev-parse', 'HEAD')
-  }
-  git(cwd, 'init', '-q', '-b', 'integration')
-  git(cwd, 'config', 'user.name', 'Test')
-  git(cwd, 'config', 'user.email', 'test@example.invalid')
-  fs.writeFileSync(path.join(cwd, 'README'), 'base\n')
-  const base = commit(cwd)
   const invoke = (...args: string[]) =>
     spawnSync(process.execPath, [cli, ...args], { env, cwd, encoding: 'utf8', timeout: 30000 })
   const call = (...args: string[]) => {
@@ -163,6 +144,35 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
     fs.writeFileSync(f, JSON.stringify(data))
     return f
   }
+  const stub = (tool: string, code: string, sandbox = "process.stdout.write('ok');process.exit(0)") => {
+    const prelude = tool === 'codex' ? "if(process.argv[2]==='sandbox'){" + sandbox + '}\n' : ''
+    fs.writeFileSync(path.join(bin, tool), '#!/usr/bin/env node\n' + prelude + code, { mode: 0o755 })
+  }
+  return { tmp, bin, cwd, env, git, invoke, call, fail, file, stub }
+}
+
+export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
+  const folder = testFolder(t)
+  const { tmp, cwd, git, call, file } = folder
+  function withProfile<T>(fn: () => T) {
+    const previous = process.env.HOME!
+    process.env.HOME = tmp
+    try {
+      return fn()
+    } finally {
+      process.env.HOME = previous
+    }
+  }
+  const commit = (dir: string) => {
+    git(dir, 'add', '.')
+    git(dir, 'commit', '-qm', 'test')
+    return git(dir, 'rev-parse', 'HEAD')
+  }
+  git(cwd, 'init', '-q', '-b', 'integration')
+  git(cwd, 'config', 'user.name', 'Test')
+  git(cwd, 'config', 'user.email', 'test@example.invalid')
+  fs.writeFileSync(path.join(cwd, 'README'), 'base\n')
+  const base = commit(cwd)
   const init = (fields = {}, ...args: string[]) =>
     call(
       'init',
@@ -177,10 +187,6 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
       }),
       ...args,
     )
-  const stub = (tool: string, code: string, sandbox = "process.stdout.write('ok');process.exit(0)") => {
-    const prelude = tool === 'codex' ? "if(process.argv[2]==='sandbox'){" + sandbox + '}\n' : ''
-    fs.writeFileSync(path.join(bin, tool), '#!/usr/bin/env node\n' + prelude + code, { mode: 0o755 })
-  }
   const integrate = (name = 'api', ...args: string[]) => {
     const result = call('finish', name, ...args)
     git(cwd, 'merge', '--ff-only', result.branch)
@@ -213,19 +219,10 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
       }),
     )
   return {
-    tmp,
-    bin,
-    cwd,
-    env,
-    git,
+    ...folder,
     commit,
     base,
-    invoke,
-    call,
-    fail,
-    file,
     init,
-    stub,
     integrate,
     develop,
     review,
