@@ -4,6 +4,28 @@
 
 Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions, one-time command approvals and stopping individual attempts. Governance approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
+## Pair a phone with Tailscale
+
+Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same tailnet. On the host, check that `tailscale status` works as the user who runs Fleet. Enable MagicDNS and HTTPS certificates for your tailnet. From your project directory in an interactive terminal, run:
+
+```sh
+fleet remote serve --tailscale
+```
+
+Fleet discovers the device name, starts its loopback gateway and checks the private HTTPS route on port 443. Scan the QR with the phone camera and tap **Connect to Fleet**. Scanning fills the code and clears it from the address bar. A code is valid once for five minutes. Treat the QR and code as secrets. Anyone who can reach the service and scan the QR can claim its permissions.
+
+The default is read-only. For a trusted phone that should start chats, send messages and answer ordinary decisions, use the following command instead:
+
+```sh
+fleet remote serve --tailscale --allow chat,create,decision
+```
+
+Keep that terminal open. To issue a fresh QR or change permissions, run `fleet remote pair --qr` in another terminal and specify the desired [grants](#grant-control-to-a-trusted-browser) again. Redirected startup output omits invitations to keep them out of service logs. Run the pairing command in a private terminal. A browser with a valid pairing will ask to update its access. If its previous grant has expired, confirm the new pairing again.
+
+- **Missing CLI or signed-out host**. Install the CLI, start the Tailscale app or daemon and run `tailscale up`. Follow the sign-in link and get device approval if your tailnet requires it. Retry the Fleet command. Fleet never installs software, signs in or runs sudo for you.
+- **Serve unavailable**. Check `tailscale serve status` and local permissions. Fleet requires a dedicated private origin. It refuses public Funnel on 443 and conflicting routes. It reuses an exact match for the gateway and leaves that rule unchanged when Fleet stops. Otherwise, the foreground Serve rule lasts for this gateway session.
+- **Ports and origins**. `--port` changes the loopback port (default 8765). `--tailscale` discovers the primary origin instead of using the configured origin. Omit `--origin` when using it. An explicitly configured second listener remains separate.
+
 ## Try it locally
 
 Use Fleet v0.6.0 or later. From a source checkout with dependencies installed, substitute `node bin/fleet.ts` for `fleet`. Use the workspace where your Runs live.
@@ -69,7 +91,7 @@ ingress:
 fleet remote pair --origin https://fleet.example.com
 ```
 
-Without `--origin`, pairing targets the primary listener. Invitations, devices and permissions are separate for each origin. Both show the same workspace. In dual mode, `remote devices` includes each origin. Revoke by device ID from either list. Stopping Fleet Remote closes both listeners and leaves proxy configuration intact. To disable only Cloudflare, disable its tunnel route and retain the Access policy until the hostname is no longer routed.
+Without `--origin`, pairing targets the primary listener. Invitations, devices and permissions are separate for each origin. Both show the same workspace. In dual mode, `remote devices` includes each origin. Revoke by device ID from either list. Stopping Fleet Remote closes both listeners. Manually configured proxies stay in place. To disable only Cloudflare, disable its tunnel route and retain the Access policy until the hostname is no longer routed.
 
 ## Manage access
 

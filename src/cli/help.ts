@@ -69,8 +69,12 @@ export const commands: Record<string, CommandSpec> = {
     disable: spec('Pause alerts and keep the destination', 'CHANNEL'),
   }),
   remote: spec('Observe a workspace from a paired browser', '', '', {
-    serve: spec('Run a loopback gateway in the foreground', '', 'workspace port origin extra-origin extra-port'),
-    pair: spec('Issue a single-use code. Observe only unless explicitly granted', '', 'allow origin'),
+    serve: spec(
+      'Run the gateway. --tailscale sets up private HTTPS and shows a pairing QR in the terminal',
+      '',
+      'workspace port origin extra-origin extra-port tailscale allow',
+    ),
+    pair: spec('Issue a single-use code. Add --qr to scan. Defaults to Observe', '', 'allow origin qr'),
     devices: spec('List paired browsers'),
     revoke: spec('Disconnect and forget a browser', 'DEVICE'),
     stop: spec('Close remote access and leave agents running'),
@@ -159,7 +163,7 @@ const examples: Record<string, string[]> = {
   ],
 }
 export const bool = new Set(
-  'design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human'.split(
+  'design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human tailscale qr'.split(
     ' ',
   ),
 )

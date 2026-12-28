@@ -74,6 +74,13 @@ form.onsubmit = async (event) => {
       body: code.value.trim(),
     })
     if (res.status === 401) {
+      if (credential && res.headers.get('X-Fleet-Device') === 'expired') {
+        const pending = code.value
+        pair()
+        code.value = pending
+        error.textContent = 'Previous access expired. Tap Connect to Fleet to pair again.'
+        return
+      }
       error.textContent = 'Invalid or expired code. Request a new code for this address.'
       return
     }
@@ -841,4 +848,15 @@ window.addEventListener('offline', () => {
 window.addEventListener('online', () => {
   if (!document.hidden && form.hidden && credential) connect()
 })
-connect()
+// Require a tap before exchanging or replacing a credential, even on a scanned link.
+function scanInvitation() {
+  if (location.protocol !== 'https:' || !location.hash.startsWith('#pair=')) return false
+  const invitation = location.hash.slice(6)
+  history.replaceState(null, '', '/')
+  pair(!!credential)
+  if (/^[A-Za-z0-9_-]{16}$/.test(invitation)) code.value = invitation
+  else error.textContent = 'Invalid pairing link. Scan a new code.'
+  return true
+}
+window.addEventListener('hashchange', scanInvitation)
+if (!scanInvitation()) connect()

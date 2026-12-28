@@ -69,7 +69,9 @@ class Element extends EventTarget {
   }
 }
 
-function remotePage(t: TestContext) {
+function remotePage(t: TestContext, hash = '') {
+  const location = { protocol: hash ? 'https:' : 'http:', hash, origin: 'https://dev.example.ts.net' }
+
   const elements = new Map<string, Element>()
   const element = (key: string) => {
     if (!elements.has(key)) elements.set(key, new Element())
@@ -102,9 +104,14 @@ function remotePage(t: TestContext) {
     document,
     fetch: (url: string, { signal, body }: { signal: AbortSignal; body?: string }) =>
       new Promise<Response>((reply) => requests.push({ url, signal, body, reply })),
-    history: { pushState() {} },
-    localStorage: { getItem: () => 'paired-device' },
-    location: { protocol: 'http:' },
+    history: {
+      pushState() {},
+      replaceState(_: unknown, _title: string, url?: string) {
+        if (url === '/') location.hash = ''
+      },
+    },
+    localStorage: { getItem: () => 'paired-device', removeItem() {} },
+    location,
     marked: { lexer },
     navigator,
     URL,
@@ -162,7 +169,7 @@ function remotePage(t: TestContext) {
       preview: (body: string) => write('event: reply\ndata: ' + JSON.stringify({ id: 'turn', body })),
     })
   }
-  return { element, status, content, requests, network, select, visibility, stream }
+  return { element, status, content, requests, network, select, visibility, stream, location }
 }
 
 test('Remote resumes a visible Run when network returns and ignores the superseded stream', async (t) => {
@@ -406,4 +413,22 @@ test('Remote keeps an offline first message editable and only sends it when the 
   requests[2].reply(Response.json({ status: 'queued', runId: 'demo' }))
   await sent
   assert.equal(requests[3].url, '/events/demo')
+})
+
+test('Remote clears scanned codes from history and waits for confirmation before updating a device', async (t) => {
+  const code = 'abcdef0123456789'
+  const { element, requests, location } = remotePage(t, '#pair=' + code)
+  assert.equal(location.hash, '')
+  assert.equal(requests.length, 0)
+  assert.equal(element('#code').value, code)
+  assert.equal(element('form').hidden, false)
+  const form = element('form') as Element & { onsubmit: (event: Event) => void }
+  form.onsubmit(new Event('submit'))
+  assert.equal(requests[0].url, '/pair')
+  assert.equal(requests[0].body, code)
+  requests[0].reply(new Response(null, { status: 401, headers: { 'X-Fleet-Device': 'expired' } }))
+  await setImmediate()
+  assert.equal(element('#code').value, code)
+  assert.equal(requests.length, 1)
+  assert.match(element('#error').textContent, /Previous access expired/)
 })

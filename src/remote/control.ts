@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
+import { renderUnicodeCompact } from 'uqr'
+import { tailscale } from './tailscale.ts'
 import { grants } from './access.ts'
 import path from 'node:path'
 import net from 'node:net'
@@ -19,10 +21,12 @@ function privateDir(dir: string) {
   need(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o077), 'Unsafe remote directory')
   return dir
 }
-async function command(socket: string, action: string, id?: string, allow?: string, origin?: string) {
+async function command(socket: string, action: string, id?: string, allow?: string, origin?: string, qr?: boolean) {
   const peer = net.createConnection(socket)
-  peer.setTimeout(4000, () => peer.destroy(Error('Gateway timed out')))
-  peer.write(JSON.stringify({ action: action === 'pair' && origin ? 'pair-origin' : action, id, allow, origin }) + '\n')
+  peer.setTimeout(8000, () => peer.destroy(Error('Gateway timed out')))
+  peer.write(
+    JSON.stringify({ action: action === 'pair' && origin ? 'pair-origin' : action, id, allow, origin, qr }) + '\n',
+  )
   let text = ''
   try {
     for await (const chunk of peer) text += chunk
@@ -72,10 +76,15 @@ export async function remote(action: string | undefined, id: string | undefined,
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
   if (action === 'pair') grants(a.allow)
-  if (action !== 'serve') return command(socket, action, id, a.allow, a.origin)
+  if (action !== 'serve') return command(socket, action, id, a.allow, a.origin, a.qr)
   const ws = workspace(a.workspace ?? '.')
   const defaults = remoteDefaults()
-  const primary = endpoint(a.origin ?? defaults.origin, Number(a.port ?? defaults.port ?? 8765))
+  need(!a.tailscale || !a.origin, 'Use --tailscale or --origin, not both')
+  need(!a.allow || a.tailscale, 'Use --allow with --tailscale or fleet remote pair')
+  const access = grants(a.allow)
+  const port = Number(a.port ?? defaults.port ?? 8765)
+  const tail = a.tailscale ? await tailscale(port) : undefined
+  const primary = endpoint(tail?.origin ?? a.origin ?? defaults.origin, port)
   const endpoints = [primary]
   if (a['extra-origin'] || a['extra-port']) {
     need(a['extra-origin'] && a['extra-port'], 'Specify both --extra-origin and --extra-port')
@@ -90,37 +99,59 @@ export async function remote(action: string | undefined, id: string | undefined,
       const devices = registry(dir, scope(ws, origin.origin))
       return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices) }
     })
+    function invitation(target: (typeof listeners)[number], access: ReturnType<typeof grants>, qr: boolean) {
+      const code = target.devices.invite(access)
+      const info =
+        target.origin +
+        ' · ' +
+        clean(path.basename(ws.root)) +
+        ' · Observe ' +
+        access.join(' ') +
+        (access.includes('chat') ? '\nChat can trigger commands and file changes. Pair trusted browsers only.' : '') +
+        (access.includes('approval')
+          ? '\nApproval can reveal commands and authorize one tool call at a time. Pair trusted browsers only.'
+          : '') +
+        '\nPairing code (5 min)  ' +
+        code
+
+      if (!qr) return info
+      // A fragment keeps the single-use code out of HTTP request lines and proxy logs.
+      const matrix = renderUnicodeCompact(target.origin + '/#pair=' + code, { border: 4 })
+      const lines = matrix.split('\n').map((line) => '\x1b[97;40m' + line + '\x1b[0m')
+      return info + '\n' + lines.join('\n')
+    }
     const control = net.createServer((peer) => {
-      peer.setTimeout(3000, () => peer.destroy())
+      peer.setTimeout(7000, () => peer.destroy())
       peer.on('error', () => {})
       let frame = ''
-      peer.on('data', (chunk) => {
+      peer.on('data', async (chunk) => {
         frame += chunk
         if (frame.length > 1024) return peer.destroy()
         if (!frame.includes('\n') || peer.writableEnded) return
+        peer.pause()
         try {
-          const { action, id, allow, origin: requested } = JSON.parse(frame)
+          const { action, id, allow, origin: requested, qr } = JSON.parse(frame)
           let result: string
           switch (action) {
             case 'pair':
             case 'pair-origin': {
               const target = action === 'pair' ? listeners[0] : listeners.find((l) => l.origin === requested)
               if (!target) return peer.end(JSON.stringify({ error: 'Unknown pairing origin' }))
-              const access = grants(allow)
-              result =
-                target.origin +
-                ' · ' +
-                clean(path.basename(ws.root)) +
-                ' · Observe ' +
-                access.join(' ') +
-                (access.includes('chat')
-                  ? '\nChat can trigger commands and file changes. Pair trusted browsers only.'
-                  : '') +
-                (access.includes('approval')
-                  ? '\nApproval can reveal commands and authorize one tool call at a time. Pair trusted browsers only.'
-                  : '') +
-                '\nPairing code (5 min)  ' +
-                target.devices.invite(access)
+              if (qr && !target.origin.startsWith('https://'))
+                return peer.end(JSON.stringify({ error: 'Use --tailscale or --origin with HTTPS for QR pairing.' }))
+              if (tail && target === listeners[0]) {
+                const valid = await tail.verify().catch(() => false)
+                if (!valid || lost || controller.signal.aborted) {
+                  peer.end(
+                    JSON.stringify({ error: 'Cannot verify private Tailscale Serve. Check tailscale serve status.' }),
+                  )
+                  lost = true
+                  shutdown()
+                  return
+                }
+                if (peer.destroyed) return
+              }
+              result = invitation(target, grants(allow), qr === true)
               break
             }
             case 'devices':
@@ -161,7 +192,11 @@ export async function remote(action: string | undefined, id: string | undefined,
         }
       })
     })
+    const controller = new AbortController()
+    let lost = false
     function shutdown() {
+      if (controller.signal.aborted) return
+      controller.abort()
       for (const { server } of listeners) {
         server.close()
         server.closeAllConnections()
@@ -174,14 +209,25 @@ export async function remote(action: string | undefined, id: string | undefined,
         server.listen(port, '127.0.0.1')
         await once(server, 'listening')
       }
-      control.listen(socket)
-      await once(control, 'listening')
       process.once('SIGINT', shutdown)
       process.once('SIGTERM', shutdown)
+      await tail?.start(controller.signal, () => {
+        lost = true
+        shutdown()
+      })
+      if (controller.signal.aborted) return
+      control.listen(socket)
+      await once(control, 'listening')
+      const closed = once(control, 'close')
+      console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))
+      if (tail && process.stdout.isTTY) console.log(invitation(listeners[0], access, true))
       console.log(
-        'Fleet Remote · ' + listeners.map((l) => l.origin).join(' · ') + '\nRun fleet remote pair in another terminal.',
+        'Run fleet remote pair' +
+          (tail ? ' --qr' + (a.allow ? ' --allow ' + a.allow : '') : '') +
+          ' in another terminal for a new code.',
       )
-      await once(control, 'close')
+      await closed
+      need(!lost, 'Private Tailscale Serve unavailable. Check tailscale serve status and restart Fleet Remote.')
     } finally {
       process.off('SIGINT', shutdown)
       process.off('SIGTERM', shutdown)

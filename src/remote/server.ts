@@ -113,7 +113,10 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       req.on('end', () => {
         try {
           const replace = req.headers.authorization ? identify() : undefined
-          if (req.headers.authorization && !replace) return deny(401)
+          if (req.headers.authorization && !replace) {
+            res.setHeader('X-Fleet-Device', 'expired')
+            return deny(401)
+          }
           const token = devices.exchange(code, replace)
           if (!token) return deny(401)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
