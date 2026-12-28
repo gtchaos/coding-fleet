@@ -1,50 +1,42 @@
-import { locked } from './lock.ts'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { query, transaction } from './db/orchestration-connection.ts'
 
-// What one user chose for all their repositories. It lives in the home directory and never in a repository,
-// because it can hold secrets such as a webhook address.
 export interface Settings {
   chatPermissions?: 'ask' | 'auto'
   notify?: { channel: string; target?: string; events?: string[] }
 }
-const file = () => path.join(os.homedir(), '.coding-fleet', 'settings.json')
 
-function readSettings(): Settings {
-  try {
-    const value = JSON.parse(fs.readFileSync(file(), 'utf8'))
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
-  }
-  throw Error('Cannot read ~/.coding-fleet/settings.json. Check the file before saving settings.')
+// Preferences belong to the OS profile. Opening a blank dashboard must not create a database.
+function readSettings(db: DatabaseSync): Settings {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='user_settings'").get()) return {}
+  const row = db.prepare('SELECT chat_permissions, notify FROM user_settings WHERE id=1').get()
+  const saved: Settings = {}
+  if (row?.chat_permissions === 'auto' || row?.chat_permissions === 'ask') saved.chatPermissions = row.chat_permissions
+  if (typeof row?.notify === 'string') saved.notify = JSON.parse(row.notify)
+  return saved
 }
 
 export function settings(): Settings {
-  try {
-    return readSettings()
-  } catch {
-    return {}
-  }
+  return query(readSettings) ?? {}
 }
+
 export function chatPermissions() {
-  const mode = settings().chatPermissions
-  return mode === 'ask' || mode === 'auto' ? mode : undefined
+  return settings().chatPermissions
 }
 
 export function update(change: (current: Settings) => void) {
-  const dir = path.dirname(file())
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  locked(
-    dir,
-    () => {
-      const next = readSettings(),
-        tmp = file() + '.' + process.pid + '.tmp'
-      change(next)
-      fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 })
-      fs.renameSync(tmp, file())
-    },
-    'settings.lock',
-  )
+  transaction((db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS user_settings (
+      id INTEGER PRIMARY KEY CHECK (id=1),
+      chat_permissions TEXT CHECK (chat_permissions IN ('ask','auto')),
+      notify TEXT CHECK (notify IS NULL OR (json_valid(notify) AND json_type(notify)='object'))
+    ) STRICT`)
+    const next = readSettings(db)
+    change(next)
+    db.prepare(`INSERT INTO user_settings(id,chat_permissions,notify) VALUES(1,?,?)
+      ON CONFLICT(id) DO UPDATE SET chat_permissions=excluded.chat_permissions,notify=excluded.notify`).run(
+      next.chatPermissions ?? null,
+      next.notify ? JSON.stringify(next.notify) : null,
+    )
+  })
 }

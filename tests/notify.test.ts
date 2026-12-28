@@ -1,3 +1,5 @@
+import { settings } from '../src/store/settings.ts'
+import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -235,9 +237,9 @@ test('notify feishu saves the webhook for the user, tests it at once and deliver
     },
   })
   // The address is a secret: only its owner can read the file, and it is never shown whole.
-  const file = path.join(r.tmp, '.coding-fleet/settings.json')
+  const file = databaseFile()
   assert.equal(fs.statSync(file).mode & 0o777, 0o600)
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { notify: { channel: 'feishu', target: url } })
+  assert.deepEqual(settings(), { notify: { channel: 'feishu', target: url } })
   assert.match(
     await configure([]),
     /^Notifications: feishu http:\/\/127\.0\.0\.1:\d+\/…1234 \(saved\) · events: decision, blocked, done, waiting, delivery$/,
@@ -274,10 +276,7 @@ test('notify accepts channel flags in the CLI and dashboard without confusing ac
     const result = r.invoke('notify', ...args, 'https://example.invalid/webhook')
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /Nothing was sent/)
-    assert.equal(
-      JSON.parse(fs.readFileSync(path.join(r.tmp, '.coding-fleet/settings.json'), 'utf8')).notify.channel,
-      'slack',
-    )
+    assert.equal(settings().notify?.channel, 'slack')
   }
   assert.match(await configure(['--channel', 'off']), /Notifications: off/)
   await assert.rejects(configure(['--channel=test']), /Channels:/)
@@ -353,8 +352,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   t.after(() => server.close())
   await new Promise((resolve) => server.once('listening', resolve))
   const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/private-hook'
-  const file = path.join(r.tmp, '.coding-fleet/settings.json')
-  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8')).notify
+  const saved = () => settings().notify!
   const s = openScreen('node "' + cli + '"', 80, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' } })
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
@@ -366,7 +364,7 @@ test('/notify keeps edits local until saved, masks webhooks and sends only an ex
   await s.see('Paste URL')
   s.type('\x1b[200~' + url + '\x1b[201~')
   await s.see('••••')
-  assert.equal(fs.existsSync(file), false)
+  assert.equal(saved(), undefined)
   s.type('\r')
   await s.see('Saved channel · slack')
   assert.deepEqual(saved(), { channel: 'slack', target: url })

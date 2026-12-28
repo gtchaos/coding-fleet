@@ -23,6 +23,10 @@ For a new action, find the existing runtime operation first. Put any missing bus
 
 For example, `resolveGate` decides whether a committed decision needs a wake-up. The caller supplies how to reach the leader. Likewise, live and background execution share `beginLeaderTurn` and `finishLeaderTurn`. Keep transport-specific session startup and streaming outside those functions. Test the rule once and check each entry point's wiring.
 
+## Configuration ownership
+
+Reserve `~/.coding-fleet/settings.json` for host configuration read at startup. Store everyday user preferences in the shared SQLite profile and change them through Runtime operations. Keep one persistent owner for each setting. Never mirror preferences to JSON or read old values as a fallback. Keep secrets out of repository files, client snapshots and logs.
+
 ## Chat implementation
 
 Reuse pi-tui for editing, selection, layout, cell widths, scrolling and search. Check the matching version of Pi's interactive mode before introducing a new chat control. Update the active reply in place on streaming events. Reconcile saved messages and tool history on state changes and explicit detail toggles. Keep the native session as the sole owner of each agent turn. Fleet owns participant routing, draft isolation, queued delivery and approvals.

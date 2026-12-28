@@ -101,11 +101,19 @@ Worktrees separate edits. They still share the machine, credentials and Git hist
 
 ## What survives when you leave?
 
-Fleet creates `~/.coding-fleet/orchestration.db` on the first write using Node's built-in SQLite. All projects under one OS profile share this file. It contains private conversations and execution records. Keep its permissions at `0600`. Processes running as the same OS user can read it. Use SQLite's backup API for a live backup so it includes committed changes in the write-ahead log.
+Fleet creates `~/.coding-fleet/orchestration.db` on the first write using Node's built-in SQLite. All projects under one OS profile share this file. It contains private conversations, execution records and a single user settings row for new chat permissions and Run alerts. The Runtime updates preferences in a transaction shared across projects. Keep its permissions at `0600`. Processes running as the same OS user can read it. Use SQLite's backup API for a live backup so it includes committed changes in the write-ahead log.
 
 **Moving from JSON to SQLite starts fresh Run history.** Fleet leaves the old files in place. It cannot resume those Runs or replay their request keys. Independent native session records may still appear in `/usage`. Finish active work in the old version before switching. Choose a new Run name if its directory already exists.
 
 Git worktrees share a directory under `fleet-node/` in Git's common directory. Other folders use `~/.coding-fleet/workspaces/<path-hash>/`. Fleet also looks there after `git init`. Logs, image attachments and process control files stay in the Run directory. Keep the original directory in place. Replacing it invalidates the binding to the saved Run. A new [Run home](../src/store/db/runs/home.ts) at the same path gets its own names and launch keys. The old records remain in SQLite. A chat started without a base commit stays a chat.
+
+### Where configuration belongs
+
+- **Host configuration** controls how a process starts. Reserve `~/.coding-fleet/settings.json` for these options. The gateway still takes its port and allowed origins from the command line.
+- **Everyday preferences** belong to the Runtime. New chat permissions and Run alert settings share one SQLite row across projects. Each update reads and changes that row in a single write transaction. Explicit launch overrides do not change the saved values.
+- **Credentials** require separate handling. PR group webhooks and aliases come from the host environment. A saved Run alert webhook is plaintext in the private database, so protect backups as carefully as the original.
+
+Fleet ignores old preference fields in `settings.json`. It never imports them or writes preferences back to that file. Set up Run alerts again with `/notify`.
 
 ### How the store coordinates work
 

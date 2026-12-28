@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Set up alerts again after upgrading.** Fleet ignores `~/.coding-fleet/settings.json` and leaves it untouched. Choose permissions again on your next new chat. Use `/notify` to configure Run alerts, which default to desktop. The Runtime saves both preferences in SQLite. PR group endpoints and member aliases still come from the environment.
+
 ## v0.6.0 — 2026-12-28
 
 - **Before upgrading from JSON storage**, finish active Runs with the old build. The shared local Runtime uses [SQLite](docs/design.md#what-survives-when-you-leave) across projects and does not import old Runs. Reopen a saved SQLite Run with `/resume`.

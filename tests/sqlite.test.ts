@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { settings, update } from '../src/store/settings.ts'
 import { repo, task } from './helpers.ts'
 import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
 import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
@@ -168,6 +169,50 @@ test('nested lifecycle failures only roll back to their savepoint', (t) => {
     assert.ok(db.isTransaction)
   })
   assert.equal(loadRun(dir).revision, 2)
+})
+
+test('profile settings ignore JSON and keep simultaneous chat and notification changes', async (t) => {
+  repo(t)
+  const home = path.dirname(databaseFile())
+  fs.mkdirSync(home, { recursive: true })
+  const legacy = path.join(home, 'settings.json')
+  const old = '{"chatPermissions":"auto","notify":{"channel":"command","target":"old"}}'
+  fs.writeFileSync(legacy, old)
+  assert.deepEqual(settings(), {})
+  assert.equal(fs.existsSync(databaseFile()), false)
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const store = new URL('../src/store/settings.ts', import.meta.url)
+  await Promise.all(
+    ["s.chatPermissions='ask'", "s.notify={channel:'off'}"].map((change) =>
+      promisify(execFile)(process.execPath, [
+        '--input-type=module',
+        '-e',
+        `import {update} from '${store.href}';update(s=>{${change}})`,
+      ]),
+    ),
+  )
+  const expected = { chatPermissions: 'ask', notify: { channel: 'off' } }
+  assert.deepEqual(settings(), expected)
+  assert.throws(
+    () =>
+      update((s) => {
+        delete s.notify
+        throw Error('cancelled')
+      }),
+    /cancelled/,
+  )
+  assert.deepEqual(settings(), expected)
+  assert.equal(fs.readFileSync(legacy, 'utf8'), old)
+  fs.chmodSync(databaseFile(), 0o644)
+  assert.throws(() => settings(), /unsafe Fleet database/)
+  assert.throws(
+    () =>
+      update((s) => {
+        s.chatPermissions = 'auto'
+      }),
+    /unsafe Fleet database/,
+  )
 })
 
 test('simultaneous first writers publish one complete schema and preserve every Run', async (t) => {

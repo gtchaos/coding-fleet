@@ -31,7 +31,7 @@ Before sending your first message in a new chat, Fleet asks you to choose how to
 - **Ask me** is selected first. The leader's permission requests appear as decisions in chat and in `fleet gates`. Choose **Allow once** or **Reject**. The turn timer pauses while you decide. Live Codex, Claude Code and ACP support this flow. Fleet handles the leader’s own plain Fleet commands automatically. Codex wraps commands in a shell, so it asks about each one. A background turn that cannot ask refuses the request.
 - **Auto** allows agents to act without waiting for your approval. Managed Codex has full access and headless Claude bypasses permission prompts. Use this only with trusted agents and code. [Trust boundaries](design.md#what-does-fleet-trust)
 
-Fleet remembers `chatPermissions` in `~/.coding-fleet/settings.json` for new chats across projects. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. To choose again, remove the `chatPermissions` field from your settings. Existing Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
+Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
 
 ### Agent support
 
@@ -57,6 +57,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
+| `/permissions` | Choose permissions again on your next message in a blank chat. |
 | `/usage` | Compare agent limits, project and global token history. Esc returns to chat. |
 | `/doctor` | Check sign-in, embedded terminal support, workspace access and Git readiness. |
 | `/help` | Show commands and keyboard shortcuts. |
@@ -190,7 +191,7 @@ Both commands accept `--channel=NAME` or the channel name as the first argument.
 
 The four webhook channels POST the service’s text JSON format. If your bot requires a keyword, use `Fleet`. Telegram uses `sendMessage` and requires `chat_id`. For a signed request or a different payload, use a trusted script. Fleet runs it with `sh -c` and supplies `FLEET_NOTIFY_TITLE`, `FLEET_NOTIFY_BODY`, `FLEET_NOTIFY_RUN` and `FLEET_NOTIFY_REPO`.
 
-**Treat webhook URLs as secrets.** Fleet saves the destination in `~/.coding-fleet/settings.json`. Alerts can contain questions, replies and worker reports. Choose a destination allowed to see that content.
+**Treat webhook URLs as secrets.** Fleet saves the channel, destination and selected events in the private SQLite database at `~/.coding-fleet/orchestration.db`. Webhook URLs are stored in plaintext. Protect the database and its backups. Alerts can contain questions, replies and worker reports. Choose a destination allowed to see that content.
 
 ### Events
 
