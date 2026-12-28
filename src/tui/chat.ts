@@ -186,6 +186,7 @@ export interface Choice {
   hint: string
   pick: (value: string) => void
   stop?: (value: string) => void
+  explain?: true
   requireEnter?: true
   masked?: boolean
 }
@@ -654,11 +655,25 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
             choice.items.map((item, i) => ({ ...item, label: i + 1 + '. ' + prose(item.label) })),
             9,
             listTheme,
+            choice.explain ? { minPrimaryColumnWidth: 1, maxPrimaryColumnWidth: 32 } : undefined,
           )
           if (choice.current) choices.setSelectedIndex(choice.items.findIndex((item) => item.value === choice.current))
           choices.onSelect = (item) => choice.pick(item.value)
         }
-        asking.addChild(choices)
+        if (choice.explain && choices instanceof SelectList) {
+          const list = choices
+          // Pi hides descriptions at 40 columns. Show the selected explanation below the list on narrow screens.
+          asking.addChild(
+            panel((width) => {
+              if (width >= 62) return list.render(width)
+              const help = list.getSelectedItem()?.description
+              return [
+                ...list.render(Math.min(width, 40)),
+                ...(help ? new Text(muted(prose(help)), 2, 0).render(width) : []),
+              ]
+            }),
+          )
+        } else asking.addChild(choices)
         asking.addChild(hint)
       } else {
         asking.addChild(hint)
