@@ -71,7 +71,7 @@ fleet pr notify --channel=feishu --mention=老王 --request=merge
 
 Open `fleet` in several terminals and each window keeps its own drafts. Windows using the same profile and installation [share a local Runtime](docs/design.md#how-windows-share-a-runtime). Close a window and managed work can continue. Use `/resume` to reconnect.
 
-[Fleet Remote](docs/remote.md) lets you check a Run from a paired phone. Access starts read-only. On the host you can grant new conversations, chat, answers to ordinary questions, one-time command approvals or the ability to stop a specific attempt.
+[Fleet Remote](docs/remote.md) lets you check a Run from a paired phone. With [Tailscale configured](docs/remote.md#pair-a-phone-with-tailscale), run `fleet remote serve --tailscale` in your project and scan the QR. Access starts read-only. On the host you can grant new conversations, chat, answers to ordinary questions, one-time command approvals or the ability to stop a specific attempt.
 
 [Follow a checkout bug from two parallel fixes to one reviewed commit](docs/design.md#one-checkout-bug-two-workers).
 

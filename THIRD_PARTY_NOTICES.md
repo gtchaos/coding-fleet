@@ -12,7 +12,7 @@ Coding Fleet's [license](LICENSE) covers its own code. The following notices app
 
 ## Bundled packages
 
-Release archives include the runtime packages selected from the [lockfile](https://github.com/gtchaos/coding-fleet/blob/main/package-lock.json). They retain the license files shipped with each package, including the platform builds of `@lydell/node-pty`, `get-east-asian-width`, `marked` and `marked-cjk-friendly`.
+Release archives include the runtime packages selected from the [lockfile](https://github.com/gtchaos/coding-fleet/blob/main/package-lock.json). They retain the license files shipped with each package, including the platform builds of `@lydell/node-pty`, `get-east-asian-width`, `uqr`, `marked` and `marked-cjk-friendly`.
 
 The following two packages share the MIT terms reproduced below.
 
