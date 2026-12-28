@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { cli, repo, sid, task } from './helpers.ts'
+import { pollView } from '../src/store/view.ts'
 import { commands, help } from '../src/cli/help.ts'
 import { adapters } from '../src/agents/adapters.ts'
 import { support } from '../src/agents/doctor.ts'
@@ -420,7 +421,7 @@ test('text flags read a file and refuse a second source, an empty file or a miss
   assert.match(r.invoke('send', '--help').stdout, /--message-file PATH/)
 })
 
-test('status asks Git a fixed number of questions however many tasks depend on each other', (t) => {
+test('status asks Git a fixed number of questions however many tasks depend on each other', async (t) => {
   const r = repo(t)
   const done = Array.from({ length: 8 }, (_, i) => 'd' + i)
   r.init({
@@ -430,15 +431,28 @@ test('status asks Git a fixed number of questions however many tasks depend on e
       ...Array.from({ length: 12 }, (_, i) => ({ ...task('p' + i), after: done })),
     ],
   })
-  for (const id of done) r.develop(id)
+  // Measure the Runtime projection against real ancestry, without running eight worker lifecycles.
+  const state = r.history()
+  for (const item of state.tasks) {
+    if (!done.includes(item.id)) continue
+    fs.writeFileSync(path.join(r.cwd, item.id), 'done')
+    item.commit = r.commit(r.cwd)
+    item.state = 'done'
+  }
+  r.replaceState(state)
   const real = r.git(r.cwd, '--exec-path') + '/git',
     count = path.join(r.tmp, 'git-calls')
   fs.writeFileSync(path.join(r.bin, 'git'), '#!/bin/sh\necho x >> "' + count + '"\nexec "' + real + '" "$@"\n', {
     mode: 0o755,
   })
-  const view = r.call('status')
+  // The detached Runtime does not inherit a CLI client's PATH.
+  const original = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = original
+  })
+  const { next: view } = await pollView(path.join(r.cwd, '.git/fleet-node/demo'))
   const calls = fs.readFileSync(count, 'utf8').length / 2
-  fs.rmSync(path.join(r.bin, 'git'))
   assert.equal(view.progress.ready.length, 12)
   assert.deepEqual(view.progress.integrate, [])
   // Per task and per edge this was 8 + 2 x 12 x 8 questions.

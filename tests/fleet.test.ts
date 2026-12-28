@@ -36,22 +36,9 @@ test('native references, dependencies, stale review, clean worktree retention', 
   const r = repo(t)
   r.init({ tasks: [task(), { ...task('db'), after: ['api'] }] })
   r.fail('claim', 'db')
-  const { worktree } = r.call('claim', 'api')
-  r.call(
-    'bind',
-    'api',
-    '--brief',
-    r.call('brief', 'api').id,
-    '--session',
-    'host',
-    '--tokens',
-    '102',
-    '--effort',
-    'high',
-    '--model',
-    'x',
-  )
-  r.fail('bind', 'api', '--brief', r.call('brief', 'api').id, '--session', 'other')
+  const { worktree, brief } = r.call('claim', 'api')
+  r.call('bind', 'api', '--brief', brief.id, '--session', 'host', '--tokens', '102', '--effort', 'high', '--model', 'x')
+  r.fail('bind', 'api', '--brief', brief.id, '--session', 'other')
   r.fail('resume', 'api')
   assert.equal(r.call('status', 'api').tasks[0].reportedTokens, 102)
   fs.writeFileSync(path.join(worktree, 'api'), 'ok\n')
@@ -81,8 +68,8 @@ test('native references, dependencies, stale review, clean worktree retention', 
 test('protected change requires approval on the exact integration SHA', (t) => {
   const r = repo(t)
   r.init({ tasks: [{ ...task(), paths: ['package.json'] }] })
-  const { worktree } = r.call('claim', 'api')
-  r.call('bind', 'api', '--brief', r.call('brief', 'api').id, '--session', 'dev')
+  const { worktree, brief } = r.call('claim', 'api')
+  r.call('bind', 'api', '--brief', brief.id, '--session', 'dev')
   fs.writeFileSync(path.join(worktree, 'package.json'), '{}\n')
   r.commit(worktree)
   const head = r.integrate('api', '--session', 'dev')
@@ -202,9 +189,10 @@ test('a delivery report names the commit, its evidence and what still blocks it,
   r.init()
   const head = r.develop()
   const report = () => r.call('report')
-  assert.deepEqual([report().evidence, report().blocker], ['none', 'Needs an audit of this commit'])
-  r.call('audit', '--review', r.review(head, { coverage: 'tested | twice' }))
   let now = report()
+  assert.deepEqual([now.evidence, now.blocker], ['none', 'Needs an audit of this commit'])
+  r.call('audit', '--review', r.review(head, { coverage: 'tested | twice' }))
+  now = report()
   assert.deepEqual(
     [now.commit, now.evidence, now.gate, now.blocker],
     [head, 'current', false, 'Audit passed · run fleet gate'],
@@ -369,23 +357,22 @@ test('repair keeps scope, audit history and original trust root', (t) => {
   assert.equal(r.call('history').audits[0].state, 'superseded')
 })
 
-for (const file of [
-  '.github/workflows/build.yml',
-  'tools/AGENTS.md',
-  'src/package.json',
-  'skills/demo/SKILL.md',
-  'go.mod',
-]) {
-  test('untracked protection ' + file, (t) => {
-    const r = repo(t),
-      target = path.join(r.cwd, file)
+test('untracked protection covers each sensitive path in a mixed worktree', (t) => {
+  const r = repo(t)
+  fs.writeFileSync(path.join(r.cwd, 'go.mod'), 'test')
+  const single = verify(r.cwd, r.base)
+  assert.equal(single.code, 3)
+  assert.deepEqual(single.protected_paths, ['go.mod'])
+  const files = ['.github/workflows/build.yml', 'skills/demo/SKILL.md', 'src/package.json', 'tools/AGENTS.md']
+  for (const file of [...files, 'regular.txt']) {
+    const target = path.join(r.cwd, file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, 'test')
-    const check = verify(r.cwd, r.base)
-    assert.equal(check.code, 3)
-    assert.deepEqual(check.protected_paths, [file])
-  })
-}
+  }
+  const check = verify(r.cwd, r.base)
+  assert.equal(check.code, 3)
+  assert.deepEqual(check.protected_paths, [...files, 'go.mod'].sort())
+})
 
 test('staged protected edit reversed on disk remains visible', (t) => {
   const r = repo(t)
@@ -413,8 +400,9 @@ test('advisory paths, hidden index and custom policy are distinct', (t) => {
   const r = repo(t)
   fs.writeFileSync(path.join(r.cwd, 'test.spec.ts'), 'test')
   fs.writeFileSync(path.join(r.cwd, 'go.sum'), 'test')
-  assert.deepEqual(verify(r.cwd, r.base).review_paths, ['go.sum', 'test.spec.ts'])
-  assert.equal(verify(r.cwd, r.base).code, 0)
+  const check = verify(r.cwd, r.base)
+  assert.deepEqual(check.review_paths, ['go.sum', 'test.spec.ts'])
+  assert.equal(check.code, 0)
   assert.equal(verify(r.cwd, r.base, undefined, ['*.ts']).code, 3)
   r.git(r.cwd, 'update-index', '--skip-worktree', 'README')
   assert.equal(verify(r.cwd, r.base).code, 3)
