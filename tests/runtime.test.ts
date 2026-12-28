@@ -7,6 +7,7 @@ import { spawn, execFile, fork } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
+import { settings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { pathToFileURL } from 'node:url'
 import { createConnection, createServer } from 'node:net'
@@ -631,6 +632,35 @@ test('CLI commands work with local SQLite access disabled in the client process'
   r.stub('claude', 'process.exit(0)')
   assert.equal(r.call('doctor', '--agent', 'claude').local, 'ok')
   assert.match(r.fail('gate').message, /Integrate every task/)
+})
+
+test('a foreground client lost while loading a command cannot change settings', async (t) => {
+  const r = repo(t)
+  const hook = path.join(r.tmp, 'disconnect.cjs')
+  fs.writeFileSync(
+    hook,
+    `
+    require('node:module').registerHooks({
+      load(url, context, next) {
+        if (url.endsWith('/notification-groups.ts')) {
+          require('node:fs').writeFileSync('disconnected', '')
+          process.disconnect()
+        }
+        return next(url, context)
+      }
+    })
+  `,
+  )
+  const host = fork(new URL('../src/runtime/jobs/host.ts', import.meta.url), [], {
+    cwd: r.cwd,
+    env: r.env,
+    execArgv: ['--require', hook],
+  })
+  const exited = once(host, 'exit')
+  host.send({ operation: { op: 'notify', dir: '', args: { words: ['events', 'decision'] } } })
+  await exited
+  assert.ok(fs.existsSync(path.join(r.cwd, 'disconnected')))
+  assert.equal(settings().notify, undefined)
 })
 
 test('foreground checkout rejects a stale turn and survives disconnect after admission', async (t) => {
