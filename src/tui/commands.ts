@@ -62,5 +62,9 @@ export function runCommand(text: string, handlers: CommandHandlers): boolean {
   handlers[command.name](arg)
   return true
 }
+const commandWidth = Math.max(...slashCommands.map((c) => c.name.length)) + 2
+
 export const commandHelp = () =>
-  slashCommands.map((c) => ('/' + c.name).padEnd(12) + c.description + (c.argumentHint ? ' · ' + c.argumentHint : ''))
+  slashCommands.map(
+    (c) => ('/' + c.name).padEnd(commandWidth) + c.description + (c.argumentHint ? ' · ' + c.argumentHint : ''),
+  )
