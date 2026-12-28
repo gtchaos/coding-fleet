@@ -5,15 +5,10 @@ import { fileURLToPath } from 'node:url'
 import { stdin, stdout } from 'node:process'
 import { npmBuild } from '../paths.ts'
 import { need, verify } from '../governance/git.ts'
-import { inspector } from '../runtime/rpc/inspect.ts'
-import { requireProject, workspace as inspectWorkspace } from '../store/workspace.ts'
 import type { view, summaries } from '../store/view.ts'
 import type { deliveryReport } from '../store/report.ts'
-import { callHost } from '../runtime/jobs/actions.ts'
 import type { Diagnosis } from '../agents/doctor.ts'
-import { attach } from '../runtime/rpc/session.ts'
 import type { attachMode, newFork } from '../orchestration/attach.ts'
-import { startWorker, operate } from '../runtime/jobs/client.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
 
 import type { parseCommand } from '../cli/help.ts'
@@ -69,7 +64,10 @@ export async function runCommand(parsed: Command, tty: boolean) {
     return
   }
   // The user's own settings. They apply to every repository, so no repository is needed.
-  if (cmd === 'notify') return console.log(await operate<string>('notify', '', { words: [sub, name].filter(Boolean) }))
+  if (cmd === 'notify') {
+    const { operate } = await import('../runtime/jobs/client.ts')
+    return console.log(await operate<string>('notify', '', { words: [sub, name].filter(Boolean) }))
+  }
   const repo = a.repo ?? '.'
   const output = (data: unknown) =>
     console.log(a.json || typeof data === 'object' ? JSON.stringify(data, null, 2) : format(data))
@@ -125,14 +123,20 @@ export async function runCommand(parsed: Command, tty: boolean) {
   }
   if (cmd === 'verify') {
     need(a.base && !!a.head !== !!a.worktree, 'Supply --base and exactly one of --head or --worktree')
-    requireProject(inspectWorkspace(repo))
+    const { workspace, requireProject } = await import('../store/workspace.ts')
+    requireProject(workspace(repo))
     const data = verify(repo, a.base, a.head, a.protect)
     process.exitCode = data.code
     return output(data)
   }
-  if (cmd === 'init') return output(await operate(cmd, '', a, name))
+  if (cmd === 'init') {
+    const { operate } = await import('../runtime/jobs/client.ts')
+    return output(await operate(cmd, '', a, name))
+  }
+  const { inspector } = await import('../runtime/rpc/inspect.ts')
   const inspect = inspector(repo, a.fleet)
   async function runLeader(dir: string, resume?: Fields) {
+    const { operate } = await import('../runtime/jobs/client.ts')
     const live = !a.json && process.stderr.isTTY
     const color = live && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
     const paint = (s: string, code: number) => (color ? '\x1b[' + code + 'm' + s + '\x1b[0m' : s)
@@ -203,6 +207,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
     return
   }
   if (cmd === 'run') {
+    const { operate } = await import('../runtime/jobs/client.ts')
     const { dir, duplicate } = await operate('start', '', a, name)
     if (!a.json && stdin.isTTY && stdout.isTTY) {
       const { dashboard } = await import('../tui/dashboard.ts')
@@ -251,6 +256,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
       ? ''
       : await inspect<string>('locate', name, { cmd, chatFirst, resume: a.resume })
   if (!panel) {
+    const { operate, startWorker } = await import('../runtime/jobs/client.ts')
     if (cmd === 'pr') {
       const pr = await operate(cmd, dir, a, name, sub)
       if (sub && ['notify', 'follow', 'pause', 'allow'].includes(sub)) return output(pr)
@@ -267,10 +273,11 @@ export async function runCommand(parsed: Command, tty: boolean) {
     if (name === 'leader' && (cmd === 'resume' || cmd === 'handoff')) return runLeader(dir, a)
     if (cmd === 'wake') return runLeader(dir)
     if (cmd === 'dispatch' && !a.wait) {
+      const { workspace } = await import('../store/workspace.ts')
       const { task, pid, id } = await startWorker({
         dir,
         name,
-        workspace: inspectWorkspace(repo),
+        workspace: workspace(repo),
         role: process.env.FLEET_ROLE,
         turn: process.env.FLEET_TURN,
         timeout: a.timeout,
@@ -297,10 +304,12 @@ export async function runCommand(parsed: Command, tty: boolean) {
         const { dashboard } = await import('../tui/dashboard.ts')
         return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: { target, attempt } })
       }
+      const { attach } = await import('../runtime/rpc/session.ts')
       await attach(dir, target, attempt)
       return
     }
-    if (cmd === 'stop' || cmd === 'recover')
+    if (cmd === 'stop' || cmd === 'recover') {
+      const { callHost } = await import('../runtime/jobs/actions.ts')
       return output(
         (
           await callHost({
@@ -317,6 +326,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
           })
         ).value,
       )
+    }
     const result = await operate(cmd, dir, a, name, sub)
     if (['gate', 'audit', 'dispatch', 'resume'].includes(cmd) && !['pass', 'passed'].includes(result.state ?? ''))
       process.exitCode = result.state === 'review_required' ? 3 : 1

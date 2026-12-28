@@ -61,7 +61,7 @@ test('ten CLI clients share one runtime, claim once and recover a killed owner w
   process.kill(owner(dir), 'SIGTERM')
   await until(() => !fs.existsSync(socket), 'socket cleanup')
 })
-test('two attached clients keep the service alive until the last disconnect', async (t) => {
+test('two attached clients keep the runtime alive through its first request until the last disconnect', async (t) => {
   const r = repo(t)
   const { socket } = endpoint()
   const url = new URL('../src/runtime/server.ts', import.meta.url).href
@@ -79,6 +79,9 @@ test('two attached clients keep the service alive until the last disconnect', as
   a.end()
   await delay(750)
   assert.equal(runtime.exitCode, null)
+  assert.equal(owner(endpoint().dir), runtime.pid)
+  assert.deepEqual(r.call('list'), [])
+  assert.equal(owner(endpoint().dir), runtime.pid)
   const done = once(runtime, 'exit')
   b.end()
   assert.equal((await done)[0], 0)
