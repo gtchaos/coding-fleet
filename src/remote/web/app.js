@@ -88,6 +88,8 @@ async function connect() {
   disconnect()
   const token = credential
   if (!token) return pair()
+  if (document.hidden) return status('Paused')
+  if (!navigator.onLine) return status('Offline')
   status('Connecting')
   const active = new AbortController()
   source = active
@@ -763,5 +765,13 @@ document.addEventListener('visibilitychange', () => {
 })
 window.addEventListener('pageshow', (event) => {
   if (event.persisted && form.hidden) connect()
+})
+window.addEventListener('offline', () => {
+  if (document.hidden || !form.hidden || !credential) return
+  disconnect()
+  status('Offline')
+})
+window.addEventListener('online', () => {
+  if (!document.hidden && form.hidden && credential) connect()
 })
 connect()
