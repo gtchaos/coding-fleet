@@ -48,6 +48,7 @@ import {
   resumable,
   stopRequested,
   stalled,
+  stalledAudit,
   recovery,
   capabilities,
   discover,
@@ -540,8 +541,11 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
 }
 
 // Apply the budget to the current queue while holding the state lock.
-export function checkTurnBudget(leader: Fields, pending: Message[]) {
+export function checkTurnBudget(s: Fleet, pending: Message[]) {
+  const leader = s.leader
   if (mayTurn(leader, pending)) return true
+  // Defer every admission until the pending audit can credit its turn, even if unrelated mail arrives.
+  if (s.audits.at(-1)?.state === 'running' && !stalledAudit(s)) return false
   leader.state = 'blocked'
   leader.error = 'Turn budget exhausted'
   return false
@@ -587,7 +591,7 @@ export function finishLeaderTurn(s: Fleet, run: Run) {
     for (const m of s.mail ?? []) if (m.turn === run.id && !m.ack && autoReceipt(m)) confirm(m, 'leader')
   }
   // Successful work commands count even if the agent later fails in the same turn.
-  run.progressed = (leader.actions ?? 0) > (run.mark ?? 0)
+  run.progressed = !!stored.progressed || (leader.actions ?? 0) > (run.mark ?? 0)
   Object.assign(stored, run)
   delete stored.mark
   delete stored.live
@@ -595,7 +599,7 @@ export function finishLeaderTurn(s: Fleet, run: Run) {
   if (run.state === 'passed') offerAgain(s, run.id)
   leader.state = run.state === 'passed' && !leader.userStopped ? 'idle' : 'blocked'
   leader.error = run.error
-  if (run.state === 'passed') checkTurnBudget(leader, waiting(s))
+  if (run.state === 'passed') checkTurnBudget(s, waiting(s))
   resumeLater(s, stored)
   if (run.answer && run.evidence !== 'mismatch')
     post(s, 'leader', 'user', report(run.answer).trim().slice(0, 4000) || '(empty)', undefined, 'message', {}, true)
@@ -816,7 +820,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       rest = resting(s, now)
       if (retryWake) need(pending.length, 'No pending events to resume')
       if (!resume && !pending.length) return
-      if (!checkTurnBudget(c, pending)) return
+      if (!checkTurnBudget(s, pending)) return
       let writer: ReturnType<typeof claim>
       try {
         const prior =

@@ -185,7 +185,7 @@ export function noteStalled(s: Fleet) {
 export interface Background {
   started(receipt: Fields): void
   /** Runs in the transaction that records the outcome, so neither is saved without the other. */
-  settled(s: Fleet, record: CheckRecord): void
+  settled(s: Fleet, record: CheckRecord, originatingTurn?: string): void
 }
 export function reportChecks(s: Fleet, from: string, record: CheckRecord & { run?: Run; review?: Fields }) {
   const passed = record.state === 'pass',

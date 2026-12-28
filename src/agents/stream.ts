@@ -126,6 +126,7 @@ export function turnPermit(
 export const stopGrace = 2000
 
 export interface LiveTurnResult {
+  timedOut?: boolean
   ok: boolean
   session?: string
   answer: string

@@ -248,7 +248,7 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
       need(state.audits.at(-1)!.id === a.id, 'Audit superseded')
       state.audits[state.audits.length - 1] = a
       if (a.plan && a.state === 'pass') state.designApproval = a.id
-      if (a.state !== 'running') background?.settled(state, a)
+      if (a.state !== 'running') background?.settled(state, a, s.leader?.runs.at(-1)?.id)
     })
   background?.started({ id: a.id, commit: a.commit })
   const launch = async (argv: string[], cwd: string, log: string, env: NodeJS.ProcessEnv, acp?: AcpOptions) => {

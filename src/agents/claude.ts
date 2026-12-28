@@ -270,6 +270,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
             session: sessionId,
             answer: done.streamed,
             tokens: done.tokens,
+            timedOut: true,
             error: 'Leader turn timed out',
           })
         })

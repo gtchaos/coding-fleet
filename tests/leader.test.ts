@@ -1,4 +1,4 @@
-import type { Message, Run } from '../src/types.ts'
+import type { Audit, Message, Run } from '../src/types.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
 import { optionalRun, edit } from '../src/store/store.ts'
 import { post, openGate, resolveGate, resting, waiting } from '../src/orchestration/protocol.ts'
-import { chatSendLeader, beginLeaderTurn, finishLeaderTurn } from '../src/orchestration/leader.ts'
+import { chatSendLeader, beginLeaderTurn, checkTurnBudget, finishLeaderTurn } from '../src/orchestration/leader.ts'
 
 function mock(r: ReturnType<typeof repo>, tool: string, code: string) {
   r.stub(
@@ -419,6 +419,53 @@ test('user resumes a failed leader once without replaying the original event', (
   assert.equal(updated.leader.runs[1].evidence, 'confirmed')
   assert.equal(r.call('status', 'leader').tasks[0].session, sid)
   r.fail('resume', 'leader')
+})
+
+test('extra mail waits for a pending audit at the turn limit', (t) => {
+  const r = repo(t)
+  r.init()
+  const s = state(r)
+  const run = { id: 'a', state: 'running' as const }
+  s.leader = { id: 'leader', runs: [{ ...run }], turnLimit: 1, state: 'running' }
+  s.audits.push({ id: 'audit', state: 'running', owner: process.pid })
+  finishLeaderTurn(s, { ...run, state: 'passed' })
+  post(s, 'api', 'leader', 'more')
+  assert.equal(checkTurnBudget(s, waiting(s)), false)
+  assert.equal(s.leader.state, 'idle')
+  s.audits[0].state = 'fail'
+  assert.equal(checkTurnBudget(s, waiting(s)), false)
+  assert.equal(s.leader.state, 'blocked')
+})
+
+test('repeated failed audit receipts cannot extend the leader turn budget', async (t) => {
+  const r = repo(t)
+  mock(r, 'claude', 'process.exit(2)')
+  mock(
+    r,
+    'codex',
+    `
+    emit({type:'thread.started',thread_id:sid})
+    const count=process.env.HOME+'/count'
+    fs.appendFileSync(count,'x')
+    if(events()[0].kind==='objective'||fs.readFileSync(count,'utf8').length>4)answer('stop')
+    else answer(call('audit').state)
+  `,
+  )
+  r.call('run', 'implement', '--agent', 'codex', '-f', 'demo')
+  r.init({ tasks: [task('api', { tool: 'claude' })], reviewer: { tool: 'codex' } })
+  edit(path.join(r.cwd, '.git/fleet-node/demo'), (s) => {
+    s.leader.turnLimit = 2
+  })
+  report(r, 'try review')
+  const s = await until(
+    () => state(r),
+    'turn budget',
+    (s) => s.leader.state === 'blocked' || s.leader.runs.length > 3,
+  )
+  assert.equal(s.leader.error, 'Turn budget exhausted')
+  assert.equal(s.audits.length, 2)
+  assert.ok(s.audits.every((a: Audit) => a.state === 'fail' && a.error?.includes('Integrate every task')))
+  assert.ok(s.leader.runs.slice(1).every((r: Run) => !r.progressed))
 })
 
 test('managed host relays native briefs for work and independent SHA review', async (t) => {

@@ -10,7 +10,7 @@ import { deliverNotice } from '../../orchestration/notify.ts'
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
 import { vendorList } from '../../agents/agents.ts'
-import type { Fields } from '../../types.ts'
+import type { Fields, Run } from '../../types.ts'
 import type { Operation } from '../rpc/protocol.ts'
 
 // A foreground client can disappear while the module loads. Check before starting
@@ -76,10 +76,18 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
       const watch: Background = {
         started(receipt) {
           accepted = true
-          countWork(dir, turn)
+          if (cmd === 'finish') countWork(dir, turn)
           accept({ ...receipt, state: 'running', next: 'Fleet wakes you with the result. End the turn.' })
         },
-        settled: (s, record) => reportChecks(s, cmd === 'audit' ? 'review' : name!, record),
+        settled(s, record, originatingTurn) {
+          // The receipt arrives before checks or even preflight can fail. Credit the
+          // original turn only once the audit passes, even if a later turn has begun.
+          if (cmd === 'audit' && record.state === 'pass' && originatingTurn) {
+            const owner = s.leader?.runs.find((r: Run) => r.id === originatingTurn)
+            if (owner) owner.progressed = true
+          }
+          reportChecks(s, cmd === 'audit' ? 'review' : name!, record)
+        },
       }
       try {
         result = await runOperation(request, watch)
