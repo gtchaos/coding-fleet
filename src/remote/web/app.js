@@ -389,8 +389,8 @@ function messageRow(label, at, mine = false) {
   add(meta, 'time', stamp(at))
   return { row, block }
 }
-function atBottom() {
-  return main.scrollHeight - main.clientHeight - main.scrollTop < 32
+function atBottom(height = main.clientHeight) {
+  return main.scrollHeight - height - main.scrollTop < 32
 }
 function showReplyPreview() {
   if (!selected || replyView?.id !== replyPreview?.id) {
@@ -614,16 +614,30 @@ function syncDock(current) {
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--dock-height', dock.offsetHeight + 'px')
 }).observe(dock)
+// Safari can pan the visual viewport independently of resizing it.
+const viewport = window.visualViewport
 function fitKeyboard() {
-  const viewport = window.visualViewport
   const style = document.documentElement.style
-  if (viewport && viewport.scale === 1 && dock.contains(document.activeElement))
-    style.setProperty('--remote-height', Math.round(viewport.height) + 'px')
-  else style.removeProperty('--remote-height')
+  if (viewport.scale === 1) {
+    style.setProperty('--remote-top', viewport.offsetTop + 'px')
+    style.setProperty('--remote-height', viewport.height + 'px')
+  } else {
+    style.removeProperty('--remote-top')
+    style.removeProperty('--remote-height')
+  }
 }
-window.visualViewport?.addEventListener('resize', fitKeyboard)
-dock.addEventListener('focusout', () => requestAnimationFrame(fitKeyboard))
-dock.addEventListener('focusin', fitKeyboard)
+if (viewport) {
+  viewport.addEventListener('resize', fitKeyboard)
+  viewport.addEventListener('scroll', fitKeyboard)
+  fitKeyboard()
+}
+
+// Keep the latest reply visible as the keyboard or multiline editor grows.
+let previousHeight = main.clientHeight
+new ResizeObserver(() => {
+  if (!dock.hidden && main.clientHeight < previousHeight && atBottom(previousHeight)) main.scrollTop = main.scrollHeight
+  previousHeight = main.clientHeight
+}).observe(main)
 
 function sendIcon(submit) {
   submit.replaceChildren()

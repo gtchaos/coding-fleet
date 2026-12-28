@@ -23,7 +23,7 @@ body {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: var(--remote-height, 100dvh);
+  height: 100dvh;
   overflow: hidden;
   margin: 0;
   background: var(--bg);
@@ -626,6 +626,11 @@ dialog textarea {
   margin: 0 auto;
   background: var(--bg);
   padding: 8px 14px calc(10px + env(safe-area-inset-bottom));
+}
+body:has(#dock:not([hidden])) {
+  position: fixed;
+  inset: var(--remote-top, 0px) 0 auto;
+  height: var(--remote-height, 100dvh);
 }
 body:has(#dock:not([hidden])) #notice {
   bottom: calc(var(--dock-height, 158px) + 8px);
