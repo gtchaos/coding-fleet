@@ -44,7 +44,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 ## PR review requests
 
-Set up **PR groups** and **Members** in `/notify`. Ask the leader “请在飞书上让老王再 Review 一下这个 PR” or “Ask Ada in Slack to merge #42 if ready.” Check the recipients and PR link before choosing **Send**.
+Set up **PR groups** and **PR recipients** in `/notify`. Ask the leader “请在飞书上让老王再 Review 一下这个 PR” or “Ask Ada in Slack to merge #42 if ready.” Check the recipients and PR link before choosing **Send**.
 
 ```sh
 fleet pr notify --channel=feishu --mention=老王 --request=merge

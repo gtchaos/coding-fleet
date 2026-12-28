@@ -16,7 +16,7 @@ function chooseEvents(show: Show, run: Run, selected: string[]) {
     const chosen = names.filter((name) => enabled.has(name))
     show({
       id: 'notify-events-' + chosen.join(','),
-      title: 'Notification events',
+      title: 'Event filters',
       detail: chosen.length ? 'Changes apply when you save.' : 'Choose at least one event or turn off notifications.',
       hint: '↑↓ choose · Enter toggle or save · Esc discard',
       current,
@@ -37,7 +37,7 @@ function chooseEvents(show: Show, run: Run, selected: string[]) {
 function chooseChannel(show: Show, run: Run, saved: string, override: boolean) {
   show({
     id: 'notify-channel',
-    title: 'Notification channel',
+    title: 'Alert channel',
     detail: 'Saving replaces the destination for all repositories. Send a test separately.',
     current: saved,
     search: 'Search channels',
@@ -84,21 +84,19 @@ export function notificationPicker(show: Show, run: Run, active: NotificationVie
     hint,
     requireEnter: true,
     items: [
-      { value: 'channel', label: 'Change channel', description: 'All repositories' },
-      { value: 'events', label: 'Choose events' },
+      { value: 'channel', label: 'Alert channel', description: 'All repositories' },
+      { value: 'events', label: 'Event filters' },
       ...(active.channel === 'off' || active.locked
         ? []
-        : [{ value: 'test', label: 'Send test', description: active.channel }]),
-      ...(saved === 'off'
-        ? []
-        : [{ value: 'off', label: override ? 'Turn off saved alerts' : 'Turn off notifications' }]),
+        : [{ value: 'test', label: 'Send test alert', description: active.channel }]),
+      ...(saved === 'off' ? [] : [{ value: 'off', label: override ? 'Disable saved alerts' : 'Disable alerts' }]),
       { value: 'groups', label: 'PR groups', description: active.groups.filter((g) => g.revision).length + ' saved' },
       {
         value: 'members',
-        label: 'Members',
+        label: 'PR recipients',
         description: active.groups.reduce((n, g) => n + g.aliases.length, 0) + ' aliases',
       },
-      { value: 'history', label: 'Delivery history', description: active.history.length + ' recent' },
+      { value: 'history', label: 'Delivery log', description: active.history.length + ' recent' },
     ],
     pick(action) {
       if (action === 'groups' || action === 'members')
@@ -109,9 +107,9 @@ export function notificationPicker(show: Show, run: Run, active: NotificationVie
       if (action === 'off')
         return confirmAction(
           show,
-          'Turn off saved notifications?',
-          'Removes the saved destination for all repositories.',
-          'Turn off',
+          'Disable saved alerts?',
+          'Removes the saved alert channel for all repositories. PR groups stay active.',
+          'Disable',
           () => run(['off']),
         )
       if (action === 'test') run(['test'], active.key)
@@ -123,7 +121,7 @@ type Group = NotificationView['groups'][number]
 function chooseGroup(show: Show, run: Run, groups: Group[], members: boolean) {
   show({
     id: 'notify-groups',
-    title: members ? 'Members by PR group' : 'PR groups',
+    title: members ? 'PR recipients by group' : 'PR groups',
     detail: 'Separate from Run alerts. Environment overrides apply to PR requests.',
     hint,
     items: groups.map((g) => ({
@@ -273,7 +271,7 @@ function chooseMember(show: Show, run: Run, g: Group) {
 function showHistory(show: Show, history: NotificationView['history']) {
   show({
     id: 'notify-history',
-    title: 'Delivery history',
+    title: 'Delivery log',
     detail: 'Latest 100 attempts · local time',
     hint: '↑↓ browse · Esc close',
     items: history.length
