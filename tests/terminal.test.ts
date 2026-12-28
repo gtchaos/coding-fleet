@@ -1,3 +1,5 @@
+import { settings, update as updateSettings } from '../src/store/settings.ts'
+import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters } from 'node:util'
 import test from 'node:test'
@@ -821,7 +823,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
 
 test('first chat preserves notification settings and a startup override leaves the saved choice alone', {
   skip: !typesKeys,
-  timeout: 25000,
+  timeout: 40000,
 }, async (t) => {
   const r = repo(t)
   r.stub(
@@ -833,11 +835,12 @@ test('first chat preserves notification settings and a startup override leaves t
     console.log(JSON.stringify({type:'turn.completed'}))
   `,
   )
-  const home = path.join(r.tmp, '.coding-fleet')
-  const file = path.join(home, 'settings.json')
-  fs.mkdirSync(home)
   const notify = { channel: 'off' }
-  fs.writeFileSync(file, JSON.stringify({ notify, chatPermissions: 'invalid' }))
+  updateSettings((s) => {
+    s.notify = notify
+  })
+  const db = new DatabaseSync(databaseFile())
+  t.after(() => db.close())
   const open = (flags = '') => {
     const s = openScreen('node "' + cli + '" ' + flags, 60, 16, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
     t.after(() => s.child.kill())
@@ -851,13 +854,15 @@ test('first chat preserves notification settings and a startup override leaves t
   await first.see('/new first question')
   first.type('\r')
   await first.see('Enter save and send')
-  // A settings file changed under the picker. Do not erase it or send the pending draft.
-  fs.writeFileSync(file, '{"notify":')
+  // A failed settings write must preserve the draft and leave the Run uncreated.
+  db.exec(
+    "CREATE TRIGGER fail_save BEFORE UPDATE ON user_settings BEGIN SELECT RAISE(ABORT,'Cannot save preferences'); END",
+  )
   first.type('\r')
-  assert.match(await first.see('Cannot read ~/.coding-fleet'), /\/new first question/)
-  assert.equal(fs.readFileSync(file, 'utf8'), '{"notify":')
+  assert.match(await first.see('Cannot save preferences'), /\/new first question/)
+  assert.deepEqual(settings(), { notify })
   assert.deepEqual(r.call('list'), [])
-  fs.writeFileSync(file, JSON.stringify({ notify }))
+  db.exec('DROP TRIGGER fail_save')
   first.type('\r')
   await first.see('Enter save and send')
   first.type('\x1b[B\r')
@@ -867,7 +872,7 @@ test('first chat preserves notification settings and a startup override leaves t
   const initial = r.call('history')
   assert.equal(initial.permissions, 'auto')
   assert.equal(initial.leader.goal, 'first question')
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { notify, chatPermissions: 'auto' })
+  assert.deepEqual(settings(), { notify, chatPermissions: 'auto' })
   const second = open('--permissions ask')
   await second.see('Ask Fleet anything')
   second.type('second question\r')
@@ -876,7 +881,19 @@ test('first chat preserves notification settings and a startup override leaves t
   assert.equal(await second.exited, 0)
   const next = r.call('list').find((run: { fleet: string }) => run.fleet !== initial.name)
   assert.equal(r.call('history', '-f', next.fleet).permissions, 'ask')
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { notify, chatPermissions: 'auto' })
+  assert.deepEqual(settings(), { notify, chatPermissions: 'auto' })
+  const third = open()
+  await third.see('Ask Fleet anything')
+  third.type('/permissions\r')
+  await third.see('Choose permissions when you send')
+  third.type('third question\r')
+  await third.see('Agent permissions for new chats')
+  assert.equal(settings().chatPermissions, 'auto')
+  third.type('\r')
+  await third.see('received once')
+  assert.deepEqual(settings(), { notify, chatPermissions: 'ask' })
+  third.type('\x04')
+  assert.equal(await third.exited, 0)
 })
 
 test('--resume rejects an unknown ID instead of opening the only run or starting a new one', {

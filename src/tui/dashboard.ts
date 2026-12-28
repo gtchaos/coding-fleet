@@ -479,6 +479,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       ps: jobs,
       login: installed.length > 0,
       model: !dir && !!draftAgent,
+      permissions: !dir && !options.permissions && !!catalog.permissions,
       agents: !!dir || pickerTools().length > 0,
     }
     const commands = slashCommands.filter((c) => ready[c.name] !== false)
@@ -863,6 +864,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     // pi-tui 1.11 never draws again if a frame was waiting when it stopped. A forced frame clears that.
     tui.requestRender(true)
   }
+  let choosePermissions = false
   let opening = false
   function startNewRun(goal: string, agent: Route | undefined, fresh = false, images?: DraftImage[]) {
     const opts = fresh
@@ -883,7 +885,10 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
               { ...opts, permissions, remember, defaultPermissions: !remember && !options.permissions },
               images,
             )
-            if (remember) catalog.permissions = permissions
+            if (remember) {
+              catalog.permissions = permissions
+              choosePermissions = false
+            }
             committed()
             if (navigation !== origin) {
               background(next, 'wake', runtime.runId(next))
@@ -907,7 +912,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
         },
       )
     }
-    const permissions = options.permissions ?? catalog.permissions
+    const permissions = options.permissions ?? (choosePermissions ? undefined : catalog.permissions)
     if (permissions) return start(permissions)
 
     // Keep the resolved recipient and attachments. A confirmation must not route the text a second time.
@@ -1183,6 +1188,14 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
         return
       }
       selectAgentTool(draftAgent.tool, true)
+    },
+    permissions() {
+      if (dir) notice = 'Permissions fixed for this run · use /new then /permissions'
+      else if (options.permissions) notice = 'Restart without --permissions to change the saved choice'
+      else {
+        choosePermissions = true
+        notice = 'Choose permissions when you send your next message'
+      }
     },
     usage() {
       refresh()
