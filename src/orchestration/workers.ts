@@ -183,6 +183,8 @@ function collect(t: Task, run: Run, state: Phase, s: Fleet) {
   try {
     const { tree, head, dirty, report } = snapshot(t)
     Object.assign(run, { tree, head, dirty })
+    if (dirty && state === 'passed' && t.type !== 'verify')
+      run.indexTree = git(claimed(t).worktree, 'write-tree').trim()
     if (run.failure) run.changed = report.changed_paths.slice(0, 32)
     if (t.type === 'verify') {
       if (dirty || head !== t.base || tree !== run.before) state = 'modified'
@@ -622,44 +624,45 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
     } else
       need((retry || t.state === 'passed') && run.code === 0 && identified(run), 'Require a successful CLI attempt')
     let { tree, head, dirty, report } = snapshot(t)
-    // An earlier try sealed the commit and stopped before it refreshed the index. Every check below still applies.
-    if (
-      dirty &&
-      run.dirty &&
-      head !== run.head &&
-      git(t.worktree, 'show', '-s', '--format=%P %T', head).trim() === run.head + ' ' + run.tree
-    ) {
-      git(t.worktree, 'reset', '-q')
-      ;({ tree, head, dirty, report } = snapshot(t))
-    }
     need(!s.mail?.some((m) => m.to === name && m.required && !m.ack), 'Unacknowledged task instruction')
-    // Commit exactly what the worker left, so no agent runs Git for it. A native worker commits its own work.
     if (
       dirty &&
       t.type !== 'verify' &&
       t.agent.tool !== 'native' &&
       run.dirty &&
+      run.head &&
       tree === run.tree &&
-      head === run.head &&
       report.changed_paths.length
     ) {
-      // Seal the recorded tree itself. A commit hook could rewrite files or stall under the write lock,
-      // and the pinned checks, not hooks, are what govern this change.
-      const made = gitResult(t.worktree, [
-        'commit-tree',
-        run.tree,
-        '-p',
-        run.head,
-        '-m',
-        (name + ': ' + t.goal).replace(/\s+/g, ' ').slice(0, 72),
-      ])
-      need(
-        !made.status,
-        'Cannot commit the worker output. Set git user.name and user.email, or commit the scoped change in ' +
-          t.worktree,
-      )
-      git(t.worktree, 'update-ref', 'refs/heads/' + t.branch, made.stdout.toString().trim(), run.head)
-      git(t.worktree, 'reset', '-q')
+      const prior = run.indexTree ?? git(t.worktree, 'rev-parse', run.head + '^{tree}').trim()
+      const staged = git(t.worktree, 'write-tree').trim()
+      need(staged === prior || staged === tree, 'Task index changed. Inspect staged edits before finishing')
+      if (head === run.head) {
+        // Seal the recorded tree itself. A commit hook could rewrite files or stall under the write lock,
+        // and the pinned checks, not hooks, are what govern this change.
+        const made = gitResult(t.worktree, [
+          'commit-tree',
+          run.tree,
+          '-p',
+          run.head,
+          '-m',
+          (name + ': ' + t.goal).replace(/\s+/g, ' ').slice(0, 72),
+        ])
+        need(
+          !made.status,
+          'Cannot commit the worker output. Set git user.name and user.email, or commit the scoped change in ' +
+            t.worktree,
+        )
+        git(t.worktree, 'update-ref', 'refs/heads/' + t.branch, made.stdout.toString().trim(), run.head)
+      } else {
+        // A previous finish may have advanced the branch before refreshing the index.
+        need(
+          git(t.worktree, 'show', '-s', '--format=%P %T', head).trim() === run.head + ' ' + tree,
+          'Commit differs from worker output',
+        )
+      }
+      // A two-tree merge protects later staged edits even if they race the refresh.
+      git(t.worktree, 'read-tree', '-i', '-m', prior, tree)
       ;({ tree, head, dirty, report } = snapshot(t))
     }
     if (t.type === 'verify') {
