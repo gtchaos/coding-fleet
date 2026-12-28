@@ -6,6 +6,13 @@ on:
         description: Stable version tag (vX.Y.Z)
         required: true
         type: string
+      macos:
+        description: macOS runner for the full test suite
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-26-intel
   push:
     branches: ['publish/v*']
 
@@ -20,9 +27,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os:
+          - ubuntu-latest
+          - ${{ inputs.macos == 'macos-26-intel' && 'macos-26-intel' || 'macos-latest' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 30 || 12 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
