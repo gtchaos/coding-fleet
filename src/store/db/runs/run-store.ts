@@ -11,14 +11,17 @@ import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
-export function runNames(home: string, only?: string) {
+export function runNames(home: string, only?: string, visibleOnly = false) {
   return (
     query((db) => {
       const key = homeKey(db, home)
       if (only !== undefined)
         return db.prepare('SELECT 1 FROM runs WHERE home=? AND name=?').get(key, only) ? [only] : []
+      const exclude = visibleOnly && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get()
       return db
-        .prepare('SELECT name FROM runs WHERE home=?')
+        .prepare(
+          'SELECT name FROM runs WHERE home=?' + (exclude ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''),
+        )
         .all(key)
         .map((row) => String(row.name))
     }) ?? []

@@ -1,3 +1,4 @@
+import { notification_credentials } from './db/schema/optional.ts'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -35,7 +36,7 @@ function profileKey(create: boolean) {
 }
 
 export function saveCredential(db: DatabaseSync, scope: string, target: string) {
-  db.exec('CREATE TABLE IF NOT EXISTS notification_credentials (scope TEXT PRIMARY KEY, sealed BLOB NOT NULL) STRICT')
+  db.exec(notification_credentials)
   if (!target) {
     db.prepare('DELETE FROM notification_credentials WHERE scope=?').run(scope)
     return

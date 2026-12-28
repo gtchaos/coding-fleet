@@ -67,6 +67,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | --- | --- |
 | `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
+| `/storage` | Manage [backups, archived conversations and disk space](#storage-and-recovery). |
 | `/notify` | Set up [Run alerts](#notifications) and [PR requests](#existing-pr-requests), manage contacts and check notification history. |
 | `/attach` | Reconnect to the selected agent, observe a busy turn or resume an idle session. |
 | `/fork backend` | Branch a supported session in a separate worktree. Omit the name for the current agent. |
@@ -219,6 +220,55 @@ The four webhook channels POST the service’s text JSON format. If your bot req
 ```
 
 For a temporary override, launch `FLEET_NOTIFY=off fleet` or `FLEET_NOTIFY="slack:$SLACK_WEBHOOK_URL" fleet`. The environment overrides automatic alerts for this session and keeps the event filter. Tests from the menu and shell always target the selected saved address. Check `fleet notify` for the active source. Use `unset FLEET_NOTIFY` before launching to return to saved settings.
+
+## Storage and recovery
+
+Open `/storage` to check usage, make a backup, browse archived or imported conversations and preview cleanup. In the shell, use `fleet storage status` or `fleet storage --help`. These controls are local to the host.
+
+### Back up and restore this profile
+
+The Runtime checks for a due backup while it is running. It saves a verified SQLite snapshot under `~/.coding-fleet/backups/` about once a day and keeps seven automatic generations. If Fleet was closed, it checks again when started. Manual and safety snapshots remain until you remove their folders. Store a private copy off the machine for disaster recovery.
+
+```sh
+fleet storage backup
+fleet storage backups
+fleet storage restore BACKUP-ID --confirm
+```
+
+Replace `BACKUP-ID` with an ID from the list. **Restore replaces the shared database for every project in this OS profile.** Close dashboards, finish active work and resolve pending decisions first. Fleet validates the local backup, saves a safety snapshot and restores within one transaction. A snapshot marked `historyOnly` contains unsettled work. Use it for reading history. Fleet tries to capture another automatic snapshot when work settles.
+
+If the database is missing, stop Fleet and preserve any remaining WAL and SHM files separately before restoring. Recheck your notification destinations and agent permissions after a rollback.
+
+Keep the original project and Run directories. The snapshot covers SQLite, including settings, message contents, audit records and encrypted notification destinations. Preserve the notification key separately. Git checkouts, attachments, logs, native agent sessions and Remote pairings are stored outside SQLite. Keep backups private even after deleting a conversation.
+
+### Read history on another machine
+
+Run `fleet storage backup` on the source host. Transfer the resulting `orchestration.db` privately. Choose the destination workspace before importing. The import collects user-facing chat messages from **all projects** in that snapshot into the selected workspace.
+
+```sh
+fleet storage import /path/to/orchestration.db
+fleet storage imported
+fleet storage read SAVED-ID
+```
+
+Imported conversations are read-only. Repeating the import skips existing messages. Imports cannot start agents, resume native sessions, authorize tools or publish changes. Use Fleet Remote to continue working on the original host.
+
+### Archive and clean up
+
+Use `/storage archive NAME` from a different chat or a blank dashboard. Find the exact name with `fleet list`. Archiving hides the conversation from the standard list, resume picker and Remote. Choose it in **Archived conversations** to show it again.
+
+```sh
+fleet storage archive NAME
+fleet storage archived
+fleet storage unarchive NAME
+fleet storage archive NAME
+fleet storage delete NAME --confirm
+fleet storage clean
+fleet storage clean --confirm
+fleet storage compact
+```
+
+Delete requires an archived name or an imported `SAVED-ID`. Let work settle across the profile so the safety snapshot can be restored. It takes a safety backup and removes the selected database history, including associated task and audit records. It leaves files and native sessions on disk. Cleanup previews completed notification records older than 30 days. Only `--confirm` removes them. Fleet never expires chats based on age. Run `compact` during quiet periods with free space for SQLite to rebuild the database.
 
 ## Leave and return
 

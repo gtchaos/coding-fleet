@@ -26,11 +26,11 @@ export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
   return { ...runs, dir: name ? runs.runDir(id(name)) : null }
 }
 
-export function selectRuns(ws: ReturnType<typeof workspace>, only?: string) {
+export function selectRuns(ws: ReturnType<typeof workspace>, only?: string, visibleOnly = false) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return
-    for (const name of runNames(home, only)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
+    for (const name of runNames(home, only, visibleOnly)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
   }
   collect(ws.home)
   // After git init, retain access to local conversations without copying or promoting their evidence.
