@@ -31,7 +31,7 @@ jobs:
           - ubuntu-latest
           - ${{ inputs.macos == 'macos-26-intel' && 'macos-26-intel' || 'macos-latest' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 30 || 12 }}
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 30 || 20 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -46,7 +46,8 @@ jobs:
       - name: Node regression and end-to-end tests
         env:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/fleet-test-compile
-        run: node --test tests/*.test.ts
+        # A test that hangs fails under its own name instead of using up the job.
+        run: node --test --test-timeout=180000 tests/*.test.ts
 
   release:
     needs: test
