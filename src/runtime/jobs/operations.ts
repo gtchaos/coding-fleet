@@ -5,7 +5,7 @@ import { leaderWork } from '../../store/rules.ts'
 import { claim, bind, launch, handoff, finish, cleanup } from '../../orchestration/workers.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
 import { choice, configure, deliverNotice } from '../../orchestration/notify.ts'
-import { createHash } from 'node:crypto'
+
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
 import { vendorList } from '../../agents/agents.ts'
@@ -25,19 +25,15 @@ export async function perform(request: Operation) {
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
   if (cmd === 'notice') return deliverNotice({ title: a.title, body: a.body }, a.run, a.root)
   if (cmd === 'notify') {
-    const { configureGroup, notificationDetails } = await loadCommand(
+    const { configureChannel, configureGroup, notificationDetails } = await loadCommand(
       import('../../orchestration/notification-groups.ts'),
     )
     if (a.group) return configureGroup(a.words)
-    if (a.preview || a.expected) {
+    if (a.expected) return configureChannel(a.words, a.expected)
+    if (a.preview) {
       need(!role, 'Only the user can change notifications')
       const { target, ...status } = choice()
-      const key = createHash('sha256')
-        .update(JSON.stringify([status.channel, target]))
-        .digest('hex')
-      if (a.preview) return { ...status, key, ...notificationDetails() }
-      need(a.expected === key, 'Destination changed · reopen /notify')
-      return configure(a.words, { chat: true, expected: { channel: status.channel, target } })
+      return { ...status, ...notificationDetails() }
     }
     return configure(a.words, { chat: a.chat })
   }

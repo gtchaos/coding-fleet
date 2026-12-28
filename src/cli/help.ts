@@ -56,7 +56,7 @@ export const commands: Record<string, CommandSpec> = {
   discover: spec('Find installed agents or query model catalogs', '', 'models agent transport'),
   doctor: spec('Check Git and native agents or explicitly probe ACP', '', 'agent transport'),
   // One action per channel, straight from the table that delivers them.
-  notify: spec('Show or choose how Fleet notifies you. A new channel is tested at once.', '', '', {
+  notify: spec('Show alerts or select one channel and test it. Use /notify → Channels to enable several.', '', '', {
     ...Object.fromEntries(
       Object.entries(channels).map(([name, channel]) => [name, spec(channel.summary, channel.needs)]),
     ),

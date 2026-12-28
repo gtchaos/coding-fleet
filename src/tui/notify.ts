@@ -45,137 +45,195 @@ function chooseEvents(show: Show, run: Run, selected: string[]) {
   draw()
 }
 
-function chooseChannel(show: Show, run: Run, saved: string, override: boolean) {
+export type NotificationView = Omit<ReturnType<typeof choice>, 'target'> & ReturnType<typeof notificationDetails>
+type Group = NotificationView['groups'][number]
+type Channel = NotificationView['destinations'][number]
+
+function channelStatus(d: Channel) {
+  if (d.locked) return 'Credential unavailable'
+  if (d.enabled) return 'Enabled'
+  return d.configured ? 'Disabled' : 'Not configured'
+}
+
+function channelHelp(d: Channel) {
+  if (d.locked) return 'Restore notify.key or remove this channel.'
+  if (!d.configured) return 'Save a destination first. Enable automatic alerts when ready.'
+  return d.enabled ? 'Automatic alerts are on.' : 'Automatic alerts are off. You can test without enabling them.'
+}
+
+export function notificationPicker(show: Show, run: Run, active: NotificationView) {
+  const saved =
+    active.destinations
+      .filter((d) => d.enabled)
+      .map((d) => d.channel)
+      .join(', ') || 'off'
+  const override = active.source === 'FLEET_NOTIFY'
+  const detail = [active.events.length + ' of ' + Object.keys(events).length + ' events enabled · All repositories']
+  if (override) detail.push('FLEET_NOTIFY overrides saved alerts (' + saved + ') for this session.')
   show({
-    id: 'notify-channel',
-    title: 'Channel',
-    detail: 'Saving replaces the destination for all repositories. Send a test separately.',
-    current: saved,
-    search: 'Search channels',
+    id: 'notify',
+    title: 'Notifications · ' + (override ? active.channel : saved) + ' (' + active.source + ')',
+    detail: detail.join('\n'),
     hint,
-    items: Object.entries(channels)
-      .filter(([name]) => name !== 'off')
-      .map(([name, channel]) => ({
-        value: name,
-        label: name + (name === saved ? (override ? ' · saved' : ' · current') : ''),
-        description: channel.summary,
-      })),
-    pick(name) {
-      const channel = channels[name]
-      if (!channel.needs) return run([name])
-      const url = channel.needs === 'URL'
+    explain: true,
+    requireEnter: true,
+    items: [
+      { value: 'channels', label: 'Channels', description: 'Set up, test or pause alerts' },
+      { value: 'events', label: 'Events', description: 'Choose when to be notified' },
+      { value: 'history', label: 'History', description: 'Check which messages were sent' },
+    ],
+    pick(action) {
+      if (action === 'history') return showHistory(show, active.history)
+      if (action === 'events') return chooseEvents(show, run, active.events)
       show({
-        id: 'notify-target',
-        title: name + ' · ' + channel.needs,
-        detail: url ? channel.summary : 'Only use a trusted command. Fleet runs it with sh -c for each alert.',
-        initial: '',
-        masked: url,
-        placeholder: url ? 'Paste URL · input hidden' : '/absolute/path/to/notify.sh',
-        items: [],
-        hint: 'Enter save · Esc cancel',
-        pick: (target) => run([name, target.trim()]),
+        id: 'notify-channels',
+        title: 'Channels',
+        search: 'Search channels',
+        hint,
+        detail: override
+          ? 'FLEET_NOTIFY overrides automatic alerts. Tests use saved settings.'
+          : 'Enable alerts on any number of channels.',
+        items: active.destinations.map((d) => ({
+          value: d.channel,
+          label: d.channel + ' · ' + channelStatus(d),
+        })),
+        pick(name) {
+          channelMenu(
+            show,
+            run,
+            active.destinations.find((d) => d.channel === name)!,
+            active.groups.find((g) => g.channel === name),
+          )
+        },
       })
     },
   })
 }
 
-export type NotificationView = Omit<ReturnType<typeof choice>, 'target'> & { key: string } & ReturnType<
-    typeof notificationDetails
-  >
-export function notificationPicker(show: Show, run: Run, active: NotificationView) {
-  const override = active.source === 'FLEET_NOTIFY'
-  const saved = active.savedChannel
-  const detail = [active.events.length + ' of ' + Object.keys(events).length + ' events enabled · All repositories']
-  if (active.locked) detail.push('Credential unavailable · restore notify.key or turn off alerts and configure again.')
-  if (override) detail.push('FLEET_NOTIFY overrides the saved channel (' + clean(saved) + ') for this session.')
+function channelMenu(show: Show, run: Run, d: Channel, g?: Group) {
+  const { channel, configured, enabled, locked, separate, key } = d
+  const definition = channels[channel]
+  const url = definition.needs === 'URL'
+  const field = url ? (channel === 'telegram' ? 'Bot URL' : 'Webhook URL') : 'Command'
+  const action = (name: string, ...args: string[]) => run([name, channel, ...args], key)
+  const details = [channelHelp(d)]
+  if (g?.override) details.push('Environment settings override PR requests.')
+  if (separate) details.push('PR requests use a separate saved URL.')
   show({
-    id: 'notify',
-    explain: true,
-    title: 'Notifications · ' + clean(active.channel) + ' (' + active.source + ')',
-    detail: detail.join('\n'),
+    id: 'notify-channel-' + channel,
+    title: 'Channels · ' + channel,
+    detail: details.join('\n'),
     hint,
+    explain: true,
     requireEnter: true,
     items: [
-      { value: 'channel', label: 'Channel', description: 'Choose where alerts go' },
-      { value: 'events', label: 'Events', description: 'Choose when to be notified' },
-      ...(active.channel === 'off' || active.locked
-        ? []
-        : [{ value: 'test', label: 'Send test', description: 'Send a test to ' + clean(active.channel) }]),
-      ...(saved === 'off'
-        ? []
-        : [
-            {
-              value: 'off',
-              label: override ? 'Disable saved alerts' : 'Disable alerts',
-              description: override ? 'Keep the session override' : 'Stop alerts and remove the channel',
-            },
-          ]),
-      { value: 'groups', label: 'Group webhooks', description: 'Choose a group for PR requests' },
-      { value: 'history', label: 'History', description: 'Check which messages were sent' },
-    ],
-    pick(action) {
-      if (action === 'groups') return chooseGroup(show, run, active.groups)
-      if (action === 'history') return showHistory(show, active.history)
-      if (action === 'channel') return chooseChannel(show, run, saved, override)
-      if (action === 'events') return chooseEvents(show, run, active.events)
-      if (action === 'off')
-        return confirmAction(
-          show,
-          'Disable saved alerts?',
-          'Removes the saved alert channel for all repositories. Group webhooks stay active.',
-          'Disable',
-          () => run(['off']),
-        )
-      if (action === 'test') run(['test'], active.key)
-    },
-  })
-}
-
-type Group = NotificationView['groups'][number]
-function chooseGroup(show: Show, run: Run, groups: Group[]) {
-  show({
-    id: 'notify-groups',
-    title: 'Group webhooks',
-    detail: 'For PR review and merge requests only. Automatic alerts use the selected channel.',
-    hint,
-    items: groups.map((g) => ({
-      value: g.channel,
-      label: g.channel,
-      description:
-        (g.revision ? g.aliases.length + (g.aliases.length === 1 ? ' contact' : ' contacts') : 'Set up') +
-        (g.override ? ' · env override' : ''),
-    })),
-    pick(channel) {
-      const g = groups.find((item) => item.channel === channel)!
-      groupMenu(show, run, g)
-    },
-  })
-}
-
-function groupMenu(show: Show, run: Run, g: Group) {
-  const { channel, revision } = g
-  const action = (name: string, ...args: string[]) => run([name, channel, revision, ...args], undefined, true)
-  show({
-    id: 'notify-group-' + channel,
-    explain: true,
-    title: 'Chat group · ' + channel,
-    detail: g.override
-      ? 'Environment overrides PR requests. Tests use the saved webhook.'
-      : 'Saving sends nothing. Add contacts to @mention them in PR requests.',
-    hint,
-    requireEnter: true,
-    items: [
-      { value: 'save', label: revision ? 'Replace webhook' : 'Set webhook', description: 'Paste the group bot URL' },
-      ...(revision
+      ...(definition.needs
         ? [
-            { value: 'members', label: 'Contacts', description: 'Choose who you can @mention' },
-            { value: 'test', label: 'Send group test', description: 'Test without mentioning anyone' },
-            { value: 'remove', label: 'Remove group', description: 'Delete the webhook and contacts' },
+            {
+              value: 'save',
+              label: field,
+              description: separate
+                ? 'Change the alert URL'
+                : url
+                  ? 'Set where messages go'
+                  : 'Set a trusted local script',
+            },
           ]
+        : []),
+      ...(g && d.canMention
+        ? [{ value: 'contacts', label: 'Contacts', description: 'Choose who you can @mention' }]
+        : []),
+      ...(configured && !locked
+        ? [
+            {
+              value: 'test',
+              label: 'Send test',
+              description: url ? 'Test without mentioning anyone' : 'Send a test notification',
+            },
+          ]
+        : []),
+      ...(configured && (!locked || enabled)
+        ? [
+            {
+              value: 'toggle',
+              label: enabled ? 'Disable' : 'Enable',
+              description: enabled ? 'Pause automatic alerts' : 'Receive automatic alerts',
+            },
+          ]
+        : []),
+      ...(separate ? [{ value: 'pr', label: 'PR requests', description: 'Manage the separate PR address' }] : []),
+      ...(definition.needs && configured
+        ? [{ value: 'remove', label: 'Remove', description: 'Delete settings and contacts' }]
         : []),
     ],
     pick(value) {
-      if (value === 'members') return chooseMember(show, run, g)
+      if (value === 'toggle') return action(enabled ? 'disable' : 'enable')
+      if (value === 'test') return action('test')
+      if (value === 'pr' && g) return separateRequests(show, run, g)
+      if (value === 'contacts' && g) {
+        if (!g.revision)
+          return confirmAction(
+            show,
+            'Use this URL for PR requests?',
+            'You can add contacts after saving.',
+            'Use URL',
+            () => action('share'),
+          )
+        return chooseMember(show, run, g)
+      }
+      if (value === 'remove')
+        return confirmAction(
+          show,
+          'Remove ' + channel + '?',
+          'Deletes saved destinations and contacts and stops automatic alerts.',
+          'Remove',
+          () => action('remove'),
+        )
+      show({
+        id: 'notify-target',
+        title: channel + ' · ' + field,
+        detail: url ? definition.summary : 'Only use a trusted command. Fleet runs it with sh -c for each alert.',
+        initial: '',
+        masked: url,
+        placeholder: url ? 'Paste URL · input hidden' : '/absolute/path/to/notify.sh',
+        hint: 'Enter save · Esc cancel',
+        items: [],
+        pick(input) {
+          const save = () => action('save', input.trim())
+          if (configured)
+            return confirmAction(
+              show,
+              'Replace the ' + channel + ' destination?',
+              separate
+                ? 'Only automatic alerts will change.'
+                : g?.revision
+                  ? 'PR requests and alerts will use the new URL.'
+                  : 'Future alerts will use the new destination.',
+              'Replace',
+              save,
+            )
+          save()
+        },
+      })
+    },
+  })
+}
+
+function separateRequests(show: Show, run: Run, g: Group) {
+  const { channel, revision } = g
+  const action = (name: string, ...args: string[]) => run([name, channel, revision, ...args], undefined, true)
+  show({
+    id: 'notify-pr',
+    title: channel + ' · PR requests',
+    detail: 'These requests use a different URL from automatic alerts.',
+    hint,
+    requireEnter: true,
+    items: [
+      { value: 'save', label: 'Replace URL' },
+      { value: 'test', label: 'Send test' },
+      { value: 'remove', label: 'Remove PR address' },
+    ],
+    pick(value) {
       if (value === 'test')
         return confirmAction(
           show,
@@ -194,7 +252,7 @@ function groupMenu(show: Show, run: Run, g: Group) {
         )
       show({
         id: 'notify-group-url',
-        title: channel + ' · Group webhook',
+        title: channel + ' · PR requests',
         detail: 'Only for explicit PR requests. Use the group bot URL.',
         initial: '',
         masked: true,
@@ -275,7 +333,7 @@ function chooseMember(show: Show, run: Run, g: Group) {
         ],
         pick(action) {
           if (action === 'edit') return edit(name)
-          confirmAction(show, 'Remove ' + clean(name) + '?', channel + ' · Chat group', 'Remove', () =>
+          confirmAction(show, 'Remove ' + clean(name) + '?', channel + ' · Contacts', 'Remove', () =>
             run(['remove-member', channel, revision, name], undefined, true),
           )
         },

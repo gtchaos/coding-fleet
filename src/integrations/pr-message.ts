@@ -42,7 +42,7 @@ export function prepareGroup(channel: string, aliases: string[], text: string, e
   const key = 'FLEET_' + channel.toUpperCase()
   const override = groupOverride(channel, env)
   const saved = override ? undefined : savedGroup(channel)
-  if (!override && !saved) throw Error('Set up ' + channel + ' in /notify → Group webhooks')
+  if (!override && !saved) throw Error('Set up ' + channel + ' in /notify → Channels')
   const hook = saved?.hook ?? env[key + '_WEBHOOK']
   if (!hook || !bot.hook.test(hook)) throw Error('Check ' + key + '_WEBHOOK')
   const ids = new Set<string>()
@@ -57,7 +57,7 @@ export function prepareGroup(channel: string, aliases: string[], text: string, e
   } catch {
     throw Error(
       saved
-        ? 'Check names in /notify → Group webhooks → ' + channel + ' → Contacts'
+        ? 'Check names in /notify → Channels → ' + channel + ' → Contacts'
         : 'Check aliases and ' + key + '_MEMBERS',
     )
   }

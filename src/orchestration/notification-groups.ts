@@ -5,17 +5,27 @@ import {
   beginDelivery,
   finishDelivery,
   saveGroup,
+  writeGroup,
   saveMember,
   savedGroup,
   groupDirectory,
   deliveryHistory,
 } from '../store/notifications.ts'
-import { channels } from './channels.ts'
+import { saveCredential } from '../store/notification-credentials.ts'
+import { savedChannel, channelState, setEnabled, enabledChannels, update } from '../store/settings.ts'
+import { testChannel } from './notify.ts'
+import { channels, channelName } from './channels.ts'
 
 export function notificationDetails() {
   const groups = groupDirectory()
   return {
     history: deliveryHistory(),
+    destinations: Object.keys(channels)
+      .filter((name) => name !== 'off')
+      .map((channel) => {
+        const { target, ...state } = savedChannel(channel)
+        return { ...state, canMention: !!state.revision || validGroup(channel, target) }
+      }),
     groups: groupChannels.map((channel) => {
       const group = groups.find((g) => g.channel === channel)
       return {
@@ -59,4 +69,57 @@ export async function configureGroup(words: string[]) {
   if (action === 'save-member') need(!!id && validMember(channel, id), 'Invalid ' + channel + ' member ID')
   saveMember(channel, revision, value, action === 'save-member' ? id : undefined)
   return (action === 'save-member' ? 'Saved contact · ' : 'Removed contact · ') + value
+}
+
+export async function configureChannel(words: string[], key: string) {
+  need(!process.env.FLEET_ROLE, 'Only the user can change notifications')
+  const [action, name, value] = words
+  const channel = channelName(name)
+  need(channel !== 'off', 'Choose a channel')
+  if (action === 'test') return testChannel(channel, key)
+  const definition = channels[channel]
+  return update((s, db) => {
+    const state = channelState(db, channel)
+    need(key === state.key, 'Destination changed · reopen /notify')
+    const enabled = enabledChannels(s.notify)
+    const disable = () =>
+      setEnabled(
+        s,
+        enabled.filter((n) => n !== channel),
+      )
+    if (action === 'enable') {
+      need(state.configured && !state.locked, 'Configure this channel first')
+      if (!state.enabled) setEnabled(s, [...enabled, channel])
+      return 'Enabled alerts · ' + channel
+    }
+    if (action === 'disable') {
+      disable()
+      return 'Disabled alerts · ' + channel
+    }
+    need(!!definition.needs, 'This channel needs no setup')
+    if (action === 'share') {
+      need(!state.revision && validGroup(channel, state.target), 'Check the bot URL')
+      writeGroup(db, channel, state.target, '')
+      saveCredential(db, 'alert:' + channel, '')
+      return 'PR requests enabled · ' + channel + ' · Add contacts in Channels'
+    }
+    if (action === 'remove') {
+      disable()
+      saveCredential(db, 'alert:' + channel, '')
+      if (state.revision) writeGroup(db, channel, '', state.revision)
+      return 'Removed channel · ' + channel
+    }
+    need(
+      action === 'save' && !!value?.trim() && (definition.accepts?.(value) ?? true),
+      'Check the ' + channel + ' destination',
+    )
+    if (state.separate || !validGroup(channel, value)) {
+      need(state.separate || !state.revision, 'Use a valid ' + channel + ' bot URL to keep contacts')
+      saveCredential(db, 'alert:' + channel, value)
+    } else {
+      writeGroup(db, channel, value, state.revision)
+      saveCredential(db, 'alert:' + channel, '')
+    }
+    return 'Saved channel · ' + channel + (state.enabled ? '' : ' · Alerts off')
+  })
 }

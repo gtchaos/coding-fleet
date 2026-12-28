@@ -57,7 +57,7 @@ To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm 
 
 ## PR review requests
 
-Set up a group webhook and contacts in `/notify` → **Group webhooks**. Ask the leader “请在飞书上让老王再 Review 一下这个 PR” or “Ask Ada in Slack to merge #42 if ready.” Check the recipients and PR link before choosing **Send**.
+Open `/notify` → **Channels**, choose a service and add its bot URL and **Contacts**. You can test each channel and enable alerts independently. Ask the leader “请在飞书上让老王再 Review 一下这个 PR” or “Ask Ada in Slack to merge #42 if ready.” Check the recipients and PR link before choosing **Send**.
 
 ```sh
 fleet pr notify --channel=feishu --mention=老王 --request=merge
