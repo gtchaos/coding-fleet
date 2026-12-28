@@ -68,6 +68,21 @@ export const commands: Record<string, CommandSpec> = {
     enable: spec('Enable automatic alerts on one channel', 'CHANNEL'),
     disable: spec('Pause alerts and keep the destination', 'CHANNEL'),
   }),
+  storage: spec('Manage profile backups and workspace conversations', '', '', {
+    status: spec('Show profile size, reusable space and backup health'),
+    backup: spec('Create and verify a private SQLite snapshot'),
+    backups: spec('List local snapshots and their paths'),
+    restore: spec('Replace this profile from a local snapshot after a safety backup', 'BACKUP-ID', 'confirm'),
+    import: spec('Copy read-only chat history from a trusted Fleet SQLite snapshot into this workspace', 'FILE'),
+    imported: spec('List imported conversations'),
+    read: spec('Read an imported conversation', 'SAVED-ID'),
+    archive: spec('Hide an idle conversation from the list', 'NAME'),
+    archived: spec('List archived conversations'),
+    unarchive: spec('Show an archived conversation again', 'NAME'),
+    delete: spec('Delete an archived or imported conversation after a safety backup', 'NAME|SAVED-ID', 'confirm'),
+    clean: spec('Preview old notification records or remove them with --confirm', '', 'confirm'),
+    compact: spec('Reclaim unused SQLite pages'),
+  }),
   remote: spec('Observe a workspace from a paired browser', '', '', {
     serve: spec(
       'Run the gateway. --tailscale sets up private HTTPS and shows a pairing QR in the terminal',
@@ -165,7 +180,7 @@ const examples: Record<string, string[]> = {
   ],
 }
 export const bool = new Set(
-  'design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human tailscale qr allow-all'.split(
+  'confirm design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human tailscale qr allow-all'.split(
     ' ',
   ),
 )
@@ -205,10 +220,10 @@ const groups: [string, string[]][] = [
   ['Recovery', ['stop', 'resume', 'handoff', 'recover', 'cleanup']],
   ['Messages', ['send', 'inbox', 'ask', 'reply', 'gates']],
   ['Delivery', ['verify', 'audit', 'gate', 'approve', 'repair', 'pr']],
-  ['Setup', ['discover', 'notify', 'remote', 'skills', 'update']],
+  ['Setup', ['storage', 'discover', 'notify', 'remote', 'skills', 'update']],
   ['Agent protocol', ['init', 'dispatch', 'claim', 'brief', 'bind', 'finish', 'ack', 'wake']],
 ]
-const unscoped = new Set(['list', 'doctor', 'discover', 'update', 'skills', 'verify', 'notify', 'tui'])
+const unscoped = new Set(['storage', 'list', 'doctor', 'discover', 'update', 'skills', 'verify', 'notify', 'tui'])
 const globals = ['repo', 'run', 'json', 'help', 'version']
 function supported(name: string, key: string) {
   if (key === 'help' || key === 'version') return true

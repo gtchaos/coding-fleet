@@ -91,7 +91,11 @@ export async function inspect(
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
-  const ws = selectRuns(workspace, a.op === 'list' || a.resume ? undefined : fleet)
+  const ws = selectRuns(
+    workspace,
+    a.op === 'list' || a.resume ? undefined : fleet,
+    ['list', 'observe', 'chatHistory'].includes(a.op),
+  )
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
   if (a.op === 'chatHistory') {

@@ -89,6 +89,11 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shu
       (role === undefined && !turn) || (method === 'dispatch' && role === 'leader'),
       'Only a user can control the dashboard',
     )
+    if (method === 'storage') {
+      const { storage } = await import('../../../store/storage.ts')
+      shutdown.throwIfAborted()
+      return { value: await storage(workspace, req.args, signal) }
+    }
     if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
       const { workspaceRequest } = await import('./runs/conversation.ts')
       shutdown.throwIfAborted()

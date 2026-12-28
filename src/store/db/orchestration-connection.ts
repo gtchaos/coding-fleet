@@ -69,13 +69,7 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
       db,
       mode + '_run',
       () => {
-        const { v, app } = db
-          .prepare('SELECT user_version AS v, application_id AS app FROM pragma_user_version, pragma_application_id')
-          .get()!
-        need(
-          v === version && app === application,
-          'Unknown Fleet database version. Check the selected profile and Fleet version.',
-        )
+        checkVersion(db)
         return fn(db)
       },
       mode,
@@ -92,4 +86,14 @@ export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
 // Keep Git work, process startup and observers outside the global write lock.
 export function transaction<T>(fn: (db: DatabaseSync) => T): T {
   return withDatabase('write', fn)
+}
+
+export function checkVersion(db: DatabaseSync) {
+  const { v, app } = db
+    .prepare('SELECT user_version AS v, application_id AS app FROM pragma_user_version, pragma_application_id')
+    .get()!
+  need(
+    v === version && app === application,
+    'Unknown Fleet database version. Check the selected profile and Fleet version.',
+  )
 }

@@ -31,6 +31,11 @@ const specs = {
   },
   model: { description: 'Set the selected agent’s model and reasoning effort' },
   permissions: { description: 'Choose permissions again on the next new chat' },
+  storage: {
+    description: 'Manage backups, archived chats and disk space',
+    argumentHint: '[backup | archive NAME | unarchive NAME | imported | clean | compact]',
+    unrecalled: true,
+  },
   usage: { description: 'Agent limits, project and global token history' },
   doctor: { description: 'Check local tools, sign-in and workspace access' },
   ps: { description: 'View or stop a background terminal or local command' },

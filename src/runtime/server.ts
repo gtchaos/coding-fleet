@@ -25,6 +25,13 @@ export async function serve(idleMs = 60000) {
   })
   process.umask(0o077)
   const close = retainConnections()
+  // Back up on the first active minute and while the profile remains in use.
+  const maintain = async () => {
+    const { automaticBackup } = await import('../store/db/backups.ts')
+    if (!stopping) automaticBackup()
+  }
+  setTimeout(maintain, 1500).unref()
+  setInterval(maintain, 60000).unref()
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
