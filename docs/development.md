@@ -12,6 +12,14 @@ Run `npm run format`, then `npm run typecheck`, `npm run lint` and [choose tests
 
 Tests use temporary Git repositories and simulated agents. On macOS, enable keyboard tests with `export FLEET_TEST_PTY_PYTHON="$(command -v python3)"` using Python 3.9 or later.
 
+To measure cold chat startup locally, run the terminal regression with timing diagnostics:
+
+```sh
+FLEET_TEST_STARTUP_TIMINGS=1 node --test --test-name-pattern='a cold start keeps' tests/live.test.ts
+```
+
+The test measures launch to the first typed draft appearing, then Enter to the first visible queued state. It uses an isolated profile and a simulated agent; it does not measure provider latency. The screen is polled, so repeat runs and compare medians on the same idle machine. The durations are diagnostics, not pass/fail thresholds.
+
 ## Architecture diagram
 
 Edit the [text diagram](design.md) directly in Markdown. Keep it aligned in a monospace font. For the [README](../README.md#how-it-works), edit the [Graphviz source](images/architecture.dot) and render the PNG from the repository root.
