@@ -64,8 +64,8 @@ export const commands: Record<string, CommandSpec> = {
     test: spec('Send a test notification'),
   }),
   remote: spec('Observe a workspace from a paired browser', '', '', {
-    serve: spec('Run a loopback gateway in the foreground', '', 'workspace port origin'),
-    pair: spec('Issue a single-use code. Observe only unless explicitly granted', '', 'allow'),
+    serve: spec('Run a loopback gateway in the foreground', '', 'workspace port origin extra-origin extra-port'),
+    pair: spec('Issue a single-use code. Observe only unless explicitly granted', '', 'allow origin'),
     devices: spec('List paired browsers'),
     revoke: spec('Disconnect and forget a browser', 'DEVICE'),
     stop: spec('Close remote access and leave agents running'),
