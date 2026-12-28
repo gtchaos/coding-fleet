@@ -60,7 +60,7 @@ export function registry(dir: string, key: string) {
       offer = { allow, code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
       return offer.code
     },
-    exchange(code: string) {
+    exchange(code: string, replace?: string) {
       if (
         !offer ||
         Date.now() >= offer.expires ||
@@ -70,7 +70,7 @@ export function registry(dir: string, key: string) {
         return
       const token = randomBytes(32).toString('base64url')
       save([
-        ...devices.filter(valid),
+        ...devices.filter((d) => valid(d) && d.id !== replace),
         { id: randomUUID(), paired: new Date().toISOString(), digest: hash(token), allow: offer.allow },
       ])
       offer = undefined

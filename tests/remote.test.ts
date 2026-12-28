@@ -99,6 +99,7 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const { frame, reader } = await read(list)
   const run = frame.snapshot.runs[0]
   assert.equal(run.needs, 2)
+  assert.equal(run.onHost, 1)
   assert.ok(!JSON.stringify(frame).includes(r.cwd))
   await reader.cancel()
   const detail = await read(await get('/events/' + run.id, token))
@@ -335,7 +336,7 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
             host: new URL(origin).host,
             origin,
             'content-type': 'text/plain',
-            authorization: 'Bearer ' + (token ?? ''),
+            ...(token ? { authorization: 'Bearer ' + token } : {}),
           },
         },
         (res) => {
@@ -373,4 +374,94 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   const exit = once(host, 'exit')
   local('stop')
   assert.equal((await exit)[0], 0)
+})
+
+test('mobile creation requires an explicit grant and atomically starts one ask-mode conversation', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'codex',
+    `require('fs').appendFileSync('invocations','start\\n')
+console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+console.log(JSON.stringify({type:'turn.completed'}))`,
+  )
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  const ws = workspace(r.cwd)
+  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  const probe = net.createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const port = (probe.address() as net.AddressInfo).port
+  await once(probe.close(), 'close')
+  const origin = new URL('http://127.0.0.1:' + port)
+  const devices = registry(deviceDirectory(), scope(ws, origin.origin))
+  const { server } = gateway(ws, origin, devices)
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const grant = (...allow: Capability[]) => devices.exchange(devices.invite(allow))!
+  const post = (token: string, action: string, input: object) =>
+    fetch(origin.origin + '/actions/' + action, {
+      method: 'POST',
+      headers: { origin: origin.origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify(input),
+    })
+  const requestId = randomUUID()
+  const input = { agent: 'codex', message: 'Explain\nthis project', requestId }
+  const original = grant()
+  const exchange = (code: string) =>
+    fetch(origin.origin + '/pair', {
+      method: 'POST',
+      headers: { origin: origin.origin, 'content-type': 'text/plain', authorization: 'Bearer ' + original },
+      body: code,
+    })
+  const invite = devices.invite(['chat', 'create'])
+  assert.equal((await exchange('0'.repeat(16))).status, 401)
+  assert.ok(devices.identify(original))
+  const token = await (await exchange(invite)).text()
+  assert.equal(devices.identify(original), undefined)
+  assert.equal(devices.list().length, 1)
+  assert.deepEqual(await (await post(token, 'created', { requestId })).json(), { status: 'unknown' })
+  assert.equal((await post(grant('chat'), 'create', input)).status, 403)
+  assert.equal((await post(token, 'create', { ...input, permissions: 'auto' })).status, 400)
+  assert.equal((await post(token, 'create', { ...input, agent: '/bin/sh' })).status, 422)
+  const [a, b] = await Promise.all([post(token, 'create', input), post(token, 'create', input)])
+  assert.equal(a.status, 200)
+  assert.equal(b.status, 200)
+  const first = await a.json(),
+    second = await b.json()
+  assert.equal(first.runId, second.runId)
+  assert.notEqual(first.duplicate, second.duplicate)
+  assert.deepEqual(await (await post(token, 'created', { requestId })).json(), { status: 'queued', runId: first.runId })
+  assert.equal((await post(token, 'create', { ...input, message: 'changed' })).status, 409)
+  assert.deepEqual(await (await post(grant('chat', 'create'), 'created', { requestId })).json(), { status: 'unknown' })
+  const { read, selectRuns } = await import('../src/store/store.ts')
+  const runs = selectRuns(ws)
+  assert.equal(runs.list.length, 1)
+  const dir = runs.runDir(runs.list[0])
+  const release = acquire(ws.home, '.starting')!
+  try {
+    assert.equal((await post(token, 'create', input)).status, 503)
+  } finally {
+    release()
+  }
+  assert.equal(identity(dir), first.runId)
+  assert.equal(read(dir).permissions, 'ask')
+  assert.equal(read(dir).mail.filter((m) => m.body === input.message).length, 1)
+  const leader = await until(
+    () => read(dir).leader,
+    'mobile start',
+    (l) => l.runs.length > 0 && ['idle', 'blocked'].includes(l.state),
+    30000,
+  )
+  assert.equal(leader.state, 'idle', leader.error)
+  r.stub('codex', '', 'process.exit(1)')
+  assert.equal((await (await post(token, 'create', input)).json()).runId, first.runId)
+  assert.equal((await post(token, 'create', { ...input, requestId: randomUUID() })).status, 422)
+  assert.equal(fs.readFileSync(r.cwd + '/invocations', 'utf8'), 'start\n')
 })

@@ -158,7 +158,7 @@ export const bool = new Set(
 )
 export const many = new Set(['option', 'protect', 'ack'])
 const labels: Record<string, string> = {
-  allow: 'chat,decision,stop',
+  allow: 'chat,create,decision,stop',
   agent: 'TOOL',
   timeout: 'SECONDS',
   resume: 'ID',

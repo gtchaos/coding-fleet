@@ -35,6 +35,10 @@ function detail(state: Fleet, dir: string, id: string) {
       ...tasks.map((t) => ({ ...participant(t.id, t.agent.tool, t.state, t.runs.at(-1)), ...remoteTargets(t.id, t) })),
       ...(audit ? [participant('review', state.reviewer?.tool ?? 'native', audit.state, audit.run)] : []),
     ],
+    approvals: gates(state).flatMap((id, index) => {
+      const q = questions.find((m) => m.id === id)
+      return q?.permission || q?.approval ? [{ index, kind: q.permission ? 'tool' : 'approval' }] : []
+    }),
     questions: gates(state).flatMap((id, index) => {
       const q = questions.find((m) => m.id === id)
       return q && !q.permission && !q.approval ? [{ index, id, body: clean(q.body), options: q.options ?? [] }] : []
@@ -74,6 +78,12 @@ export async function observe(ws: ReturnType<typeof selectRuns>, selected: strin
     try {
       const dir = ws.runDir(name)
       const { id, state: s } = loadRun(dir, 'none')
+      const waiting = gates(s)
+      const onHost = waiting.length
+        ? loadRun(dir, { ids: waiting }).state.mail.filter(
+            (m) => waiting.includes(m.id) && (m.permission || m.approval),
+          ).length
+        : 0
       runs.push({
         id,
         title: clean(s.title || s.leader?.goal || s.tasks[0]?.goal || name).slice(0, 180),
@@ -82,7 +92,8 @@ export async function observe(ws: ReturnType<typeof selectRuns>, selected: strin
           s.tasks.some((t) => t.state === 'running') || s.audits.at(-1)?.state === 'running'
             ? 'running'
             : (s.leader?.state ?? (s.tasks.every((t) => t.state === 'done') ? 'done' : 'idle')),
-        needs: gates(s).length,
+        needs: waiting.length,
+        onHost,
         agents: s.tasks.length + Number(!!s.leader),
       })
       if (selected === id) {
