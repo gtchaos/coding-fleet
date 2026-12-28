@@ -436,8 +436,6 @@ export function createLiveLeader(
           edit(dir, (s) => {
             const last = s.leader?.runs.at(-1)
             if (!last || last.id !== id || last.state !== 'running') return
-            delete last.live
-            delete last.mark
             loseTurn(s, last, 'Interrupted to release the session')
           })
         } catch {}

@@ -51,7 +51,7 @@ export function dispatch(
     // Git may have completed after the host died. Preserve the new worktree
     // and instruction for explicit recovery instead of losing the checkout.
     if (!alive(pid)) {
-      return recordFailure(dir, s, t, id, 'Dispatcher exited during checkout')
+      return recordFailure(dir, s, t, id, pid, 'Dispatcher exited during checkout')
     }
     t.dispatch = { id, pid, startedAt: new Date().toISOString() }
     delete t.dispatchError
@@ -81,17 +81,20 @@ export async function dispatchedRun(dir: string, name: string, a: Fields) {
 export function failStart(dir: string, name: string, attempt: string, pid: number, reason: string) {
   return edit(dir, (s) => {
     const t = task(s, name)
-    // A repeated report, after a reply was lost.
-    if (!t.dispatch && s.mail.some((m) => m.kind === 'dispatch_failed' && m.attempt === attempt))
-      return { value: { state: t.state, error: t.dispatchError }, wake: s.leader ? dir : undefined }
+    // Retry by the original reservation even if a newer attempt is already running.
+    const saved = s.mail.find(
+      (m) => m.kind === 'dispatch_failed' && m.attempt === attempt && m.from === name && m.dispatchOwner === pid,
+    )
+    if (saved) return { value: { state: saved.phase, error: saved.body }, wake: s.leader ? dir : undefined }
     need(t.dispatch && t.dispatch.id === attempt && t.dispatch.pid === pid, 'Worker reservation changed')
-    return recordFailure(dir, s, t, attempt, reason)
+    return recordFailure(dir, s, t, attempt, pid, reason)
   })
 }
 
-function recordFailure(dir: string, s: Fleet, t: Task, id: string, reason: string) {
+function recordFailure(dir: string, s: Fleet, t: Task, id: string, pid: number, reason: string) {
   const result = failedDispatch(t, reason)
   post(s, t.id, s.leader ? 'leader' : 'user', result.error, id, 'dispatch_failed', {
+    dispatchOwner: pid,
     outcome: 'failed',
     phase: t.state,
   })

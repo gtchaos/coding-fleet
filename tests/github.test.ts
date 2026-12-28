@@ -697,10 +697,26 @@ test('follow-up outlasts a GitHub outage and a killed monitor, and reports a con
   await until(read, 'the monitor to be gone', unwatched)
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   const { sessionChannel } = await import('../src/runtime/rpc/session.ts')
-  const channel = sessionChannel({ method: 'leaderStream', dir, env: r.env }, () => {})
-  channel.done.catch(() => {})
-  t.after(() => channel.detach())
-  await until(read, 'a new monitor', (s) => s.follow.pid && s.follow.pid !== pid)
+  async function reopen(previous: number) {
+    const channel = sessionChannel({ method: 'leaderStream', dir, env: r.env }, () => {})
+    channel.done.catch(() => {})
+    try {
+      const restarted = await until(read, 'a new monitor', (s) => s.follow.pid && s.follow.pid !== previous)
+      return restarted.follow.pid
+    } finally {
+      channel.detach()
+    }
+  }
+  const replacement = await reopen(pid)
+  process.kill(replacement, 'SIGKILL')
+  await until(read, 'the replacement to be gone', unwatched)
+  // Reopen from the state a crash before the first claim would have left.
+  const unclaimed = read()
+  delete unclaimed.follow.pid
+  delete unclaimed.follow.startedAt
+  unclaimed.follow.phase = 'review'
+  r.replaceState(unclaimed)
+  await reopen(replacement)
   r.call('pr', 'pause')
 })
 

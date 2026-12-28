@@ -11,7 +11,8 @@ import { stalled } from '../src/agents/agents.ts'
 import { classifyFailure } from '../src/agents/stream.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { connectLeader } from '../src/orchestration/leader-host.ts'
-import { chatSendLeader, finishLeaderTurn, reply, send } from '../src/orchestration/leader.ts'
+import { dispatch, failStart } from '../src/orchestration/dispatch.ts'
+import { continueLostLeader, chatSendLeader, finishLeaderTurn, reply, send } from '../src/orchestration/leader.ts'
 import {
   failedDispatch,
   inbox,
@@ -130,6 +131,47 @@ test('a result outlives a busy Run and the Runtime that was taking it', { timeou
   // What the worker left running could still have written to its checkout.
   const child = Number(fs.readFileSync(path.join(r.tmp, 'child-api'), 'utf8'))
   await until(() => !running(child), 'the child to end')
+})
+
+test('a duplicate failure gets its own receipt across later reservations', (t) => {
+  const r = managed(t)
+  const pid = process.pid,
+    first = randomUUID(),
+    second = randomUUID()
+  dispatch(r.dir, 'api', { pid, id: first })
+  const receipt = failStart(r.dir, 'api', first, pid, 'a'.repeat(499) + '😀').value
+  dispatch(r.dir, 'api', { pid, id: second })
+  const replay = () => failStart(r.dir, 'api', first, pid, 'changed').value
+  assert.deepEqual(replay(), receipt)
+  assert.equal(r.state().tasks[0].dispatch?.id, second)
+  assert.throws(() => failStart(r.dir, 'api', first, pid + 1, 'wrong'), /reservation changed/)
+  failStart(r.dir, 'api', second, pid, 'second')
+  assert.deepEqual(replay(), receipt)
+  assert.equal(r.state().tasks[0].dispatchError, 'second')
+  assert.equal(r.state().mail.length, 2)
+})
+
+test('a dead live leader without a session releases the Run for archiving', (t) => {
+  const r = managed(t)
+  lead(r, [
+    {
+      id: 'lost',
+      state: 'running',
+      live: randomUUID(),
+      mark: 3,
+      owner: deadPid(),
+      startedAt: at(),
+      log: r.dir + '/lost.log',
+    },
+  ])
+  r.change((s) => {
+    s.leader.state = 'running'
+  })
+  continueLostLeader(r.dir)
+  const s = r.state()
+  assert.equal(s.leader.state, 'blocked')
+  assert.equal(s.leader.runs[0].state, 'interrupted')
+  assert.equal(r.call('storage', 'archive', 'demo').action, 'archive')
 })
 
 test('a wake continues a leader whose process is gone', async (t) => {
