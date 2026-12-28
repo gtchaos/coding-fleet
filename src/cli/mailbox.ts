@@ -1,7 +1,8 @@
 import type { Fields, Message } from '../types.ts'
 import { cleanEnv } from '../agents/stream.ts'
 import { workspace } from '../store/workspace.ts'
-import { callRuntime } from '../runtime/rpc/client.ts'
+import { setTimeout as delay } from 'node:timers/promises'
+import { callRuntime, undelivered } from '../runtime/rpc/client.ts'
 import type { MailboxMethod } from '../runtime/rpc/protocol.ts'
 
 export async function mailboxCommand(method: MailboxMethod, name: string | undefined, a: Fields, sub?: string) {
@@ -38,6 +39,11 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
       ...caller,
       method: 'answer',
       args: { id: question.id, wait: end - Date.now() },
+    }).catch(async (error) => {
+      // Asking for the answer again changes nothing, so a Runtime that went away does not end the wait.
+      if (!undelivered(error)) throw error
+      await delay(500)
+      return { value: null }
     })
     if (!value) continue
     if (question.approval && (value as Message).body === 'reject') throw Error('Human approval rejected. Stop work.')

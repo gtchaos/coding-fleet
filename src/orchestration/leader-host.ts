@@ -1,5 +1,6 @@
 /** Owns the live leader outside the dashboard. Closing the dashboard ends the view, never the turn. */
 import { AsyncLocalStorage } from 'node:async_hooks'
+import fs from 'node:fs'
 import { binding } from '../store/db/runs/binding.ts'
 import { sessionChannel } from '../runtime/rpc/session.ts'
 import { fileURLToPath } from 'node:url'
@@ -156,6 +157,19 @@ async function host(dir: string) {
   process.send?.({ ready: true }, undefined, undefined, () => {})
   live.warm()
   live.pump()
+  // The dashboard asks for a turn only while it polls. A page, a dialog or a suspended terminal must not hold up the team.
+  let soon: NodeJS.Timeout | undefined
+  const look = () => {
+    if (soon) return
+    soon = setTimeout(() => {
+      soon = undefined
+      if (!leaving) live.pump()
+    }, 200).unref()
+  }
+  const watcher = fs.watch(dir, look)
+  watcher.on('error', () => watcher.close())
+  watcher.unref()
+  setInterval(look, 10000).unref()
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

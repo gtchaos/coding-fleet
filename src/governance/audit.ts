@@ -1,4 +1,5 @@
 import { requirePlan } from '../store/workspace.ts'
+import type { Background } from '../orchestration/protocol.ts'
 import type { Launched, AcpOptions, Task, Fields, Audit, CheckRecord, Isolated, Fleet } from '../types.ts'
 import { designInput, instructions, nativeBrief, reviewGoals } from './brief.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -198,7 +199,7 @@ function validChecks(s: Fleet, a: CheckRecord | undefined) {
   )
 }
 
-export async function audit(dir: string, options: Fields) {
+export async function audit(dir: string, options: Fields, background?: Background) {
   const { state: s, record: a } = edit(dir, (s) => {
     requirePlan(s)
     need(
@@ -247,7 +248,9 @@ export async function audit(dir: string, options: Fields) {
       need(state.audits.at(-1)!.id === a.id, 'Audit superseded')
       state.audits[state.audits.length - 1] = a
       if (a.plan && a.state === 'pass') state.designApproval = a.id
+      if (a.state !== 'running') background?.settled(state, a)
     })
+  background?.started({ id: a.id, commit: a.commit })
   const launch = async (argv: string[], cwd: string, log: string, env: NodeJS.ProcessEnv, acp?: AcpOptions) => {
     const result = await execute(
       argv,

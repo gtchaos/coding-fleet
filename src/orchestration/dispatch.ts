@@ -92,6 +92,9 @@ export async function dispatchedRun(dir: string, name: string, a: Fields) {
 export function failStart(dir: string, name: string, attempt: string, pid: number, reason: string) {
   return edit(dir, (s) => {
     const t = task(s, name)
+    // A repeated report, after a reply was lost.
+    if (!t.dispatch && s.mail.some((m) => m.kind === 'dispatch_failed' && m.attempt === attempt))
+      return { value: { state: t.state, error: t.dispatchError }, wake: s.leader ? dir : undefined }
     need(t.dispatch && t.dispatch.id === attempt && t.dispatch.pid === pid, 'Worker reservation changed')
     return recordFailure(dir, s, t, attempt, reason)
   })

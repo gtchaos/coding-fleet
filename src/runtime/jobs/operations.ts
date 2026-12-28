@@ -1,4 +1,5 @@
-import { actor } from '../../orchestration/protocol.ts'
+import { actor, reportChecks, type Background } from '../../orchestration/protocol.ts'
+import { background } from './client.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
 import { leaderWork } from '../../store/rules.ts'
@@ -20,7 +21,8 @@ async function loadCommand<T>(loading: Promise<T>) {
   return command
 }
 
-export async function perform(request: Operation) {
+/** `accept` answers the caller while the operation goes on. The caller may then leave without ending it. */
+export async function perform(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, args: a, dir } = request
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
   if (cmd === 'notice') return deliverNotice({ event: a.event, title: a.title, body: a.body }, a.run, a.root)
@@ -43,11 +45,11 @@ export async function perform(request: Operation) {
       (s) => {
         if (turn || s.leader) need(actor(s) === 'leader', 'Stale leader')
       },
-      () => execute(request),
+      () => execute(request, accept),
     )
   return execute(request)
 }
-async function execute(request: Operation) {
+async function execute(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, name, args: a, sub } = request
   let dir = request.dir
   const { FLEET_ROLE: role, FLEET_TURN: turn } = process.env
@@ -68,24 +70,45 @@ async function execute(request: Operation) {
     if (role) dir = location(repo, plan.name).dir!
   } else {
     need(text(dir), 'Missing Run directory')
-    result = await runOperation(request)
+    // Checks and reviews can take longer than an agent's shell waits for a command, and than its turn lasts.
+    if (role === 'leader' && turn && accept && (cmd === 'audit' || cmd === 'finish')) {
+      let accepted = false
+      const watch: Background = {
+        started(receipt) {
+          accepted = true
+          countWork(dir, turn)
+          accept({ ...receipt, state: 'running', next: 'Fleet wakes you with the result. End the turn.' })
+        },
+        settled: (s, record) => reportChecks(s, cmd === 'audit' ? 'review' : name!, record),
+      }
+      try {
+        result = await runOperation(request, watch)
+      } finally {
+        if (accepted) background(dir, 'wake')
+      }
+      if (accepted) return result
+    } else result = await runOperation(request)
   }
   if (
     role === 'leader' &&
     turn &&
     leaderWork(cmd, sub, name) &&
     (!['audit', 'gate', 'dispatch'].includes(cmd) || ['pass', 'passed'].includes(result.state))
-  ) {
-    edit(dir, (s) => {
-      const last = s.leader?.runs.at(-1)
-      if (s.leader?.state === 'running' && (last?.id === turn || last?.live === turn))
-        s.leader.actions = (s.leader.actions ?? 0) + 1
-    })
-  }
+  )
+    countWork(dir, turn)
   return result
 }
 
-async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Promise<Fields> {
+/** Count a command that moved the work, for as long as the turn that ran it lasts. */
+function countWork(dir: string, turn: string) {
+  edit(dir, (s) => {
+    const last = s.leader?.runs.at(-1)
+    if (s.leader?.state === 'running' && (last?.id === turn || last?.live === turn))
+      s.leader.actions = (s.leader.actions ?? 0) + 1
+  })
+}
+
+async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, watch?: Background): Promise<Fields> {
   switch (cmd) {
     case 'pr': {
       if (sub === 'notify') {
@@ -103,7 +126,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Pr
     case 'repair':
       return amend(dir, cmd, a)
     case 'audit':
-      return audit(dir, a)
+      return audit(dir, a, watch)
     case 'gate':
       return gate(dir)
     case 'wake': {
@@ -147,7 +170,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation): Pr
     case 'claim':
       return claim(dir, name)
     case 'finish':
-      return finish(dir, name, a)
+      return finish(dir, name, a, watch)
     case 'cleanup':
       return cleanup(dir, name, a)
     case 'bind':

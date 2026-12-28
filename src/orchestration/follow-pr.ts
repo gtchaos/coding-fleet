@@ -5,7 +5,7 @@ import type { Fields, Fleet } from '../types.ts'
 import { alive } from '../agents/agents.ts'
 import { gate } from '../governance/audit.ts'
 import { commit, need } from '../governance/git.ts'
-import { checks, github } from '../integrations/github.ts'
+import { checks, github, GithubUnreachable } from '../integrations/github.ts'
 import { edit, read } from '../store/store.ts'
 import { mayTurn, prRepairLimit, quiet, repairsLeft } from '../store/rules.ts'
 import { delivery, sameMonitor } from './delivery.ts'
@@ -24,6 +24,8 @@ export function reviewAction(p: Fields, head: string) {
   const threads: Fields[] = p.reviewThreads.nodes.filter((t: Fields) => t.isResolved !== true)
   const changes = reviews.filter((r) => r.state === 'CHANGES_REQUESTED')
   const ci = last.statusCheckRollup?.state
+  // Merging the base in would bring changes from outside the plan, which the audit refuses. A person decides.
+  if (p.mergeStateStatus === 'DIRTY') return 'conflict'
   if (
     ci === 'FAILURE' ||
     ci === 'ERROR' ||
@@ -45,6 +47,9 @@ export function reviewAction(p: Fields, head: string) {
   return p.mergeStateStatus === 'CLEAN' && p.isDraft === false ? 'merge' : 'blocked'
 }
 
+/** Whether a follow-up that should go on has lost its monitor. A monitor that ends by itself releases the PR. */
+export const unwatched = (s: Fleet) =>
+  !!s.follow?.pid && !finished.includes(s.follow.phase) && !alive(s.follow.pid, s.follow.startedAt)
 const finished = ['paused', 'merged', 'closed', 'exhausted', 'failed']
 function updateReview(s: Fleet, p: Fields) {
   const state = p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state
@@ -107,8 +112,8 @@ function inspect(client: ReturnType<typeof github>, f: Fields) {
       p.baseRefName === f.base &&
       p.headRefName === f.branch &&
       p.isCrossRepository === false &&
-      p.headRefOid === f.head,
-    'PR identity changed',
+      [f.head, f.pushing].includes(p.headRefOid),
+    'PR changed outside Fleet. Finish it on GitHub',
   )
   return p
 }
@@ -155,7 +160,9 @@ export function pollPR(dir: string, startedAt?: string) {
   if (p.state === 'MERGED' || p.state === 'CLOSED') return finish(dir, f, client, p, p.state.toLowerCase())
   need(p.state === 'OPEN' && !p.isDraft, 'Expected an open, ready PR')
   if (f.phase === 'merging') throw Error('Check the previous merge request on GitHub')
-  const action = reviewAction(p, f.head)
+  // An outage may have hidden that the repair was pushed. Publishing it again only records it.
+  const pushed = f.phase === 'repairing' && p.headRefOid !== f.head
+  const action = pushed ? 'repair' : reviewAction(p, f.head)
   if (!quiet(s) || s.leader?.gate || s.tasks.some((t) => t.gate || t.userStopped)) return
   if (f.phase === 'repairing') {
     // A turn can end after the gate but before publication. Reuse the same
@@ -250,17 +257,27 @@ export function pollPR(dir: string, startedAt?: string) {
   finish(dir, f, client, after, 'merged')
 }
 
+// Reviews take days. The monitor asks GitHub once a minute and costs no model tokens.
+const followFor = 7 * 24 * 3600_000
+
 export async function followPR(dir: string, retry = false) {
   const { startedAt } = await monitorRequest(dir, { op: 'claim', retry })
   let error: string | undefined
   try {
-    const until = Date.now() + 24 * 3600_000
+    const until = Date.now() + followFor
     for (;;) {
-      pollPR(dir, startedAt)
+      let pause = 60_000
+      try {
+        pollPR(dir, startedAt)
+      } catch (e) {
+        // Every step reads the PR again before it writes, so the next look settles whether one went through.
+        if (!(e instanceof GithubUnreachable)) throw e
+        pause = /rate limit|HTTP 429/i.test(e.message) ? 60_000 : 15_000
+      }
       const f = current(read(dir))
       if (!sameMonitor(f, { pid: process.pid, startedAt }) || finished.includes(f.phase)) break
       need(Date.now() < until, 'PR follow-up timed out')
-      await delay(60_000)
+      await delay(pause)
     }
   } catch (e) {
     error = String(e).slice(0, 240)

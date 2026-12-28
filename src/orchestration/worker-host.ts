@@ -8,6 +8,7 @@ import { basename } from 'node:path'
 import { dispatchedRun } from './dispatch.ts'
 import { listen } from './notify.ts'
 import { locked, read } from '../store/store.ts'
+import { waitPatiently } from '../store/lock.ts'
 import { attachRuntime, callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { Fields } from '../types.ts'
 
@@ -52,6 +53,7 @@ async function start({ dir, runId, name, workspace, role, turn, ...args }: Field
 }
 
 if (process.connected) {
+  waitPatiently()
   const [request] = await once(process, 'message')
   try {
     if (request.runId) binding.enterWith({ dir: request.dir, id: request.runId })

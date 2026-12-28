@@ -29,11 +29,20 @@ function reclaim(lock: string) {
   }
 }
 
+// Another task's checkout can hold the lock for as long as the repository's own hooks run. A person at a prompt hears of
+// it soon. A host that holds an agent's result waits, because giving up would lose the result.
+let patience = 10000
+export function waitPatiently() {
+  patience = 120000
+}
+/** Every message that says a request was refused before it began for want of the lock. */
+export const lockHeld = 'Fleet write lock held. Check the owner before recovery.'
+
 export function acquire(dir: string, name: string, wait = true) {
   const lock = path.join(dir, name),
     owner = process.pid + '.' + randomUUID()
   const tmp = lock + '.' + owner
-  const until = Date.now() + 10000
+  const until = Date.now() + patience
   fs.mkdirSync(tmp, { mode: 0o700 })
   try {
     fs.writeFileSync(path.join(tmp, owner), '', { flag: 'wx' })
@@ -52,7 +61,7 @@ export function acquire(dir: string, name: string, wait = true) {
           }
           continue
         }
-        need(Date.now() < until, 'Fleet write lock held. Check the owner before recovery.')
+        need(Date.now() < until, lockHeld)
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40)
       }
     }
@@ -79,7 +88,7 @@ export async function withWriteSlot<T>(dir: string, fn: () => T, signal: AbortSi
         release()
       }
     }
-    need(Date.now() < deadline, 'Fleet write lock held. Check the owner before recovery.')
+    need(Date.now() < deadline, lockHeld)
     await delay(40, undefined, { signal })
   }
 }

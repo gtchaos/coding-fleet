@@ -139,7 +139,7 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
         'Automatic delivery requires a managed ready PR to the default branch',
       )
       need(
-        s.follow ? row?.url === s.follow.url && row.headRefOid === s.follow.head : !row,
+        s.follow ? row?.url === s.follow.url && [s.follow.head, s.follow.pushing].includes(row.headRefOid) : !row,
         'Automatic delivery only follows a PR created by this Run',
       )
     }
@@ -163,6 +163,12 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
     }
     if (before !== head) {
       verify()
+      // Recorded first, so that a lost reply cannot make our own push look like someone else's.
+      if (automatic && s.follow)
+        edit(dir, (state) => {
+          checkMonitor(state, monitor)
+          state.follow!.pushing = head
+        })
       client.push(head)
     }
     need(remote() === head, 'Remote SHA changed')
@@ -223,6 +229,7 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
       url: result.url,
       phase: 'review',
     }
+    delete state.follow!.pushing
     return first
   })
   if (start) background(dir, 'follow')

@@ -378,6 +378,9 @@ export function integrate(
     .replace(/^worktree /, '')
   const message = 'Integrate ' + label
   if (checkout) {
+    // Someone is resolving an earlier conflict here. Git would refuse, and the abort below would throw that work away.
+    if (!gitResult(checkout, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status)
+      return { integrated: false, head, reason: 'Another merge is unfinished in ' + checkout + '. Commit it first' }
     // The branch is checked out, so its files must move with it.
     const p = gitResult(checkout, ['merge', '--no-edit', '-q', '-m', message, accepted])
     if (p.status) {

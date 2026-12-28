@@ -1,4 +1,4 @@
-import type { Fields, Task, Fleet } from '../types.ts'
+import type { Fields, Run, Task, Fleet } from '../types.ts'
 import { git, ancestor } from '../governance/git.ts'
 import { task } from './store.ts'
 
@@ -43,6 +43,15 @@ export function idleTurns(leader: Fields): number {
   for (let i = leader.runs.length - 1; i >= 0 && !leader.runs[i].progressed && !leader.runs[i].asked; i--) n++
   return n
 }
+// Seconds before a leader takes up a turn that was cut off: the provider or its own process went away, or its time ran
+// out. One entry per try in a row. A person decides after the last.
+const outagePauses = [10, 60, 300]
+export function outagePause(leader: Fields): number | undefined {
+  let n = 0
+  const cut = (run: Run) => run.failure === 'unavailable' || run.state === 'timed_out'
+  for (let i = leader.runs.length - 1; i >= 0 && cut(leader.runs[i]); i--) n++
+  return n ? outagePauses[n - 1] : undefined
+}
 // What a person sends the leader in their own words or as their own decision. The notes Fleet writes for a
 // resume or a handoff are not among them, so an extra turn granted with --once stays exactly one turn.
 const personal = new Set(['objective', 'message', 'decision_resolved', 'publication_allowed'])
@@ -75,15 +84,17 @@ export function independent(tasks: Task[], reviewer: { vendor: string }) {
 
 /** A task or review in one of these states has work under way. */
 export const inProgress = (state: unknown) => ['running', 'checking', 'queued', 'dispatching'].includes(state as string)
-/** Nothing is under way and nothing waits for the leader, so the next move is the user's. */
 /** Whether a task has work under way: an attempt, or the checks that follow one. */
 export const busy = (t: Fields) => !!t.checking || inProgress(t.state)
+/** Nothing is under way and nothing waits for the leader, so the next move is the user's. */
 export const quiet = (s: Fleet) =>
   s.leader?.state !== 'running' &&
   !s.tasks.some(busy) &&
   s.audits.at(-1)?.state !== 'running' &&
   !(s.mail ?? []).some((m) => m.to === 'leader' && m.status === 'queued' && !m.turn && !m.ack)
-export const slots = (s: Fleet) => s.limit - s.tasks.filter((t) => t.worktree && t.state !== 'done').length
+/** A task out of attempts waits for a person. Its checkout stays, but it must not hold up independent work. */
+export const slots = (s: Fleet) =>
+  s.limit - s.tasks.filter((t) => t.worktree && t.state !== 'done' && !budgetExhausted(t)).length
 export function budgetExhausted(t: Fields) {
   return !!t.type && strikes(t) >= runLimit(t) && [...struck, 'dispatch_failed'].includes(t.state)
 }

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
 import { optionalRun, edit } from '../src/store/store.ts'
-import { post, openGate, resolveGate } from '../src/orchestration/protocol.ts'
+import { post, openGate, resolveGate, resting, waiting } from '../src/orchestration/protocol.ts'
 import { chatSendLeader, beginLeaderTurn, finishLeaderTurn } from '../src/orchestration/leader.ts'
 
 function mock(r: ReturnType<typeof repo>, tool: string, code: string) {
@@ -109,8 +109,13 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
   const result = r.call('run', 'implement the feature', '-f', 'demo')
   assert.equal(result.state, 'idle')
   await until(() => state(r).mail.some((m: Message) => m.body.includes('worker received: passed')))
-  const s = state(r)
-  assert.equal(s.leader.runs.length, 3)
+  // The leader leaves the finished work where it is. Fleet names the next step once and accepts the second silence.
+  const s = await until(
+    () => state(r),
+    'the reminder to be answered',
+    ({ leader }) => leader.runs.length === 4 && leader.state === 'idle',
+  )
+  assert.match(s.mail.at(-1).body, /Next step: inspect_required for api/)
   assert.equal(r.call('status', 'api', '--run', 'demo').tasks[0].note, 'Checking shape')
   assert.equal(s.leader.runs.at(-1).evidence, 'confirmed')
   assert.equal(s.tasks[0].state, 'passed')
@@ -118,12 +123,12 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
   assert.ok(r.call('inbox').some((m: Message) => m.to === 'user' && m.body === 'shape selected'))
   r.fail('reply', s.mail.find((m: Message) => m.kind === 'question').id, '--message', 'wrong')
   r.call('wake')
-  assert.equal(state(r).leader.runs.length, 3)
+  assert.equal(state(r).leader.runs.length, 4)
   const follow = () => r.call('send', 'leader', '--message', 'check progress', '--key', 'progress')
   const first = follow()
-  await until(() => state(r).leader.runs.length === 4 && state(r).leader.state === 'idle')
+  await until(() => state(r).leader.runs.length === 5 && state(r).leader.state === 'idle')
   assert.equal(follow().id, first.id)
-  assert.equal(r.call('wake').turns, 4)
+  assert.equal(r.call('wake').turns, 5)
   assert.ok(state(r).mail.at(-1).body.includes('check progress'))
 })
 
@@ -416,7 +421,7 @@ test('user resumes a failed leader once without replaying the original event', (
   r.fail('resume', 'leader')
 })
 
-test('managed host relays native briefs for work and independent SHA review', (t) => {
+test('managed host relays native briefs for work and independent SHA review', async (t) => {
   const r = repo(t)
   const plan = r.file({
     name: 'demo',
@@ -431,6 +436,7 @@ test('managed host relays native briefs for work and independent SHA review', (t
     'codex',
     [
       "emit({type:'thread.started',thread_id:sid})",
+      "if(events().some(e=>e.kind==='audit_done')){answer(call('gate').state);emit({type:'turn.completed'});process.exit(0)}",
       "if(!prompt.includes('fleet brief review'))process.exit(5)",
       "call('init'," + JSON.stringify(plan) + ')',
       "const t=call('claim','api')",
@@ -450,11 +456,19 @@ test('managed host relays native briefs for work and independent SHA review', (t
       "const review=call('brief','review')",
       "const file=process.env.HOME+'/review.json'",
       "fs.writeFileSync(file,JSON.stringify({session:'peer',brief:delegate(review.prompt,'Reviewer'),commit:done.commit,verdict:'pass',simplicity:{reuse:'existing API',dependencies:'none',complexity:'direct'},coverage:'api',findings:[]}))",
-      "call('audit','--review',file)",
-      "answer(call('gate').state)",
+      "answer(call('audit','--review',file).state)",
     ].join('\n'),
   )
-  assert.equal(r.call('run', 'native workflow', '--agent', 'codex', '-f', 'demo').answer, 'pass')
+  assert.equal(r.call('run', 'native workflow', '--agent', 'codex', '-f', 'demo').turns >= 1, true)
+  const turns = await until(
+    () => state(r).leader.runs,
+    'the leader to gate the audited commit',
+    (runs: Run[]) => runs.length === 2 && runs[1].state === 'passed',
+  )
+  assert.deepEqual(
+    turns.map((run: Run) => run.answer),
+    ['running', 'pass'],
+  )
 })
 
 test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, then audits', async (t) => {
@@ -509,10 +523,11 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
       "const [m]=JSON.parse(process.argv.at(-1).split('Incoming events: ')[1])",
       "if(m.kind==='objective'){call('init'," + JSON.stringify(plan) + ");call('claim','api');call('dispatch','api')}",
       "else if(m.failure==='quota_exhausted'){call('handoff','api','--agent','pi','--provider','deepseek','--model','chat','--summary','continue API');call('dispatch','api')}",
-      "else if(m.phase==='passed'){",
+      "else if(m.kind==='worker_done'&&m.phase==='passed'){",
       "const work=call('status','api').tasks[0].worktree",
       "cp.execFileSync('git',['commit','-am','done'],{cwd:work})",
-      "const task=call('finish','api');cp.execFileSync('git',['merge','--ff-only',task.branch]);call('audit');call('gate')",
+      "const task=call('finish','api');cp.execFileSync('git',['merge','--ff-only',task.branch]);call('audit')",
+      "}else if(m.kind==='audit_done'&&m.outcome==='succeeded'){call('gate')",
       '}else process.exit(8)',
       "call('ack',m.id)}",
       "emit({type:'turn.completed'})",
@@ -526,7 +541,7 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
   const s = state(r),
     task = s.tasks[0]
   assert.equal(s.leader.state, 'idle', s.leader.error)
-  assert.equal(s.leader.runs.length, 3)
+  assert.equal(s.leader.runs.length, 4)
   assert.equal(task.transfer.reason, 'quota_exhausted')
   assert.equal(fs.readFileSync(path.join(task.retained[0], 'api'), 'utf8'), 'partial')
   assert.equal(fs.readFileSync(path.join(r.cwd, 'api'), 'utf8'), 'partial complete')
@@ -797,10 +812,137 @@ test('recover keeps a managed fleet quiet until an explicit resume publishes com
   assert.equal(after.tasks[0].runs[0].tokens, 42)
   assert.equal(fs.readFileSync(path.join(r.tmp, 'calls'), 'utf8'), 'Leader ')
   assert.equal(r.call('resume', 'api', '--attempt', 'lost').evidence, 'confirmed')
-  await until(() => state(r).leader.runs.length === 2 && state(r).leader.state === 'idle')
-  assert.equal(fs.readFileSync(path.join(r.tmp, 'calls'), 'utf8'), 'Leader Worker Leader ')
+  // One turn for the result and one for the reminder that nobody finished it.
+  await until(() => state(r).leader.runs.length === 3 && state(r).leader.state === 'idle')
+  assert.equal(fs.readFileSync(path.join(r.tmp, 'calls'), 'utf8'), 'Leader Worker Leader Leader ')
   assert.equal(fs.readFileSync(path.join(worktree, 'api'), 'utf8'), 'draft done')
   assert.equal(state(r).mail.filter((m: Message) => m.kind === 'worker_done').length, 1)
+})
+
+test('a leader hears of a worker whose host died, with no dashboard open', async (t) => {
+  const r = repo(t)
+  mock(r, 'claude', 'setTimeout(()=>{},20000)')
+  mock(r, 'codex', "emit({type:'thread.started',thread_id:sid});answer(events()[0].body)")
+  r.call('run', 'implement api', '-f', 'demo')
+  r.init({
+    reviewer: { tool: 'codex' },
+    tasks: [{ id: 'api', goal: 'build', paths: ['api'], agent: { tool: 'claude' } }],
+  })
+  r.call('dispatch', 'api')
+  const run = await until(
+    () => state(r).tasks[0].runs.at(-1),
+    'the worker to start',
+    (last: Run | undefined) => last?.pid,
+  )
+  for (const pid of [run!.owner!, -run!.pid!]) process.kill(pid, 'SIGKILL')
+  const { runs } = await until(
+    () => state(r).leader,
+    'the leader to be woken',
+    (leader) => leader.runs.length === 2 && leader.state === 'idle',
+  )
+  assert.match(runs[1].answer, /exited without reporting. Run fleet recover api/)
+  assert.equal(state(r).tasks[0].runs.length, 1)
+})
+
+test('an outage pauses the leader and the same session continues, a few times at most', async (t) => {
+  const r = repo(t)
+  mock(
+    r,
+    'codex',
+    [
+      "emit({type:'thread.started',thread_id:sid})",
+      "if(!process.argv.includes('resume')){emit({type:'turn.failed',error:{message:'unexpected status 503 Service Unavailable'}});process.exit(1)}",
+      'answer(events().map(e=>e.kind).join())',
+    ].join('\n'),
+  )
+  assert.equal(r.call('run', 'implement api', '-f', 'demo').answer, 'resume')
+  const s = state(r)
+  assert.deepEqual(
+    s.leader.runs.map((run: Run) => [run.state, run.failure, run.session]),
+    [
+      ['failed', 'unavailable', sid],
+      ['passed', undefined, sid],
+    ],
+  )
+  assert.equal(s.leader.error, undefined)
+  // The same rule for both transports: each try waits longer, and a person decides after the last.
+  s.leader.runs = []
+  s.mail = []
+  const seconds = [10, 60, 300].map((expected) => {
+    const run: Run = { id: 'try-' + expected, state: 'running', session: sid, requested: sid, resuming: true }
+    beginLeaderTurn(s, run, waiting(s), 'rules')
+    finishLeaderTurn(s, { ...run, state: 'failed', evidence: 'confirmed', failure: 'unavailable', error: '503' })
+    assert.equal(s.leader.state, 'idle')
+    assert.deepEqual(waiting(s), [])
+    const held = s.mail.at(-1)
+    assert.ok(resting(s) > (expected - 5) * 1000 && resting(s) <= expected * 1000)
+    // Whatever else starts a turn takes the held event along, so it cannot start another later.
+    const asked = post(s, 'user', 'leader', 'any news?')
+    assert.deepEqual(waiting(s), [held, asked])
+    return expected
+  })
+  assert.equal(seconds.length, 3)
+  const last: Run = { id: 'last', state: 'running', session: sid, requested: sid, resuming: true }
+  beginLeaderTurn(s, last, waiting(s), 'rules')
+  finishLeaderTurn(s, { ...last, state: 'failed', evidence: 'confirmed', failure: 'unavailable', error: '503' })
+  assert.equal(s.leader.state, 'blocked')
+  assert.equal(resting(s), 0)
+})
+
+test('a background leader whose process died continues its session', async (t) => {
+  const r = repo(t)
+  mock(
+    r,
+    'codex',
+    [
+      "emit({type:'thread.started',thread_id:sid})",
+      "if(events().some(e=>e.body==='hang'))setTimeout(()=>{},20000)",
+      'else{answer(events().map(e=>e.kind).join())',
+    ].join('\n') + '\n',
+  )
+  fs.appendFileSync(path.join(r.bin, 'codex'), '\n}')
+  r.call('run', 'implement api', '-f', 'demo')
+  r.call('send', 'leader', '--message', 'hang')
+  const lost = await until(
+    () => state(r).leader.runs[1],
+    'the second turn to start',
+    (run: Run | undefined) => run?.pid,
+  )
+  for (const pid of [lost!.owner!, -lost!.pid!]) process.kill(pid, 'SIGKILL')
+  const { runs } = await until(
+    () => state(r).leader,
+    'the leader to continue',
+    (leader) => leader.runs.length === 3 && leader.state === 'idle',
+  )
+  assert.equal(runs[1].state, 'interrupted')
+  assert.deepEqual([runs[2].answer, runs[2].evidence], ['resume', 'confirmed'])
+})
+
+test('a leader hears of an audit whose host died and may audit again after recovery', async (t) => {
+  const r = repo(t)
+  mock(r, 'codex', "emit({type:'thread.started',thread_id:sid});answer(events()[0].body)")
+  r.call('run', 'implement api', '-f', 'demo')
+  r.init({ checks: { unit: ['sleep', '20'] } })
+  const head = r.develop()
+  const file = r.review(head)
+  spawn(process.execPath, [cli, 'audit', '--review', file], { cwd: r.cwd, env: r.env })
+  const audit = await until(
+    () => state(r).audits.at(-1),
+    'the audit to run its check',
+    (last) => last?.pid,
+  )
+  for (const pid of [audit.owner, -audit.pid]) process.kill(pid, 'SIGKILL')
+  const { runs } = await until(
+    () => state(r).leader,
+    'the leader to be woken',
+    (leader) => leader.runs.length === 2 && leader.state === 'idle',
+  )
+  assert.match(runs[1].answer, /audit stopped without a result. Run fleet recover review/)
+  const status = r.call('status')
+  assert.equal(status.progress.nextAction, 'inspect_required')
+  assert.match(status.tasks.at(-1).attention, /fleet recover review/)
+  r.call('recover', 'review')
+  assert.equal(r.call('status').progress.nextAction, 'repair_required')
 })
 
 test('manual worker stop leaves no immediate or deferred leader wake', async (t) => {
@@ -931,27 +1073,25 @@ test('a leader turn that moves the work clears the idle count', async (t) => {
     ].join('\n'),
   )
   r.call('run', 'start', '--agent', 'claude', '-f', 'demo')
-  const turn = async (i: number, text: string) => {
-    r.call('-f', 'demo', 'send', 'leader', '--message', text)
-    await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
-  }
   const idle = async (i: number) => {
     report(r, 'report ' + i)
     await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
   }
   for (let i = 2; i <= 8; i++) await idle(i)
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 1)
-  await turn(9, 'plan now')
+  r.call('-f', 'demo', 'send', 'leader', '--message', 'plan now')
+  // The plan leaves a ready task, so a reminder takes the first turn of the new count.
+  await until(() => state(r).leader.runs.length === 10 && state(r).leader.state !== 'running')
   const l = state(r).leader
   assert.equal(l.runs[8].progressed, true)
   assert.equal(l.state, 'idle')
-  assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
-  await idle(10)
-  assert.equal(state(r).leader.state, 'idle')
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
+  await idle(11)
+  assert.equal(state(r).leader.state, 'idle')
+  assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 6)
 })
 
-test('the leader hears once about checks that died, without anyone running a command', async (t) => {
+test('the leader hears of checks that died, and once more if it ignores them, without anyone running a command', async (t) => {
   const r = repo(t)
   const plan = r.file({
     name: 'demo',
@@ -982,11 +1122,13 @@ test('the leader hears once about checks that died, without anyone running a com
     }
   })
   r.call('-f', 'demo', 'wake')
-  await until(() => state(r).leader.runs.length === 2 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.runs.length === 4 && state(r).leader.state !== 'running')
   r.call('-f', 'demo', 'wake')
-  assert.equal(state(r).leader.runs.length, 2)
+  assert.equal(state(r).leader.runs.length, 4)
   assert.deepEqual(fs.readFileSync(path.join(r.cwd, 'seen'), 'utf8').trim().split('\n'), [
     'objective:user',
+    'next_step:user',
+    'stalled:api',
     'stalled:api',
   ])
 })
@@ -1018,17 +1160,18 @@ test("leader worker instructions and a person's message both clear the idle coun
     r.call('-f', 'demo', 'send', 'leader', '--message', text)
     await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
   }
+  // Turn two is the reminder that the plan leaves a ready task. The same state never brings another.
   report(r, 'report')
-  await until(() => state(r).leader.runs.length === 2 && state(r).leader.state !== 'running')
-  assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
-  await turn(3, 'chat only')
-  assert.deepEqual([state(r).leader.runs[2].progressed, state(r).leader.runs[2].asked], [false, true])
+  await until(() => state(r).leader.runs.length === 3 && state(r).leader.state !== 'running')
+  assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 6)
+  await turn(4, 'chat only')
+  assert.deepEqual([state(r).leader.runs[3].progressed, state(r).leader.runs[3].asked], [false, true])
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
   report(r, 'report again')
-  await until(() => state(r).leader.runs.length === 4 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.runs.length === 5 && state(r).leader.state !== 'running')
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
-  await turn(5, 'guide worker')
-  assert.equal(state(r).leader.runs[4].progressed, true)
+  await turn(6, 'guide worker')
+  assert.equal(state(r).leader.runs[5].progressed, true)
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
 })
 

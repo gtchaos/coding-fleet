@@ -333,7 +333,13 @@ export async function runCommand(parsed: Command, tty: boolean) {
       )
     }
     const result = await operate(cmd, dir, a, name, sub)
-    if (['gate', 'audit', 'dispatch', 'resume'].includes(cmd) && !['pass', 'passed'].includes(result.state ?? ''))
+    // A managed leader's audit goes on in the background. Its receipt is no verdict, and no failure either.
+    const pending = cmd === 'audit' && result.state === 'running'
+    if (
+      ['gate', 'audit', 'dispatch', 'resume'].includes(cmd) &&
+      !pending &&
+      !['pass', 'passed'].includes(result.state ?? '')
+    )
       process.exitCode = result.state === 'review_required' ? 3 : 1
     return output(result)
   }

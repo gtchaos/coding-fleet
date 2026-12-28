@@ -38,17 +38,21 @@ test('a timed-out Claude worker keeps its observed session and resumes it', (t) 
   assert.deepEqual(calls(r.tmp), ['new ' + first.session, 'resume ' + first.session])
 })
 
-test('a timed-out leader reports the timeout and resumes the same session', (t) => {
+test('a timed-out leader continues the same session, and one that failed waits for a person', async (t) => {
   const r = repo(t)
   r.stub('claude', claude('fresh>0'))
-  const first = r.fail('run', 'Plan it', '--agent', 'claude', '--timeout', '3')
-  assert.equal(first.state, 'blocked')
-  assert.equal(first.lastTurn, 'timed_out')
-  assert.match(first.error, /timed out/)
+  assert.equal(r.call('run', 'Plan it', '--agent', 'claude', '--timeout', '3', '-f', 'demo').lastTurn, 'passed')
+  const [cut, next] = r.history().leader.runs
+  assert.deepEqual([cut.state, next.state], ['timed_out', 'passed'])
+  assert.match(cut.error, /timed out/)
+  r.stub('claude', claude('false').replace('is_error:false', 'is_error:true'))
+  r.call('send', 'leader', '--message', 'go on')
+  await until(r.history, 'the turn to fail', (s) => s.leader.state === 'blocked')
   assert.match(
     r.fail('handoff', 'leader', '--agent', 'claude', '--summary', 'again', '--reason', 'test').message,
     /Resume the existing session/,
   )
+  r.stub('claude', claude('false'))
   const second = r.call('resume', 'leader')
   assert.equal(second.lastTurn, 'passed')
   const [started, resumed] = calls(r.tmp)

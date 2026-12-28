@@ -8,6 +8,7 @@ import { UncertainDelivery } from './rpc/client.ts'
 import { binding } from '../store/db/runs/binding.ts'
 import { retainConnections } from '../store/db/orchestration-connection.ts'
 import { acquire } from '../store/lock.ts'
+import { holding } from './jobs/hold.ts'
 
 // A profile's host outlives individual commands. Hold the election lock until
 // the listener has drained and its socket and database handles are closed.
@@ -37,7 +38,9 @@ export async function serve(idleMs = 60000) {
   let idle: NodeJS.Timeout | undefined
   let stopping = false
   function schedule() {
-    if (!clients.size && !stopping) idle = setTimeout(stop, idleMs)
+    if (clients.size || stopping) return
+    clearTimeout(idle)
+    idle = setTimeout(() => (holding() ? schedule() : stop()), idleMs)
   }
   function stop() {
     if (stopping) return

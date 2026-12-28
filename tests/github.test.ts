@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { leaderPrompt } from '../src/orchestration/leader.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { repo, cli, sid, openScreen, typesKeys, task, until } from './helpers.ts'
-import { reviewAction } from '../src/orchestration/follow-pr.ts'
+import { reviewAction, unwatched } from '../src/orchestration/follow-pr.ts'
 import { pollView, view } from '../src/store/view.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { checks } from '../src/integrations/github.ts'
@@ -609,6 +609,7 @@ test('merge needs current independent approval, complete discussions and positiv
   assert.equal(decide({ reviewRequests: { totalCount: 1 } }), 'review')
   assert.equal(decide({ mergeStateStatus: 'BLOCKED' }), 'blocked')
   assert.equal(decide({ isDraft: true }), 'blocked')
+  assert.equal(decide({ ...reviewed('new', 'FAILURE'), mergeStateStatus: 'DIRTY' }), 'conflict')
   for (const ci of ['PENDING', 'EXPECTED', '']) assert.equal(decide(reviewed('new', ci)), 'checks')
   assert.equal(decide(reviewed('new', 'FAILURE')), 'repair')
   for (const oid of ['old', 'new']) {
@@ -660,6 +661,47 @@ test('opt-in publication starts a monitor, reconciles a lost merge reply and men
   assert.equal(writes.length, 2)
   assert.ok(writes[0].includes('sha=' + r.head))
   assert.ok(writes[1].includes('POST') && writes[1].at(-1).includes('@owner'))
+})
+
+test('follow-up outlasts a GitHub outage and a killed monitor, and reports a conflict', async (t) => {
+  const r = fixture(t)
+  r.audit()
+  const { read } = automated(r)
+  const down = path.join(r.tmp, 'down')
+  const gh = path.join(r.bin, 'gh')
+  fs.writeFileSync(
+    gh,
+    fs
+      .readFileSync(gh, 'utf8')
+      .replace(
+        'const print=',
+        "if(a[1]==='graphql'&&fs.existsSync(" +
+          JSON.stringify(down) +
+          ")){console.error('gh: Bad gateway (HTTP 502)');process.exit(1)}\nconst print=",
+      ),
+  )
+  fs.writeFileSync(down, '')
+  r.env.REVIEW_DATA = JSON.stringify({ ...reviewed(r.head), mergeStateStatus: 'DIRTY' })
+  r.call('pr', 'create')
+  const asked = () => r.calls().filter((a) => a[1] === 'graphql').length
+  await until(asked, 'the monitor to ask GitHub')
+  const { pid } = read().follow
+  assert.equal(read().follow.phase, 'review')
+  fs.unlinkSync(down)
+  await until(read, 'the conflict', (s) => s.follow.phase === 'conflict')
+  assert.equal(read().follow.pid, pid)
+  const [leader] = r.call('status').tasks
+  assert.match(leader.attention, /PR #42 · Merge conflict with main/)
+  // Opening the Run again finds the dead monitor before the minute is over.
+  process.kill(pid, 'SIGKILL')
+  await until(read, 'the monitor to be gone', unwatched)
+  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const { sessionChannel } = await import('../src/runtime/rpc/session.ts')
+  const channel = sessionChannel({ method: 'leaderStream', dir, env: r.env }, () => {})
+  channel.done.catch(() => {})
+  t.after(() => channel.detach())
+  await until(read, 'a new monitor', (s) => s.follow.pid && s.follow.pid !== pid)
+  r.call('pr', 'pause')
 })
 
 test('third repair wakes once per head and never merges with outstanding feedback', async (t) => {
@@ -717,7 +759,29 @@ test('third repair wakes once per head and never merges with outstanding feedbac
     /PR monitor changed/,
   )
   assert.equal(r.git(r.bare, 'rev-parse', 'integration'), r.head)
+  // GitHub takes the push and then stops answering. The next look finds a head this Run pushed itself.
+  const gh = path.join(r.bin, 'gh')
+  const working = fs.readFileSync(gh, 'utf8')
+  const pushed =
+    "require('child_process').execFileSync('git',['--git-dir'," +
+    JSON.stringify(r.bare) +
+    ",'rev-parse','integration'],{encoding:'utf8'}).trim()"
+  fs.writeFileSync(
+    gh,
+    working.replace(
+      'const print=',
+      'if(' +
+        pushed +
+        '===' +
+        JSON.stringify(next) +
+        "){console.error('gh: Bad gateway (HTTP 502)');process.exit(1)}\nconst print=",
+    ),
+  )
+  assert.throws(poll, /Bad gateway/)
+  assert.deepEqual([read().follow.head, read().follow.pushing], [r.head, next])
+  fs.writeFileSync(gh, working)
   poll()
+  assert.equal(read().follow.pushing, undefined)
   assert.equal(read().follow.head, next)
   assert.equal(r.git(r.bare, 'rev-parse', 'integration'), next)
   r.patch({ ...reviewed(next), latestOpinionatedReviews: reviewed(r.head).latestOpinionatedReviews })
@@ -774,7 +838,7 @@ test('follow-up rejects a replaced PR head and invalidated local evidence, and r
   r.call('pr', 'create')
   const { poll, read } = automated(r, [])
   r.patch({ ...reviewed(r.head), headRefOid: r.base })
-  assert.throws(poll, /identity changed/)
+  assert.throws(poll, /changed outside Fleet/)
   r.patch({ headRefOid: r.head })
   fs.writeFileSync(path.join(r.cwd, 'api'), 'changed')
   assert.throws(poll, /checkout changed/)

@@ -8,6 +8,7 @@ import type { Run, Launched, Fields, Message, Fleet, Tool, Route } from '../type
 import { instructions, cliPrefix } from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { leaderResult } from '../runtime/rpc/protocol.ts'
@@ -28,14 +29,16 @@ import {
   report,
   reserve,
   settle,
+  offerAgain,
   permission,
   waiting,
   noteStalled,
+  resting,
 } from './protocol.ts'
 import { optionalRun, lookupLaunch, locked, id, location, read, edit, save, task } from '../store/store.ts'
 import { workspaceHead, requireProject } from '../store/workspace.ts'
 import { progress } from '../store/view.ts'
-import { turnLimit, idleTurns, asked, mayTurn } from '../store/rules.ts'
+import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../store/rules.ts'
 import { adapters } from '../agents/adapters.ts'
 import { checkStart, nativeModels } from '../agents/doctor.ts'
 import {
@@ -44,6 +47,7 @@ import {
   identified,
   resumable,
   stopRequested,
+  stalled,
   recovery,
   capabilities,
   discover,
@@ -509,7 +513,7 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
             s.base +
             ' and a dedicated branch. Choose small, standard or complex. Complex requires a design and audit --design before dispatch.'
         : '',
-      'Run dispatch TASK for ready CLI work. Forward fleet brief TASK or fleet brief review for native work and verify receipts. Wait for finish TASK, then audit and gate.',
+      'Run dispatch TASK for ready CLI work. Forward fleet brief TASK or fleet brief review for native work and verify receipts. Wait for finish TASK, then audit and gate. An audit or verification reports back like a worker: end the turn after its receipt.',
       'Run Fleet commands separately. Never poll, self-approve, merge, or bypass Fleet via Git or gh.',
       'Only on user request, after verifying an open PR: pr notify [number or URL] --channel=CHANNEL --mention=aliases --request=review|merge. Clarify ambiguous targets. Wait for confirmation. Never retry.',
       s.autoPublish === 'merge'
@@ -528,7 +532,9 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
     )
     lines.push('Progress: ' + JSON.stringify({ nextAction: summary.nextAction, ...active }))
     if (summary.login.length) lines.push('Wait for sign-in and user resume. Never request credentials.')
-    if (summary.stopped.length || summary.exhausted.length) lines.push('Wait for the user. Never grant --once.')
+    if (summary.stopped.length) lines.push('Wait for the user.')
+    if (summary.exhausted.length)
+      lines.push('Leave ' + summary.exhausted.join(', ') + ' to the user. Never grant --once. Go on with the rest.')
   }
   return [...lines, 'Incoming events: ' + JSON.stringify(events)].filter(Boolean).join('\n')
 }
@@ -586,11 +592,101 @@ export function finishLeaderTurn(s: Fleet, run: Run) {
   delete stored.mark
   delete stored.live
   settle(s, stored)
+  if (run.state === 'passed') offerAgain(s, run.id)
   leader.state = run.state === 'passed' && !leader.userStopped ? 'idle' : 'blocked'
   leader.error = run.error
   if (run.state === 'passed') checkTurnBudget(leader, waiting(s))
+  resumeLater(s, stored)
   if (run.answer && run.evidence !== 'mismatch')
     post(s, 'leader', 'user', report(run.answer).trim().slice(0, 4000) || '(empty)', undefined, 'message', {}, true)
+}
+
+/** An outage says nothing about the work, so it needs no decision from a person. The confirmed session continues after
+ *  a pause, a few times in a row at most. The event is saved with the Run, so any later wake can take it up. */
+function resumeLater(s: Fleet, run: Run) {
+  const pause = outagePause(s.leader)
+  if (s.leader.state !== 'blocked' || s.leader.userStopped || !pause || !recovery(run).canResume) return
+  s.leader.state = 'idle'
+  s.leader.error = (run.error ?? 'Agent unavailable').slice(0, 300) + ' · Fleet continues in ' + pause + 's'
+  post(
+    s,
+    'user',
+    'leader',
+    'The last turn was cut off before it ended. Inspect history and the actual diff, then continue. Never repeat uncertain effects.',
+    run.id,
+    'resume',
+    { notBefore: new Date(Date.now() + pause * 1000).toISOString() },
+  )
+}
+
+/** Settle a leader whose process died, then continue it as after any other outage. */
+export function continueLostLeader(dir: string) {
+  return edit(dir, (s) => {
+    const c = s.leader
+    if (c?.state !== 'running' || !stalled(c)) return false
+    const run = c.runs.at(-1)!
+    observe(c.agent.tool, run)
+    loseTurn(s, run, 'The process running the leader exited')
+    return c.state === 'idle'
+  })
+}
+
+/** End a turn whose process went away in the middle of it. */
+export function loseTurn(s: Fleet, run: Run, reason: string) {
+  const c = s.leader
+  run.state = 'interrupted'
+  run.error = reason
+  run.failure ??= 'unavailable'
+  settle(s, run)
+  if (stopRequested(run)) c.userStopped = true
+  c.state = 'blocked'
+  c.error = reason
+  resumeLater(s, run)
+}
+
+// Steps of the workflow that only the leader can take.
+const leaderSteps = [
+  'dispatch_required',
+  'inspect_required',
+  'integration_required',
+  'repair_required',
+  'design_review_required',
+  'review_required',
+  'gate_required',
+]
+/** A leader that ends its turn with work it could do, and with nothing left that would wake it, stops the Run without
+ *  anyone noticing. Say so once for each state of the work. A second silence is its answer. The host asks after it has
+ *  delivered the turn's outcome, because this reads Git and may fail. */
+export function remindUnfinished(dir: string) {
+  try {
+    const note = unfinished(read(dir))
+    if (note)
+      edit(dir, (s) => {
+        if (mayRemind(s) && !s.mail.some((m) => m.key === note.key))
+          post(s, 'user', 'leader', note.body, undefined, 'next_step', { key: note.key })
+      })
+  } catch {
+    // A missing branch shows in status. It must not cost the turn that just ended.
+  }
+}
+const mayRemind = (s: Fleet) => !!s.ref && s.leader.state === 'idle' && !s.leader.userStopped && quiet(s)
+function unfinished(s: Fleet) {
+  if (!mayRemind(s)) return
+  const { nextAction, stopped, input, login, ready, inspect, integrate } = progress(s)
+  if (stopped.length || input.length || login.length) return
+  const publish = nextAction === 'ready' && !!s.autoPublish
+  if (!publish && !leaderSteps.includes(nextAction)) return
+  if (nextAction === 'repair_required' && repairsLeft(s) <= 0) return
+  const attempts = s.tasks.reduce((n, t) => n + t.runs.length + (t.checkCount ?? 0), 0)
+  const key = ['next', nextAction, commit(s.root, s.ref).slice(0, 12), attempts, s.audits.length].join(':')
+  const tasks = [...ready, ...inspect, ...integrate].join(', ')
+  return {
+    key,
+    body:
+      'Nothing is running and no event is due. Next step: ' +
+      (publish ? 'publish with fleet pr create' : nextAction + (tasks ? ' for ' + tasks : '')) +
+      '. Continue now. If this waits for a person, say what you need and end the turn.',
+  }
 }
 
 // No inferred replay after any observed work. Store a digest, never file contents.
@@ -633,6 +729,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   }
   const rules = instructions('Leader')
   for (;;) {
+    let rest = 0
     const turn = claiming(dir, (s, claim) => {
       const c = s.leader
       need(c, 'No managed leader')
@@ -713,7 +810,10 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         if (exhausted) c.turnLimit = idleTurns(c) + 1
       } else if (c.state === 'running' || c.state === 'blocked') return
       noteStalled(s)
-      const pending = waiting(s)
+      // Someone who resumes by hand does not wait for the pause to end.
+      const now = resume ? Infinity : Date.now()
+      const pending = waiting(s, now)
+      rest = resting(s, now)
       if (retryWake) need(pending.length, 'No pending events to resume')
       if (!resume && !pending.length) return
       if (!checkTurnBudget(c, pending)) return
@@ -788,7 +888,12 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         }
       }
     })
-    if (!turn) return result()
+    if (!turn) {
+      if (!rest) return result()
+      // A message can arrive meanwhile. It does not wait for the pause to end.
+      await delay(Math.min(rest, 1000))
+      continue
+    }
     const { s, c, run, input } = turn
     try {
       Object.assign(
@@ -830,6 +935,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       turn.writer?.release()
     }
     await callHost({ method: 'finishLeader', dir, pid: process.pid, run: leaderResult(run) })
+    remindUnfinished(dir)
     replacement = undefined
     resume = undefined
   }

@@ -8,7 +8,7 @@ import { need, text } from '../governance/git.ts'
 
 import { adapters } from './adapters.ts'
 import { converse } from './acp.ts'
-import { cleanEnv, turnEnv, extractTokens } from './stream.ts'
+import { cleanEnv, turnEnv, extractTokens, classifyFailure } from './stream.ts'
 import { guard } from './guard.ts'
 export { cleanEnv, turnEnv }
 export { piArgs } from './pi.ts'
@@ -121,12 +121,22 @@ export const stopRequested = (run: Partial<Run>) => !!run.log && fs.existsSync(r
 
 /** The process that answers for what a task is doing now: its checks while they run, otherwise its attempt in progress. */
 export const answering = (t: Fields): Partial<Run> | undefined =>
-  t.checking ?? (t.state === 'running' ? t.runs.at(-1) : undefined)
+  t.checking ??
+  (t.state === 'running'
+    ? t.runs.at(-1)
+    : t.dispatch && { id: t.dispatch.id, owner: t.dispatch.pid, startedAt: t.dispatch.startedAt })
 /** Whether that process is gone without having reported. */
 export function stalled(t: Fields) {
   const at = answering(t)
   return !!at?.owner && exited(at)
 }
+/** The review in progress, if the process that ran it is gone without having reported. */
+export function stalledAudit(s: Fleet) {
+  const audit = s.audits.at(-1)
+  return audit?.state === 'running' && audit.owner && exited(audit) ? audit : undefined
+}
+/** Whether any work of a Run stopped without a word to its leader. */
+export const stranded = (s: Fleet) => s.tasks.some(stalled) || !!stalledAudit(s)
 
 export function identified(run: Partial<Run> | undefined) {
   return (
@@ -147,13 +157,13 @@ export function witness(run: Partial<Run>, sid: string) {
   return run.evidence !== 'mismatch'
 }
 
-// A failed login retry may retain the prior target, never proof of completion.
+// A resume refused by an expired login or an outage may retain the prior target, never proof of completion.
 export function resumable(run: Partial<Run> | undefined) {
   return (
     identified(run) ||
     !!(
       run?.resuming &&
-      run.failure === 'login_required' &&
+      (run.failure === 'login_required' || run.failure === 'unavailable') &&
       run.evidence === 'unverified' &&
       run.requested &&
       run.session === run.requested
@@ -254,18 +264,7 @@ function accessFailure(error: unknown) {
   const e = error as Fields
   const detail =
     typeof error === 'string' ? error : [e?.code, e?.type, e?.message].filter((x) => typeof x === 'string').join(' ')
-  if (
-    /\b(?:unauthenticated|authentication_error|(?:login|session|token|credentials?)[ _-](?:has |have )?expired|invalid_grant|please (?:log|sign) in again)\b/i.test(
-      detail,
-    )
-  )
-    return 'login_required'
-  if (
-    /\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota)\b/i.test(
-      detail,
-    )
-  )
-    return 'quota_exhausted'
+  return classifyFailure(detail)
 }
 
 // The dashboard reads every running log again on each refresh. While a log has not grown and the
@@ -402,7 +401,7 @@ export async function execute(
 ) {
   const out = fs.openSync(log, 'wx', 0o600)
   let err,
-    child: ReturnType<typeof spawn>,
+    child: ReturnType<typeof spawn> | undefined,
     timer: NodeJS.Timeout | undefined,
     watch,
     reason: Phase | undefined,
@@ -442,19 +441,20 @@ export async function execute(
     const args = fleetEnv.length
       ? [...argv.slice(1, 4), ...fleetEnv, ...argv.slice(4)]
       : argv.slice(1, acp ? -1 : undefined)
-    child = spawn(argv[0], args, {
+    const spawned = spawn(argv[0], args, {
       cwd,
       env: acp?.env ? { ...env, ...acp.env } : env,
       detached: true,
       stdio: acp ? ['pipe', 'pipe', err] : ['ignore', out, err],
     })
+    child = spawned
     const done = new Promise<{ code: number | null; state: Phase }>((resolve, reject) => {
-      child.once('error', reject)
-      child.once('exit', (code) => resolve({ code, state: reason ?? (code === 0 ? 'passed' : 'failed') }))
+      spawned.once('error', reject)
+      spawned.once('exit', (code) => resolve({ code, state: reason ?? (code === 0 ? 'passed' : 'failed') }))
     })
-    if (child.pid) {
-      keeper = guard(child.pid, { log, seconds })
-      onStart(child.pid, keeper.pid)
+    if (spawned.pid) {
+      keeper = guard(spawned.pid, { log, seconds })
+      onStart(spawned.pid, keeper.pid)
     }
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, interrupt)
     arm()
@@ -469,7 +469,7 @@ export async function execute(
             throw Error('ACP process exited')
           }),
           converse(
-            child,
+            spawned,
             cwd,
             acp,
             argv.at(-1)!,
@@ -489,8 +489,8 @@ export async function execute(
         if (!(e instanceof Error)) throw e
         error = e.message
       }
-      if (child.pid && !reason) {
-        child.stdin!.end()
+      if (spawned.pid && !reason) {
+        spawned.stdin!.end()
         shutdown = setTimeout(() => stop(error ? 'failed' : 'passed'), 500)
       }
       const result = await done
@@ -503,6 +503,14 @@ export async function execute(
     throw e
   } finally {
     waiting.abort()
+    // What a worker or a check left running could still write to the checkout Fleet is about to record. A leader may have
+    // started something for the user.
+    if (child?.pid && env.FLEET_ROLE !== 'leader')
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // The group ended with its first process.
+      }
     keeper?.dismiss()
     clearTimeout(shutdown)
     clearTimeout(timer)

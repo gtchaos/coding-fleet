@@ -337,7 +337,8 @@ export const claude: Adapter = {
         usage: claudeUsage(e.usage),
         answer: e.result,
         ok: e.is_error === false || (!e.is_error && e.subtype === 'success'),
-        error: e.is_error ? e.error : undefined,
+        // The live session reads the same notice from the same field.
+        error: e.is_error ? (e.error ?? e.result) : undefined,
       }
   },
 }

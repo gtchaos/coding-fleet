@@ -1,10 +1,22 @@
 # Coding Fleet changelog
 
-## Unreleased
+## v0.7.0 — 2026-12-28
 
 - [Storage and recovery](docs/guide.md#storage-and-recovery) adds daily SQLite backups, local restore, portable read-only history, conversation archiving and cleanup. Open `/storage` for usage and backups.
 
 - Install Fleet globally with npm from the GitHub release asset `coding-fleet.tgz`. Run `fleet skills link` to add the skill to installed agents.
+- A leader no longer waits in its shell for `fleet audit` or verification checks. They run in the background and wake the leader with the result, so a shell or turn time limit can't cut them off.
+- A leader cut off by a provider outage or a time limit, or whose background process died, continues the same session after 10 seconds, then 1 and 5 minutes. After that it waits for you. Sign-in, quota and session problems still stop at once. `fleet stop leader` also works during the pause.
+- A leader that ends its turn with a step left that only it can take gets one reminder. Before, the Run stopped without a word.
+- Automatic PR follow-up survives GitHub and network errors, restarts its monitor if that dies and lasts seven days instead of one. A merge conflict now alerts you.
+- When the process running a worker, its checks or an audit dies, Fleet wakes the leader even with no dashboard open. `fleet status` now shows a dead audit or launcher as stale.
+- A finished worker's result is no longer lost when another task's checkout holds the Run for more than 10 seconds or the Runtime dies while taking it.
+- Workers get their leader's attention while the dashboard shows a page or a dialog, or is suspended. A question or a dead worker that a leader turn ignores is offered once more. An answer that comes after `fleet ask` timed out still reaches the worker.
+- `fleet finish` leaves a merge you are resolving alone. It used to abort it. It can also be repeated after an interruption.
+- A checkout that a Git hook refused, or that was never recorded, no longer blocks its task with `Worktree collision`.
+- Processes that a worker or a check leaves running end with it, before Fleet records the result.
+- A task out of attempts no longer holds a slot or stops independent tasks.
+- Archiving and deleting a Run wait for running checks and for events its leader has yet to take.
 - When `fleet remote serve` refuses `~/.coding-fleet/settings.json`, it now says whether the owner, the file permissions or the contents are the problem. For permissions it gives the `chmod` command to run.
 
 ## v0.6.1 — 2026-12-28

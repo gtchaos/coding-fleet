@@ -35,6 +35,11 @@ export function githubStatus(root: string) {
   })
 }
 
+/** GitHub or the network did not answer. It says nothing about the PR, so a later look may succeed. */
+export class GithubUnreachable extends Error {}
+const unreachable =
+  /\bHTTP (?:429|50[0234])\b|error connecting to|could not resolve host|no such host|network is unreachable|connection (?:refused|reset|timed out)|i\/o timeout|TLS handshake timeout|unexpected EOF|rate limit exceeded/i
+
 function run(cwd: string, tool: string, args: string[]) {
   const p = spawnSync(tool, args, {
     cwd,
@@ -47,14 +52,12 @@ function run(cwd: string, tool: string, args: string[]) {
     (p.error as NodeJS.ErrnoException)?.code !== 'ENOENT',
     'Install GitHub CLI (gh) and run gh auth login for PR commands',
   )
-  need(
-    p.status === 0,
-    tool +
-      ' ' +
-      args[0] +
-      ' failed. Check access and remote state before retrying: ' +
-      (p.stderr || p.error?.message || 'no response').slice(0, 360),
-  )
+  if (p.status !== 0) {
+    const reason = p.stderr || p.error?.message || 'no response'
+    const message = tool + ' ' + args[0] + ' failed. Check access and remote state before retrying: '
+    const silent = (p.error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT'
+    throw new (silent || unreachable.test(reason) ? GithubUnreachable : Error)(message + reason.slice(0, 360))
+  }
   return p.stdout.trim()
 }
 

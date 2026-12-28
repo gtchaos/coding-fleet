@@ -2,13 +2,13 @@ import { caller } from './caller.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
-import type { Fields, Run, Task, Message, Fleet } from '../types.ts'
+import type { CheckRecord, Fields, Run, Task, Message, Fleet } from '../types.ts'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../governance/git.ts'
 import { edit, read, task } from '../store/store.ts'
 import { ownCommand, autoAllow, mobileCommand } from '../governance/approval.ts'
-import { exited, answering, stalled, stopRequested } from '../agents/agents.ts'
+import { exited, answering, stalled, stalledAudit, stopRequested } from '../agents/agents.ts'
 
 export function actor(s: Fleet) {
   const { role: who, turn } = caller()
@@ -89,7 +89,11 @@ export function duplicate(
 ) {
   if (!prior) return
   need(
-    prior.from === from && prior.to === to && prior.kind === kind && prior.body === body && prior.task === target,
+    prior.from === from &&
+      prior.to === to &&
+      prior.kind === kind &&
+      prior.body === body.toWellFormed() &&
+      prior.task === target,
     'Key already used for a different event',
   )
   return { ...prior, duplicate: true } as Message
@@ -119,7 +123,8 @@ export function post(
     source: s.name + '/' + from,
     from,
     to,
-    body,
+    // Half of a surrogate pair does not survive storage, and the receipt would no longer match.
+    body: body.toWellFormed(),
     attempt,
     task: target,
     kind,
@@ -148,7 +153,9 @@ export function noteStalled(s: Fleet) {
             ', then fleet finish ' +
             t.id +
             ' and wait for its result.'
-        : 'The process exited without reporting. Run fleet recover ' +
+        : t.dispatch
+          ? 'The launcher exited before the agent started. Run fleet recover ' + t.id + ', then dispatch it again.'
+          : 'The process exited without reporting. Run fleet recover ' +
             t.id +
             ' and inspect fleet diff ' +
             t.id +
@@ -158,6 +165,48 @@ export function noteStalled(s: Fleet) {
       { key },
     )
   }
+  const audit = stalledAudit(s)
+  if (audit && !s.mail?.some((m) => m.key === 'stalled:' + audit.id))
+    post(
+      s,
+      'review',
+      'leader',
+      'The audit stopped without a result. Run fleet recover review, then fleet audit' +
+        (audit.plan ? ' --design' : '') +
+        ' again.',
+      undefined,
+      'stalled',
+      { key: 'stalled:' + audit.id },
+    )
+}
+
+/** Checks and reviews outlast the shell command that asks for them. A managed leader gets a receipt at once and the
+ *  outcome as an event, the same way a worker reports. */
+export interface Background {
+  started(receipt: Fields): void
+  /** Runs in the transaction that records the outcome, so neither is saved without the other. */
+  settled(s: Fleet, record: CheckRecord): void
+}
+export function reportChecks(s: Fleet, from: string, record: CheckRecord & { run?: Run; review?: Fields }) {
+  const passed = record.state === 'pass',
+    findings: string[] = record.review?.findings ?? []
+  post(
+    s,
+    from,
+    'leader',
+    report(
+      (from === 'review' ? 'Audit ' : 'Checks ') +
+        (passed ? 'passed' : 'failed') +
+        ' for ' +
+        record.commit +
+        (passed ? '.' : ': ' + (record.error ?? 'no reason recorded')) +
+        findings.map((f) => '\n- ' + f).join(''),
+    ).slice(0, 4000),
+    record.attempt,
+    from === 'review' ? 'audit_done' : 'checks_done',
+    { outcome: passed ? 'succeeded' : 'failed', phase: passed ? 'passed' : 'failed', failure: record.run?.failure },
+    true,
+  )
 }
 
 // Match the live host's receipt policy when telling an agent how to handle mail.
@@ -191,6 +240,8 @@ export function agentMessages(batch: Message[], live = false) {
     switch (kind) {
       case 'worker_done':
       case 'dispatch_failed':
+      case 'audit_done':
+      case 'checks_done':
         return { ...event, outcome: m.outcome, phase: m.phase, failure: m.failure }
       case 'decision_resolved':
         return { ...event, gateId: m.gateId, question: m.question }
@@ -240,8 +291,19 @@ export function promptBatch(messages: Message[], limit = Infinity) {
   return batch
 }
 
-export const waiting = (s: Fleet) =>
-  (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack).sort(byPriority)
+const untaken = (s: Fleet) =>
+  (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack && m.status !== 'cancelled')
+/** What the leader's next turn takes. An event held back starts no turn, but goes along with one that something else starts. */
+export const waiting = (s: Fleet, now = Date.now()) => {
+  const mail = untaken(s)
+  return mail.some((m) => !m.notBefore || Date.parse(m.notBefore) <= now) ? mail.sort(byPriority) : []
+}
+/** How long until an event the leader holds back for falls due, if nothing else waits. */
+export function resting(s: Fleet, now = Date.now()) {
+  if (s.leader?.state !== 'idle' || waiting(s, now).length) return 0
+  const times = untaken(s).map((m) => Date.parse(m.notBefore!))
+  return times.length ? Math.max(1, Math.min(...times) - now) : 0
+}
 
 export function reserve(messages: Message[], turn: string) {
   for (const m of messages) {
@@ -255,7 +317,8 @@ export function reserve(messages: Message[], turn: string) {
 export function owedMail(s: Fleet, name: string, turn: string) {
   const open = (s.mail ?? []).filter((m) => m.to === name && !m.ack)
   if (open.some((m) => m.required)) return 'Unacknowledged instruction. Resume and reconcile before finishing.'
-  if (open.some((m) => m.kind === 'message' && m.status === 'queued' && m.attempt === turn))
+  // An answer that came after its question timed out counts as well.
+  if (open.some((m) => ['message', 'reply'].includes(m.kind) && m.status === 'queued' && m.attempt === turn))
     return 'A message arrived that this turn never read. Resume to deliver it.'
 }
 
@@ -271,6 +334,24 @@ export function settle(s: Fleet, run: Run) {
   }
   for (const m of s.mail ?? [])
     if (m.turn === run.id && !m.ack) m.status = run.state === 'passed' ? 'unconfirmed' : 'uncertain'
+}
+
+/** A turn may end without a word about something only the leader can settle, while someone still waits for it. Offer it
+ *  once more. After that the silence is the answer. */
+export function offerAgain(s: Fleet, turn: string) {
+  for (const m of s.mail ?? []) {
+    if (m.turn !== turn || m.ack || m.previousTurns?.length) continue
+    const sender = s.tasks.find((t) => t.id === m.from)
+    const attempt = sender && answering(sender)
+    const waits = m.kind === 'question' && attempt?.id === m.attempt && !stalled(sender!)
+    const lies =
+      m.kind === 'stalled' &&
+      (sender ? stalled(sender) && m.key === 'stalled:' + attempt!.id : m.key === 'stalled:' + stalledAudit(s)?.id)
+    if (!waits && !lies) continue
+    m.previousTurns = [turn]
+    delete m.turn
+    m.status = 'queued'
+  }
 }
 
 export function confirm(m: Message, by: string) {
@@ -315,7 +396,7 @@ export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: 
     replyTo,
     limit: take ? Math.min(limit ?? 50, 50) : limit,
     queued: take,
-    exclude: take ? ['decision_gate', 'reply', 'decision_resolved'] : undefined,
+    exclude: take ? ['decision_gate', 'decision_resolved'] : undefined,
   }
   function select(s: Fleet) {
     const who = actor(s)
