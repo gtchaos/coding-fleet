@@ -1422,12 +1422,8 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       .stop(destination, row.task, attempt)
       .then((result) => {
         if (destination !== dir) return
-        notice =
-          row.task === 'leader'
-            ? 'Interrupted · send a message to continue'
-            : typeof result === 'string'
-              ? result
-              : (result?.next ?? row.task + ' stopped')
+        if (row.task === 'leader') noticeOnRefresh = 'Interrupted · send a message to continue'
+        else notice = typeof result === 'string' ? result : (result?.next ?? row.task + ' stopped')
         refresh()
       })
       .catch((error) => {

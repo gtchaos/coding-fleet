@@ -511,7 +511,13 @@ test('a permission request whose controller was killed shows stale and cannot be
   }
   const row = r.call('status', 'api').tasks[0]
   assert.equal(row.state, 'stale')
-  assert.match(r.fail('gates', 'resolve', gates[0].id, '--message', 'Allow once').message, /Expired permission/)
+  // The host may have already withdrawn the gate by the time the dead process is observed.
+  const refusal = r.fail('gates', 'resolve', gates[0].id, '--message', 'Allow once')
+  assert.match(refusal.message, /^(Expired permission\.|Stale decision$)/)
+  const mail = r.call('history').mail
+  assert.ok(!mail.some((m: { reply?: string }) => m.reply === gates[0].id))
+  if (refusal.message === 'Stale decision')
+    assert.equal(mail.find((m: { id: string }) => m.id === gates[0].id).status, 'cancelled')
   assert.equal(r.call('recover', 'api').state, 'interrupted')
 })
 
