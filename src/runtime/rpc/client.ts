@@ -1,4 +1,4 @@
-import { acquire } from '../../store/lock.ts'
+import { acquire, lockHeld } from '../../store/lock.ts'
 import { createConnection, type Socket } from 'node:net'
 import { spawn } from 'node:child_process'
 import { entryPoint } from '../../paths.ts'
@@ -21,19 +21,33 @@ function connect(path: string) {
   })
 }
 
+class RuntimeUnavailable extends Error {
+  constructor() {
+    super('Fleet runtime unavailable. No request sent.')
+  }
+}
+/** Whether a request may not have been handled: its reply was lost, or it was never admitted. */
+export const undelivered = (error: unknown) =>
+  error instanceof UncertainDelivery ||
+  error instanceof RuntimeUnavailable ||
+  (error instanceof Error && error.message === lockHeld)
+
 // Retry only discovery. A disconnected request may have committed.
 export async function openRuntime() {
   const { socket, dir } = endpoint()
   const deadline = Date.now() + 10000
   let release: (() => void) | undefined
+  let gone = false
   try {
     for (;;) {
       try {
         return await connect(socket)
       } catch (e) {
         if (!['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
-        need(Date.now() < deadline, 'Fleet runtime unavailable. No request sent.')
-        if (!release && (release = acquire(dir, 'starting', false))) {
+        if (Date.now() >= deadline) throw new RuntimeUnavailable()
+        // A server that found its predecessor still closing has left again. Start another.
+        if (gone || (!release && (release = acquire(dir, 'starting', false)))) {
+          gone = false
           const child = spawn(process.execPath, [entryPoint('./runtime/server')], {
             cwd: '/',
             env: { HOME: process.env.HOME, PATH: '/usr/bin:/bin' },
@@ -41,6 +55,9 @@ export async function openRuntime() {
             detached: true,
           })
           child.on('error', () => {})
+          child.once('exit', () => {
+            gone = true
+          })
           child.unref()
         }
         await delay(40)

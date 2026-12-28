@@ -41,6 +41,8 @@ import {
   guidance,
   confirm,
   permission,
+  waiting,
+  resting,
   type Background,
 } from './protocol.ts'
 import {
@@ -74,7 +76,13 @@ function checkout(s: Fleet, t: Task, base: string, suffix = '') {
   const branch = 'fleet/' + s.name + '/' + name,
     worktree = path.join(s.workspace, name)
   need(!fs.lstatSync(worktree, { throwIfNoEntry: false }), 'Worktree collision')
-  git(s.root, 'worktree', 'add', '-b', branch, worktree, base)
+  const made = gitResult(s.root, ['worktree', 'add', '-b', branch, worktree, base])
+  if (made.status) {
+    // A failed hook leaves a checkout this call created and nobody has used. The next try must not collide with it.
+    if (!gitResult(s.root, ['worktree', 'remove', '--force', worktree]).status)
+      gitResult(s.root, ['branch', '-D', branch])
+    throw Error('Cannot create the worktree: ' + made.stderr.toString().trim().slice(-300))
+  }
   return Object.assign(t, { base, branch, worktree })
 }
 export function available(s: Fleet) {
@@ -87,7 +95,11 @@ export function reserveWorktree(s: Fleet, t: Task) {
   need(t.state === 'pending' && slots(s) > 0, 'Already claimed or concurrency limit reached')
   need(ancestor(s.root, s.base, head) && !blockers(s, t, head).length, 'Dependencies not integrated')
   need(!originalHost(s, t.agent), 'Confirm a native handoff before claiming')
-  checkout(s, t, head, t.failedChecks ? '-' + randomUUID().slice(0, 8) : '')
+  // A process that died between the checkout and its record left one behind. It may hold a hook's output, so keep it.
+  const left =
+    fs.existsSync(path.join(s.workspace, t.id)) ||
+    !gitResult(s.root, ['rev-parse', '-q', '--verify', 'refs/heads/fleet/' + s.name + '/' + t.id]).status
+  checkout(s, t, head, t.failedChecks || left ? '-' + randomUUID().slice(0, 8) : '')
   t.state = 'claimed'
 }
 export function claim(dir: string, name: string) {
@@ -246,6 +258,14 @@ export function control(dir: string, name: string, a: Fields, command: string) {
     }
     if (name === 'leader') {
       const c = s.leader
+      if (command === 'stop' && c?.state === 'idle' && resting(s)) {
+        // The turn it would continue after an outage has not started, so there is only an event to withdraw.
+        for (const m of waiting(s, Infinity)) if (m.notBefore) m.status = 'cancelled'
+        c.userStopped = true
+        c.state = 'blocked'
+        c.error = 'Stopped. Resume leader manually.'
+        return 'Leader stopped before its next turn. Workers are independent.'
+      }
       need(c?.state === 'running', 'No active leader. Inspect fleet status leader before fleet resume leader.')
       const run = selected(c, a)
       if (command === 'stop' && supervised(run)) {
@@ -455,8 +475,11 @@ export function finishWorker(dir: string, name: string, attempt: string, pid: nu
   return edit(dir, (s) => {
     const current = task(s, name)
     const receipt = selected(current, { attempt })
-    const running = receipt.state === 'running' && current.state === 'running'
-    need(receipt.owner === pid && running && attempt, 'Worker changed')
+    need(receipt.owner === pid && attempt, 'Worker changed')
+    // A repeated report, after a reply was lost. The attempt has ended, and only the wake may still be missing.
+    const repeated = receipt.state !== 'running'
+    if (repeated) return { value: receipt, wake: s.leader && !current.userStopped ? dir : undefined }
+    need(current.state === 'running', 'Worker changed')
     need(['passed', 'failed', 'timed_out', 'interrupted'].includes(result.state), 'Invalid worker outcome')
     receipt.code = result.code
     receipt.error = result.error
@@ -599,6 +622,16 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
     } else
       need((retry || t.state === 'passed') && run.code === 0 && identified(run), 'Require a successful CLI attempt')
     let { tree, head, dirty, report } = snapshot(t)
+    // An earlier try sealed the commit and stopped before it refreshed the index. Every check below still applies.
+    if (
+      dirty &&
+      run.dirty &&
+      head !== run.head &&
+      git(t.worktree, 'show', '-s', '--format=%P %T', head).trim() === run.head + ' ' + run.tree
+    ) {
+      git(t.worktree, 'reset', '-q')
+      ;({ tree, head, dirty, report } = snapshot(t))
+    }
     need(!s.mail?.some((m) => m.to === name && m.required && !m.ack), 'Unacknowledged task instruction')
     // Commit exactly what the worker left, so no agent runs Git for it. A native worker commits its own work.
     if (

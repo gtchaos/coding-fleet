@@ -220,10 +220,21 @@ export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers
           schema +
           '.tasks t LEFT JOIN ' +
           schema +
-          ".task_claims c ON t.id=c.task_id WHERE t.run_id=? AND (c.id IS NOT NULL OR t.status='running' OR json_extract(t.data,'$.gate') IS NOT NULL)",
+          ".task_claims c ON t.id=c.task_id WHERE t.run_id=? AND (c.id IS NOT NULL OR t.status='running' OR json_extract(t.data,'$.gate') IS NOT NULL OR json_extract(t.data,'$.checking') IS NOT NULL)",
       )
       .get(id),
     'Finish workers and decisions first',
+  )
+  need(
+    leader?.state !== 'idle' ||
+      !db
+        .prepare(
+          'SELECT 1 FROM ' +
+            schema +
+            ".deliveries WHERE run_id=? AND mailbox_handle='leader' AND status='outstanding' AND phase='queued'",
+        )
+        .get(id),
+    'Let the leader take its events first',
   )
   if (checkViewers && schema === 'main' && table(db, 'run_viewers')) {
     for (const v of db.prepare('SELECT pid,opened_at FROM run_viewers WHERE run_id=?').all(id))

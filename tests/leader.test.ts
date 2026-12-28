@@ -1091,7 +1091,7 @@ test('a leader turn that moves the work clears the idle count', async (t) => {
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 6)
 })
 
-test('the leader hears once about checks that died, without anyone running a command', async (t) => {
+test('the leader hears of checks that died, and once more if it ignores them, without anyone running a command', async (t) => {
   const r = repo(t)
   const plan = r.file({
     name: 'demo',
@@ -1122,11 +1122,13 @@ test('the leader hears once about checks that died, without anyone running a com
     }
   })
   r.call('-f', 'demo', 'wake')
-  await until(() => state(r).leader.runs.length === 2 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.runs.length === 4 && state(r).leader.state !== 'running')
   r.call('-f', 'demo', 'wake')
-  assert.equal(state(r).leader.runs.length, 2)
+  assert.equal(state(r).leader.runs.length, 4)
   assert.deepEqual(fs.readFileSync(path.join(r.cwd, 'seen'), 'utf8').trim().split('\n'), [
     'objective:user',
+    'next_step:user',
+    'stalled:api',
     'stalled:api',
   ])
 })
@@ -1158,17 +1160,18 @@ test("leader worker instructions and a person's message both clear the idle coun
     r.call('-f', 'demo', 'send', 'leader', '--message', text)
     await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
   }
+  // Turn two is the reminder that the plan leaves a ready task. The same state never brings another.
   report(r, 'report')
-  await until(() => state(r).leader.runs.length === 2 && state(r).leader.state !== 'running')
-  assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
-  await turn(3, 'chat only')
-  assert.deepEqual([state(r).leader.runs[2].progressed, state(r).leader.runs[2].asked], [false, true])
+  await until(() => state(r).leader.runs.length === 3 && state(r).leader.state !== 'running')
+  assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 6)
+  await turn(4, 'chat only')
+  assert.deepEqual([state(r).leader.runs[3].progressed, state(r).leader.runs[3].asked], [false, true])
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
   report(r, 'report again')
-  await until(() => state(r).leader.runs.length === 4 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.runs.length === 5 && state(r).leader.state !== 'running')
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
-  await turn(5, 'guide worker')
-  assert.equal(state(r).leader.runs[4].progressed, true)
+  await turn(6, 'guide worker')
+  assert.equal(state(r).leader.runs[5].progressed, true)
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
 })
 

@@ -106,9 +106,9 @@ export interface Supervision {
   guard?: number
   startedAt?: string
 }
-/** One attempt by one agent: how it was started, what its log proves and how it ended. */
 /** Why a provider turned an attempt away. `unavailable` is an outage: the same request may work in a while. */
 export type Failure = 'login_required' | 'quota_exhausted' | 'unavailable'
+/** One attempt by one agent: how it was started, what its log proves and how it ended. */
 export interface Run extends Supervision, Isolated {
   id: string
   state?: Phase

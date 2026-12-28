@@ -126,7 +126,7 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
     else if (t.state === 'pending' && (needsDesign(s) || slots(s) <= 0 || blockers(s, t, head).length))
       blocked.push(t.id)
     else if (['claimed', 'pending'].includes(t.state)) ready.push(t.id)
-    else inspect.push(t.id)
+    else if (!budgetExhausted(t)) inspect.push(t.id)
   }
   const audit = s.audits.at(-1)
   const unacked = (s.mail ?? []).filter((m) => m.required && !m.ack).length
@@ -156,7 +156,7 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
                     : 'awaiting_review'
   const nextAction = stopped.length
     ? 'user_stopped'
-    : exhausted.length
+    : exhausted.includes('review') || (exhausted.length && !ready.length && !running.length)
       ? 'budget_exhausted'
       : login.length
         ? 'login_required'

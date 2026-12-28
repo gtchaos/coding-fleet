@@ -1,12 +1,16 @@
-## Coding Fleet v0.6.1
+## Coding Fleet v0.7.0
 
-**Set up alerts again after upgrading.** Fleet now stores permissions and notification preferences in the shared SQLite profile. It ignores old preferences in `~/.coding-fleet/settings.json`. Keep host settings such as the gateway port and origin there.
+**Leave a team running and come back to finished work.** This release makes the shared Runtime carry a Run through outages, dead processes and slow repositories without a dashboard open.
 
-- Choose permissions again when you start your next new chat.
-- Open `/notify` to configure Run alerts. The default is desktop notifications. Fleet encrypts saved destinations. Environment overrides still work.
-- Manage PR groups and contact aliases under each webhook. Send a test explicitly and inspect the latest 100 delivery attempts.
+- A leader cut off by a provider outage, a time limit or a dead process continues the same session after a short pause, up to three times in a row. Sign-in and quota problems still wait for you.
+- When the process behind a worker, a check or an audit dies, the leader hears about it and recovers the work. A finished worker's result survives a busy Run and a Runtime that dies while taking it.
+- Audits and verification checks run in the background and wake the leader with the result, so a shell time limit can't cut them off.
+- A leader that stops with a step left gets one reminder. A task out of attempts no longer holds up independent tasks.
+- Automatic PR follow-up survives GitHub outages and lasts seven days. A merge conflict alerts you.
 
-If you are upgrading from v0.5.0 or another JSON build, finish active Runs first. Fleet does not import JSON Runs.
+### Storage and recovery
+
+Fleet backs up its database every day. Open `/storage` to see usage, restore a backup, export read-only history or archive old conversations. See the [guide](https://github.com/gtchaos/coding-fleet/blob/v0.7.0/docs/guide.md#storage-and-recovery).
 
 ### Install or update
 
@@ -18,4 +22,4 @@ fleet --version
 fleet doctor
 ```
 
-[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.6.1/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.6.1/CHANGELOG.md)
+[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.7.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.7.0/CHANGELOG.md)

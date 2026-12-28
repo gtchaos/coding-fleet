@@ -1,8 +1,10 @@
 import { binding } from '../../store/db/runs/binding.ts'
 import { entryPoint } from '../../paths.ts'
 import { fork } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
+import { hold } from './hold.ts'
 import { turnEnv } from '../../agents/stream.ts'
-import { answering, attached, exited, stranded } from '../../agents/agents.ts'
+import { answering, attached, exited, stalled, stranded } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { loadRun } from '../../store/db/runs/run-store.ts'
 import { task } from '../../store/store.ts'
@@ -49,6 +51,14 @@ type Wake = { pid: number; next?: { env: NodeJS.ProcessEnv; live?: boolean } }
 const waking = new Map<string, Wake>()
 
 export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.ProcessEnv): Promise<{ value: Fields }> {
+  // A leader whose process is gone would refuse this wake and every later one.
+  if (job.kind === 'wake') {
+    const { leader } = loadRun(dir, 'none').state
+    if (leader?.state === 'running' && stalled(leader)) {
+      const { continueLostLeader } = await import('../../orchestration/leader.ts')
+      continueLostLeader(dir)
+    }
+  }
   const admitted = admit(dir, job)
   if (!admitted) return { value: { skipped: true } }
   const { root, id } = admitted
@@ -76,7 +86,12 @@ export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.P
     })
   }
   if (job.kind === 'follow')
-    host.once('exit', () => setTimeout(() => void keepFollowing(dir, id, env).catch(() => {}), 60000).unref())
+    host.once('exit', async () => {
+      const release = hold()
+      await delay(60000)
+      await keepFollowing(dir, id, env).catch(() => {})
+      release()
+    })
   else reportDeath(host, { dir, id, env, unattended: true })
   const wait = job.kind !== 'wake' && job.kind !== 'follow'
   return submit(host, worker ? { ...job.worker, dir, runId: id } : { dir, job, runId: id }, wait)
@@ -91,29 +106,47 @@ export async function keepFollowing(dir: string, id: string, env: NodeJS.Process
 
 /** A host that dies cannot say so, and with no dashboard open nobody else looks. The Runtime started it, so it wakes
  *  the leader for the work that host left without a result. An agent that outlives its host keeps its own time limit. */
-function reportDeath(
+export function reportDeath(
   host: ReturnType<typeof fork>,
-  { dir, id, env, unattended }: { dir: string; id: string; env: NodeJS.ProcessEnv; unattended: boolean },
+  { dir, id, env, ...own }: { dir: string; id: string; env: NodeJS.ProcessEnv } & Ownership,
 ) {
-  const check = async () => {
+  /** Whether the leader has something to hear, or `undefined` while the agent of a dead host still runs. */
+  const settled = (killed: boolean) => {
     const { state: s } = loadRun(dir, 'none')
     const audit = s.audits.at(-1)
-    const left = [s.leader && answering(s.leader), ...s.tasks.map(answering), audit?.state === 'running' && audit]
+    const leader = s.leader && answering(s.leader)
+    const left = [leader, ...s.tasks.map(answering), audit?.state === 'running' && audit]
       .filter((at) => !!at)
       .find((at) => at.owner === host.pid)
-    if (!left) return
-    if (!exited(left)) return void setTimeout(look, 5000).unref()
-    if (s.leader && left === answering(s.leader)) {
-      // Someone who ends a command in their own terminal ends its leader too. Only a background leader goes on.
-      if (!unattended) return
-      const { continueLostLeader } = await import('../../orchestration/leader.ts')
-      if (!continueLostLeader(dir)) return
-    }
-    await scheduleJob(dir, { kind: 'wake' }, { ...env })
+    // It may have died between two turns, or been closing when the last event came in.
+    if (!left) return own.unattended && (killed || !!own.closing?.())
+    if (!exited(left)) return
+    // Someone who ends a command in their own terminal ends its leader too. Only a background leader goes on.
+    return left !== leader || own.unattended
   }
-  // The Run may have been removed meanwhile. Nothing is left to report then.
-  const look = () => void binding.run({ dir, id }, check).catch(() => {})
-  host.once('exit', look)
+  host.once('exit', async (_code, signal) => {
+    if (own.cancelled?.()) return
+    const release = hold()
+    try {
+      await binding.run({ dir, id }, async () => {
+        let wake
+        while ((wake = settled(!!signal)) === undefined) await delay(5000)
+        if (wake) await scheduleJob(dir, { kind: 'wake' }, { ...env })
+      })
+    } catch {
+      // The Run may have been removed meanwhile. Nothing is left to report then.
+    } finally {
+      release()
+    }
+  })
+}
+interface Ownership {
+  /** Whether the work belongs to the Run rather than to a command someone is waiting for. */
+  unattended: boolean
+  /** Whether the person who asked for the work ended it. */
+  cancelled?(): boolean
+  /** Whether the host left on its own while events could still come in. */
+  closing?(): boolean
 }
 
 export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, args: string[] = []) {
@@ -137,8 +170,10 @@ export function foreground(
   const host = startHost('./runtime/jobs/host', cwd, env)
   // Disconnect tells a controller to stop at the next event-loop boundary.
   // Never kill a synchronous checkout between creating and recording it.
-  if (id) reportDeath(host, { dir: operation.dir, id, env, unattended: false })
+  let cancelled = false
+  if (id) reportDeath(host, { dir: operation.dir, id, env, unattended: false, cancelled: () => cancelled })
   const cancel = () => {
+    cancelled = true
     if (host.connected) host.disconnect()
   }
   signal.addEventListener('abort', cancel, { once: true })

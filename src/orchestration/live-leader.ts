@@ -13,9 +13,9 @@ import { replyPreviewLimit } from './logs.ts'
 import { background } from '../runtime/jobs/client.ts'
 import { leaderResult } from '../runtime/rpc/protocol.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
-import { checkTurnBudget, beginLeaderTurn, finishLeaderTurn } from './leader.ts'
+import { checkTurnBudget, beginLeaderTurn, finishLeaderTurn, loseTurn, remindUnfinished } from './leader.ts'
 import { claimSession, SessionBusy } from './session.ts'
-import { settle, waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
+import { waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
 
 export interface LiveStreamState {
   streaming: boolean
@@ -201,12 +201,14 @@ export function createLiveLeader(
           edit(dir, noteStalled)
           snap = read(dir)
         }
-        const pending = waiting(snap)
+        const now = Date.now()
+        const pending = waiting(snap, now)
         if (!pending.length) {
-          const rest = resting(snap)
+          const rest = resting(snap, now)
           if (!rest) return
           // Nothing runs during the pause, so the session may be handed over.
           paused = true
+          dropSession()
           await delay(Math.min(rest, 1000), undefined, { signal: lifecycle.signal }).catch(() => {})
           paused = false
           continue
@@ -386,6 +388,7 @@ export function createLiveLeader(
         if (run.evidence === 'mismatch') live.close()
         if (!result.ok && live.closed) dropSession()
         await callHost({ method: 'finishLeader', dir, pid: process.pid, run: leaderResult(run) })
+        remindUnfinished(dir)
         setStreaming(false)
         stream.text = ''
         stream.tools = []
@@ -438,14 +441,9 @@ export function createLiveLeader(
           edit(dir, (s) => {
             const last = s.leader?.runs.at(-1)
             if (!last || last.id !== id || last.state !== 'running') return
-            last.state = 'interrupted'
-            last.error = 'Interrupted to release the session'
             delete last.live
             delete last.mark
-            settle(s, last)
-            s.leader.state = identified(last) ? 'idle' : 'blocked'
-            if (s.leader.state === 'blocked') s.leader.error = last.error
-            else delete s.leader.error
+            loseTurn(s, last, 'Interrupted to release the session')
           })
         } catch {}
       }

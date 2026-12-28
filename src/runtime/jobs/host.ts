@@ -4,6 +4,7 @@ import { attachRuntime, UncertainDelivery } from '../rpc/client.ts'
 import type { BackgroundJob } from '../rpc/protocol.ts'
 import { listen } from '../../orchestration/notify.ts'
 import type { Fields } from '../../types.ts'
+import { waitPatiently } from '../../store/lock.ts'
 
 async function execute(dir: string, job: BackgroundJob) {
   await attachRuntime()
@@ -52,6 +53,7 @@ async function execute(dir: string, job: BackgroundJob) {
 }
 
 if (process.connected) {
+  waitPatiently()
   const [request] = await once(process, 'message')
   const target = request.operation ?? request
   if (target.runId) binding.enterWith({ dir: target.dir, id: target.runId })

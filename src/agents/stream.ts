@@ -149,7 +149,7 @@ export interface LiveSession {
 /** Whether a failure notice names an outage of the provider or the network. Read it only from an error the CLI
  *  reported, never from what a model wrote. */
 export const outage = (detail: string) =>
-  /\b(?:overloaded(?:_error)?|service[ _]unavailable|bad gateway|gateway time-?out|internal server error|rate[ _]limit(?:ed|_error|_exceeded)?|too many requests|stream disconnected|connection (?:reset|refused|error|closed)|network error|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|(?:api error|status|http|code)[ :]*(?:429|50[0234]|529))\b/i.test(
+  /\b(?:overloaded(?:_error)?|service[ _]unavailable|bad gateway|gateway time-?out|internal server error|rate[ _]limit(?:ed|_error|_exceeded)?|too many requests|stream disconnected|connection (?:reset|refused|error)|network error|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|(?:api error|status|http)[ :]*(?:429|50[0234]|529))\b/i.test(
     detail,
   )
 
@@ -161,7 +161,7 @@ export function classifyFailure(detail: string): Failure | undefined {
   )
     return 'login_required'
   if (
-    /\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exhausted (?:your |the )?(?:model )?quota|resource_exhausted)\b/i.test(
+    /\b(?:quota[ _-](?:has been |is )?(?:exhausted|exceeded|depleted)|insufficient[ _-]quota|out of quota|exceeded your current quota|usage limit (?:has been )?(?:reached|exceeded)|(?:hit|reached) your usage limit|exhausted (?:your |the )?(?:model )?quota|resource_exhausted)\b/i.test(
       detail,
     )
   )

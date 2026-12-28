@@ -350,7 +350,7 @@ For a local reminder omit `--mention`. Use `--channel=desktop` or `--channel=com
 
 For unattended follow-up, start a managed Run with `fleet run "Fix login" --publish merge`. Fleet checks its ready PR every minute for up to seven days. Failed CI or new findings trigger up to three repair rounds. If GitHub or the network is unreachable, Fleet tries again. If the monitor dies, Fleet starts it again within about a minute, or when you next open the Run after a restart.
 
-A merge conflict with the base branch needs you. Merging the base in would bring changes from outside the plan, which the audit refuses. Fleet alerts you, shows the PR under **Needs you** and goes on once the conflict is gone.
+A merge conflict with the base branch needs you. Merging the base in would bring changes from outside the plan, which the audit refuses. Fleet alerts you and shows the PR under **Needs you**. Once you change the PR branch yourself, its commit is no longer the audited one, so follow-up ends and you finish the PR on GitHub.
 
 Squash merge requires a passing local gate, successful CI, approval from someone other than the author on the latest commit, no outstanding review requests or unresolved threads, and a clean GitHub merge status. Fleet mentions the assignees (or author) on merge or exhaustion. When repairs run out, press **F2** to find the PR under **Needs you**. Review it manually. After closing or merging it on GitHub, refresh the PR in Command Center with **u** to clear the reminder.
 

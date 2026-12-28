@@ -2,7 +2,7 @@ import type { Fields } from '../../../types.ts'
 import type { Socket } from 'node:net'
 import { need, text } from '../../../governance/git.ts'
 import { loadRun } from '../../../store/db/runs/run-store.ts'
-import { keepFollowing, startHost } from '../../jobs/scheduler.ts'
+import { keepFollowing, reportDeath, startHost } from '../../jobs/scheduler.ts'
 import type { SessionRequest } from '../protocol.ts'
 import { UncertainDelivery } from '../client.ts'
 
@@ -21,6 +21,9 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
   const host = leader
     ? startHost('./orchestration/leader-host', root, env, [dir, runId])
     : startHost('./runtime/jobs/attachment', root, env)
+  // Events that arrive while the host closes find its session still taken. Whoever asked for the session comes first.
+  let released = false
+  if (leader) reportDeath(host, { dir, id: runId, env, unattended: true, closing: () => !released })
   return new Promise<{ value: null }>((resolve, reject) => {
     const leave = () => {
       if (host.connected) host.disconnect()
@@ -34,11 +37,13 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
       pending = commands.pop()!
       for (const cmd of commands) {
         if (cmd !== 'release' && !(leader ? cmd === 'pump' : /^[1-9]\d{0,9}$/.test(cmd))) return peer.destroy()
+        if (cmd === 'release') released = true
         if (host.connected) host.send(cmd, () => {})
       }
     })
     host.once('error', reject)
     host.on('message', (event: Fields) => {
+      if (event.busy) released = false
       if (!peer.writable || signal.aborted) return
       if (leader && event.ready) {
         peer.write(JSON.stringify({ id, ready: true }) + '\n')

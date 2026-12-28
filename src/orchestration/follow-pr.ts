@@ -112,8 +112,8 @@ function inspect(client: ReturnType<typeof github>, f: Fields) {
       p.baseRefName === f.base &&
       p.headRefName === f.branch &&
       p.isCrossRepository === false &&
-      p.headRefOid === f.head,
-    'PR identity changed',
+      [f.head, f.pushing].includes(p.headRefOid),
+    'PR changed outside Fleet. Finish it on GitHub',
   )
   return p
 }
@@ -160,7 +160,9 @@ export function pollPR(dir: string, startedAt?: string) {
   if (p.state === 'MERGED' || p.state === 'CLOSED') return finish(dir, f, client, p, p.state.toLowerCase())
   need(p.state === 'OPEN' && !p.isDraft, 'Expected an open, ready PR')
   if (f.phase === 'merging') throw Error('Check the previous merge request on GitHub')
-  const action = reviewAction(p, f.head)
+  // An outage may have hidden that the repair was pushed. Publishing it again only records it.
+  const pushed = f.phase === 'repairing' && p.headRefOid !== f.head
+  const action = pushed ? 'repair' : reviewAction(p, f.head)
   if (!quiet(s) || s.leader?.gate || s.tasks.some((t) => t.gate || t.userStopped)) return
   if (f.phase === 'repairing') {
     // A turn can end after the gate but before publication. Reuse the same
@@ -270,7 +272,7 @@ export async function followPR(dir: string, retry = false) {
       } catch (e) {
         // Every step reads the PR again before it writes, so the next look settles whether one went through.
         if (!(e instanceof GithubUnreachable)) throw e
-        pause = 15_000
+        pause = /rate limit|HTTP 429/i.test(e.message) ? 60_000 : 15_000
       }
       const f = current(read(dir))
       if (!sameMonitor(f, { pid: process.pid, startedAt }) || finished.includes(f.phase)) break

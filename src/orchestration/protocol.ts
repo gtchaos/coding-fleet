@@ -89,7 +89,11 @@ export function duplicate(
 ) {
   if (!prior) return
   need(
-    prior.from === from && prior.to === to && prior.kind === kind && prior.body === body && prior.task === target,
+    prior.from === from &&
+      prior.to === to &&
+      prior.kind === kind &&
+      prior.body === body.toWellFormed() &&
+      prior.task === target,
     'Key already used for a different event',
   )
   return { ...prior, duplicate: true } as Message
@@ -119,7 +123,8 @@ export function post(
     source: s.name + '/' + from,
     from,
     to,
-    body,
+    // Half of a surrogate pair does not survive storage, and the receipt would no longer match.
+    body: body.toWellFormed(),
     attempt,
     task: target,
     kind,
@@ -148,7 +153,9 @@ export function noteStalled(s: Fleet) {
             ', then fleet finish ' +
             t.id +
             ' and wait for its result.'
-        : 'The process exited without reporting. Run fleet recover ' +
+        : t.dispatch
+          ? 'The launcher exited before the agent started. Run fleet recover ' + t.id + ', then dispatch it again.'
+          : 'The process exited without reporting. Run fleet recover ' +
             t.id +
             ' and inspect fleet diff ' +
             t.id +
@@ -284,18 +291,18 @@ export function promptBatch(messages: Message[], limit = Infinity) {
   return batch
 }
 
-const untaken = (s: Fleet) => (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack)
-const due = (m: Message) => !m.notBefore || Date.parse(m.notBefore) <= Date.now()
+const untaken = (s: Fleet) =>
+  (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack && m.status !== 'cancelled')
 /** What the leader's next turn takes. An event held back starts no turn, but goes along with one that something else starts. */
-export const waiting = (s: Fleet) => {
+export const waiting = (s: Fleet, now = Date.now()) => {
   const mail = untaken(s)
-  return mail.some(due) ? mail.sort(byPriority) : []
+  return mail.some((m) => !m.notBefore || Date.parse(m.notBefore) <= now) ? mail.sort(byPriority) : []
 }
 /** How long until an event the leader holds back for falls due, if nothing else waits. */
-export function resting(s: Fleet) {
-  if (s.leader?.state !== 'idle' || waiting(s).length) return 0
+export function resting(s: Fleet, now = Date.now()) {
+  if (s.leader?.state !== 'idle' || waiting(s, now).length) return 0
   const times = untaken(s).map((m) => Date.parse(m.notBefore!))
-  return times.length ? Math.max(1, Math.min(...times) - Date.now()) : 0
+  return times.length ? Math.max(1, Math.min(...times) - now) : 0
 }
 
 export function reserve(messages: Message[], turn: string) {
@@ -310,7 +317,8 @@ export function reserve(messages: Message[], turn: string) {
 export function owedMail(s: Fleet, name: string, turn: string) {
   const open = (s.mail ?? []).filter((m) => m.to === name && !m.ack)
   if (open.some((m) => m.required)) return 'Unacknowledged instruction. Resume and reconcile before finishing.'
-  if (open.some((m) => m.kind === 'message' && m.status === 'queued' && m.attempt === turn))
+  // An answer that came after its question timed out counts as well.
+  if (open.some((m) => ['message', 'reply'].includes(m.kind) && m.status === 'queued' && m.attempt === turn))
     return 'A message arrived that this turn never read. Resume to deliver it.'
 }
 
@@ -326,6 +334,24 @@ export function settle(s: Fleet, run: Run) {
   }
   for (const m of s.mail ?? [])
     if (m.turn === run.id && !m.ack) m.status = run.state === 'passed' ? 'unconfirmed' : 'uncertain'
+}
+
+/** A turn may end without a word about something only the leader can settle, while someone still waits for it. Offer it
+ *  once more. After that the silence is the answer. */
+export function offerAgain(s: Fleet, turn: string) {
+  for (const m of s.mail ?? []) {
+    if (m.turn !== turn || m.ack || m.previousTurns?.length) continue
+    const sender = s.tasks.find((t) => t.id === m.from)
+    const attempt = sender && answering(sender)
+    const waits = m.kind === 'question' && attempt?.id === m.attempt && !stalled(sender!)
+    const lies =
+      m.kind === 'stalled' &&
+      (sender ? stalled(sender) && m.key === 'stalled:' + attempt!.id : m.key === 'stalled:' + stalledAudit(s)?.id)
+    if (!waits && !lies) continue
+    m.previousTurns = [turn]
+    delete m.turn
+    m.status = 'queued'
+  }
 }
 
 export function confirm(m: Message, by: string) {
@@ -370,7 +396,7 @@ export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: 
     replyTo,
     limit: take ? Math.min(limit ?? 50, 50) : limit,
     queued: take,
-    exclude: take ? ['decision_gate', 'reply', 'decision_resolved'] : undefined,
+    exclude: take ? ['decision_gate', 'decision_resolved'] : undefined,
   }
   function select(s: Fleet) {
     const who = actor(s)

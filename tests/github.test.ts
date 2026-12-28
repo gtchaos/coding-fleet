@@ -759,7 +759,29 @@ test('third repair wakes once per head and never merges with outstanding feedbac
     /PR monitor changed/,
   )
   assert.equal(r.git(r.bare, 'rev-parse', 'integration'), r.head)
+  // GitHub takes the push and then stops answering. The next look finds a head this Run pushed itself.
+  const gh = path.join(r.bin, 'gh')
+  const working = fs.readFileSync(gh, 'utf8')
+  const pushed =
+    "require('child_process').execFileSync('git',['--git-dir'," +
+    JSON.stringify(r.bare) +
+    ",'rev-parse','integration'],{encoding:'utf8'}).trim()"
+  fs.writeFileSync(
+    gh,
+    working.replace(
+      'const print=',
+      'if(' +
+        pushed +
+        '===' +
+        JSON.stringify(next) +
+        "){console.error('gh: Bad gateway (HTTP 502)');process.exit(1)}\nconst print=",
+    ),
+  )
+  assert.throws(poll, /Bad gateway/)
+  assert.deepEqual([read().follow.head, read().follow.pushing], [r.head, next])
+  fs.writeFileSync(gh, working)
   poll()
+  assert.equal(read().follow.pushing, undefined)
   assert.equal(read().follow.head, next)
   assert.equal(r.git(r.bare, 'rev-parse', 'integration'), next)
   r.patch({ ...reviewed(next), latestOpinionatedReviews: reviewed(r.head).latestOpinionatedReviews })
@@ -816,7 +838,7 @@ test('follow-up rejects a replaced PR head and invalidated local evidence, and r
   r.call('pr', 'create')
   const { poll, read } = automated(r, [])
   r.patch({ ...reviewed(r.head), headRefOid: r.base })
-  assert.throws(poll, /identity changed/)
+  assert.throws(poll, /changed outside Fleet/)
   r.patch({ headRefOid: r.head })
   fs.writeFileSync(path.join(r.cwd, 'api'), 'changed')
   assert.throws(poll, /checkout changed/)

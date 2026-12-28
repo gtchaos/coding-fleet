@@ -76,7 +76,7 @@ export function reserve(dir: string, name: string, expected?: string | null, emb
         const owner = name === 'leader' ? s.leader : task(s, name)
         if (owner.attachment?.id !== id) return
         delete owner.attachment
-        if (name === 'leader') return owner.state === 'idle' && waiting(s).length > 0
+        if (name === 'leader') return owner.state === 'idle' && waiting(s, Infinity).length > 0
         // Interactive edits are not evidence from a managed turn.
         if (owner.state === 'done') return
         const run = owner.runs.at(-1)
