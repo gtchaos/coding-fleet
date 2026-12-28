@@ -1,14 +1,6 @@
-import { deviceDirectory, registry, scope } from '../../../../remote/devices.ts'
-import { observe } from './observe.ts'
-import { actor } from '../../../../orchestration/protocol.ts'
-import { callers } from '../../../../orchestration/caller.ts'
 import { loadRun } from '../../../../store/db/runs/run-store.ts'
-import { attachMode } from '../../../../orchestration/attach.ts'
-import { forkNames } from '../../../../terminal/host.ts'
 import type { Fields, Fleet, Run } from '../../../../types.ts'
 import { need, text } from '../../../../governance/git.ts'
-import { nativeBrief } from '../../../../governance/brief.ts'
-import { outcome } from '../../../../tui/thread.ts'
 import {
   activity,
   follow,
@@ -19,9 +11,7 @@ import {
   record,
   recordedUsage,
 } from '../../../../orchestration/logs.ts'
-import { diff } from '../../../../orchestration/workers.ts'
 import { changedRun } from '../../../../store/db/runs/activity.ts'
-import { deliveryReport } from '../../../../store/report.ts'
 import { read, selectRuns, task } from '../../../../store/store.ts'
 import { listRuns } from '../worker/dispatch.ts'
 import { pollView } from '../../../../store/view.ts'
@@ -68,6 +58,7 @@ export function participantDetails(s: Fleet, row: Fields) {
 // the saved Run, and a matching client revision never needs the mail again.
 const screens = new Map<string, { state: Fleet; version: string }>()
 export async function screen(dir: string, known?: string, gitPath?: string) {
+  const { forkNames } = await import('../../../../terminal/host.ts')
   let saved = screens.get(dir)
   let positions: ReturnType<typeof changedRun>['positions'] = []
   function load() {
@@ -105,6 +96,8 @@ export async function inspect(
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
   if (a.op === 'observe') {
     need(!role, 'Only a user can observe Runs')
+    const { deviceDirectory, registry, scope } = await import('../../../../remote/devices.ts')
+    const { observe } = await import('./observe.ts')
     const allowed =
       a.approval &&
       registry(deviceDirectory(), scope(workspace, a.approval.origin))
@@ -120,11 +113,15 @@ export async function inspect(
   if (a.op === 'locate') return dir
   if (role) {
     need(text(turn) && text(fleet), 'Missing active turn')
-    const { state } = loadRun(dir, 'none')
     if (role === 'review') {
-      const audit = state.audits.at(-1)
+      const audit = loadRun(dir, 'none').state.audits.at(-1)
       need(audit?.state === 'running' && audit.id === turn, 'Stale reviewer')
-    } else callers.run({ role, turn }, () => actor(state))
+    } else {
+      const { actor } = await import('../../../../orchestration/protocol.ts')
+      const { callers } = await import('../../../../orchestration/caller.ts')
+      const { state } = loadRun(dir, 'none')
+      callers.run({ role, turn }, () => actor(state))
+    }
   }
   if (a.dir) need(dir === a.dir, 'Conversation changed. Reopen the Run.')
   switch (a.op) {
@@ -132,14 +129,18 @@ export async function inspect(
       return read(dir)
     case 'status': {
       const { state, next: data } = await pollView(dir, undefined, undefined, name)
-      return { data, result: name ? outcome(state, name, data.head) : undefined }
+      if (!name) return { data }
+      const { outcome } = await import('../../../../tui/thread.ts')
+      return { data, result: outcome(state, name, data.head) }
     }
     case 'report': {
+      const { deliveryReport } = await import('../../../../store/report.ts')
       const state = read(dir)
       requirePlan(state)
       return deliveryReport(state)
     }
     case 'brief': {
+      const { nativeBrief } = await import('../../../../governance/brief.ts')
       const state = read(dir)
       return nativeBrief(state, name === 'review' ? undefined : task(state, name!))
     }
@@ -158,12 +159,17 @@ export async function inspect(
         total: steps.length,
       }
     }
-    case 'session':
+    case 'session': {
+      const { attachMode } = await import('../../../../orchestration/attach.ts')
       return attachMode(loadRun(dir, 'none').state, name!)
-    case 'logs':
-    case 'diff':
+    }
+    case 'diff': {
       need(text(name), 'Missing task')
-      if (a.op === 'diff') return diff(dir, name)
+      const { diff } = await import('../../../../orchestration/workers.ts')
+      return diff(dir, name)
+    }
+    case 'logs':
+      need(text(name), 'Missing task')
       if (a.follow) return follow(dir, name, a, emit, signal)
       return recent(dir, name, a)
     default:

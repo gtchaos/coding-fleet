@@ -1,11 +1,4 @@
 import { remoteAction } from '../../../remote/access.ts'
-import { remoteRequest } from './runs/remote.ts'
-import { inspect, screen } from './runs/inspect.ts'
-import { scheduleJob } from '../../jobs/scheduler.ts'
-import { hostRequest } from './jobs.ts'
-import { dispatchWorker } from './worker/dispatch.ts'
-import { dashboardRequest, workspaceRequest } from './runs/conversation.ts'
-import { waitForAnswer, handleRequest } from './messaging/mailbox.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { need, text } from '../../../governance/git.ts'
 import { binding } from '../../../store/db/runs/binding.ts'
@@ -24,6 +17,7 @@ function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv, live = fals
   const wake = async () => {
     pending.delete(id)
     try {
+      const { scheduleJob } = await import('../../jobs/scheduler.ts')
       const current = loadRun(dir, { recipient: 'leader', queued: true, limit: 1 })
       if (current.state.mail.length)
         await scheduleJob(dir, { kind: 'wake', live: live && current.state.permissions === 'ask' }, env)
@@ -44,12 +38,16 @@ export async function dispatch(
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
   if ('workspace' in req && remoteAction(req.method)) {
+    const { remoteRequest } = await import('./runs/remote.ts')
     const result = await remoteRequest(req, signal)
     const id = result.runId ?? req.runId
     if (result.wake && id && wakeEnv) ensureWake(result.wake, id, wakeEnv, result.liveWake)
     return { value: result.value }
   }
-  if (req.method === 'inspect') return { value: await inspect(req, signal, emit) }
+  if (req.method === 'inspect') {
+    const { inspect } = await import('./runs/inspect.ts')
+    return { value: await inspect(req, signal, emit) }
+  }
   const result: RuntimeResult = await route(req, signal)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {
     const dir =
@@ -64,6 +62,7 @@ export async function dispatch(
   }
   if (result.wake && wakeEnv) {
     try {
+      const { scheduleJob } = await import('../../jobs/scheduler.ts')
       await scheduleJob(result.wake, { kind: 'wake' }, wakeEnv)
       delete result.wake
     } catch {
@@ -73,16 +72,21 @@ export async function dispatch(
   return result
 }
 
-function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
-  if ('dir' in req) return hostRequest(req, signal)
+async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
+  if ('dir' in req) {
+    const { hostRequest } = await import('./jobs.ts')
+    return hostRequest(req, signal)
+  }
   const { method, workspace, role, turn, fleet } = req
   if (!isMailboxMethod(method) && method !== 'answer') {
     need(
       (role === undefined && !turn) || (method === 'dispatch' && role === 'leader'),
       'Only a user can control the dashboard',
     )
-    if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage')
+    if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
+      const { workspaceRequest } = await import('./runs/conversation.ts')
       return workspaceRequest(req)
+    }
   }
   need(role === undefined || (text(role) && text(turn) && text(fleet)), 'Invalid Fleet caller')
   const { list, runDir } = selectRuns(workspace, fleet)
@@ -93,16 +97,27 @@ function route(req: RuntimeRequest | HostRequest, signal: AbortSignal) {
   const selected = fleet ?? list[0]
   need(list.includes(selected), 'Unknown fleet')
   const dir = runDir(selected)
-  if (method === 'answer') return waitForAnswer(dir, req, signal)
+  if (method === 'answer') {
+    const { waitForAnswer } = await import('./messaging/mailbox.ts')
+    return waitForAnswer(dir, req, signal)
+  }
   if (!isMailboxMethod(method)) {
     need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
-    if (method === 'screen') return screen(dir, req.args.version, req.args.gitPath).then((value) => ({ value }))
-    if (method === 'dispatch') return dispatchWorker(dir, req)
+    if (method === 'screen') {
+      const { screen } = await import('./runs/inspect.ts')
+      return { value: await screen(dir, req.args.version, req.args.gitPath) }
+    }
+    if (method === 'dispatch') {
+      const { dispatchWorker } = await import('./worker/dispatch.ts')
+      return dispatchWorker(dir, req)
+    }
+    const { dashboardRequest } = await import('./runs/conversation.ts')
     const invoke = () => dashboardRequest(dir, req, signal)
     // Viewer activity has separate rows. Never wait for a worktree checkout.
     if (method === 'snapshot' || method === 'watch' || method === 'markRead') return invoke()
     return withWriteSlot(dir, invoke, signal)
   }
+  const { handleRequest } = await import('./messaging/mailbox.ts')
   const handle = () => handleRequest(req, dir)
   return (method === 'inbox' && !req.args.take) || (method === 'gates' && !req.args.sub)
     ? handle()
