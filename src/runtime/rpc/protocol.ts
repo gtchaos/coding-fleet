@@ -1,3 +1,4 @@
+import type { RemoteMethod } from '../../remote/access.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { Fields, Run } from '../../types.ts'
 import type { workspace } from '../../store/workspace.ts'
@@ -7,7 +8,7 @@ export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
   return methods.some((m) => m === cmd)
 }
 export type DashboardMethod =
-  | 'remote'
+  | RemoteMethod
   | 'watch'
   | 'screen'
   | 'inspect'
@@ -37,6 +38,7 @@ export interface RuntimeRequest {
 export interface RuntimeResult {
   runId?: string
   value: unknown
+  liveWake?: boolean
   wake?: string
   notice?: { title: string; body: string; run: string; root: string }
 }
@@ -54,7 +56,8 @@ export function images(input: { index: number; mimeType: string; bytes: string }
 
 export type BackgroundJob =
   | { kind: 'worker'; worker: Fields }
-  | { kind: 'wake' | 'follow' | 'view' | 'open' }
+  | { kind: 'wake'; live?: boolean }
+  | { kind: 'follow' | 'view' | 'open' }
   | { kind: 'resume'; name: string; attempt: string; session?: string }
 
 export type FollowAction =

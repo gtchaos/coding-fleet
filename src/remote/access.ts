@@ -1,13 +1,13 @@
 import { need, text } from '../governance/git.ts'
 
-export const capabilities = ['chat', 'decision', 'stop', 'create'] as const
+export const capabilities = ['chat', 'decision', 'stop', 'create', 'approval'] as const
 export type Capability = (typeof capabilities)[number]
 export function grants(value: string | undefined): Capability[] {
   if (value === undefined) return []
   const list = value.split(',')
   need(
     list.every((c) => capabilities.some((v) => v === c)) && new Set(list).size === list.length,
-    'Use --allow chat,create,decision,stop or a subset',
+    'Use --allow chat,create,decision,approval,stop or a subset',
   )
   need(!list.includes('create') || list.includes('chat'), 'Use --allow chat,create to start conversations')
   return list as Capability[]
@@ -19,10 +19,16 @@ export const methods = {
   created: { permission: 'create', fields: ['requestId'] },
   chat: { permission: 'chat', fields: ['runId', 'requestId', 'name', 'expected', 'message'] },
   receipt: { permission: 'chat', fields: ['runId', 'requestId'] },
+  approval: { permission: 'approval', fields: ['runId', 'gate', 'attempt', 'choice'] },
   decision: { permission: 'decision', fields: ['runId', 'gate', 'message'] },
   stop: { permission: 'stop', fields: ['runId', 'name', 'attempt'] },
 } as const
 export type Action = keyof typeof methods
+export type RemoteMethod = `remote.${Action}`
+export function remoteAction(method: string) {
+  const action = method.startsWith('remote.') ? method.slice('remote.'.length) : ''
+  return isAction(action) ? action : undefined
+}
 export function isAction(value: string): value is Action {
   return Object.hasOwn(methods, value)
 }
@@ -40,6 +46,8 @@ export function valid(action: Action, a: Record<string, unknown>) {
       return false
     if (action === 'receipt' || action === 'created') return true
   }
+  if (action === 'approval')
+    return text(a.gate) && text(a.attempt) && (a.choice === 'allow_once' || a.choice === 'reject_once')
   if (action === 'stop') return text(a.name) && text(a.attempt)
   if (typeof a.message !== 'string' || a.message.length > 4000) return false
   if (action === 'create') return text(a.agent) && text(a.message.replace(/[\t\n]/g, ' '))

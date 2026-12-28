@@ -15,7 +15,7 @@ function participant(name: string, tool: string, state: string, run?: Run) {
   return { name, tool, state, actions: steps.length, recent: steps.slice(-6).map((step) => step.result ?? 'started') }
 }
 
-function detail(state: Fleet, dir: string, id: string) {
+function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
   const { leader, tasks, mail } = state
   const audit = state.audits.at(-1)
   // Pending decisions can predate the bounded chat window.
@@ -37,6 +37,18 @@ function detail(state: Fleet, dir: string, id: string) {
     ],
     approvals: gates(state).flatMap((id, index) => {
       const q = questions.find((m) => m.id === id)
+      if (allowTools && q?.permission && !q.approval && q.toolChoices && q.attempt)
+        return [
+          {
+            index,
+            kind: 'tool',
+            gate: q.id,
+            attempt: q.attempt,
+            task: q.task,
+            body: q.toolChoices.command,
+            reason: q.toolChoices.reason,
+          },
+        ]
       return q?.permission || q?.approval ? [{ index, kind: q.permission ? 'tool' : 'approval' }] : []
     }),
     questions: gates(state).flatMap((id, index) => {
@@ -68,7 +80,12 @@ function detail(state: Fleet, dir: string, id: string) {
 
 // Project at the Runtime boundary. Reading a phone snapshot must not register
 // dashboard presence, mark mail read or start a native session.
-export async function observe(ws: ReturnType<typeof selectRuns>, selected: string | undefined, signal: AbortSignal) {
+export async function observe(
+  ws: ReturnType<typeof selectRuns>,
+  selected: string | undefined,
+  signal: AbortSignal,
+  allowTools = false,
+) {
   const runs = []
   let current
   let unavailable = 0
@@ -79,10 +96,13 @@ export async function observe(ws: ReturnType<typeof selectRuns>, selected: strin
       const dir = ws.runDir(name)
       const { id, state: s } = loadRun(dir, 'none')
       const waiting = gates(s)
-      const onHost = waiting.length
+      const protectedGates = waiting.length
         ? loadRun(dir, { ids: waiting }).state.mail.filter(
             (m) => waiting.includes(m.id) && (m.permission || m.approval),
-          ).length
+          )
+        : []
+      const tools = allowTools
+        ? protectedGates.filter((q) => q.permission && !q.approval && q.toolChoices && q.attempt).length
         : 0
       runs.push({
         id,
@@ -93,12 +113,13 @@ export async function observe(ws: ReturnType<typeof selectRuns>, selected: strin
             ? 'running'
             : (s.leader?.state ?? (s.tasks.every((t) => t.state === 'done') ? 'done' : 'idle')),
         needs: waiting.length,
-        onHost,
+        tools,
+        onHost: protectedGates.length - tools,
         agents: s.tasks.length + Number(!!s.leader),
       })
       if (selected === id) {
         const next = loadRun(dir, { limit: 120 })
-        if (next.id === selected) current = { id, ...detail(next.state, dir, id) }
+        if (next.id === selected) current = { id, ...detail(next.state, dir, id, allowTools) }
       }
     } catch {
       unavailable++

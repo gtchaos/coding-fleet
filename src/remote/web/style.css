@@ -628,3 +628,19 @@ form .cancel {
 .feedback:empty {
   display: none;
 }
+aside pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--surface);
+  border-radius: 10px;
+  color: var(--ink);
+  font:
+    13px / 1.55 ui-monospace,
+    monospace;
+}
+aside .actions .action {
+  width: auto;
+  margin: 0;
+}

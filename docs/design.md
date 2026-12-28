@@ -79,7 +79,7 @@ The optional [gateway](remote.md) runs in the foreground with `fleet remote serv
 
 The [device registry](../src/remote/devices.ts) keeps credential digests under `~/.coding-fleet/remote` scoped to the workspace and origin. The browser has no general RPC access. [Observation](../src/runtime/rpc/methods/runs/observe.ts) neither advances read positions nor suppresses notifications. It is the only access granted by default.
 
-The host can grant [specific actions](../src/remote/access.ts). The [Runtime](../src/runtime/rpc/methods/runs/remote.ts) rechecks access under the Run write lock. A chat retry uses the device, Run and request ID to find the original receipt. An answer targets the original decision and a stop targets the displayed attempt. Tool permissions, approvals and publication stay on the host.
+The host can grant [specific actions](../src/remote/access.ts). The [Runtime](../src/runtime/rpc/methods/runs/remote.ts) rechecks access under the Run write lock. A chat retry uses the device, Run and request ID to find the original receipt. An answer targets the original decision and a stop targets the displayed attempt. Chat, ordinary decisions and command approvals use distinct `remote.chat`, `remote.decision` and `remote.approval` methods. Like [Orca's phone routes](https://github.com/stablyai/orca/blob/425ecaac3288e6352abeb2a0cd8d0fb4870ce168/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts#L279-L315), these terminate on the execution host. The Runtime binds a one-time native choice to the immutable gate ID and attempt. The original controller delivers it to the waiting tool. Governance approvals and publication stay on the host.
 
 ### Worker startup and recovery
 

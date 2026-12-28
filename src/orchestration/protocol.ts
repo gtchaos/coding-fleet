@@ -7,8 +7,8 @@ import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../governance/git.ts'
 import { edit, read, task } from '../store/store.ts'
-import { ownCommand, autoAllow } from '../governance/approval.ts'
-import { exited, answering, stalled } from '../agents/agents.ts'
+import { ownCommand, autoAllow, mobileCommand } from '../governance/approval.ts'
+import { exited, answering, stalled, stopRequested } from '../agents/agents.ts'
 
 export function actor(s: Fleet) {
   const { role: who, turn } = caller()
@@ -415,7 +415,7 @@ export function resolveGate(
   id: string,
   body: string,
   wake: () => void,
-  source: 'local' | 'remote' = 'local',
+  source: 'local' | 'remote' | { attempt: string; device: string } = 'local',
 ) {
   let notify = false
   const result = edit(dir, (s) => {
@@ -423,6 +423,21 @@ export function resolveGate(
     const q = s.mail?.find((m) => m.id === id && m.kind === 'decision_gate')
     need(q?.task, 'Unknown decision')
     if (source === 'remote') need(!q.permission && !q.approval, 'Review on host')
+    if (typeof source === 'object') {
+      need(
+        q.permission &&
+          !q.approval &&
+          q.toolChoices &&
+          q.options &&
+          q.attempt === source.attempt &&
+          q.status !== 'cancelled',
+        'Stale tool request',
+      )
+      need(body === 'allow_once' || body === 'reject_once', 'Review on host')
+      const label = q.options[q.toolChoices[body]]
+      need(text(label), 'Review on host')
+      body = label
+    }
     const t: Fields = q.task === 'leader' ? s.leader : task(s, q.task)
     need(t, 'Unknown decision')
     if (q.ack) {
@@ -431,11 +446,19 @@ export function resolveGate(
       return { ...prior, duplicate: true } as Message
     }
     need(t.gate === id, 'Stale decision')
-    if (q.permission)
+    if (q.permission) {
+      const last = t.runs.at(-1)
+      const remote = typeof source === 'object'
       need(
-        t.state === 'running' && !t.userStopped && t.runs.at(-1)?.id === q.attempt && !exited(t.runs.at(-1)),
-        'Expired permission. The process has exited. Run fleet recover ' + q.task,
+        t.state === 'running' &&
+          !t.userStopped &&
+          last &&
+          last.id === q.attempt &&
+          (!remote || (!last.userStopped && !stopRequested(last))) &&
+          !exited(last),
+        remote ? 'Stale tool request' : 'Expired permission. The process has exited. Run fleet recover ' + q.task,
       )
+    }
     need(!q.options?.length || q.options.includes(body), 'Choose a listed decision option')
     delete t.gate
     if (q.approval) {
@@ -447,6 +470,7 @@ export function resolveGate(
     const m = post(s, 'user', t.id, body, q.attempt, 'decision_resolved', { ...fields, reply: id })
     // The waiting process applies a permission answer itself. It is not a new event for any agent.
     if (q.permission) {
+      if (typeof source === 'object') m.answeredByDevice = source.device
       m.turn = q.attempt
       confirm(m, t.id)
     } else if (s.leader) {
@@ -534,11 +558,10 @@ export async function permission(
   // Some agents put only the tool's name in the title and the command itself in the input or the content.
   const input = call?.rawInput,
     shown = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined)
+  const line =
+    shown(input?.command) ?? shown(input?.commandLine) ?? shown(input?.command_line) ?? shown(input?.CommandLine)
   const command =
-    shown(input?.command) ??
-    shown(input?.commandLine) ??
-    shown(input?.command_line) ??
-    shown(input?.CommandLine) ??
+    line ??
     (Array.isArray(call?.content)
       ? call.content.map((c: Fields) => shown(c?.content?.text) ?? shown(c?.text)).find(Boolean)
       : undefined)
@@ -548,7 +571,21 @@ export async function permission(
       .replace(/[\x00-\x1f\x7f]/g, ' ')
       .trim()
       .slice(0, 3000) || 'tool call'
-  const answer = await askPermission(dir, name, attempt, { title, labels, signal, pause })
+  // Only native requests with an unambiguous one-time pair and a complete
+  // command can be reviewed remotely. Never interpret provider labels as policy.
+  const allow = offered.findIndex((o) => o.kind === 'allow_once')
+  const reject = offered.findIndex((o) => o.kind === 'reject_once')
+  const preview = mobileCommand(request)
+  const toolChoices =
+    allow >= 0 &&
+    reject >= 0 &&
+    offered.filter((o) => o.kind === 'allow_once' || o.kind === 'reject_once').length === 2 &&
+    new Set(offered.map((o) => o.optionId)).size === offered.length &&
+    preview &&
+    title.includes(preview)
+      ? { allow_once: allow, reject_once: reject, command: preview, reason: request.reason }
+      : undefined
+  const answer = await askPermission(dir, name, attempt, { title, labels, signal, pause, toolChoices })
   return answer === undefined ? undefined : offered[labels.indexOf(answer)]?.optionId
 }
 
@@ -562,10 +599,12 @@ export async function askPermission(
     labels,
     signal,
     pause,
+    toolChoices,
     key,
   }: {
     title: string
     labels: string[]
+    toolChoices?: Message['toolChoices']
     signal: AbortSignal
     pause?: () => void
     key?: string
@@ -585,6 +624,7 @@ export async function askPermission(
       task: name,
       options: labels,
       permission: true,
+      toolChoices,
     })
     t.gate = m.id
     return m.id

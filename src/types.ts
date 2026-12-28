@@ -252,7 +252,10 @@ export interface Message {
   options?: string[]
   approval?: boolean
   permission?: boolean
+  // Protocol-supplied one-shot option indices. Never infer consent from display labels.
+  toolChoices?: { allow_once: number; reject_once: number; command: string; reason?: string }
   // decision_resolved
+  answeredByDevice?: string
   gateId?: string
   question?: string
   // worker_done and dispatch_failed

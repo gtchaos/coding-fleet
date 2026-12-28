@@ -30,6 +30,7 @@ function pair(renew = false) {
   hideDock()
   sheet.close()
   drafts.clear()
+  pendingApprovals.clear()
   notice.hidden = true
   if (!renew) {
     if (credential === localStorage.getItem('fleet.device')) localStorage.removeItem('fleet.device')
@@ -237,18 +238,74 @@ function avatar(parent, name) {
   const el = add(parent, 'span', '', 'avatar')
   icon(el, name === 'leader' ? 'leader' : name === 'review' ? 'review' : 'terminal')
 }
+// The host owns the choices. A stale card cannot target a replacement request.
+const pendingApprovals = new Map()
+function approvalCard(card, runId, tool) {
+  const device = data.device
+  const { gate, attempt } = tool
+  const key = JSON.stringify([device, runId, gate, attempt])
+  icon(add(card, 'strong', 'Tool request · @' + tool.task), 'bell')
+  add(card, 'pre', tool.body)
+  if (tool.reason) add(card, 'p', 'Agent reason · ' + tool.reason)
+  add(card, 'p', 'This command may run outside the sandbox.')
+  const actions = add(card, 'div', '', 'actions')
+  const feedback = add(card, 'p', '', 'feedback')
+  feedback.setAttribute('role', 'status')
+  const deny = button(actions, 'Deny', () => answer('reject_once'), 'stop')
+  const allow = button(actions, 'Allow once', () => answer('allow_once'), 'primary')
+  function update() {
+    const status = pendingApprovals.get(key)
+    deny.disabled = allow.disabled = !!status
+    feedback.textContent = status ?? ''
+  }
+  update()
+  async function answer(choice) {
+    if (pendingApprovals.has(key) || selected !== runId || data?.device !== device || !card.isConnected) return
+    pendingApprovals.set(key, 'Submitting…')
+    update()
+    const result = await request('approval', { runId, gate, attempt, choice })
+    if (result.status === 'recorded') pendingApprovals.set(key, choice === 'allow_once' ? 'Allowed once' : 'Denied')
+    else
+      pendingApprovals.set(
+        key,
+        result.status === 'refused'
+          ? 'Request no longer available. Refresh to check.'
+          : 'Response unconfirmed. Reload to check the latest request.',
+      )
+    if (selected !== runId || data?.device !== device) return
+    update()
+    if (result.status === 'recorded') notify(choice === 'allow_once' ? 'Allowed once' : 'Denied')
+    else
+      notify(
+        result.status === 'refused'
+          ? 'Request refused. Check the latest state.'
+          : 'Response unconfirmed. Check before retrying.',
+      )
+    connect()
+  }
+}
 function conversation(run, current) {
   if (!current) {
     add(content, 'p', 'Run unavailable. Return to Runs to refresh.')
     return
+  }
+  // A fresh snapshot clears old prompts. Never resubmit on reconnect.
+  for (const key of pendingApprovals.keys()) {
+    const [device, id, gate] = JSON.parse(key)
+    if (device === data.device && id === run.id && !current.approvals?.some((a) => a.gate === gate))
+      pendingApprovals.delete(key)
   }
   add(content, 'h1', run.title)
   for (const [index, question] of current.decisions.entries()) {
     const ordinary = current.questions.find((q) => q.index === index)
     const gate = data.allow.includes('decision') && ordinary
     const card = add(content, 'aside', '')
+    const tool = current.approvals?.find((a) => a.index === index && a.kind === 'tool')
+    if (tool?.gate && data.allow.includes('approval')) {
+      approvalCard(card, run.id, tool)
+      continue
+    }
     icon(add(card, 'strong', gate ? 'Needs you' : 'Needs you · Answer on host'), 'bell')
-    const tool = current.approvals?.some((a) => a.index === index && a.kind === 'tool')
     add(
       card,
       'p',
@@ -367,7 +424,7 @@ function render() {
   }
   const list = add(content, 'section', '', 'list')
   for (const r of visible) {
-    const decisions = r.needs - (r.onHost ?? 0)
+    const decisions = r.needs - (r.onHost ?? 0) - (r.tools ?? 0)
     const row = add(list, 'button', '', 'run')
     icon(add(row, 'span', '', r.needs ? 'avatar pending-icon' : 'avatar'), r.needs ? 'bell' : 'runs')
     const body = add(row, 'div', '')
@@ -379,6 +436,7 @@ function render() {
       r.needs
         ? [
             decisions ? decisions + (decisions === 1 ? ' decision' : ' decisions') : '',
+            r.tools ? r.tools + (r.tools === 1 ? ' approval' : ' approvals') : '',
             r.onHost ? r.onHost + ' on host' : '',
           ]
             .filter(Boolean)
@@ -542,7 +600,9 @@ function compose(action, target, gate) {
       sheet,
       'p',
       create
-        ? 'Tool approvals stay on the host.'
+        ? data.allow.includes('approval')
+          ? 'Review supported tool requests here. Other approvals stay on the host.'
+          : 'Tool approvals stay on the host.'
         : stop
           ? 'Only this attempt will be stopped. Other agents can keep working.'
           : gate.body,

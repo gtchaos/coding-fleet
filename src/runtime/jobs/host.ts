@@ -14,7 +14,17 @@ async function execute(dir: string, job: BackgroundJob) {
   listen()
   switch (job.kind) {
     case 'wake':
-      await wake(dir)
+      if (job.live) {
+        // Keep the native permission channel alive even without a dashboard.
+        // The existing controller schedules an ordinary wake for older CLIs.
+        const { createLiveLeader } = await import('../../orchestration/live-leader.ts')
+        const leader = createLiveLeader(dir, () => {})
+        try {
+          await leader.drain()
+        } finally {
+          leader.close()
+        }
+      } else await wake(dir)
       break
     case 'resume': {
       const args = { attempt: job.attempt, session: job.session, timeout: 900 }

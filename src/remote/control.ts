@@ -93,6 +93,9 @@ export async function remote(action: string | undefined, id: string | undefined,
                 (access.includes('chat')
                   ? '\nChat can trigger commands and file changes. Pair trusted browsers only.'
                   : '') +
+                (access.includes('approval')
+                  ? '\nApproval can reveal commands and authorize one tool call at a time. Pair trusted browsers only.'
+                  : '') +
                 '\nPairing code (5 min)  ' +
                 target.devices.invite(access)
               break
