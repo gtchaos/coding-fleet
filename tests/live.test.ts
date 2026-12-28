@@ -595,15 +595,25 @@ test('a cold start keeps the first message above progress on the same row throug
     ready = path.join(r.tmp, 'ready'),
     go = path.join(r.tmp, 'go')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go, ready))
+  const started = performance.now()
   const screen = openScreen(autoChat, 120, 24, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm-256color' },
   })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
-  screen.type('hello\r')
+  screen.type('hello')
+  await screen.see('❯ hello')
+  const editable = performance.now()
   const row = (frame: string, text = '❯ hello') => frame.split('\n').findIndex((line) => line.includes(text))
-  const queued = await screen.see('❯ hello')
+  const submitted = performance.now()
+  screen.type('\r')
+  const queued = await screen.see('Queued')
+  const observedQueued = performance.now()
+  if (process.env.FLEET_TEST_STARTUP_TIMINGS === '1') {
+    t.diagnostic(`launch to editable: ${Math.round(editable - started)} ms`)
+    t.diagnostic(`submit to queued: ${Math.round(observedQueued - submitted)} ms`)
+  }
   assert.doesNotMatch(queued, /You · waiting|1 queued/)
   assert.ok(row(queued) >= 0)
   assert.equal(row(queued, 'Queued'), row(queued) + 3, queued)
