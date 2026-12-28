@@ -605,12 +605,14 @@ test('a cold start keeps the first message above progress on the same row throug
   screen.type('hello')
   await screen.see('❯ hello')
   const editable = performance.now()
-  screen.type('\r')
   const row = (frame: string, text = '❯ hello') => frame.split('\n').findIndex((line) => line.includes(text))
+  const submitted = performance.now()
+  screen.type('\r')
   const queued = await screen.see('Queued')
+  const observedQueued = performance.now()
   if (process.env.FLEET_TEST_STARTUP_TIMINGS === '1') {
     t.diagnostic(`launch to editable: ${Math.round(editable - started)} ms`)
-    t.diagnostic(`submit to queued: ${Math.round(performance.now() - editable)} ms`)
+    t.diagnostic(`submit to queued: ${Math.round(observedQueued - submitted)} ms`)
   }
   assert.doesNotMatch(queued, /You · waiting|1 queued/)
   assert.ok(row(queued) >= 0)
