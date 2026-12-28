@@ -2051,10 +2051,15 @@ test('slash preselects a command and Left focuses Command Center only at an empt
     popup,
     /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|ps|stop|logout|fork)\b/,
   )
-  s.type('\x1b[6~')
-  await s.see('› /quit')
-  s.type('\x1b[5~')
-  await s.see('› /agents')
+  // The list is longer than one page.
+  for (const [key, end] of [
+    ['\x1b[6~', '› /quit'],
+    ['\x1b[5~', '› /agents'],
+  ]) {
+    s.type(key)
+    s.type(key)
+    await s.see(end)
+  }
   assert.equal(s.cursor().row, before.row)
   s.type('\x1b[B')
   await s.see('› /new')
@@ -3432,7 +3437,7 @@ test('a line that names a chat command runs it, and any other line is a message'
   assert.equal(ran.length, 4)
   assert.deepEqual(
     slashCommands.filter((c) => parseCommand('/' + c.name)!.command.unrecalled).map((c) => c.name),
-    ['notify', 'rename', 'login'],
+    ['notify', 'rename', 'login', 'storage'],
   )
   // Help and the guide list what completion offers.
   const guide = fs.readFileSync(new URL('../docs/guide.md', import.meta.url), 'utf8')
