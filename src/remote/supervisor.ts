@@ -44,7 +44,7 @@ export async function prepare(head: string, signal: AbortSignal) {
     await execute(signal, tmp, 'git', ['clone', '--single-branch', '--branch', 'main', '--depth=1', upstream, '.'])
     const { stdout } = await execute(signal, tmp, 'git', ['rev-parse', 'HEAD'])
     need(stdout.trim() === head, 'Main changed')
-    await execute(signal, tmp, 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'])
+    await execute(signal, tmp, 'npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'])
     await execute(signal, tmp, 'npm', ['run', 'typecheck'])
     need(fs.statSync(path.join(tmp, 'src/remote/managed-child.ts')).isFile(), 'Incompatible build')
     signal.throwIfAborted()

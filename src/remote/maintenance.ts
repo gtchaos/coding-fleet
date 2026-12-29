@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { callRuntime } from '../runtime/rpc/client.ts'
+import { attachRuntime, callRuntime, releaseRuntime } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { need } from '../governance/git.ts'
 import { version } from '../paths.ts'
@@ -58,23 +58,30 @@ export function maintenance(
         return
       }
       const target = action === 'update' ? latest : manager?.previous
-      if (action === 'update') await prepare(target!, operation)
-      const until = Date.now() + 3600000
-      for (;;) {
-        need(authorized() && !cancel?.signal.aborted && !signal.aborted, 'Cancelled')
-        if (terminals.size && action !== 'restart') {
+      // A long clone, typecheck or shell wait can outlive Runtime's idle
+      // timeout while the phone sleeps. Pin the instance until admission.
+      const lease = action === 'update' || (action === 'rollback' && terminals.size) ? await attachRuntime() : undefined
+      try {
+        if (action === 'update') await prepare(target!, operation)
+        const until = Date.now() + 3600000
+        while (terminals.size && action !== 'restart') {
           need(wait && Date.now() < until, 'Shell active')
           message = 'Waiting for remote shells to close'
           await sleep(2000, undefined, { signal: operation })
-          continue
         }
+      } finally {
+        if (lease) await releaseRuntime(lease)
+      }
+      const until = Date.now() + 3600000
+      for (;;) {
+        need(authorized() && !operation.aborted, 'Cancelled')
         switching = action !== 'restart'
         const result = await runtime(instance)
         if (result.retiring) break
         switching = false
         need(wait && result.instance === instance && Date.now() < until, 'Runtime changed or busy')
         message = 'Waiting for Runtime to be idle'
-        await sleep(2500, undefined, { signal: AbortSignal.any([signal, cancel!.signal]) })
+        await sleep(2500, undefined, { signal: operation })
       }
       if (action === 'restart') {
         need((await runtime()).instance !== instance, 'Restart not confirmed')

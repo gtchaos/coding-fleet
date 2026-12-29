@@ -15,6 +15,7 @@ export function shells(
   track?: (id: string, open: boolean) => void,
   blocked = () => false,
 ) {
+  let closed = false
   const sessions = new Map<
     string,
     {
@@ -34,16 +35,18 @@ export function shells(
   return {
     stop,
     close() {
+      closed = true
       for (const device of sessions.keys()) stop(device)
     },
     async terminal(device: string, a: Fields, authorized: () => boolean) {
+      need(!closed && authorized(), 'Terminal unavailable')
       const { op, id, input, seq, tree } = a
       let session = sessions.get(device)
       if (op === 'open' && !session) {
         const target = tree ? (await trees(ws)).find((row) => row.id === tree) : undefined
         const root = tree ? target?.root : ws.root
         need(
-          !blocked() && root && workspace(root).home === ws.home && authorized() && !sessions.has(device),
+          !closed && !blocked() && root && workspace(root).home === ws.home && authorized() && !sessions.has(device),
           'Workspace changed',
         )
         const child = loadPty().spawn(process.env.SHELL || '/bin/sh', [], {

@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
+import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cli, repo, root } from './helpers.ts'
 import type { Fields } from '../src/types.ts'
-import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
+import { attachRuntime, callRuntime, releaseRuntime } from '../src/runtime/rpc/client.ts'
 
 test('managed Remote restarts an idle Runtime once, preserves pairing and fences occupied clients', async (t) => {
   const r = repo(t)
@@ -35,7 +36,24 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
       "process.exit(require('child_process').spawnSync('/usr/bin/git',process.argv.slice(2),{stdio:'inherit'}).status)",
     ].join('\n'),
   )
-  r.stub('npm', 'process.exit(0)')
+  r.stub('codex', "console.log(process.argv[2]==='--version'?'1.2.3':'Logged in')")
+  const finish = r.tmp + '/finish'
+  const command = {
+    tool: 'codex',
+    action: 'switch',
+    label: 'Test',
+    program: process.execPath,
+    args: [
+      '-e',
+      "setInterval(()=>{if(require('fs').existsSync(process.argv[1]))process.exit(0)},40);setTimeout(()=>process.exit(1),30000)",
+      finish,
+    ],
+  }
+  fs.writeFileSync(r.tmp + '/.coding-fleet/settings.json', JSON.stringify({ remote: { agentCommands: [command] } }), {
+    mode: 0o600,
+  })
+  r.env.NODE_ENV = 'production'
+  r.stub('npm', "if(process.argv[2]==='ci'&&!process.argv.includes('--include=dev')) process.exit(1)")
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const { port } = probe.address() as net.AddressInfo
@@ -69,9 +87,19 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
       })
   }
   const chat = await pair('--allow-all')
-  for (const route of ['status', 'maintenance', 'terminal', 'agents', 'repository', 'merge'])
-    assert.ok([403, 404].includes((await chat(route)).status))
-  const post = await pair('--allow', 'maintain')
+  for (const route of [
+    'status',
+    'maintenance',
+    'terminal',
+    'projects',
+    'agents',
+    'agentAction',
+    'repository',
+    'publish',
+    'merge',
+  ])
+    assert.equal((await chat(route)).status, 403)
+  const post = await pair('--allow', 'maintain,agents')
   const status = async () => (await (await post('status')).json()) as Fields
   const before = await status()
   assert.equal(before.current, 'launcher')
@@ -107,6 +135,37 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   await change('check', (s) => s.latest === revision)
   const installed = await change('update', (s) => s.current === revision)
   assert.equal(installed.previous, 'launcher')
+  // The user can still have the original CLI open after a managed update.
+  // Both installations must agree before changing a shared CLI or account.
+  const { workspace } = await import('../src/store/workspace.ts')
+  const ws = workspace(r.cwd)
+  const candidate = await import(
+    pathToFileURL(r.tmp + '/.coding-fleet/remote/build-' + revision + '/src/runtime/rpc/client.ts').href
+  )
+  const listAgents = async () => (await (await post('agents')).json()) as Fields
+  const account = await listAgents()
+  const switchAccount = () => post('agentAction', { id: account.agents[0].actions[0].id, revision: account.revision })
+  const original = await attachRuntime()
+  await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
+  assert.equal((await switchAccount()).status, 409)
+  await releaseRuntime(original)
+  assert.equal((await switchAccount()).status, 200)
+  try {
+    // Even replacing the managed Runtime cannot release the gateway's lock.
+    const retired = await candidate.callRuntime({
+      method: 'restartIdle',
+      workspace: ws,
+      args: { instance: installed.instance },
+    })
+    assert.equal(retired.value.retiring, true)
+    await assert.rejects(candidate.callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+    await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+    assert.ok((await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })).value)
+  } finally {
+    fs.writeFileSync(finish, '')
+  }
+  for (let i = 0; i < 100 && (await listAgents()).busy; i++) await delay(80)
+  assert.ok(await callRuntime({ method: 'list', workspace: ws, args: {} }))
   await change('rollback', (s) => s.current === 'launcher')
   fs.writeFileSync(fixture, broken)
   await change('check', (s) => s.latest === broken)
@@ -179,6 +238,11 @@ test('mobile worktrees are generated on the host and PTY input is fenced by devi
   assert.match(text, /FLEET_40/)
   pty.stop('phone')
   assert.equal((await run('read')).status, 'closed')
+  // Revoke the gateway before the asynchronous worktree lookup completes.
+  const opening = run('open', { tree: tree.id })
+  pty.close()
+  await assert.rejects(opening, /Workspace changed/)
+  await assert.rejects(run('open'), /Terminal unavailable/)
 })
 
 test('agent commands are host-defined, single use and never expose raw account output', async (t) => {
@@ -212,6 +276,11 @@ test('agent commands are host-defined, single use and never expose raw account o
   assert.doesNotMatch(JSON.stringify(state), /PRIVATE|program/)
   const a = { id: state.agents[0].actions[0].id, revision: state.revision }
   await assert.rejects(manager.start(ws, a, () => false))
+  let active = true
+  const acquiring = manager.start(ws, a, () => active)
+  active = false
+  await assert.rejects(acquiring, /Stale request/)
+  assert.equal(manager.busy(), false)
   assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
   assert.deepEqual((await manager.list(ws)).agents, [])
   await assert.rejects(manager.start(ws, a, () => true))

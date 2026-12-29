@@ -9,7 +9,8 @@ import { UncertainDelivery } from './rpc/client.ts'
 import { binding } from '../store/db/runs/binding.ts'
 import { retainConnections } from '../store/db/orchestration-connection.ts'
 import { acquire } from '../store/lock.ts'
-import { holding } from './jobs/hold.ts'
+import { acquireAgentAccess } from './agent-access.ts'
+import { holding, onJobsIdle } from './jobs/hold.ts'
 
 // A profile's host outlives individual commands. Hold the election lock until
 // the listener has drained and its socket and database handles are closed.
@@ -36,7 +37,20 @@ export async function serve(idleMs = 60000) {
   setInterval(maintain, 60000).unref()
   const instance = randomUUID()
   let inFlight = 0
-  let agentMaintenance: Socket | undefined
+  let releaseAgents: (() => void) | undefined
+  const users = new Set<Socket>()
+  function releaseIdle() {
+    if (!users.size && !inFlight && !holding()) {
+      releaseAgents?.()
+      releaseAgents = undefined
+    }
+  }
+  // Other exit listeners can immediately reserve a follow-up or recovery.
+  onJobsIdle(() => queueMicrotask(releaseIdle))
+  function useAgents(peer: Socket) {
+    releaseAgents ??= acquireAgentAccess('shared')
+    users.add(peer)
+  }
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
@@ -44,7 +58,7 @@ export async function serve(idleMs = 60000) {
   function schedule() {
     if (clients.size || stopping) return
     clearTimeout(idle)
-    idle = setTimeout(() => (holding() ? schedule() : stop()), idleMs)
+    idle = setTimeout(() => (holding() || inFlight ? schedule() : stop()), idleMs)
   }
   function stop() {
     if (stopping) return
@@ -64,7 +78,9 @@ export async function serve(idleMs = 60000) {
     clients.add(peer)
     clearTimeout(idle)
     peer.once('close', () => {
+      users.delete(peer)
       clients.delete(peer)
+      releaseIdle()
       schedule()
     })
     peer.on('error', () => peer.destroy())
@@ -79,7 +95,12 @@ export async function serve(idleMs = 60000) {
       if (!chunk.includes('\n')) return
       peer.removeAllListeners('data')
       if (frame === 'attach\n') {
-        peer.setTimeout(0)
+        try {
+          useAgents(peer)
+          peer.setTimeout(0)
+        } catch {
+          peer.destroy()
+        }
         return
       }
       let id: unknown
@@ -97,18 +118,7 @@ export async function serve(idleMs = 60000) {
           if (retiring) stop()
           return
         }
-        if (parsed.request.method === 'agentMaintenance') {
-          if (agentMaintenance || occupied()) throw Error('Runtime busy')
-          agentMaintenance = peer
-          peer.once('close', () => {
-            agentMaintenance = undefined
-          })
-          peer.setTimeout(130000)
-          peer.write(JSON.stringify({ id, result: { value: true } }) + '\n')
-          return
-        }
-        if (agentMaintenance && !(parsed.request.method === 'inspect' && parsed.request.args.op === 'observe'))
-          throw Error('Agent maintenance in progress')
+        if (!(parsed.request.method === 'inspect' && parsed.request.args.op === 'observe')) useAgents(peer)
         const streaming = parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
         peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()
@@ -134,6 +144,8 @@ export async function serve(idleMs = 60000) {
         const result = await (runId ? binding.run({ dir: dir ?? args?.dir, id: runId }, invoke) : invoke()).finally(
           () => {
             inFlight--
+            if (parsed.request.method !== 'watch') users.delete(peer)
+            releaseIdle()
           },
         )
         if (peer.writableEnded) return

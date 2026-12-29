@@ -107,7 +107,7 @@ async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: str
           }
         }
       }
-      if ((request.method === 'watch' || request.method === 'agentMaintenance') && text.endsWith('\n')) resolve(text)
+      if (request.method === 'watch' && text.endsWith('\n')) resolve(text)
     })
     socket.once('end', () => (text.endsWith('\n') ? resolve(text) : reject(uncertain)))
     socket.once('error', () => reject(uncertain))
@@ -140,6 +140,16 @@ export async function callRuntime(
   return result
 }
 
+export function releaseRuntime(socket: Socket) {
+  return new Promise<void>((resolve) => {
+    if (socket.destroyed) return resolve()
+    socket.ref()
+    socket.setTimeout(1500, () => socket.destroy())
+    socket.once('close', () => resolve())
+    socket.end()
+  })
+}
+
 // Keep the visit alive only while this connection is open. Even a lost first
 // reply releases it when the socket closes, without a separate logout RPC.
 export async function watchRuntime(request: RuntimeRequest) {
@@ -152,21 +162,7 @@ export async function watchRuntime(request: RuntimeRequest) {
       return !socket.destroyed && !socket.readableEnded
     },
     leave() {
-      return new Promise<void>((resolve) => {
-        if (socket.destroyed) return resolve()
-        socket.ref()
-        socket.setTimeout(1500, () => socket.destroy())
-        socket.once('close', () => resolve())
-        socket.end()
-      })
+      return releaseRuntime(socket)
     },
   }
-}
-
-// The listener admits no work while a host-controlled updater is switching
-// native CLI files or accounts. Disconnecting always releases the lease.
-export async function agentMaintenance(workspace: RuntimeRequest['workspace']) {
-  const { socket } = await exchange({ method: 'agentMaintenance', workspace, args: {} })
-  socket.setTimeout(0)
-  return () => socket.end()
 }

@@ -7,7 +7,8 @@ import { authStatus } from '../agents/auth.ts'
 import { cliVersion } from '../agents/doctor.ts'
 import type { Fields, Tool } from '../types.ts'
 import { need } from '../governance/git.ts'
-import { agentMaintenance, callRuntime } from '../runtime/rpc/client.ts'
+import { acquireAgentAccess } from '../runtime/agent-access.ts'
+import { callRuntime } from '../runtime/rpc/client.ts'
 import type { workspaceUsage } from '../store/usage.ts'
 import type { workspace } from '../store/workspace.ts'
 
@@ -78,11 +79,10 @@ export function agentManager(commands: AgentCommand[] = []) {
       const choice = choices.find((c) => c.id === a.id)
       need(choice && capabilities().some((c) => c.installed && c.tool === choice.tool), 'Unknown command')
       need(!busy && !reading && revision === a.revision && authorized(), 'Stale request')
-      const release = await agentMaintenance(ws)
-      if (!authorized() || busy || reading || revision !== a.revision) {
-        release()
-        throw Error('Stale request')
-      }
+      const status = await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
+      need(!(status.value as Fields).busy, 'Runtime busy')
+      need(authorized() && !busy && !reading && revision === a.revision, 'Stale request')
+      const release = acquireAgentAccess('exclusive')
       busy = true
       revision = randomUUID()
       const name = choice.tool + ' · ' + choice.label
