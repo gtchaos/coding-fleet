@@ -412,7 +412,7 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
   )
 }
 
-// Unlike a worker's blocking ask, a leader leaves one question and ends
+// Unlike a worker's blocking ask, a leader leaves a question and ends
 // its turn. Bind to the attempt, not the token of a warm process.
 export function askOwner(dir: string, body: string, key: string) {
   validateKey(key)

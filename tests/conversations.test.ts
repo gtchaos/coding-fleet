@@ -153,20 +153,21 @@ test('a linked leader queues one attributed owner question; answering it targets
   transaction((db) => db.exec('DROP TRIGGER full'))
   const question = ask().id
   assert.equal(ask().id, question)
+  const other = callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which version?', 'second')).id
   edit(dir, (s) => {
     s.leader.state = 'idle'
     s.leader.attempts.at(-1).state = 'passed'
   })
   const history = chat.history(conversation)!
-  assert.equal(history.filter((x) => x.from === 'leader').length, 1)
-  assert.deepEqual(history.at(-1), { from: 'leader', id: history.at(-1)?.id, run, question, body: 'Which API?' })
+  assert.equal(history.filter((x) => x.from === 'leader').length, 2)
+  assert.deepEqual(history.at(-2), { from: 'leader', id: history.at(-2)?.id, run, question, body: 'Which API?' })
   const input = conversations(ws, 'owner').claim(conversation)!
   assert.deepEqual(input.source, { run, question })
   chat.submitting(input)
   chat.accepted(input)
   chat.settle(input, 'Let the owner choose')
-  assert.deepEqual(chat.work(), [])
-  assert.equal(read(dir).mail.at(-1)?.ack, undefined)
+  assert.equal(chat.work().length, 1)
+  assert.equal(read(dir).mail.at(-2)?.ack, undefined)
   const draft = { conversation, run, question, request: 'answer', transferId: null, body: 'v2' }
   const answer = (changes = {}) => followWork(r.cwd, 'owner', { ...draft, ...changes })
   assert.throws(() => answer({ run: b.run }), /Unknown or answered/)
@@ -177,7 +178,9 @@ test('a linked leader queues one attributed owner question; answering it targets
   assert.throws(() => answer({ question: undefined }), /different event/)
   assert.equal(read(dir).mail.at(-1)?.reply, question)
   assert.equal(read(dir).mail.at(-1)?.to, 'leader')
+  answer({ question: other, request: 'other-answer' })
   assert.deepEqual(chat.work(), [])
+  assert.equal(chat.claim(conversation), undefined)
 })
 
 test('a new attempt on the same warm session retires the draft; deleting the source fences claimed question text', async (t) => {
@@ -206,6 +209,7 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
     () => followWork(r.cwd, 'owner', { conversation, run, question, request: 'stale', transferId: null, body: 'v2' }),
     /Stale leader question/,
   )
+  assert.throws(() => chat.submitting(input), /stale/)
   edit(dir, (s) => {
     delete s.leader.attempts.at(-1).live
   })

@@ -17,8 +17,16 @@ interface Turn {
 }
 
 const active = "phase NOT IN ('released','settled')"
+// An obsolete question remains readable, but it must not trigger another
+// prompt. Recheck after opening the native session as well as at claim.
+const currentQuestion = `EXISTS (
+  SELECT 1 FROM deliveries d JOIN runs r ON r.id=d.run_id
+  WHERE d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
+  AND d.attempt=json_extract(r.metadata,'$.leader.attempts[#-1].id')
+  AND json_extract(r.metadata,'$.ref') IS NULL
+  AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question')
-  AND (i.kind!='question' OR i.message_id IS NOT NULL)`
+  AND (i.kind!='question' OR ${currentQuestion})`
 const timeline = `SELECT i.id,i.kind,i.message_id,coalesce(i.run_id,m.run_id) AS run_id,coalesce(m.body,i.body) AS body
   FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id`
 
@@ -324,9 +332,9 @@ export function conversations(
         const input = advance(db, turn, 'claimed', 'submitting')
         need(
           !db
-            .prepare(`SELECT 1 FROM conversation_items WHERE id=? AND kind='question' AND message_id IS NULL`)
+            .prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND i.kind='question' AND NOT ${currentQuestion}`)
             .get(input),
-          'Question removed',
+          'Question removed or stale',
         )
         if (native) {
           need(text(session) && session.isWellFormed(), 'Missing session identity')

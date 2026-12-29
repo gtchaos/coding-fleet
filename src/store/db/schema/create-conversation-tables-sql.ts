@@ -1,5 +1,8 @@
+import { archivedTable } from './optional.ts'
+
 // Phase 0: installed only in isolated profiles, not by the deployed schema initializer.
 export const conversationTables = `
+${archivedTable};
 CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
   workspace TEXT NOT NULL,
