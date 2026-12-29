@@ -145,7 +145,7 @@ async function drain(device) {
       if (result.status === 'queued') {
         sessionStorage.removeItem(key)
         drafts.delete(id)
-        notify('Offline message delivered')
+        notify('Offline message queued on host')
       } else if (result.status === 'refused') {
         sessionStorage.removeItem(key)
         delete draft.requestId

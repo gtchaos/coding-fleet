@@ -489,6 +489,101 @@ test('Remote anchors a visible message across background updates and counts only
   assert.ok(latest.hidden)
 })
 
+async function disconnectedReader(t: TestContext) {
+  const page = remotePage(t)
+  const { select, element, stream, visibility } = page
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const message = (id: string) => ({ id, from: 'leader', body: 'Reply ' + id })
+  stream(1).page([message('a')], false)
+  await setImmediate()
+  const main = element('main')
+  main.scrollTop = 100
+  const anchor = element('#content').querySelector('article')!
+  anchor.getBoundingClientRect = () => ({ top: -25, bottom: 60 })
+  visibility(true)
+  visibility(false)
+  const latest = stream(2)
+  latest.page([message('d')], true)
+  await setImmediate()
+  const earlier = async (id: string, hasMore = true) => {
+    page.requests.at(-1)!.reply(Response.json({ messages: [message(id)], hasMore }))
+    await setImmediate()
+  }
+  return { ...page, earlier, latest, main, message }
+}
+
+test('A fresh snapshot stays live while missing history is paged back to the reading anchor', async (t) => {
+  const { content, requests, earlier, main, latest, message, element } = await disconnectedReader(t)
+  assert.match(content(), /Reply d/)
+  assert.equal(requests[3].url, '/history/demo/before/d')
+  await earlier('c')
+  assert.equal(requests[4].url, '/history/demo/before/c')
+  latest.page([message('d'), message('e')], true)
+  await setImmediate()
+  await earlier('b')
+  assert.equal(requests[5].url, '/history/demo/before/b')
+  await earlier('a', false)
+  assert.match(content(), /Reply a.*Reply b.*Reply c.*Reply d.*Reply e/)
+  assert.equal(main.scrollTop, 125)
+  assert.match(element('#latest').textContent, /4 new messages/)
+  assert.equal(requests.length, 6)
+})
+
+test('A second network handover resumes the original history search without trusting the old request', async (t) => {
+  const { requests, network, stream, message, earlier, content, main } = await disconnectedReader(t)
+  const old = requests[3]
+  network(false)
+  network(true)
+  assert.ok(old.signal.aborted)
+  stream(4).page([message('d')], true)
+  await setImmediate()
+  assert.equal(requests[5].url, old.url)
+  old.reply(Response.json({ messages: [message('stale')], hasMore: false }))
+  await earlier('a', false)
+  assert.doesNotMatch(content(), /stale/)
+  assert.match(content(), /Reply a.*Reply d/)
+  assert.equal(main.scrollTop, 125)
+})
+
+test('History recovery is bounded and leaves manual paging available', async (t) => {
+  const { requests, earlier, element, content } = await disconnectedReader(t)
+  for (const id of ['c', 'b', 'older']) await earlier(id)
+  assert.equal(requests.length, 6)
+  const manual = click(element('#content'), 'Load earlier messages')
+  assert.equal(requests[6].url, '/history/demo/before/older')
+  await earlier('a', false)
+  await manual
+  assert.match(content(), /Reply a.*Reply older.*Reply b.*Reply c.*Reply d/)
+})
+
+test('History recovery honors a new reading position and discards late responses on navigation', async (t) => {
+  const { earlier, main, requests, element, select, stream, content } = await disconnectedReader(t)
+  main.scrollTop = 180
+  main.dispatchEvent(new Event('scroll'))
+  await earlier('a', true)
+  assert.equal(main.scrollTop, 180)
+  const pending = click(element('#content'), 'Load earlier messages')
+  const old = requests.at(-1)!
+  select('other')
+  assert.ok(old.signal.aborted)
+  stream(requests.length - 1)('New Run', 'other')
+  old.reply(Response.json({ messages: [{ id: 'unrelated', body: 'wrong Run' }] }))
+  await pending
+  await setImmediate()
+  assert.match(content(), /New Run/)
+  assert.doesNotMatch(content(), /wrong Run/)
+})
+
+test('A repeated history cursor stops recovery without duplicating or automatically retrying messages', async (t) => {
+  const { earlier, content, requests } = await disconnectedReader(t)
+  await earlier('d')
+  assert.match(content(), /Retry loading earlier messages/)
+  assert.equal(content().split('Reply d').length, 2)
+  assert.equal(requests.length, 4)
+})
+
 test('An empty chat follows its first reply and reading positions stay local to each Run', async (t) => {
   const { select, stream, element } = remotePage(t)
   const main = element('main')
@@ -692,6 +787,116 @@ test('Team routing preserves drafts, rejects ambiguous mentions and keeps peer q
   assert.equal(body.message, 'review this')
   requests[2].reply(Response.json({ status: 'queued', id: 'added' }))
   await sent
+})
+
+test('Worker activity opens the live team panel without changing the addressed draft or granting controls', async (t) => {
+  const { stream, element, select, requests } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  const leader = { name: 'leader', state: 'idle', tool: 'codex', expected: 'current' }
+  const worker = { name: 'api', state: 'running', tool: 'claude', expected: 'one', actions: 1, recent: ['started'] }
+  const panel = element('#content')
+  const show = async (state: string, allow: string[]) => {
+    live.page([], false, { participants: [leader, { ...worker, state }] }, allow)
+    await setImmediate()
+  }
+  await show('running', ['chat'])
+  const draft = element('#dock').querySelector('textarea')!
+  draft.value = 'For the leader'
+  draft.oninput!()
+  const row = panel.find((n) => n.className === 'agent' && n.text.includes('api'))!
+  let revealed = false
+  Object.assign(row, {
+    scrollIntoView: () => {
+      revealed = true
+    },
+  })
+  click(panel, '1 agent working · View activity ↑')
+  assert.ok(revealed)
+  assert.ok(panel.querySelector('details')!.open)
+  assert.equal(element('#dock').querySelector('textarea'), draft)
+  assert.equal(draft.value, 'For the leader')
+  await show('running', [])
+  assert.ok(panel.querySelector('details')!.open)
+  assert.doesNotMatch(panel.text, /Message|Stop/)
+  await show('done', [])
+  assert.doesNotMatch(panel.text, /View activity/)
+  assert.equal(requests.length, 2)
+})
+
+test('Hosts shows stream health and interruption type without saving diagnostics or exposing errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { stream, requests, element, network, storage } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  element('nav').children[2].onclick!()
+  const panel = element('#content')
+  panel.find((el) => el.tag === 'button' && el.text.includes('Hosts'))!.onclick!()
+  const live = stream(requests.length - 1)
+  live('Private project')
+  await setImmediate()
+  const details = () => panel.querySelector('.connection-info')!.text
+  assert.match(details(), /Live.*Last update.*First snapshot \d+ ms/)
+  network(false)
+  assert.match(details(), /Offline/)
+  network(true)
+  requests.at(-1)!.reply(new Response('private gateway error', { status: 429 }))
+  await setImmediate()
+  assert.match(details(), /Rate limited/)
+  t.mock.timers.tick(3750)
+  const recovered = stream(requests.length - 1)
+  recovered.heartbeat()
+  await setImmediate()
+  assert.match(details(), /Connecting/)
+  recovered('Private project')
+  await setImmediate()
+  assert.match(details(), /Live.*Last interruption: Rate limited/)
+  assert.doesNotMatch(details(), /private|paired-device|phone/i)
+  assert.equal(storage.size, 0)
+})
+
+test('Long drafts expand in place, survive live snapshots and cannot submit during IME composition', async (t) => {
+  const { element, stream, select, requests } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  live('Ready', 'demo', ['chat'])
+  await setImmediate()
+  const dock = element('#dock')
+  const field = dock.querySelector('textarea')!
+  const expand = dock.querySelector('.expand')!
+  assert.ok(expand.hidden)
+  field.value = '请检查工作区\n'.repeat(40)
+  field.oninput!()
+  assert.equal(expand.hidden, false)
+  click(dock, 'Expand')
+  assert.equal(expand.attributes.get('aria-expanded'), 'true')
+  live('Updated', 'demo', ['chat'])
+  await setImmediate()
+  assert.equal(dock.querySelector('textarea'), field)
+  field.dispatchEvent(new Event('compositionstart'))
+  field.oninput!()
+  await click(dock, '')
+  assert.equal(requests.length, 2)
+  field.dispatchEvent(new Event('compositionend'))
+  field.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+  assert.equal(expand.attributes.get('aria-expanded'), 'false')
+  const text = field.value
+  const sent = click(dock, '')
+  assert.match(dock.text, /Sending…/)
+  assert.equal(JSON.parse(requests[2].body!).message, text)
+  requests[2].reply(new Response(null, { status: 503 }))
+  await setImmediate()
+  assert.match(dock.text, /Checking delivery…/)
+  assert.equal(requests[3].url, '/actions/receipt')
+  requests[3].reply(Response.json({ status: 'queued', id: 'ok' }))
+  await sent
+  assert.equal(field.value, '')
+  assert.ok(expand.hidden)
+  assert.equal(requests.filter((r) => r.url === '/actions/chat').length, 1)
 })
 
 test('Remote shows queue status only in the conversation until the reply starts', async (t) => {

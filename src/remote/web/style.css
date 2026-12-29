@@ -794,6 +794,18 @@ body:has(#dock:not([hidden])) #notice {
   align-items: center;
   gap: 8px;
 }
+.composer.expanded textarea {
+  min-height: clamp(120px, calc(var(--remote-height, 100dvh) - 210px), 60dvh);
+  max-height: none;
+}
+.composer-bar .expand {
+  color: var(--accent);
+  background: transparent;
+  font-size: 13px;
+}
+.composer-bar:has(.expand:not([hidden])) {
+  flex-wrap: wrap;
+}
 .composer-bar .recipient,
 .composer-bar .add-options,
 .choose-recipient {
@@ -835,6 +847,7 @@ body:has(#dock:not([hidden])) #notice {
   padding: 0 10px;
 }
 .composer-bar .primary {
+  order: 1;
   margin-left: auto;
   min-width: 44px;
   display: grid;
@@ -994,7 +1007,7 @@ nav button[hidden] {
   text-wrap: balance;
   font-size: clamp(24px, 6vw, 32px);
 }
-.starter .composer textarea {
+.starter .composer:not(.expanded) textarea {
   min-height: 96px;
 }
 .starter p {

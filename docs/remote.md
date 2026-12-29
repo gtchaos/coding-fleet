@@ -12,6 +12,16 @@ Fleet keeps conversations, activity and occasional tools separate, following [Or
 - **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
 - **More** contains **Hosts** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
 
+In a multi-agent Run, tap **View activity** to open the participant list at a running worker. You can inspect recent tool outcomes without changing the recipient of your draft. Tap **Message** on a participant to switch recipients when available. **Review** jumps to the original tool request for a decision.
+
+If a draft outgrows its text box, tap **Expand**. **Collapse** or Escape returns to the compact editor. The draft, recipient and attachments stay in the same composer. Finish composing a character with your input method before sending.
+
+## Return after a network change
+
+The page shows the current snapshot first. If you were reading an older message in the selected Run, Fleet looks back up to three pages for it. Scrolling takes precedence over the saved position. Use **Load earlier messages** to go further, or tap **Latest** or the new-message count to return to the bottom. To browse older messages from another room member, open that member's Run.
+
+Open **More → Hosts → Connection** for the last stream update, the time to receive the first snapshot of a connection and the last interruption. Updates include heartbeats. These measurements stay in page memory and clear on reload or pairing. **Checking delivery** means Fleet is looking up a receipt. **Queued** means the host accepted the message. Check activity for actual execution progress.
+
 ## Address a teammate
 
 In a chat, type `@` to filter teammates and tap an icon, type `@claude ` followed by your request, or tap **＋** and choose one recipient. Check the name and icon beside Send. Each recipient has a separate draft. Ambiguous mentions require an explicit selection. An existing task can be addressed only while the host offers it as a recipient. When the host lists Antigravity, Fleet uses the first Gemini model reported by the installed `agy models`.
