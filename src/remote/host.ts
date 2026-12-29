@@ -3,25 +3,11 @@ import { shells } from './terminal.ts'
 import { projects } from './projects.ts'
 import { operate } from '../runtime/jobs/client.ts'
 import type { notifications } from './push.ts'
-import type { Capability } from './access.ts'
+import { validHostFields } from './access.ts'
 import type { maintenance } from './maintenance.ts'
 import type { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
 import { need } from '../governance/git.ts'
-
-const routes: Record<string, [Capability | 'observe', ...string[]]> = {
-  agents: ['agents'],
-  agentAction: ['agents', 'id', 'revision'],
-  projects: ['projects', 'branch'],
-  terminal: ['terminal', 'op', 'id', 'seq', 'input', 'tree'],
-  repository: ['code', 'kind', 'runId', 'head', 'path'],
-  publish: ['publish', 'runId', 'target'],
-  merge: ['publish', 'runId', 'target'],
-  pushKey: ['observe'],
-  push: ['observe', 'subscription'],
-  status: ['maintain'],
-  maintenance: ['maintain', 'action', 'revision', 'instance', 'wait'],
-}
 
 export function hostActions(
   ws: ReturnType<typeof workspace>,
@@ -34,20 +20,8 @@ export function hostActions(
   return {
     stop: terminals.stop,
     close: terminals.close,
-    permission(name: string) {
-      return Object.hasOwn(routes, name) ? routes[name][0] : undefined
-    },
     async execute(name: string, a: Fields, device: string, authorized: () => boolean) {
-      const [, ...keys] = routes[name]
-      need(
-        a &&
-          typeof a === 'object' &&
-          !Array.isArray(a) &&
-          Object.keys(a).length === keys.length &&
-          keys.every((k) => Object.hasOwn(a, k)) &&
-          authorized(),
-        'Invalid request',
-      )
+      need(validHostFields(name, a) && authorized(), 'Invalid request')
       switch (name) {
         case 'agents':
           return agents.list(ws)

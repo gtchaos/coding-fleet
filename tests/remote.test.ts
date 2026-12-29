@@ -512,6 +512,21 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const requestId = randomUUID()
   const input = { agent: 'codex', message: 'Explain\nthis project', requestId }
   const original = grant()
+  const previousId = devices.identify(original)!
+  // Unknown methods and device management are never available over HTTP.
+  for (const name of ['pairing.revokeDevice', '__proto__', 'constructor', 'restartIdle'])
+    assert.equal((await post(original, name, {})).status, 404)
+  for (const name of ['maintenance', 'terminal', 'projects', 'agentAction', 'publish', 'merge', 'repository'])
+    assert.equal((await post(original, name, {})).status, 403)
+  assert.equal((await post(original, 'pushKey', [])).status, 409)
+  assert.equal((await post(original, 'pushKey', {})).status, 200)
+  const subscription = {
+    endpoint: 'https://web.push.apple.com/test',
+    keys: { auth: 'a'.repeat(22), p256dh: 'b'.repeat(87) },
+  }
+  assert.equal((await post(original, 'push', { subscription })).status, 200)
+  const stored = () => fs.readFileSync(deviceDirectory() + '/' + scope(ws, origin.origin) + '.push.json', 'utf8')
+  assert.ok(stored().includes(previousId))
   const exchange = (code: string) =>
     fetch(origin.origin + '/pair', {
       method: 'POST',
@@ -523,6 +538,8 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.ok(devices.identify(original))
   const token = await (await exchange(invite)).text()
   assert.equal(devices.identify(original), undefined)
+  assert.ok(!stored().includes(previousId))
+  assert.equal((await post(original, 'pushKey', {})).status, 401)
   assert.equal(devices.list().length, 1)
   assert.deepEqual(await (await post(token, 'created', { requestId })).json(), { status: 'unknown' })
   assert.equal((await post(grant('chat'), 'create', input)).status, 403)

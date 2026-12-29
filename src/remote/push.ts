@@ -110,6 +110,15 @@ export function notifications(
       schedule(0)
       return { enabled: subscriptions.has(device) }
     },
+    remove(device: string) {
+      if (!subscriptions.delete(device)) return
+      try {
+        save()
+      } catch {
+        // Revocation already committed. On restart the registry check
+        // still removes stale subscriptions before attempting delivery.
+      }
+    },
     close() {
       stopped = true
       clearTimeout(timer)

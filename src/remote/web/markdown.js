@@ -1,5 +1,6 @@
 // Keep the original user tap on a normal HTTPS anchor so the phone can hand
 // it to GitHub. Preserve the web route if the app isn't installed.
+const githubUrl = /^https:\/\/github\.com\//i
 function externalAnchor(link, url) {
   link.setAttribute('href', url.href)
   if (url.origin !== 'https://github.com') link.setAttribute('target', '_blank')
@@ -90,13 +91,23 @@ globalThis.renderMarkdown = (root, source) => {
           break
         }
         case 'link': {
-          let url,
-            href = token.href
+          // GFM can consume consecutive GitHub links and adjacent CJK prose
+          // as one bare URL. Never split an explicit Markdown destination.
+          const bare = token.raw === token.href && githubUrl.test(token.href)
+          if (bare) {
+            for (const part of token.href.split(/([，。；！？、：）】》」』])/u)) {
+              if (!part) continue
+              if (githubUrl.test(part)) {
+                const link = element(parent, 'a')
+                externalAnchor(link, new URL(part))
+                text(link, part)
+              } else text(parent, part)
+            }
+            break
+          }
+          let url
           try {
-            // GFM includes adjacent CJK punctuation and prose in bare URLs.
-            const bare = token.raw === token.href && /^https:\/\/github\.com\//i.test(token.href)
-            if (bare) href = href.split(/[，。；！？、：）】》」』]/, 1)[0]
-            url = new URL(href)
+            url = new URL(token.href)
           } catch {}
           if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
             inline(parent, token)
@@ -104,10 +115,7 @@ globalThis.renderMarkdown = (root, source) => {
           }
           const link = element(parent, 'a')
           externalAnchor(link, url)
-          if (href !== token.href) {
-            text(link, href)
-            text(parent, token.href.slice(href.length))
-          } else inline(link, token)
+          inline(link, token)
           break
         }
         case 'html':

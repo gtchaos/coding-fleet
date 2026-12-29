@@ -543,7 +543,8 @@ function render() {
   const { workspace, device, snapshot } = data
   const { runs, current, unavailable } = snapshot
   if (selected && current && current.id !== selected) return
-  const needs = runs.reduce((n, r) => n + r.needs, 0)
+  const pendingMessages = [...drafts.values()].filter((d) => d.outbox || d.uncertain || d.refused).length
+  const needs = runs.reduce((n, r) => n + r.needs, pendingMessages)
   form.hidden = true
   if (tab === 3 && !data.allow.includes('code')) tab = 0
   if (nav.children[3]) nav.children[3].hidden = !data.allow.includes('code')
@@ -604,6 +605,7 @@ function render() {
   const visible = runs.filter((r) => (!tab || r.needs) && r.title.toLowerCase().includes(query))
   if (unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
   if (!visible.length) {
+    if (tab === 1 && pendingMessages && !query) return
     const empty = add(content, 'div', '', 'empty')
     icon(empty, tab ? 'review' : 'runs')
     add(empty, 'strong', query ? 'No matching runs' : tab ? 'All caught up' : 'No saved runs')
@@ -842,6 +844,7 @@ function compose(action, target, gate) {
     field.setAttribute('aria-label', title)
     field.oninput = () => {
       draft.message = field.value
+      if (create) draft.agent = picker.value
       delete draft.refused
       if (chat) fleetInbox.saveDraft(id)
       if (chat) {
@@ -901,6 +904,13 @@ function compose(action, target, gate) {
       return
     }
     if (draft.outbox) return
+    if (create) {
+      if (!picker.value) {
+        feedback.textContent = 'Choose an available agent.'
+        return
+      }
+      draft.agent = picker.value
+    }
     const retrying = !!draft.requestId
     if (!navigator.onLine) {
       if (

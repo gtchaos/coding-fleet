@@ -606,7 +606,10 @@ test('a second tab cannot send a withdrawn offline instruction and the draft sur
   second.stream(0)('Same device', undefined, [])
   await setImmediate()
   first.element('nav').children[1].onclick?.()
+  assert.match(first.content(), /Queued on phone/)
+  assert.doesNotMatch(first.content(), /All caught up/)
   await click(first.element('#content'), 'Return to drafts')
+  assert.match(first.content(), /All caught up/)
   second.network(false)
   second.network(true)
   second.stream(1)('Online', undefined, ['create'])
@@ -617,6 +620,7 @@ test('a second tab cannot send a withdrawn offline instruction and the draft sur
   await setImmediate()
   click(fresh.element('#content'), '＋ New chat')
   assert.equal(fresh.element('dialog').find((el) => el.tag === 'textarea')?.value, 'Keep this private')
+  assert.equal(fresh.element('dialog').find((el) => el.tag === 'select')?.value, 'codex')
 })
 
 test('GitHub PR taps use ordinary HTTPS links in chat and in the saved Run', async (t) => {
@@ -628,13 +632,19 @@ test('GitHub PR taps use ordinary HTTPS links in chat and in the saved Run', asy
   const url = 'https://github.com/Acme/Example/pull/42'
   const pr = { repo: 'Acme/Example', number: 42 }
   const reply =
-    '已提交：' + url + '，请查收。 [Review](' + url + '/files#diff-123) [Other](https://github.com.example/abc)'
+    '已提交：' +
+    url +
+    '、https://github.com/Acme/Example/pull/43，请查收。 [Review](' +
+    url +
+    '/files#diff-123) [Other](https://github.com.example/abc)'
   live(reply, 'demo', [], undefined, undefined, pr)
   await setImmediate()
   const root = page.element('#content')
   const anchor = (name: string) => root.find((el) => el.tag === 'a' && el.text.trim() === name)
   assert.equal(anchor(url)?.attributes.get('href'), url)
-  assert.match(root.text, /，请查收。/)
+  const other = 'https://github.com/Acme/Example/pull/43'
+  assert.equal(anchor(other)?.attributes.get('href'), other)
+  assert.match(root.text, /请查收。/)
   assert.equal(anchor('Review')?.attributes.get('href'), url + '/files#diff-123')
   assert.equal(anchor('Other')?.attributes.get('target'), '_blank')
   assert.equal(anchor('GitHub PR #42'), undefined)

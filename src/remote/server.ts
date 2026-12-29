@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { checkStart } from '../agents/doctor.ts'
 import { capabilities, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
-import { isAction, methods, valid } from './access.ts'
+import { isAction, phonePermission, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
@@ -124,7 +124,7 @@ export function gateway(
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
     const deny = (status: number) => res.writeHead(status).end()
-    if (host?.switching()) return deny(503)
+    if (!server.listening || host?.switching()) return deny(503)
     const url = req.url ?? ''
     if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin))
       return deny(403)
@@ -142,6 +142,7 @@ export function gateway(
       })
       req.on('end', () => {
         try {
+          if (!server.listening || host?.switching()) return deny(503)
           const replace = req.headers.authorization ? identify() : undefined
           if (req.headers.authorization && !replace) {
             res.setHeader('X-Fleet-Device', 'expired')
@@ -149,6 +150,7 @@ export function gateway(
           }
           const token = devices.exchange(code, replace)
           if (!token) return deny(401)
+          if (replace) disconnect(replace)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
         } catch {
           deny(503)
@@ -158,7 +160,7 @@ export function gateway(
     }
     if (req.method === 'POST' && url.startsWith('/actions/')) {
       const action = url.slice('/actions/'.length)
-      const permission = isAction(action) ? methods[action].permission : actions.permission(action)
+      const permission = phonePermission(action)
       if (!permission) return deny(404)
       const device = identify()
       if (!device) return deny(401)
@@ -175,7 +177,7 @@ export function gateway(
         body += chunk
       })
       req.on('end', async () => {
-        if (host?.switching()) return deny(503)
+        if (!server.listening || host?.switching()) return deny(503)
         let input
         try {
           input = JSON.parse(body)
@@ -185,7 +187,9 @@ export function gateway(
         if (!isAction(action)) {
           if (['merge', 'publish', 'repository', 'agents'].includes(action)) res.setTimeout(95000)
           const authorized = () =>
-            active(device) && (permission === 'observe' || devices.permissions(device).includes(permission))
+            server.listening &&
+            active(device) &&
+            (permission === 'observe' || devices.permissions(device).includes(permission))
           try {
             const result = await actions.execute(action, input, device, authorized)
             if (!authorized()) return deny(403)
@@ -293,16 +297,21 @@ export function gateway(
   server.once('close', actions.close)
   server.maxConnections = 48
   server.setTimeout(30000)
+  // Retire all device-owned resources on replacement as well as revocation.
+  function disconnect(id: string) {
+    actions.stop(id)
+    push.remove(id)
+    for (const [res, device] of streams)
+      if (device === id) {
+        streams.delete(res)
+        res.end('event: expired\ndata: {}\n\n')
+      }
+  }
   return {
     server,
     revoke(id: string) {
       devices.revoke(id)
-      actions.stop(id)
-      for (const [res, device] of streams)
-        if (device === id) {
-          streams.delete(res)
-          res.end('event: expired\ndata: {}\n\n')
-        }
+      disconnect(id)
     },
   }
 }
