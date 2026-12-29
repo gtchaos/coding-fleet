@@ -3,7 +3,7 @@ import { remoteTargets } from './remote.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../store/workspace.ts'
-import type { Fields, Route, Phase, Run, Launched, Task, Fleet } from '../types.ts'
+import type { Fields, Route, AttemptState, Attempt, Launched, Task, Run } from '../types.ts'
 import { claiming } from './session.ts'
 import { instructions, nativeBrief, cliPrefix } from '../governance/brief.ts'
 import fs from 'node:fs'
@@ -25,7 +25,16 @@ import {
   historyProtected,
   integrate,
 } from '../governance/git.ts'
-import { needsDesign, independent, runLimit, strikes, turnLimit, idleTurns, slots, blockers } from '../store/rules.ts'
+import {
+  needsDesign,
+  independent,
+  attemptLimit,
+  strikes,
+  turnLimit,
+  idleTurns,
+  slots,
+  blockers,
+} from '../store/rules.ts'
 import { task, edit, read } from '../store/store.ts'
 import {
   promptEvents,
@@ -61,7 +70,7 @@ import {
   route,
 } from '../agents/agents.ts'
 
-export function ready(s: Fleet, name: string) {
+export function ready(s: Run, name: string) {
   need(!needsDesign(s), 'Design review required. Run fleet audit --design')
   const t = task(s, name)
   need(!attached(t), 'Session already attached')
@@ -71,7 +80,7 @@ export function ready(s: Fleet, name: string) {
   return t
 }
 
-function checkout(s: Fleet, t: Task, base: string, suffix = '') {
+function checkout(s: Run, t: Task, base: string, suffix = '') {
   safeWorkspace(s)
   const name = t.id + suffix
   const branch = 'fleet/' + s.name + '/' + name,
@@ -86,12 +95,12 @@ function checkout(s: Fleet, t: Task, base: string, suffix = '') {
   }
   return Object.assign(t, { base, branch, worktree })
 }
-export function available(s: Fleet) {
+export function available(s: Run) {
   requirePlan(s)
   need(s.audits.at(-1)?.state !== 'running', 'Audit in progress')
 }
 // Runs inside the caller's transaction, after the caller's own checks, so a refused command reserves nothing.
-export function reserveWorktree(s: Fleet, t: Task) {
+export function reserveWorktree(s: Run, t: Task) {
   const head = commit(s.root, s.ref)
   need(t.state === 'pending' && slots(s) > 0, 'Already claimed or concurrency limit reached')
   need(ancestor(s.root, s.base, head) && !blockers(s, t, head).length, 'Dependencies not integrated')
@@ -113,11 +122,11 @@ export function claim(dir: string, name: string) {
   })
 }
 
-function nativeSettings(run: Run, a: Fields) {
+function nativeSettings(attempt: Attempt, a: Fields) {
   if (a.tokens !== undefined) {
     const n = Number(a.tokens)
     need(/^\d+$/.test(a.tokens) && Number.isSafeInteger(n), 'Invalid token count')
-    run.tokens = n
+    attempt.tokens = n
   }
   for (const [k, v] of [
     ['actual', a.model],
@@ -125,7 +134,7 @@ function nativeSettings(run: Run, a: Fields) {
   ] as const) {
     if (v !== undefined) {
       need(text(v), 'Invalid host settings')
-      run[k] = v
+      attempt[k] = v
     }
   }
 }
@@ -138,113 +147,115 @@ export function bind(dir: string, name: string, a: Fields) {
     )
     need(a.brief === nativeBrief(s, t).id, 'Require the native worker receipt from fleet brief TASK')
     if (t.state === 'claimed') {
-      need(strikes(t) < runLimit(t), 'Task budget exhausted')
-      delete t.runLimit
+      need(strikes(t) < attemptLimit(t), 'Task budget exhausted')
+      delete t.attemptLimit
       delete t.dispatchFailures
-      t.runs.push({ id: randomUUID(), session: a.session, evidence: 'host', agent: t.agent })
+      t.attempts.push({ id: randomUUID(), session: a.session, evidence: 'host', agent: t.agent })
     }
-    const run = t.runs.at(-1)!
-    need(run.session === a.session, 'Native reference changed')
+    const attempt = t.attempts.at(-1)!
+    need(attempt.session === a.session, 'Native reference changed')
     for (const id of a.ack ?? []) {
       const m = s.mail?.find((m) => m.id === id && m.to === name && m.kind === 'message')
-      need(m && (!m.turn || m.turn === run.id), 'Message outside this assignment')
-      m.turn = run.id
+      need(m && (!m.turn || m.turn === attempt.id), 'Message outside this assignment')
+      m.turn = attempt.id
       confirm(m, name)
     }
-    run.brief = a.brief
-    nativeSettings(run, a)
+    attempt.brief = a.brief
+    nativeSettings(attempt, a)
     if (t.state !== 'verification_failed') t.state = 'native'
-    return run
+    return attempt
   })
 }
 
 function selected(t: Task, a: Fields) {
-  const run = t.runs.at(-1)
-  need(run && (!a.attempt || a.attempt === run.id), 'Attempt changed. Refresh first')
+  const attempt = t.attempts.at(-1)
+  need(attempt && (!a.attempt || a.attempt === attempt.id), 'Attempt changed. Refresh first')
   if (a.session) {
-    const current = { ...run }
+    const current = { ...attempt }
     if (t.state === 'running' && current.log) observe(t.agent.tool, current)
     need(current.evidence !== 'mismatch' && a.session === current.session, 'Session changed. Refresh first')
   }
-  return run
+  return attempt
 }
-function collect(t: Task, run: Run, state: Phase, s: Fleet) {
-  const answer = observe(t.agent.tool, run)
-  if (stopRequested(run)) t.userStopped = true
+function collect(t: Task, attempt: Attempt, state: AttemptState, s: Run) {
+  const answer = observe(t.agent.tool, attempt)
+  if (stopRequested(attempt)) t.userStopped = true
   if (t.userStopped) {
     state = 'interrupted'
-    run.userStopped = true
-  } else if (run.evidence === 'mismatch') state = 'mismatch'
-  else if (state === 'passed' && run.incomplete) {
-    state = identified(run) ? 'interrupted' : 'inspection_required'
-    run.error = 'Missing completion event. Inspect the diff and resume.'
-  } else if (state === 'passed' && (run.failure || run.success === false)) state = 'failed'
-  if (state === 'passed' && !identified(run)) {
+    attempt.userStopped = true
+  } else if (attempt.evidence === 'mismatch') state = 'mismatch'
+  else if (state === 'passed' && attempt.incomplete) {
+    state = identified(attempt) ? 'interrupted' : 'inspection_required'
+    attempt.error = 'Missing completion event. Inspect the diff and resume.'
+  } else if (state === 'passed' && (attempt.failure || attempt.success === false)) state = 'failed'
+  if (state === 'passed' && !identified(attempt)) {
     state = 'inspection_required'
-    run.error = 'Worker session identity unconfirmed. Inspect the diff before handoff.'
+    attempt.error = 'Worker session identity unconfirmed. Inspect the diff before handoff.'
   }
   try {
     const { tree, head, dirty, report } = snapshot(t)
-    Object.assign(run, { tree, head, dirty })
+    Object.assign(attempt, { tree, head, dirty })
     if (dirty && state === 'passed' && t.type !== 'verify')
-      run.indexTree = git(claimed(t).worktree, 'write-tree').trim()
-    if (run.failure) run.changed = report.changed_paths.slice(0, 32)
+      attempt.indexTree = git(claimed(t).worktree, 'write-tree').trim()
+    if (attempt.failure) attempt.changed = report.changed_paths.slice(0, 32)
     if (t.type === 'verify') {
-      if (dirty || head !== t.base || tree !== run.before) state = 'modified'
-    } else if (run.verifyOnly && tree !== run.before) state = 'modified'
-    else if (state === 'passed' && (!report.changed_paths.length || (!run.verifyOnly && tree === run.before)))
+      if (dirty || head !== t.base || tree !== attempt.before) state = 'modified'
+    } else if (attempt.verifyOnly && tree !== attempt.before) state = 'modified'
+    else if (state === 'passed' && (!report.changed_paths.length || (!attempt.verifyOnly && tree === attempt.before)))
       state = 'no_output'
   } catch (e) {
     if (!(e instanceof Error)) throw e
-    state = run.verifyOnly ? 'modified' : 'inspection_required'
-    run.error = e.message
+    state = attempt.verifyOnly ? 'modified' : 'inspection_required'
+    attempt.error = e.message
   }
-  const owed = state === 'passed' ? owedMail(s, t.id, run.id) : undefined
+  const owed = state === 'passed' ? owedMail(s, t.id, attempt.id) : undefined
   if (owed) {
     state = 'failed'
-    run.error = owed
+    attempt.error = owed
   }
-  t.state = run.state = state
-  const policy = recovery(run, t.userStopped)
-  if (run.failure === 'login_required')
-    run.error =
+  t.state = attempt.state = state
+  const policy = recovery(attempt, t.userStopped)
+  if (attempt.failure === 'login_required')
+    attempt.error =
       (policy.canResume || policy.rejectedBeforeStart) && ['failed', 'interrupted', 'timed_out'].includes(state)
         ? 'Sign in locally, then run fleet resume ' + t.id
         : 'Sign in locally and inspect the retained checkout and session evidence.'
-  if (run.failure === 'quota_exhausted') run.error = 'Quota exhausted. Hand off the saved work to an authorized route.'
-  const report = !run.unexpectedModel && !run.failure && typeof answer === 'string' ? tidy(answer).slice(-2000) : ''
-  settle(s, run)
+  if (attempt.failure === 'quota_exhausted')
+    attempt.error = 'Quota exhausted. Hand off the saved work to an authorized route.'
+  const report =
+    !attempt.unexpectedModel && !attempt.failure && typeof answer === 'string' ? tidy(answer).slice(-2000) : ''
+  settle(s, attempt)
   return report
 }
 
-function recovered(t: Fields, run: Run) {
+function recovered(t: Fields, attempt: Attempt) {
   const name = t.id,
     leader = name === 'leader'
-  const { canResume } = recovery(run, t.userStopped)
-  const once = (leader ? idleTurns(t) >= turnLimit(t) : strikes(t) >= runLimit(t)) ? ' --once' : ''
+  const { canResume } = recovery(attempt, t.userStopped)
+  const once = (leader ? idleTurns(t) >= turnLimit(t) : strikes(t) >= attemptLimit(t)) ? ' --once' : ''
   const check = leader ? 'fleet status leader' : 'fleet diff ' + name
   const next =
     t.gate || t.rejected
       ? 'Inspect fleet gates before continuing.'
-      : run.failure === 'quota_exhausted'
+      : attempt.failure === 'quota_exhausted'
         ? 'Inspect ' + check + ' and use fleet handoff ' + name + ' --help to choose an authorized route.'
-        : canResume && run.state === 'interrupted'
-          ? 'Inspect ' + check + ', then run fleet resume ' + name + ' --attempt ' + run.id + once
+        : canResume && attempt.state === 'interrupted'
+          ? 'Inspect ' + check + ', then run fleet resume ' + name + ' --attempt ' + attempt.id + once
           : 'Inspect ' + check + ' and fleet history. Automatic resume is unsafe.'
   return {
     task: name,
     state: t.state,
-    attempt: run.id,
-    session: run.session,
-    failure: run.failure,
-    next: (run.failure === 'login_required' ? 'Sign in locally first. ' : '') + next,
+    attempt: attempt.id,
+    session: attempt.session,
+    failure: attempt.failure,
+    next: (attempt.failure === 'login_required' ? 'Sign in locally first. ' : '') + next,
   }
 }
 
 // Leave the marker an attempt's controller, or its guard, watches for. Asking again is the same request.
-function requestStop(run: Run) {
+function requestStop(attempt: Attempt) {
   try {
-    fs.writeFileSync(run.log + '.stop', '', { flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(attempt.log + '.stop', '', { flag: 'wx', mode: 0o600 })
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
@@ -253,7 +264,7 @@ function requestStop(run: Run) {
 export function control(dir: string, name: string, a: Fields, command: string) {
   return edit(dir, (s) => {
     const who = actor(s)
-    need(who === 'user' || (who === 'leader' && a.fleet === s.name), 'Wrong controller')
+    need(who === 'user' || (who === 'leader' && a.run === s.name), 'Wrong controller')
     if (a.remote) {
       const owner = name === 'leader' ? s.leader : s.tasks.find((t) => t.id === name)
       need(
@@ -273,29 +284,29 @@ export function control(dir: string, name: string, a: Fields, command: string) {
         return 'Leader stopped before its next turn. Workers are independent.'
       }
       need(c?.state === 'running', 'No active leader. Inspect fleet status leader before fleet resume leader.')
-      const run = selected(c, a)
-      if (command === 'stop' && supervised(run)) {
-        requestStop(run)
+      const turn = selected(c, a)
+      if (command === 'stop' && supervised(turn)) {
+        requestStop(turn)
         c.userStopped = true
         return 'Leader stop requested. Workers are independent.'
       }
       // Nothing is left to signal, so a stop settles the attempt itself. It stays a user stop.
       if (command === 'stop') c.userStopped = true
-      need(exited(run), 'Leader or process group still active')
-      observe(c.agent.tool, run)
-      run.state = 'interrupted'
-      settle(s, run)
-      if (stopRequested(run)) c.userStopped = true
-      const policy = recovery(run, c.userStopped)
+      need(exited(turn), 'Leader or process group still active')
+      observe(c.agent.tool, turn)
+      turn.state = 'interrupted'
+      settle(s, turn)
+      if (stopRequested(turn)) c.userStopped = true
+      const policy = recovery(turn, c.userStopped)
       c.state = 'blocked'
       c.error =
         policy.pause ??
         (policy.canResume ? 'Interrupted. Resume leader manually.' : 'Interrupted without confirmed session')
-      return recovered(c, run)
+      return recovered(c, turn)
     }
     if (name === 'review' && command === 'recover') {
       const audit = s.audits.at(-1)
-      need(!a.attempt || a.attempt === (audit?.run?.id ?? audit?.id), 'Attempt changed. Refresh first')
+      need(!a.attempt || a.attempt === (audit?.reviewAttempt?.id ?? audit?.id), 'Attempt changed. Refresh first')
       need(audit?.state === 'running' && exited(audit), 'Review still active or already finished')
       audit.state = 'fail'
       audit.error = 'Audit interrupted. Inspect retained worktrees before retrying.'
@@ -324,42 +335,42 @@ export function control(dir: string, name: string, a: Fields, command: string) {
       return {
         ...failedDispatch(t, 'Dispatcher exited before startup'),
         next:
-          strikes(t) >= runLimit(t)
+          strikes(t) >= attemptLimit(t)
             ? 'Task budget exhausted. Inspect fleet history.'
             : 'Inspect fleet status ' + name + ' and the CLI before fleet dispatch ' + name + '.',
       }
     }
-    const run = selected(t, a)
+    const attempt = selected(t, a)
     need(
-      t.state === 'running' && run.log,
+      t.state === 'running' && attempt.log,
       'No running CLI. Inspect fleet status ' + name + ' or use the original native host.',
     )
-    if (command === 'stop' && supervised(run)) {
-      requestStop(run)
+    if (command === 'stop' && supervised(attempt)) {
+      requestStop(attempt)
       t.userStopped = true
       return 'Stop requested for ' + name
     }
     if (command === 'stop') t.userStopped = true
-    need(exited(run), 'Confirm the controller and worker group have exited')
-    collect(t, run, 'interrupted', s)
-    return recovered(t, run)
+    need(exited(attempt), 'Confirm the controller and worker group have exited')
+    collect(t, attempt, 'interrupted', s)
+    return recovered(t, attempt)
   })
 }
 
-export function authorizeAttempt(s: Fleet, t: Task, a: Fields) {
+export function authorizeAttempt(s: Run, t: Task, a: Fields) {
   if (t.userStopped) need(!caller().role, 'Stopped by user. Wait for a manual resume or handoff')
-  if (strikes(t) >= runLimit(t)) {
+  if (strikes(t) >= attemptLimit(t)) {
     const next = t.state === 'dispatch_failed' ? 'fleet dispatch ' + t.id + ' --once' : '--once'
     need(a.once && !caller().role, 'Task budget exhausted. A user may authorize ' + next)
     // An exhausted checkout gave up its slot. Take it back in the same write as the attempt.
     need(slots(s) > 0, 'Concurrency limit reached. Wait for a slot before retrying')
-    t.runLimit = strikes(t) + 1
+    t.attemptLimit = strikes(t) + 1
   }
   delete t.userStopped
 }
 
 export async function launch(dir: string, name: string, a: Fields, command: string) {
-  const { run, t, prompt, fleet, writer } = claiming(dir, (s, claim) => {
+  const { attempt, t, prompt, runName, writer } = claiming(dir, (s, claim) => {
     available(s)
     const t = ready(s, name)
     if (a.dispatch)
@@ -379,7 +390,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
       need(['failed', 'timed_out', 'interrupted', 'no_output'].includes(t.state), 'Task is not resumable')
       retryStart =
         policy.rejectedBeforeStart &&
-        t.runs.length === 1 &&
+        t.attempts.length === 1 &&
         last.before === last.tree &&
         last.head === t.base &&
         !last.dirty &&
@@ -407,7 +418,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
         (t.transfer && tree !== git(s.root, 'rev-parse', t.base + '^{tree}').trim()),
       'Verification requires a recorded attempt',
     )
-    const run: Launched = {
+    const attempt: Launched = {
       ...invocation(t.agent, retryStart ? undefined : last, false, s.permissions !== 'ask'),
       agent: t.agent,
       id: a.dispatch ?? randomUUID(),
@@ -424,9 +435,9 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
     )
     const messages = promptBatch(pending.sort(byPriority))
     // The worker can take overflow through its inbox before finishing.
-    for (const m of pending.slice(messages.length)) m.attempt = run.id
-    reserve(messages, run.id)
-    const events = promptEvents(messages, !!run.acp)
+    for (const m of pending.slice(messages.length)) m.attempt = attempt.id
+    reserve(messages, attempt.id)
+    const events = promptEvents(messages, !!attempt.acp)
     const prompt = [
       instructions('Worker'),
       JSON.stringify({
@@ -448,28 +459,28 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
     delete t.dispatch
     delete t.dispatchError
     delete t.dispatchFailures
-    delete t.runLimit
-    t.runs.push(run)
+    delete t.attemptLimit
+    t.attempts.push(attempt)
     t.state = 'running'
-    const writer = claim(name, t.agent, run.session, { fresh: !run.resuming })
-    return { run, t: claimed(t), prompt, fleet: s.name, writer }
+    const writer = claim(name, t.agent, attempt.session, { fresh: !attempt.resuming })
+    return { attempt, t: claimed(t), prompt, runName: s.name, writer }
   })
   let result
   try {
     result = await execute(
-      [...run.argv, prompt],
+      [...attempt.argv, prompt],
       t.worktree,
-      run.log,
+      attempt.log,
       a.timeout,
       (pid, guard) => {
         writer?.track(pid)
         edit(dir, (s) => {
-          Object.assign(selected(task(s, name), { attempt: run.id }), { pid, guard })
+          Object.assign(selected(task(s, name), { attempt: attempt.id }), { pid, guard })
         })
       },
-      { ...process.env, FLEET_ROLE: name, FLEET_TURN: run.id, FLEET_NAME: fleet },
-      run.acp,
-      (request, signal, pause) => permission(dir, name, run.id, request, signal, pause),
+      { ...process.env, FLEET_ROLE: name, FLEET_TURN: attempt.id, FLEET_RUN: runName },
+      attempt.acp,
+      (request, signal, pause) => permission(dir, name, attempt.id, request, signal, pause),
     )
   } catch (e) {
     if (!(e instanceof Error)) throw e
@@ -477,8 +488,8 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
   } finally {
     writer?.release()
   }
-  const settled = await callHost({ method: 'finishWorker', dir, pid: process.pid, name, attempt: run.id, result })
-  return settled.value as Run
+  const settled = await callHost({ method: 'finishWorker', dir, pid: process.pid, name, attempt: attempt.id, result })
+  return settled.value as Attempt
 }
 
 export function finishWorker(dir: string, name: string, attempt: string, pid: number, result: Fields) {
@@ -510,8 +521,11 @@ export function finishWorker(dir: string, name: string, attempt: string, pid: nu
   })
 }
 
-function changeReviewer(s: Fleet, agent: Route, summary: string) {
-  need(!process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure !== 'login_required', 'Wait for reviewer sign-in')
+function changeReviewer(s: Run, agent: Route, summary: string) {
+  need(
+    !process.env.FLEET_ROLE || s.audits.at(-1)?.reviewAttempt?.failure !== 'login_required',
+    'Wait for reviewer sign-in',
+  )
   need(!isDeepStrictEqual(agent, s.reviewer), 'Reviewer unchanged')
   if (s.cross)
     need(agent.tool !== 'native' && independent(s.tasks, agent), 'Keep an independent CLI reviewer across vendors')
@@ -548,13 +562,13 @@ export function handoff(dir: string, name: string, a: Fields) {
       selected(t, a)
     }
     if (!t) return changeReviewer(s, agent, a.summary)
-    if (foreign && !t.runs.length && ['pending', 'claimed'].includes(t.state)) {
+    if (foreign && !t.attempts.length && ['pending', 'claimed'].includes(t.state)) {
       t.agent = agent
       need(!s.cross || independent(s.tasks, s.reviewer), 'Keep vendor diversity')
       t.hostChange = { from: old.vendor, to: agent.vendor, summary: a.summary }
       return { agent, state: t.state }
     }
-    const last = t.runs.at(-1)
+    const last = t.attempts.at(-1)
     const stopped = ['failed', 'interrupted', 'no_output', 'timed_out'].includes(t.state)
     need(
       stopped ||
@@ -623,36 +637,42 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
   const result = edit(dir, (s) => {
     available(s)
     const t = claimed(ready(s, name)),
-      run = selected(t, a)
+      attempt = selected(t, a)
     const retry = t.state === 'verification_failed' && t.type === 'verify'
     if (t.agent.tool === 'native') {
-      need((retry || t.state === 'native') && a.session === run.session, 'Require the bound host reference')
-      need(run.brief === nativeBrief(s, t).id, 'Refresh the native brief and bind the same session before finishing')
-      nativeSettings(run, a)
+      need((retry || t.state === 'native') && a.session === attempt.session, 'Require the bound host reference')
+      need(
+        attempt.brief === nativeBrief(s, t).id,
+        'Refresh the native brief and bind the same session before finishing',
+      )
+      nativeSettings(attempt, a)
     } else
-      need((retry || t.state === 'passed') && run.code === 0 && identified(run), 'Require a successful CLI attempt')
+      need(
+        (retry || t.state === 'passed') && attempt.code === 0 && identified(attempt),
+        'Require a successful CLI attempt',
+      )
     let { tree, head, dirty, report } = snapshot(t)
     need(!s.mail?.some((m) => m.to === name && m.required && !m.ack), 'Unacknowledged task instruction')
     if (
       dirty &&
       t.type !== 'verify' &&
       t.agent.tool !== 'native' &&
-      run.dirty &&
-      run.head &&
-      tree === run.tree &&
+      attempt.dirty &&
+      attempt.head &&
+      tree === attempt.tree &&
       report.changed_paths.length
     ) {
-      const prior = run.indexTree ?? git(t.worktree, 'rev-parse', run.head + '^{tree}').trim()
+      const prior = attempt.indexTree ?? git(t.worktree, 'rev-parse', attempt.head + '^{tree}').trim()
       const staged = git(t.worktree, 'write-tree').trim()
       need(staged === prior || staged === tree, 'Task index changed. Inspect staged edits before finishing')
-      if (head === run.head) {
+      if (head === attempt.head) {
         // Seal the recorded tree itself. A commit hook could rewrite files or stall under the write lock,
         // and the pinned checks, not hooks, are what govern this change.
         const made = gitResult(t.worktree, [
           'commit-tree',
-          run.tree,
+          attempt.tree,
           '-p',
-          run.head,
+          attempt.head,
           '-m',
           (name + ': ' + t.goal).replace(/\s+/g, ' ').slice(0, 72),
         ])
@@ -661,11 +681,11 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
           'Cannot commit the worker output. Set git user.name and user.email, or commit the scoped change in ' +
             t.worktree,
         )
-        git(t.worktree, 'update-ref', 'refs/heads/' + t.branch, made.stdout.toString().trim(), run.head)
+        git(t.worktree, 'update-ref', 'refs/heads/' + t.branch, made.stdout.toString().trim(), attempt.head)
       } else {
         // A previous finish may have advanced the branch before refreshing the index.
         need(
-          git(t.worktree, 'show', '-s', '--format=%P %T', head).trim() === run.head + ' ' + tree,
+          git(t.worktree, 'show', '-s', '--format=%P %T', head).trim() === attempt.head + ' ' + tree,
           'Commit differs from worker output',
         )
       }
@@ -682,7 +702,7 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
         owner: process.pid,
         startedAt: new Date().toISOString(),
         commit: head,
-        attempt: run.id,
+        attempt: attempt.id,
         checks: [],
       }
       return { s, record: t.checking }
@@ -693,8 +713,8 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
       'Commit a clean, non-empty scoped change first',
     )
     if (t.agent.tool !== 'native') {
-      const origin = run.dirty ? git(t.worktree, 'show', '-s', '--format=%P', head).trim() : head
-      need(tree === run.tree && origin === run.head, 'Commit differs from worker output')
+      const origin = attempt.dirty ? git(t.worktree, 'show', '-s', '--format=%P', head).trim() : head
+      need(tree === attempt.tree && origin === attempt.head, 'Commit differs from worker output')
     }
     Object.assign(t, { commit: head, state: 'done', changed: report.changed_paths, protected: report.protected_paths })
     const merged = integrate(s.root, s.ref, head, name)

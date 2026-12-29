@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
-import type { Fields, Fleet, Message } from '../types.ts'
+import type { Fields, Run, Message } from '../types.ts'
 import { attachFiles, discardAttachments, type DraftAttachment } from './images.ts'
 import fs from 'node:fs'
 import { locked } from './lock.ts'
@@ -48,7 +48,7 @@ export function findRunById(ws: ReturnType<typeof selectRuns>, id: string) {
     }
   })
 }
-export function read(dir: string): Fleet {
+export function read(dir: string): Run {
   return loadRun(dir).state
 }
 export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true } = 'all') {
@@ -57,9 +57,9 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
     if (
       s.name === path.basename(dir) &&
       typeof s.updated === 'string' &&
-      (!s.leader || (s.leader.agent && Array.isArray(s.leader.runs))) &&
+      (!s.leader || (s.leader.agent && Array.isArray(s.leader.attempts))) &&
       Array.isArray(s.tasks) &&
-      s.tasks.every((t) => Array.isArray(t?.runs)) &&
+      s.tasks.every((t) => Array.isArray(t?.attempts)) &&
       Array.isArray(s.audits) &&
       s.audits.every((a) => a?.id)
     )
@@ -87,7 +87,7 @@ export function save(dir: string, state: Fields, first?: Message, attachments?: 
   }
 }
 
-type Observer = (dir: string, before: Fleet, after: Fleet) => void
+type Observer = (dir: string, before: Run, after: Run) => void
 const observers = new Set<Observer>()
 /** Hear about every change this process commits, with the state before and after. Returns a way to stop. */
 export function onChange(observer: Observer) {
@@ -98,12 +98,12 @@ export function onChange(observer: Observer) {
 }
 // Check a controller's admission under the lock, before the first change.
 // Later settlement must be able to record an already started attempt.
-const admission = new AsyncLocalStorage<{ check?: (s: Fleet) => void }>()
-export function guardFirstWrite<T>(check: (s: Fleet) => void, work: () => T) {
+const admission = new AsyncLocalStorage<{ check?: (s: Run) => void }>()
+export function guardFirstWrite<T>(check: (s: Run) => void, work: () => T) {
   return admission.run({ check }, work)
 }
-export function edit<T>(dir: string, fn: (s: Fleet, prior?: Message) => T, operation?: RequestIdentity | 'pending') {
-  let change: [Fleet, Fleet] | undefined
+export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operation?: RequestIdentity | 'pending') {
+  let change: [Run, Run] | undefined
   const result = locked(dir, () => {
     // Appends need only the leader queue indicator for notification policy.
     // Replies also inspect the original question and any previous answer.
@@ -153,7 +153,7 @@ export function renameRun(dir: string, value: string) {
   return edit(dir, (s) => (s.title = title))
 }
 
-export function task(state: Fleet, name: string) {
+export function task(state: Run, name: string) {
   const t = state.tasks.find((t) => t.id === name)
   need(t, 'Unknown task: ' + name)
   return t

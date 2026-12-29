@@ -149,7 +149,7 @@ test('a busy Run does not block another mailbox, and caller roles never leak bet
   const { dir } = endpoint()
   const lease = await attachRuntime()
   const release = acquire(path.join(ws.home, 'demo'), 'writing')!
-  const read = { workspace: ws, fleet: 'demo', method: 'inbox' as const, args: {} }
+  const read = { workspace: ws, run: 'demo', method: 'inbox' as const, args: {} }
   const waiting = callRuntime({ ...read, method: 'send', name: 'api', args: { message: 'queued' } })
   let completed = false
   void waiting.then(
@@ -253,7 +253,7 @@ test('abandoned requests waiting for admission never mutate the Run', async (t) 
     peer.write(
       JSON.stringify({
         id: 'abandoned',
-        request: { method: 'send', workspace: ws, fleet: 'demo', name: 'api', args: { message: 'gone' } },
+        request: { method: 'send', workspace: ws, run: 'demo', name: 'api', args: { message: 'gone' } },
       }) + '\n',
     )
     await delay(100)
@@ -289,7 +289,7 @@ test('dashboard launches a ready worker with its native environment and an atomi
     try {
       await Promise.race([until(() => fs.existsSync(entered), 'worktree checkout', Boolean, 10000), launch])
       assert.equal(fs.existsSync(entered), true)
-      assert.deepEqual((await callRuntime({ method: 'inbox', workspace: ws, fleet: 'demo', args: {} })).value, [])
+      assert.deepEqual((await callRuntime({ method: 'inbox', workspace: ws, run: 'demo', args: {} })).value, [])
       assert.equal(fs.existsSync(path.join(r.cwd, '.git/fleet-node/demo/writing')), true)
     } finally {
       fs.writeFileSync(release, '')
@@ -303,14 +303,14 @@ test('dashboard launches a ready worker with its native environment and an atomi
     const done = await until(
       () => r.history().tasks[0],
       'worker started',
-      (task) => task.runs.length && task.state !== 'running',
+      (task) => task.attempts.length && task.state !== 'running',
       25000,
     )
-    assert.equal(done.runs.length, 1)
+    assert.equal(done.attempts.length, 1)
     const after = await client.snapshot(dir)
     assert.equal(after.mail.filter((m) => m.body === 'Implement').length, 1)
     assert.ok(!after.mail.some((m) => m.body === 'duplicate'))
-    assert.equal(after.mail[0].turn, done.runs[0].id)
+    assert.equal(after.mail[0].turn, done.attempts[0].id)
   } finally {
     process.env.PATH = old
   }
@@ -369,7 +369,7 @@ for (const lost of ['dashboard', 'host']) {
           state: 'idle',
           goal: 'Handle failed starts',
           timeout: 15,
-          runs: [],
+          attempts: [],
           agent: { tool: 'codex', vendor: 'openai', provider: 'openai', binary: path.join(r.bin, 'codex') },
         }
       })
@@ -408,15 +408,15 @@ for (const lost of ['dashboard', 'host']) {
     const worker = state.tasks[0]
     assert.equal(state.mail.filter((m: { body: string }) => m.body === 'Once').length, 1)
     assert.ok(fs.existsSync(worker.worktree))
-    assert.equal(worker.runs.length, lost === 'host' ? 0 : 1)
+    assert.equal(worker.attempts.length, lost === 'host' ? 0 : 1)
     if (lost === 'host') {
       assert.equal(worker.state, 'dispatch_failed')
       const settled = await until(
         () => read(dir),
         'failure delivered to leader',
-        (s) => s.leader.runs.length === 1 && s.leader.state === 'idle',
+        (s) => s.leader.attempts.length === 1 && s.leader.state === 'idle',
       )
-      assert.equal(settled.mail?.find((m) => m.kind === 'dispatch_failed')?.turn, settled.leader.runs[0].id)
+      assert.equal(settled.mail?.find((m) => m.kind === 'dispatch_failed')?.turn, settled.leader.attempts[0].id)
     }
   })
 }
@@ -453,10 +453,10 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
     until(
       () => read(dir).leader,
       'leader settled',
-      (leader) => leader.state === 'idle' && leader.runs.length === count,
+      (leader) => leader.state === 'idle' && leader.attempts.length === count,
     )
   const initial = await complete(1)
-  const previous = initial.runs[0]
+  const previous = initial.attempts[0]
   assert.ok(pids.has(previous.owner))
   await until(() => {
     try {
@@ -477,7 +477,7 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
     .map((s) => JSON.parse(s))
   assert.deepEqual(owners, [
     [previous.owner, 'leader', 'first-shell'],
-    [final.runs[1].owner, 'leader', 'second-shell'],
+    [final.attempts[1].owner, 'leader', 'second-shell'],
   ])
   assert.doesNotMatch(JSON.stringify(read(dir)), /FLEET_TEST_LAUNCH|first-shell|second-shell/)
   await assert.rejects(
@@ -485,10 +485,10 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
     /Attempt changed/,
   )
   await assert.rejects(
-    callRuntime({ method: 'finishLeader', dir, pid: process.pid, run: { id: previous.id, state: 'passed' } }),
+    callRuntime({ method: 'finishLeader', dir, pid: process.pid, attempt: { id: previous.id, state: 'passed' } }),
     /Leader changed/,
   )
-  assert.equal(read(dir).leader.runs.length, 2)
+  assert.equal(read(dir).leader.attempts.length, 2)
 })
 
 test('runtime rejects stale worker completion without changing the assignment', async (t) => {
@@ -497,7 +497,7 @@ test('runtime rejects stale worker completion without changing the assignment', 
   const dir = path.join(workspace(r.cwd).home, 'demo')
   edit(dir, (s) => {
     s.tasks[0].state = 'running'
-    s.tasks[0].runs.push({ id: 'new', owner: process.pid, state: 'running' })
+    s.tasks[0].attempts.push({ id: 'new', owner: process.pid, state: 'running' })
   })
   const request = {
     method: 'finishWorker' as const,
@@ -612,7 +612,7 @@ test('a lost dashboard connection releases notification suppression even without
     await once(connection, 'connect')
     connection.pause()
     connection.write(
-      JSON.stringify({ id: 'lost', request: { method: 'watch', workspace: ws, fleet: 'demo', args: { dir } } }) + '\n',
+      JSON.stringify({ id: 'lost', request: { method: 'watch', workspace: ws, run: 'demo', args: { dir } } }) + '\n',
     )
     await until(() => watched(dir), 'registered visit')
     connection.destroy()
@@ -643,7 +643,7 @@ test('dashboard refreshes log activity even when the conversation revision is un
     const worker = s.tasks.find((t) => t.id === 'api')!
     worker.agent = { ...worker.agent, tool: 'codex' }
     worker.state = 'running'
-    worker.runs.push({
+    worker.attempts.push({
       id: 'attempt',
       agent: worker.agent,
       state: 'running',
@@ -689,7 +689,7 @@ test('CLI commands work with local SQLite access disabled in the client process'
   r.call('claim', 'api')
   assert.equal(r.call('history').tasks[0].state, 'claimed')
   assert.equal(r.call('status', 'api').tasks[0].state, 'claimed')
-  assert.equal(r.call('list')[0].fleet, 'demo')
+  assert.equal(r.call('list')[0].run, 'demo')
   r.stub('claude', 'process.exit(0)')
   assert.equal(r.call('doctor', '--agent', 'claude').local, 'ok')
   assert.match(r.fail('gate').message, /Integrate every task/)
@@ -728,7 +728,7 @@ test('foreground checkout rejects a stale turn and survives disconnect after adm
   const r = repo(t)
   r.init()
   const dir = path.join(workspace(r.cwd).home, 'demo')
-  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_NAME: 'demo', FLEET_TURN: 'stale' }
+  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_RUN: 'demo', FLEET_TURN: 'stale' }
   await assert.rejects(
     promisify(execFile)(process.execPath, [cli, 'claim', 'api'], { cwd: r.cwd, env }),
     /Stale sender/,
@@ -776,10 +776,10 @@ test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
       goal: 'still running',
       state: 'running',
       agent: s.tasks[0].agent,
-      runs: [{ id: 'current', owner: process.pid, state: 'running', log }],
+      attempts: [{ id: 'current', owner: process.pid, state: 'running', log }],
     }
   })
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo', FLEET_TURN: 'expired' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo', FLEET_TURN: 'expired' })
   for (const args of [['stop', 'leader'], ['recover', 'leader'], ['history']])
     assert.match(r.fail(...args).message, /Stale sender/)
   assert.equal(fs.existsSync(log + '.stop'), false)
@@ -840,7 +840,7 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
   const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
   const { save } = await import('../src/store/store.ts')
   edit(dir, (s) => {
-    s.leader = { id: 'leader', goal: 'original', state: 'idle', agent: s.tasks[0].agent, runs: [] }
+    s.leader = { id: 'leader', goal: 'original', state: 'idle', agent: s.tasks[0].agent, attempts: [] }
   })
   const old = conversationClient(ws)
   const { state, next } = await old.screen(dir)

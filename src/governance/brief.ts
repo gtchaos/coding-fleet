@@ -2,7 +2,7 @@ import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { needsDesign } from '../store/rules.ts'
 import { originalHost } from '../agents/agents.ts'
 import { cli, references } from '../paths.ts'
-import type { Task, Fleet } from '../types.ts'
+import type { Task, Run } from '../types.ts'
 import { guidance } from '../orchestration/protocol.ts'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -22,11 +22,11 @@ export function instructions(role: string) {
 }
 
 /** How an agent reaches this very CLI. A bare fleet on its PATH may be missing or another version. */
-export const cliPrefix = (s: Fleet) =>
+export const cliPrefix = (s: Run) =>
   'Use this CLI argv prefix (no shell interpolation): ' +
   JSON.stringify([process.execPath, cli, '-f', s.name, ...(s.project ? ['--repo', s.project.parent] : [])])
 
-export function designInput(s: Fleet) {
+export function designInput(s: Run) {
   return {
     objective: s.leader?.goal,
     design: s.design,
@@ -44,12 +44,12 @@ export function designInput(s: Fleet) {
   }
 }
 
-export function reviewGoals(s: Fleet) {
+export function reviewGoals(s: Run) {
   const prior = s.tasks.findLast((t) => t.findings?.length)
   return { goals: s.tasks.map((t) => t.goal), priorFindings: prior?.findings }
 }
 
-export function nativeBrief(s: Fleet, t?: Task, rules?: string) {
+export function nativeBrief(s: Run, t?: Task, rules?: string) {
   const review = !t
   const agent = review ? s.reviewer : t.agent
   need(agent?.tool === 'native', 'Require a native assignment')
@@ -66,7 +66,7 @@ export function nativeBrief(s: Fleet, t?: Task, rules?: string) {
           (m) =>
             m.to === t.id &&
             m.kind === 'message' &&
-            (!m.ack || (t.state !== 'claimed' && m.turn === t.runs.at(-1)?.id)) &&
+            (!m.ack || (t.state !== 'claimed' && m.turn === t.attempts.at(-1)?.id)) &&
             (!m.turn || m.required || m.ack),
         )
         .sort(byPriority)

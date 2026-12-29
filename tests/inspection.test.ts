@@ -26,7 +26,7 @@ test('concurrent keyed start launches once, verifies request and survives missin
   const args = ['run', 'Fix login', '--agent', 'codex', '--key', 'issue:1', '--vendors', 'openai', '--json']
   const receipts = await Promise.all([asyncCli(r, ...args), asyncCli(r, ...args)])
   const [a, b] = receipts.map((x) => JSON.parse(x.stdout))
-  assert.equal(a.fleet, b.fleet)
+  assert.equal(a.run, b.run)
   assert.notEqual(!!a.duplicate, !!b.duplicate)
   assert.equal(fs.readFileSync(r.cwd + '/calls', 'utf8'), 'x')
   fs.unlinkSync(r.bin + '/codex')
@@ -48,7 +48,7 @@ test('concurrent keyed start launches once, verifies request and survives missin
   assert.equal(run.objective, 'Fix login')
   assert.equal(run.tokens, 27)
   assert.match(r.invoke('list').stdout, /Fix login/)
-  assert.equal(r.call('history').leader.runs.length, 1)
+  assert.equal(r.call('history').leader.attempts.length, 1)
 })
 
 test('catalog discovery is explicit, scoped and never invents authorization', (t) => {
@@ -172,7 +172,7 @@ test('active notes overwrite without mail, and follow drains only this attempt',
     await worker
   }
   assert.equal(r.call('list')[0].tokens, 27)
-  Object.assign(r.env, { FLEET_ROLE: 'api', FLEET_NAME: 'demo', FLEET_TURN: 'stale' })
+  Object.assign(r.env, { FLEET_ROLE: 'api', FLEET_RUN: 'demo', FLEET_TURN: 'stale' })
   assert.match(r.fail('send', 'leader', '--note', 'late').message, /Stale/)
 })
 
@@ -187,11 +187,11 @@ test('an unreadable run is isolated but its exact key cannot be reused', (t) => 
   const args = ['run', 'second', '--key', 'two', '--run', 'healthy']
   r.call(...args)
   assert.equal(r.call(...args).duplicate, true)
-  assert.equal(r.history('healthy').leader.runs.length, 1)
+  assert.equal(r.history('healthy').leader.attempts.length, 1)
   const rows = r.call('list')
   assert.equal(rows.length, 2)
   assert.equal(rows[1].state, 'unavailable')
-  assert.equal(rows[0].fleet, 'healthy')
+  assert.equal(rows[0].run, 'healthy')
 })
 
 test('follow binds to the dispatch immediately and consistently tails an unterminated final line', async (t) => {
@@ -202,7 +202,7 @@ test('follow binds to the dispatch immediately and consistently tails an untermi
   const dispatch = r.call('dispatch', 'api')
   const result = await asyncCli(r, 'logs', 'api', '--follow')
   assert.match(result.stdout, /turn.completed/)
-  const run = r.call('history').tasks[0].runs[0]
+  const run = r.call('history').tasks[0].attempts[0]
   assert.equal(dispatch.id, run.id)
   fs.writeFileSync(run.log + '.err', 'one\ntwo\nthree')
   const args = ['logs', 'api', '--tail', '1', '--stderr']

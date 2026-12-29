@@ -177,12 +177,12 @@ for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
       owner: process.pid,
       startedAt: new Date().toISOString(),
     }
-    state.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [run] }
+    state.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, attempts: [run] }
     r.replaceState(state)
     assert.match(leaderPrompt(state, [], ''), /pr notify .*--channel=CHANNEL --mention=aliases --request=review\|merge/)
     assert.doesNotMatch(leaderPrompt(state, [], '', true), /pr notify/)
     const args = ['pr', 'notify', '--channel=feishu', '--mention=小李', '--request=merge', '--json']
-    const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: run.live ?? run.id, FLEET_NAME: 'demo' }
+    const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: run.live ?? run.id, FLEET_RUN: 'demo' }
     const request = () =>
       promisify(execFile)(process.execPath, [cli, ...args], { cwd: r.cwd, env, timeout: 30000 }).then(
         ({ stdout }) => JSON.parse(stdout),
@@ -347,7 +347,7 @@ test('only a GitHub origin prompts the leader to publish a gated commit', async 
   r.call('gate')
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   const state = r.history()
-  state.leader = { id: 'leader', state: 'idle', agent: { tool: 'codex', vendor: 'openai' }, runs: [] }
+  state.leader = { id: 'leader', state: 'idle', agent: { tool: 'codex', vendor: 'openai' }, attempts: [] }
   r.replaceState(state)
   const check = async (expected?: string) => {
     for (const snapshot of [view(dir), (await pollView(dir)).next]) {
@@ -368,7 +368,7 @@ test('missing gh does not block the local gate, and worker cannot publish', (t) 
   const r = fixture(t)
   r.audit()
   r.env.FLEET_ROLE = 'api'
-  r.env.FLEET_NAME = 'demo'
+  r.env.FLEET_RUN = 'demo'
   r.fail('pr', 'create')
   delete r.env.FLEET_ROLE
   fs.unlinkSync(path.join(r.bin, 'gh'))
@@ -436,7 +436,7 @@ function managed(r: ReturnType<typeof repo>, code = '') {
     state: 'idle',
     timeout: 35,
     agent: { tool: 'codex', vendor: 'openai', binary: path.join(r.bin, 'codex') },
-    runs: [{ state: 'passed', id: 'prior', session: sid, evidence: 'observed' }],
+    attempts: [{ state: 'passed', id: 'prior', session: sid, evidence: 'observed' }],
   }
   state.mail = []
   r.replaceState(state)
@@ -454,7 +454,7 @@ test('grant wakes the original leader to publish one draft on the exact head', a
   const deadline = Date.now() + 45000
   while (Date.now() < deadline) {
     s = r.history()
-    if (s.leader.runs.length === 2 && s.leader.state !== 'running') break
+    if (s.leader.attempts.length === 2 && s.leader.state !== 'running') break
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   assert.equal(s.leader.state, 'idle')
@@ -477,14 +477,14 @@ test('fix wakes the original managed session once per PR head and does not publi
     until(
       () => r.history().leader,
       'leader idle after run ' + count,
-      (c) => c.runs.length === count && c.state === 'idle',
+      (c) => c.attempts.length === count && c.state === 'idle',
     )
   const c = await idleAfter(2)
-  assert.equal(c.runs[1].evidence, 'confirmed')
+  assert.equal(c.attempts[1].evidence, 'confirmed')
   assert.equal(r.call('pr', 'fix', '--retry').action, 'queued')
   await idleAfter(3)
   assert.equal(r.call('pr', 'fix', '--retry').action, 'already requested')
-  assert.equal(r.history().leader.runs.length, 3)
+  assert.equal(r.history().leader.attempts.length, 3)
   assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
@@ -492,9 +492,9 @@ test('leader needs a human one-shot grant bound to audit, head and draft', (t) =
   const r = fixture(t)
   r.audit()
   const s = r.history()
-  s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
+  s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, attempts: [{ id: 'turn' }] }
   r.replaceState(s)
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: 'demo' })
   const messages = mockFeishu(r)
   r.fail('pr', 'create')
   r.fail('pr', 'allow')
@@ -555,10 +555,15 @@ for (const [mode, ready] of [
     const r = fixture(t)
     r.audit()
     const s = r.history()
-    s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, runs: [{ id: 'turn' }] }
+    s.leader = {
+      state: 'running',
+      id: 'leader',
+      agent: { tool: 'codex', vendor: 'openai' },
+      attempts: [{ id: 'turn' }],
+    }
     s.autoPublish = mode
     r.replaceState(s)
-    Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_NAME: 'demo' })
+    Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: 'demo' })
     if (ready) assert.equal(r.call('pr', 'create').url, url)
     else {
       assert.match(r.invoke('pr', 'create').stderr, /draft PRs only/)
@@ -730,10 +735,10 @@ test('third repair wakes once per head and never merges with outstanding feedbac
   await until(
     read,
     'the second leader turn to finish',
-    (s) => s.leader.runs.length >= 2 && s.leader.state !== 'running',
+    (s) => s.leader.attempts.length >= 2 && s.leader.state !== 'running',
   )
   poll()
-  assert.equal(read().leader.runs.length, 2)
+  assert.equal(read().leader.attempts.length, 2)
   assert.equal(read().follow.phase, 'repairing')
   assert.equal(read().pr.ci, 'failed')
   assert.deepEqual(read().follow.rounds, ['one', 'two', r.head])

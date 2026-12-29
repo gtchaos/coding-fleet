@@ -138,13 +138,13 @@ test('folder chat survives a restart, stays private to its real path and remains
   assert.deepEqual(r.call('list', '--repo', other), [])
   const alias = path.join(r.tmp, 'alias')
   fs.symlinkSync(r.cwd, alias)
-  assert.equal(r.call('list', '--repo', alias)[0].fleet, 'demo')
+  assert.equal(r.call('list', '--repo', alias)[0].run, 'demo')
   r.env.PATH += ':/usr/bin:/bin'
   r.git(r.cwd, 'init', '-q')
   assert.equal(r.call('doctor').mode, 'unborn')
-  assert.equal(r.call('history', '-f', 'demo').leader.runs[0].session, sid)
+  assert.equal(r.call('history', '-f', 'demo').leader.attempts[0].session, sid)
   r.git(r.cwd, '-c', 'user.email=t@example.test', '-c', 'user.name=T', 'commit', '-qm', 'first', '--allow-empty')
-  assert.equal(r.call('list')[0].fleet, 'demo')
+  assert.equal(r.call('list')[0].run, 'demo')
   assert.equal(r.call('history', '-f', 'demo').base, '')
 })
 
@@ -200,8 +200,8 @@ test('folder TUI resumes the original native conversation across launches withou
   s.type('\x04')
   assert.equal(await s.exited, 0)
   const saved = r.call('history')
-  assert.equal(saved.leader.runs.length, 3)
-  assert.equal(saved.leader.runs[2].session, original.leader.runs[0].session)
+  assert.equal(saved.leader.attempts.length, 3)
+  assert.equal(saved.leader.attempts[2].session, original.leader.attempts[0].session)
   assert.deepEqual(fs.readdirSync(r.cwd), [])
 })
 

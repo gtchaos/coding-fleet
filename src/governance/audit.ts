@@ -1,6 +1,6 @@
 import { requirePlan } from '../store/workspace.ts'
 import type { Background } from '../orchestration/protocol.ts'
-import type { Launched, AcpOptions, Task, Fields, Audit, CheckRecord, Isolated, Fleet } from '../types.ts'
+import type { Launched, AcpOptions, Task, Fields, Audit, CheckRecord, Isolated, Run } from '../types.ts'
 import { designInput, instructions, nativeBrief, reviewGoals } from './brief.ts'
 import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
@@ -25,7 +25,7 @@ import {
 import {
   designExhausted,
   needsDesign,
-  runLimit,
+  attemptLimit,
   strikes,
   independent,
   integrated,
@@ -37,9 +37,9 @@ import { attached, piArgs, identified, invocation, execute, observe, cleanEnv } 
 
 const writeScopes = (tasks: Task[]) => tasks.filter((t) => t.type === 'implement').flatMap((t) => t.paths)
 
-function inspect(s: Fleet, head: string) {
+function inspect(s: Run, head: string) {
   need(
-    s.tasks.every((t) => t.state !== 'done' || t.agent.tool === 'native' || identified(t.runs.at(-1))),
+    s.tasks.every((t) => t.state !== 'done' || t.agent.tool === 'native' || identified(t.attempts.at(-1))),
     'Worker session identity unconfirmed',
   )
   need(
@@ -85,7 +85,7 @@ function intact(dir: string, head: string) {
     v.head === head && !v.code && !v.changed_paths.length && gitResult(dir, ['symbolic-ref', '-q', 'HEAD']).status === 1
   )
 }
-async function isolated(s: Fleet, record: Isolated, head: string, fn: (cwd: string) => Promise<void>) {
+async function isolated(s: Run, record: Isolated, head: string, fn: (cwd: string) => Promise<void>) {
   safeWorkspace(s)
   const dir = path.join(s.workspace, randomUUID())
   record.worktree = dir
@@ -112,8 +112,8 @@ function verdict(reply: string): Fields {
     throw Error('The reviewer did not reply with the JSON it was asked for')
   }
 }
-function validate(s: Fleet, a: Audit, review: Fields | undefined) {
-  const authors = s.tasks.flatMap((t) => t.runs.map((r) => r.session)).filter(Boolean)
+function validate(s: Run, a: Audit, review: Fields | undefined) {
+  const authors = s.tasks.flatMap((t) => t.attempts.map((r) => r.session)).filter(Boolean)
   need(
     review?.commit === a.commit &&
       ['pass', 'fail'].includes(review.verdict) &&
@@ -122,33 +122,34 @@ function validate(s: Fleet, a: Audit, review: Fields | undefined) {
       review.findings.every(text),
     'Malformed or stale review',
   )
-  const run = a.run!,
+  const attempt = a.reviewAttempt!,
     { tool, provider, model } = s.reviewer
   if (tool === 'pi') {
-    need(run.actual === provider + '/' + model && run.success === true, 'Review backend unconfirmed')
-    if (!run.session) {
+    need(attempt.actual === provider + '/' + model && attempt.success === true, 'Review backend unconfirmed')
+    if (!attempt.session) {
       need(
-        run.id &&
-          run.code === 0 &&
-          run.worktree &&
-          run.worktree !== a.worktree &&
-          JSON.stringify(run.argv) === JSON.stringify(piArgs({ ...s.reviewer, binary: s.reviewer.binary! }, true)) &&
-          ['unknown', 'ephemeral'].includes(run.evidence ?? ''),
+        attempt.id &&
+          attempt.code === 0 &&
+          attempt.worktree &&
+          attempt.worktree !== a.worktree &&
+          JSON.stringify(attempt.argv) ===
+            JSON.stringify(piArgs({ ...s.reviewer, binary: s.reviewer.binary! }, true)) &&
+          ['unknown', 'ephemeral'].includes(attempt.evidence ?? ''),
         'Missing isolated Pi review evidence',
       )
-      run.evidence = 'ephemeral'
+      attempt.evidence = 'ephemeral'
     }
   }
   if (tool === 'native') {
-    need(run.evidence === 'host' && text(run.session), 'Missing peer session')
+    need(attempt.evidence === 'host' && text(attempt.session), 'Missing peer session')
     need(review.brief === nativeBrief(s).id, 'Require a matching native receipt from fleet brief review')
-  } else if (tool !== 'pi' || run.session) need(identified(run), 'Reviewer session identity unconfirmed')
-  if (run.session) need(!authors.includes(run.session), 'Developer session cannot review')
-  for (const r of s.leader?.runs ?? []) {
+  } else if (tool !== 'pi' || attempt.session) need(identified(attempt), 'Reviewer session identity unconfirmed')
+  if (attempt.session) need(!authors.includes(attempt.session), 'Developer session cannot review')
+  for (const r of s.leader?.attempts ?? []) {
     const observed = { ...r }
     if (r.state === 'running' && r.log) observe(s.leader.agent.tool, observed)
-    if (run.session)
-      need(![r.session, r.requested, observed.session].includes(run.session), 'Leader session cannot review')
+    if (attempt.session)
+      need(![r.session, r.requested, observed.session].includes(attempt.session), 'Leader session cannot review')
     if (tool === 'native' && r.state === 'running') need(observed.session, 'Leader session unconfirmed')
   }
   need(
@@ -163,7 +164,7 @@ type Launch = (argv: string[], cwd: string, log: string, env: NodeJS.ProcessEnv)
 /** Run the pinned commands against one commit in a checkout of its own: first what prepares it, then the checks.
  *  A pinned command is the project's program, not a participant in this Run. It runs without Fleet's identity, so a
  *  project that itself uses Fleet does not take the audit for one of its agents. */
-export async function runChecks(dir: string, s: Fleet, a: CheckRecord, launch: Launch) {
+export async function runChecks(dir: string, s: Run, a: CheckRecord, launch: Launch) {
   const env = cleanEnv()
   await isolated(s, a, a.commit, async (cwd) => {
     const step = (name: string, argv: string[]) => ({ name, argv, log: path.join(dir, randomUUID() + '.log') })
@@ -185,7 +186,7 @@ export async function runChecks(dir: string, s: Fleet, a: CheckRecord, launch: L
   })
 }
 
-function validChecks(s: Fleet, a: CheckRecord | undefined) {
+function validChecks(s: Run, a: CheckRecord | undefined) {
   return (
     a?.state === 'pass' &&
     a.checks.length === Object.keys(s.checks).length &&
@@ -203,7 +204,7 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
   const { state: s, record: a } = edit(dir, (s) => {
     requirePlan(s)
     need(
-      !process.env.FLEET_ROLE || s.audits.at(-1)?.run?.failure !== 'login_required',
+      !process.env.FLEET_ROLE || s.audits.at(-1)?.reviewAttempt?.failure !== 'login_required',
       'User must sign in locally and rerun fleet audit',
     )
     need(s.audits.at(-1)?.state !== 'running', 'Audit in progress')
@@ -219,11 +220,11 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
     }
     if (s.reviewer.tool !== 'native') {
       const reviews = s.audits.filter(
-        (a) => !!a.plan === design && a.commit === head && a.run && a.run.agent?.tool !== 'native',
+        (a) => !!a.plan === design && a.commit === head && a.reviewAttempt && a.reviewAttempt.agent?.tool !== 'native',
       )
-      const prior = reviews.findLast((a) => isDeepStrictEqual(a.run?.agent, s.reviewer))
+      const prior = reviews.findLast((a) => isDeepStrictEqual(a.reviewAttempt?.agent, s.reviewer))
       need(
-        !process.env.FLEET_ROLE || prior?.run?.failure !== 'quota_exhausted',
+        !process.env.FLEET_ROLE || prior?.reviewAttempt?.failure !== 'quota_exhausted',
         'Reviewer quota exhausted. Choose another pinned reviewer or wait for the user.',
       )
       need(
@@ -248,7 +249,7 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
       need(state.audits.at(-1)!.id === a.id, 'Audit superseded')
       state.audits[state.audits.length - 1] = a
       if (a.plan && a.state === 'pass') state.designApproval = a.id
-      if (a.state !== 'running') background?.settled(state, a, s.leader?.runs.at(-1)?.id)
+      if (a.state !== 'running') background?.settled(state, a, s.leader?.attempts.at(-1)?.id)
     })
   background?.started({ id: a.id, commit: a.commit })
   const launch = async (argv: string[], cwd: string, log: string, env: NodeJS.ProcessEnv, acp?: AcpOptions) => {
@@ -280,17 +281,17 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
       need(!s.cross && options.review, 'Supply independent host review JSON')
       const review = json(options.review)
       need(text(review.session), 'Missing peer session')
-      a.run = { id: a.id, session: review.session, evidence: 'host', agent: s.reviewer }
-      if (Number.isSafeInteger(review.tokens) && review.tokens >= 0) a.run.tokens = review.tokens
+      a.reviewAttempt = { id: a.id, session: review.session, evidence: 'host', agent: s.reviewer }
+      if (Number.isSafeInteger(review.tokens) && review.tokens >= 0) a.reviewAttempt.tokens = review.tokens
       validate(s, a, review)
     } else {
       need(!options.review, 'External review must run live')
-      const run: Launched = (a.run = {
+      const attempt: Launched = (a.reviewAttempt = {
         ...invocation(s.reviewer, undefined, true),
         id: randomUUID(),
         log: path.join(dir, randomUUID() + '.log'),
       })
-      await isolated(s, run, a.commit, async (cwd) => {
+      await isolated(s, attempt, a.commit, async (cwd) => {
         const patch = path.join(cwd, '.review-' + randomUUID())
         const diff = a.plan
           ? JSON.stringify(a.plan)
@@ -309,18 +310,21 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
           JSON.stringify(reviewGoals(s))
         try {
           Object.assign(
-            run,
+            attempt,
             await launch(
-              [...run.argv, prompt],
+              [...attempt.argv, prompt],
               cwd,
-              run.log,
-              { ...process.env, FLEET_ROLE: 'review', FLEET_NAME: s.name, FLEET_TURN: a.id },
-              run.acp,
+              attempt.log,
+              { ...process.env, FLEET_ROLE: 'review', FLEET_RUN: s.name, FLEET_TURN: a.id },
+              attempt.acp,
             ),
           )
-          const answer = observe(s.reviewer.tool, run)
-          need(run.failure !== 'login_required', 'Sign in locally, then rerun fleet audit')
-          need(run.state === 'passed' && run.success !== false && run.evidence !== 'mismatch', 'Review CLI failed')
+          const answer = observe(s.reviewer.tool, attempt)
+          need(attempt.failure !== 'login_required', 'Sign in locally, then rerun fleet audit')
+          need(
+            attempt.state === 'passed' && attempt.success !== false && attempt.evidence !== 'mismatch',
+            'Review CLI failed',
+          )
           validate(s, a, verdict(answer))
         } finally {
           need(fs.lstatSync(patch).isFile() && fs.readFileSync(patch, 'utf8') === diff, 'Review input changed')
@@ -344,7 +348,7 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
 
 // Interactive or external changes can leave the integration SHA unchanged.
 // Recheck the retained checkouts before trusting evidence for that SHA.
-function checkCheckouts(s: Fleet, head: string) {
+function checkCheckouts(s: Run, head: string) {
   for (const unchecked of s.tasks) {
     if (unchecked.cleaned) continue
     const t = claimed(done(unchecked))
@@ -369,7 +373,7 @@ function checkCheckouts(s: Fleet, head: string) {
   }
 }
 
-export function requireDetached(s: Fleet) {
+export function requireDetached(s: Run) {
   need(!(s.leader && attached(s.leader)) && !s.tasks.some(attached), 'Release attached sessions before delivery')
 }
 
@@ -442,7 +446,7 @@ export function amend(dir: string, command: string, options: Fields) {
             !t.rejected &&
             !!t.base &&
             ancestor(s.root, t.base, head) &&
-            strikes(t) < runLimit(t),
+            strikes(t) < attemptLimit(t),
         ) && s.tasks.every((t) => prior.includes(t.id) || failed.includes(t) || t.state === 'pending'),
         'Settle active work before verification repair',
       )

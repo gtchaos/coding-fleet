@@ -62,8 +62,8 @@ if (parentPort && workerData?.usage) {
           : finishWorker(dir, name, attempt, pid, result)
       }
       if (req.method === 'control') {
-        const { role, turn, fleet } = req
-        need((!role && !turn) || (role === 'leader' && text(fleet) && text(turn)), 'Invalid task controller')
+        const { role, turn, run } = req
+        need((!role && !turn) || (role === 'leader' && text(run) && text(turn)), 'Invalid task controller')
         return callers.run({ role, turn }, () => ({ value: control(dir, req.name, req, req.command) }))
       }
       const { name, args: a, role, turn } = req as RuntimeRequest

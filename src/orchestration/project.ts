@@ -4,7 +4,7 @@ import path from 'node:path'
 import { directory } from '../store/db/runs/home.ts'
 import { commit, git, gitOutput, need } from '../governance/git.ts'
 import { requireProject, workspace } from '../store/workspace.ts'
-import type { Fleet } from '../types.ts'
+import type { Run } from '../types.ts'
 
 type Member = { name: string; base: string; source: string; checkout: string; identity: string }
 export type ProjectTask = { parent: string; branch: string; members: Member[]; identity: string }
@@ -72,7 +72,7 @@ function checkedMember(root: string, task: ProjectTask, member: Member) {
 
 // A read-only review needs just the selected checkout. A turn or shell
 // can touch all repositories and must still pass the full taskRoot check.
-export function reviewMember(s: Pick<Fleet, 'root' | 'project'>, name: string) {
+export function reviewMember(s: Pick<Run, 'root' | 'project'>, name: string) {
   const task = s.project
   const member = task?.members.find((m) => m.name === name)
   need(task && member, 'Choose a repository from this task')
@@ -82,7 +82,7 @@ export function reviewMember(s: Pick<Fleet, 'root' | 'project'>, name: string) {
 
 // Reopen precisely the recorded task. Never fall back to the parent after a
 // missing checkout or follow a replacement into another repository.
-export function taskRoot(s: Pick<Fleet, 'root' | 'project'>) {
+export function taskRoot(s: Pick<Run, 'root' | 'project'>) {
   const task = s.project
   if (!task) return s.root
   need(identity(s.root) === task.identity, 'Task folder changed')

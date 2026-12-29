@@ -1,4 +1,4 @@
-import type { Fields, Fleet, Route } from '../types.ts'
+import type { Fields, Run, Route } from '../types.ts'
 import { version } from '../paths.ts'
 import { rowDetail } from '../runtime/rpc/conversation.ts'
 import type { LiveStreamState } from '../orchestration/live-leader.ts'
@@ -7,7 +7,7 @@ import { clean, fit, hung } from './format.ts'
 import { outcome, recap, lasted, transcript } from './thread.ts'
 
 interface ThreadState {
-  snapshot: Fleet
+  snapshot: Run
   row: Fields
   head: string
 }
@@ -42,11 +42,11 @@ export function historyBlocks(
   if (row.task === 'review')
     return [{ id: 'review', head: '', body: outcome(snapshot, row.task, head).join('\n') || 'No review yet.' }]
   // A finished turn leaves what it did in the thread. The turn under way shows its steps as they happen.
-  const runs = (row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task))?.runs ?? []
-  const mail = transcript(snapshot.mail ?? [], row.task, runs, (run) => {
-    if (run.state === 'running' && run === runs.at(-1)) return ''
-    const work = rowDetail(row)?.history.get(run.id) ?? { calls: [] }
-    return { body: recap(work, expanded.has(run.id)), foldable: work.calls.length > 1 }
+  const runs = (row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task))?.attempts ?? []
+  const mail = transcript(snapshot.mail ?? [], row.task, runs, (attempt) => {
+    if (attempt.state === 'running' && attempt === runs.at(-1)) return ''
+    const work = rowDetail(row)?.history.get(attempt.id) ?? { calls: [] }
+    return { body: recap(work, expanded.has(attempt.id)), foldable: work.calls.length > 1 }
   })
   // The host can be connecting before it claims the first message. Only a
   // previous turn in flight should push queued input below the live reply.
@@ -86,7 +86,7 @@ export function historyBlocks(
 }
 
 interface Progress {
-  snapshot: Fleet
+  snapshot: Run
   row: Fields
   tasks: Fields[]
   columns: number
@@ -98,8 +98,8 @@ interface Progress {
 /** Update the transient progress area without rebuilding completed turns. */
 export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, live, tips, interruptible }: Progress) {
   const owner = row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task)
-  const run = owner?.runs.at(-1)
-  let tokenStats = run?.state === 'running' ? undefined : rowDetail(row)?.current?.stats
+  const attempt = owner?.attempts.at(-1)
+  let tokenStats = attempt?.state === 'running' ? undefined : rowDetail(row)?.current?.stats
   // A warm leader can still be idle between accepting a message and claiming it.
   const pendingTurn =
     row.task === 'leader' &&
@@ -108,13 +108,13 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
   if (!row.userStopped && (live?.streaming || pendingTurn || ['running', 'queued', 'checking'].includes(row.state))) {
     const start = live?.streaming
       ? live.startedAt
-      : Date.parse(owner?.checking?.startedAt ?? (run?.state === 'running' ? run.startedAt : ''))
+      : Date.parse(owner?.checking?.startedAt ?? (attempt?.state === 'running' ? attempt.startedAt : ''))
     const seconds = start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : 0
-    const current = row.state === 'running' && run ? rowDetail(row)?.current : undefined
+    const current = row.state === 'running' && attempt ? rowDetail(row)?.current : undefined
     if (current) tokenStats = current.stats
     const lines = live?.streaming ? rowDetail(row)?.tools : current?.lines
     const tools = lines?.length ? lines : live?.streaming ? live.tools : []
-    const expanded = !!run && talk.expanded.has(run.id)
+    const expanded = !!attempt && talk.expanded.has(attempt.id)
     const phase = live?.streaming ? live.phase : pendingTurn ? 'queued' : row.state
     const action =
       phase && !['running', 'thinking'].includes(phase) ? phase[0].toUpperCase() + phase.slice(1) : 'Working'
@@ -128,7 +128,7 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
         shortcut =
           talk.shell.history.length || talk.editor.getText()
             ? ['Ctrl+R', 'search previous prompts']
-            : row.task === 'leader' && !snapshot.title && owner.runs.length % 2 === 0
+            : row.task === 'leader' && !snapshot.title && owner.attempts.length % 2 === 0
               ? ['/rename <name>', 'find this thread later']
               : ['!', 'run a local command, e.g. !ls']
     }

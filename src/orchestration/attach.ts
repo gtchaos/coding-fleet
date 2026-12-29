@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { existsSync, lstatSync } from 'node:fs'
 import path from 'node:path'
-import type { Fleet } from '../types.ts'
+import type { Run } from '../types.ts'
 import { attachArgs, attached, cleanEnv, discover, forkArgs, identified } from '../agents/agents.ts'
 import { commit, git, need, safeWorkspace, snapshot } from '../governance/git.ts'
 import { edit, id, read, task } from '../store/store.ts'
@@ -13,7 +13,7 @@ import { background } from '../runtime/jobs/client.ts'
 import { claiming } from './session.ts'
 import { waiting } from './protocol.ts'
 
-function participant(s: Fleet, name: string) {
+function participant(s: Run, name: string) {
   need(!process.env.FLEET_ROLE, 'Only a user can attach interactively')
   need(name !== 'review', 'Attach works on leader or worker sessions, not reviews')
   const owner = name === 'leader' ? s.leader : task(s, name)
@@ -23,28 +23,28 @@ function participant(s: Fleet, name: string) {
 }
 
 // A disappearing terminal must never silently turn a reconnect into a resume.
-export function attachMode(s: Fleet, name: string) {
+export function attachMode(s: Run, name: string) {
   const owner = participant(s, name)
-  const attempt = owner.dispatch?.id ?? owner.runs.at(-1)?.id ?? null
+  const attempt = owner.dispatch?.id ?? owner.attempts.at(-1)?.id ?? null
   const mode = attached(owner) ? 'reconnect' : owner.state === 'running' || owner.dispatch ? 'observe' : 'resume'
   return { mode, attempt }
 }
 
-function confirmed(owner: ReturnType<typeof participant>, target: string, s: Fleet, expected?: string | null) {
-  const run = owner.runs.at(-1)
-  need(run && identified(run) && run.session, 'No confirmed session to attach yet')
+function confirmed(owner: ReturnType<typeof participant>, target: string, s: Run, expected?: string | null) {
+  const attempt = owner.attempts.at(-1)
+  need(attempt && identified(attempt) && attempt.session, 'No confirmed session to attach yet')
   need(
-    (expected === undefined || expected === run.id) &&
-      isDeepStrictEqual(run.agent, owner.agent) &&
+    (expected === undefined || expected === attempt.id) &&
+      isDeepStrictEqual(attempt.agent, owner.agent) &&
       !['claimed', 'pending', 'dispatch_failed'].includes(owner.state),
     'Assignment changed. Wait for a confirmed session.',
   )
   const cwd = target === 'leader' ? taskRoot(s) : owner.worktree
   need(cwd && !owner.cleaned && existsSync(cwd), 'Session worktree unavailable')
-  return { run, cwd, session: run.session }
+  return { attempt, cwd, session: attempt.session }
 }
 
-export function attachTarget(s: Fleet, target: string, expected?: string | null) {
+export function attachTarget(s: Run, target: string, expected?: string | null) {
   const owner = participant(s, target)
   need(!attached(owner), 'Session already attached')
   need(
@@ -64,7 +64,7 @@ export function reserve(dir: string, name: string, expected?: string | null, emb
     if (embedded) {
       need(!owner.gate && owner.state !== 'done', 'Select a confirmed, unfinished worker session')
     }
-    const writer = claim(name, owner.agent, owner.runs.at(-1).session)
+    const writer = claim(name, owner.agent, owner.attempts.at(-1).session)
     owner.attachment = { id, pid: process.pid, startedAt: new Date().toISOString() }
     return { spec, writer }
   })
@@ -80,15 +80,15 @@ export function reserve(dir: string, name: string, expected?: string | null, emb
         if (name === 'leader') return owner.state === 'idle' && waiting(s, Infinity).length > 0
         // Interactive edits are not evidence from a managed turn.
         if (owner.state === 'done') return
-        const run = owner.runs.at(-1)
+        const attempt = owner.attempts.at(-1)
         try {
           const { tree, head } = snapshot(task(s, name))
-          if (tree === run.tree && head === run.head) return
+          if (tree === attempt.tree && head === attempt.head) return
         } catch {
           /* A missing or conflicted checkout also needs inspection. */
         }
         owner.state = 'inspection_required'
-        run.error = 'Checkout changed during attach. Inspect the diff before handoff.'
+        attempt.error = 'Checkout changed during attach. Inspect the diff before handoff.'
       })
       if (wake) background(dir, 'wake')
     },
@@ -158,20 +158,20 @@ export function workerTerminal(dir: string, name: string, attempt: string, cols:
 }
 
 // A fork reads the original history once. It never reserves or resumes the original writer.
-function forkSource(s: Fleet, target: string, expected?: string) {
+function forkSource(s: Run, target: string, expected?: string) {
   requireGitRun(s)
   return forkSession(s, target, expected)
 }
 
-function forkSession(s: Fleet, target: string, expected?: string) {
+function forkSession(s: Run, target: string, expected?: string) {
   const owner = participant(s, target)
   need(!owner.dispatch, 'Wait for a confirmed session')
-  const { run, cwd, session } = confirmed(owner, target, s, expected)
-  return { ...forkArgs(owner.agent, session), attempt: run.id, cwd }
+  const { attempt, cwd, session } = confirmed(owner, target, s, expected)
+  return { ...forkArgs(owner.agent, session), attempt: attempt.id, cwd }
 }
 
 // Menu availability is a snapshot. Attach and fork repeat these checks on the current assignment.
-export function sessionActions(s: Fleet, name: string) {
+export function sessionActions(s: Run, name: string) {
   let attach = false
   try {
     const { mode } = attachMode(s, name)
@@ -191,7 +191,7 @@ export function sessionActions(s: Fleet, name: string) {
 }
 
 export const forkName = /^fork:([a-z0-9][a-z0-9-]{0,47})-[a-f0-9]{8}$/
-export function newFork(s: Fleet, target: string, expected?: string) {
+export function newFork(s: Run, target: string, expected?: string) {
   const { attempt } = forkSource(s, id(target), expected)
   return { name: 'fork:' + target + '-' + randomUUID().slice(0, 8), attempt }
 }

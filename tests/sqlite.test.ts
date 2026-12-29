@@ -18,7 +18,7 @@ function create(home: string, name = 'demo') {
     ...task(id),
     state: 'pending',
     after: id === 'api' ? [] : ['api'],
-    runs: [],
+    attempts: [],
   }))
   save(dir, { name, root: home, base: '', tasks, audits: [], startRequest: { key: 'launch', request: 'build' } })
   return dir
@@ -105,7 +105,7 @@ test('reassignment fences the former consumer and repeated ACK preserves its ori
   edit(dir, (s) => {
     reserve([s.mail[0]], 'new')
     s.tasks[0].state = 'running'
-    s.tasks[0].runs.push({ id: 'new', state: 'running' })
+    s.tasks[0].attempts.push({ id: 'new', state: 'running' })
   })
   const id = read(dir).mail[0].id
   const { FLEET_ROLE, FLEET_TURN } = process.env
@@ -312,7 +312,7 @@ test('CLI batches receipts atomically and takes the next page in the same revisi
 test('live leader takes belong to the active turn, even when exchanging receipts', (t) => {
   const dir = create(repo(t).tmp)
   const [a, b] = edit(dir, (s) => {
-    s.leader = { state: 'running', runs: [{ id: 'turn-one', live: 'session' }] }
+    s.leader = { state: 'running', attempts: [{ id: 'turn-one', live: 'session' }] }
     return ['first', 'next'].map((body) => post(s, 'api', 'leader', body).id)
   })
   const previous = { ...process.env }
@@ -321,7 +321,7 @@ test('live leader takes belong to the active turn, even when exchanging receipts
     process.env.FLEET_TURN = 'session'
     assert.equal(inbox(dir, { take: true, limit: 1 })[0].turn, 'turn-one')
     assert.equal(readDelivery(dir, a).body, 'first')
-    edit(dir, (s) => s.leader.runs.push({ id: 'turn-two', live: 'session' }))
+    edit(dir, (s) => s.leader.attempts.push({ id: 'turn-two', live: 'session' }))
     assert.equal(inbox(dir, { take: true, ack: [a] })[0].turn, 'turn-two')
     assert.equal(readDelivery(dir, b).body, 'next')
     assert.throws(() => readDelivery(dir, a), /foreign/)
@@ -368,4 +368,42 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   fs.symlinkSync(good, bad)
   assert.equal(lookupLaunch(home, 'launch'), 'demo')
   assert.throws(() => read(bad), /Invalid Run directory/)
+})
+
+test('a version 1 database is upgraded once, on the first read, to the current names', (t) => {
+  const { tmp } = repo(t)
+  const dir = create(tmp)
+  edit(dir, (s) => {
+    s.audits.push(
+      { id: 'a1', commit: 'c', state: 'pass', checks: [] },
+      { id: 'a2', commit: 'c', state: 'fail', checks: [] },
+    )
+    s.tasks[0].goal = 'kept'
+  })
+  // Write what version 1 stored: the leader's turns as `runs`, a review's attempt as `run`, a task's `runLimit`.
+  const old = new DatabaseSync(databaseFile())
+  old.exec(`UPDATE runs SET metadata=json_set(metadata,
+      '$.leader',json('{"id":"leader","state":"idle","runs":[{"id":"t1","state":"passed"}]}'),
+      '$.audits[1].run',json('{"id":"a2","session":"s"}'));
+    UPDATE tasks SET data=json_set(data,'$.runLimit',4) WHERE name='api';
+    PRAGMA user_version=1`)
+  old.close()
+  const state = read(dir)
+  assert.deepEqual(state.leader, { id: 'leader', state: 'idle', attempts: [{ id: 't1', state: 'passed' }] })
+  assert.deepEqual(
+    state.audits.map((a) => [a.id, a.reviewAttempt, 'run' in a]),
+    [
+      ['a1', undefined, false],
+      ['a2', { id: 'a2', session: 's' }, false],
+    ],
+  )
+  assert.deepEqual([state.tasks[0].attemptLimit, state.tasks[0].goal, 'runLimit' in state.tasks[0]], [4, 'kept', false])
+  const db = new DatabaseSync(databaseFile())
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 2)
+  db.close()
+  // An unknown version is still refused.
+  const other = new DatabaseSync(databaseFile())
+  other.exec('PRAGMA user_version=3')
+  other.close()
+  assert.throws(() => read(dir), /Unknown Fleet database version/)
 })

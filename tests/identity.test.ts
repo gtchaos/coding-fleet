@@ -94,14 +94,14 @@ test('Pi ephemeral review requires the pinned backend and restricted invocation'
       console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:'deepseek',model,stopReason:'stop',content:[{type:'text',text:result}]}}))
   `,
   )
-  assert.equal(r.fail('audit').run.unexpectedModel, 'deepseek/other')
+  assert.equal(r.fail('audit').reviewAttempt.unexpectedModel, 'deepseek/other')
   r.fail('gate')
   stub('chat')
   assert.match(r.fail('audit').message, /budget/)
-  assert.equal(r.call('audit', '--once').run.evidence, 'ephemeral')
+  assert.equal(r.call('audit', '--once').reviewAttempt.evidence, 'ephemeral')
   assert.equal(r.call('gate').state, 'pass')
   const state = r.call('history')
-  state.audits.at(-1).run.argv.pop()
+  state.audits.at(-1).reviewAttempt.argv.pop()
   r.replaceState(state)
   assert.match(r.fail('gate').message, /isolated Pi/)
 })
@@ -145,7 +145,7 @@ for (const role of ['leader', 'worker'])
         '-f',
         'demo',
       )
-      assert.equal(r.call('history').leader.runs[0].unexpectedModel, 'anthropic/chat')
+      assert.equal(r.call('history').leader.attempts[0].unexpectedModel, 'anthropic/chat')
     } else {
       r.init({ tasks: [task('api', { tool: 'pi', provider: 'deepseek', model: 'chat' })], reviewer: { tool: 'codex' } })
       r.call('claim', 'api')

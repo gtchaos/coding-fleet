@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import type { Fields, Fleet, Run, Tool } from '../types.ts'
+import type { Fields, Run, Attempt, Tool } from '../types.ts'
 import { updateUsage, type UsageHistory } from '../agents/usage.ts'
 import { adapters } from '../agents/adapters.ts'
 import { toolLabel } from '../agents/claude.ts'
@@ -10,18 +10,18 @@ import { loadRun } from '../store/db/runs/run-store.ts'
 import { task } from '../store/store.ts'
 import { clean } from '../tui/format.ts'
 
-function attempt(dir: string, name: string) {
+function logSource(dir: string, name: string) {
   const s = loadRun(dir, 'none').state
   const owner = name === 'review' ? s.audits.at(-1) : name === 'leader' ? s.leader : task(s, name)
-  const run: Run | undefined = name === 'review' ? owner?.run : owner?.runs.at(-1)
-  need(run?.log, 'No managed log')
-  return { run, running: owner.state === 'running', pid: run.owner ?? owner.owner }
+  const attempt: Attempt | undefined = name === 'review' ? owner?.reviewAttempt : owner?.attempts.at(-1)
+  need(attempt?.log, 'No managed log')
+  return { attempt, running: owner.state === 'running', pid: attempt.owner ?? owner.owner }
 }
 
-function describe(line: string, run: Run) {
+function describe(line: string, attempt: Attempt) {
   try {
     const e = JSON.parse(line)
-    const event = run.acp ? e : adapters[run.agent?.tool as Tool]?.event?.(e)
+    const event = attempt.acp ? e : adapters[attempt.agent?.tool as Tool]?.event?.(e)
     const label = e.type ?? e.event ?? (event?.ok === true ? 'completed' : event?.ok === false ? 'failed' : 'update')
     const cmd =
       e.item?.type === 'command_execution' && typeof e.item.command === 'string' ? '$ ' + e.item.command : undefined
@@ -65,7 +65,7 @@ interface History extends Trail {
   ids: Map<string, number>
   legacy: number[]
 }
-function add(history: History, line: string, run: Run) {
+function add(history: History, line: string, attempt: Attempt) {
   if (!line) return
   let e: Fields
   try {
@@ -74,12 +74,12 @@ function add(history: History, line: string, run: Run) {
     return
   }
   if (!e || typeof e !== 'object') return
-  const delta = run.live
+  const delta = attempt.live
     ? e.type === 'fleet.reply_delta' && e.text
-    : run.agent?.tool === 'pi' && e.type === 'message_update' && e.assistantMessageEvent?.type === 'text_delta'
+    : attempt.agent?.tool === 'pi' && e.type === 'message_update' && e.assistantMessageEvent?.type === 'text_delta'
       ? e.assistantMessageEvent.delta
       : undefined
-  if (!run.live && run.agent?.tool === 'pi' && e.type === 'message_start' && e.message?.role === 'assistant')
+  if (!attempt.live && attempt.agent?.tool === 'pi' && e.type === 'message_start' && e.message?.role === 'assistant')
     history.reply = ''
   if (typeof delta === 'string' && (history.reply?.length ?? 0) < replyPreviewLimit)
     history.reply = ((history.reply ?? '') + delta).slice(0, replyPreviewLimit)
@@ -101,7 +101,7 @@ function add(history: History, line: string, run: Run) {
       return
     }
     if (key) ids.set(key, steps.length)
-    else if (!assistant && run.agent?.tool === 'claude') legacy.push(steps.length)
+    else if (!assistant && attempt.agent?.tool === 'claude') legacy.push(steps.length)
     steps.push({ tool: true, line })
   }
   const finish = (id: unknown, result: string) => {
@@ -134,12 +134,12 @@ function add(history: History, line: string, run: Run) {
     for (const tool of tools) call(toolLabel(tool.name, tool.input), tool.id, true)
     const text = e.message.content.find((b: Fields) => b?.type === 'text' && typeof b.text === 'string')
     if (!tools.length && text) say(text.text)
-  } else if (run.acp && typeof e?.sid === 'string') say('session ' + e.sid)
+  } else if (attempt.acp && typeof e?.sid === 'string') say('session ' + e.sid)
 }
 
 // What each log has shown so far. Reading goes on from where it stopped, so a log is read once however long it is
-// and however often it is asked about, and a finished turn keeps every step it took. A log read after its run
-// ended has nothing more coming: it is not opened again, and its last write is when the run's work ended.
+// and however often it is asked about, and a finished turn keeps every step it took. A log read after its attempt
+// ended has nothing more coming: it is not opened again, and its last write is when the attempt's work ended.
 interface Trail extends UsageHistory {
   steps: Step[]
   reply?: string
@@ -147,19 +147,19 @@ interface Trail extends UsageHistory {
 }
 const followed = new Map<string, History & { offset: number; rest: Buffer }>()
 const none: Trail = { steps: [] }
-function trail(run: Run | undefined): Trail {
-  if (!run?.log) return none
-  const known = followed.get(run.log)
+function trail(attempt: Attempt | undefined): Trail {
+  if (!attempt?.log) return none
+  const known = followed.get(attempt.log)
   if (known?.ended !== undefined) return known
   try {
-    const fd = fs.openSync(run.log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+    const fd = fs.openSync(attempt.log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
     try {
       const { size, mtimeMs } = fs.fstatSync(fd)
-      let seen = followed.get(run.log)
+      let seen = followed.get(attempt.log)
       // A log that shrank is another log under the same name.
       if (!seen || size < seen.offset) {
-        followed.delete(run.log)
-        followed.set(run.log, (seen = { offset: 0, rest: Buffer.alloc(0), steps: [], ids: new Map(), legacy: [] }))
+        followed.delete(attempt.log)
+        followed.set(attempt.log, (seen = { offset: 0, rest: Buffer.alloc(0), steps: [], ids: new Map(), legacy: [] }))
         if (followed.size > 256) followed.delete(followed.keys().next().value!)
       }
       const chunk = Buffer.alloc(Math.min(size - seen.offset, 1 << 20))
@@ -169,18 +169,18 @@ function trail(run: Run | undefined): Trail {
         seen.offset += n
         const bytes = Buffer.concat([seen.rest, chunk.subarray(0, n)]),
           end = bytes.lastIndexOf(10) + 1
-        for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) add(seen, line, run)
+        for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) add(seen, line, attempt)
         seen.rest = end ? Buffer.from(bytes.subarray(end)) : bytes
       }
       // The last line may still be being written. It counts once it reads as a whole event, and is read again
-      // next time unless the run is over.
-      if (run.state && run.state !== 'running') seen.ended = mtimeMs
+      // next time unless the attempt is over.
+      if (attempt.state && attempt.state !== 'running') seen.ended = mtimeMs
       if (!seen.rest.length) return seen
       const preview =
         seen.ended === undefined
           ? { ...seen, steps: [...seen.steps], ids: new Map(seen.ids), legacy: [...seen.legacy] }
           : seen
-      add(preview, seen.rest.toString('utf8'), run)
+      add(preview, seen.rest.toString('utf8'), attempt)
       return preview
     } finally {
       fs.closeSync(fd)
@@ -189,35 +189,35 @@ function trail(run: Run | undefined): Trail {
     return none
   }
 }
-export function activity(run: Run, toolsOnly = false) {
-  const { steps, tokens, stats } = trail(run)
+export function activity(attempt: Attempt, toolsOnly = false) {
+  const { steps, tokens, stats } = trail(attempt)
   return { lines: (toolsOnly ? steps.filter((step) => step.tool) : steps).map(display), tokens, stats }
 }
-export const recordedUsage = (run?: Run) => trail(run).stats
-export const progressSteps = (run: Run): readonly Step[] => trail(run).steps
-export const replyPreview = (run: Run) =>
-  run.state === 'running' && run.evidence !== 'mismatch' ? trail(run).reply : undefined
+export const recordedUsage = (attempt?: Attempt) => trail(attempt).stats
+export const progressSteps = (attempt: Attempt): readonly Step[] => trail(attempt).steps
+export const replyPreview = (attempt: Attempt) =>
+  attempt.state === 'running' && attempt.evidence !== 'mismatch' ? trail(attempt).reply : undefined
 const display = (step: Step) => step.line + (step.result ? '  · ' + step.result : '')
-const latest = (s: Fleet, name: string): Run | undefined =>
+const latest = (s: Run, name: string): Attempt | undefined =>
   name === 'review'
-    ? s.audits.at(-1)?.run
-    : (name === 'leader' ? s.leader : s.tasks.find((t) => t.id === name))?.runs?.at(-1)
-export function participantUsage(s: Fleet, row: Fields) {
+    ? s.audits.at(-1)?.reviewAttempt
+    : (name === 'leader' ? s.leader : s.tasks.find((t) => t.id === name))?.attempts?.at(-1)
+export function participantUsage(s: Run, row: Fields) {
   // A handoff keeps earlier token counts, but its context and account belong to the previous agent.
-  const run = latest(s, row.task)
+  const attempt = latest(s, row.task)
   const superseded = row.task === 'review' && s.audits.at(-1)?.state === 'superseded'
-  const matches = run && run.id === row.attempt && run.evidence !== 'mismatch' && row.evidence !== 'mismatch'
-  const { stats, piLast, context, limits } = matches && !superseded ? trail(run) : none
+  const matches =
+    attempt && attempt.id === row.attempt && attempt.evidence !== 'mismatch' && row.evidence !== 'mismatch'
+  const { stats, piLast, context, limits } = matches && !superseded ? trail(attempt) : none
   // Pi reports individual calls. The chat footer separately tracks the turn sum.
   return { stats: row.tool === 'pi' ? piLast : stats, context, limits: Object.values(limits ?? {}) }
 }
 /** The latest steps of whatever a participant ran last. */
-export const liveActivity = (s: Fleet, name: string, limit = 8) =>
-  trail(latest(s, name)).steps.slice(-limit).map(display)
-/** What a run did: every tool it called, oldest first, and how long that took once the run is over. */
-export function record(run: Run): { calls: string[]; ms?: number } {
-  const { steps, ended } = trail(run),
-    began = Date.parse(run.startedAt ?? '')
+export const liveActivity = (s: Run, name: string, limit = 8) => trail(latest(s, name)).steps.slice(-limit).map(display)
+/** What an attempt did: every tool it called, oldest first, and how long that took once the attempt is over. */
+export function record(attempt: Attempt): { calls: string[]; ms?: number } {
+  const { steps, ended } = trail(attempt),
+    began = Date.parse(attempt.startedAt ?? '')
   return {
     calls: steps.filter((step) => step.tool).map(display),
     ms: ended !== undefined && began ? Math.max(0, ended - began) : undefined,
@@ -231,11 +231,11 @@ async function awaitSource(dir: string, name: string, a: Fields, signal?: AbortS
   for (;;) {
     const s = loadRun(dir, 'none').state
     const owner = name === 'review' ? s.audits.at(-1) : name === 'leader' ? s.leader : task(s, name)
-    const run = name === 'review' ? owner?.run : owner?.runs.at(-1)
-    const id = owner?.dispatch?.id ?? (name === 'review' ? owner?.id : run?.id)
+    const attempt = name === 'review' ? owner?.reviewAttempt : owner?.attempts.at(-1)
+    const id = owner?.dispatch?.id ?? (name === 'review' ? owner?.id : attempt?.id)
     need(id && (!expected || id === expected), 'No managed log or dispatch changed')
     expected = id
-    if (!owner.dispatch && run?.log && fs.existsSync(run.log + (a.stderr ? '.err' : ''))) return id
+    if (!owner.dispatch && attempt?.log && fs.existsSync(attempt.log + (a.stderr ? '.err' : ''))) return id
     need(owner.dispatch || owner.state === 'running', 'No managed log')
     need(Date.now() < until, 'Log not ready. Check fleet status before retrying.')
     await wait(80, undefined, { signal })
@@ -243,9 +243,9 @@ async function awaitSource(dir: string, name: string, a: Fields, signal?: AbortS
 }
 
 function open(dir: string, name: string, a: Fields, expected?: string) {
-  const { run, running } = attempt(dir, name)
-  need(!expected || run.id === expected, 'Dispatch changed')
-  const file = run.log + (a.stderr ? '.err' : '')
+  const { attempt, running } = logSource(dir, name)
+  need(!expected || attempt.id === expected, 'Dispatch changed')
+  const file = attempt.log + (a.stderr ? '.err' : '')
   need(path.dirname(fs.realpathSync(file)) === dir, 'Invalid log path')
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
   const buf = Buffer.alloc(65536)
@@ -269,7 +269,7 @@ function open(dir: string, name: string, a: Fields, expected?: string) {
       n,
       lines: lines.map((line, i) => {
         if (a.raw || a.stderr) return clean(line)
-        return clipped && !i ? '[truncated event omitted]' : clean(describe(line, run))
+        return clipped && !i ? '[truncated event omitted]' : clean(describe(line, attempt))
       }),
     }
   }
@@ -277,7 +277,7 @@ function open(dir: string, name: string, a: Fields, expected?: string) {
     const { lines } = batch(!a.follow || !running, true)
     return lines.slice(-(a.tail ?? 100))
   }
-  return { fd, run, batch, initial }
+  return { fd, attempt, batch, initial }
 }
 
 export function recent(dir: string, name: string, a: Fields = {}) {
@@ -300,8 +300,8 @@ export async function follow(
   try {
     for (const line of log.initial()) await write(line)
     for (;;) {
-      const { run, running, pid } = attempt(dir, name)
-      let done = !running || run.id !== log.run.id
+      const { attempt, running, pid } = logSource(dir, name)
+      let done = !running || attempt.id !== log.attempt.id
       if (!done && pid) {
         try {
           process.kill(pid, 0)

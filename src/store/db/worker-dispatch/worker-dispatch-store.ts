@@ -19,12 +19,12 @@ export function saveAttempts(db: DatabaseSync, id: string, task: Task, prior?: T
         claim.startedAt,
       )
   }
-  const old = prior?.runs ?? []
+  const old = prior?.attempts ?? []
   need(
-    old.every((r, i) => r.id === task.runs[i]?.id),
+    old.every((r, i) => r.id === task.attempts[i]?.id),
     'Cannot rewrite task attempt history',
   )
-  task.runs.forEach((r, i) => {
+  task.attempts.forEach((r, i) => {
     if (equal(r, old[i])) return
     const { id: attempt, state, ...data } = r
     if (old[i])

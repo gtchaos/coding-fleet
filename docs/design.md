@@ -1,6 +1,6 @@
 # How Coding Fleet works
 
-[Overview](../README.md) · [User guide](guide.md) · [Developer setup](development.md)
+[Overview](../README.md) · [User guide](guide.md) · [Developer setup](development.md) · [Glossary](glossary.md)
 
 Fleet connects the coding agents already on your machine. Each agent manages its own model, tools and conversation. Fleet coordinates their work and checks what they plan to publish.
 

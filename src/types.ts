@@ -82,23 +82,19 @@ export interface Adapter {
   // A reply chunk that is the agent's own failure notice, not model prose.
   notice?(text: string): unknown
 }
-export type Phase =
-  | 'pending'
-  | 'claimed'
-  | 'dispatching'
-  | 'dispatch_failed'
-  | 'native'
-  | 'running'
-  | 'interrupted'
-  | 'failed'
-  | 'timed_out'
-  | 'no_output'
-  | 'inspection_required'
-  | 'modified'
-  | 'mismatch'
-  | 'passed'
-  | 'verification_failed'
-  | 'done'
+/** How one attempt ended. */
+export type AttemptOutcome =
+  'passed' | 'failed' | 'interrupted' | 'timed_out' | 'no_output' | 'inspection_required' | 'modified' | 'mismatch'
+/** Where one attempt stands: still going, or how it ended. */
+export type AttemptState = 'running' | AttemptOutcome
+/**
+ * Where a task stands. Before work starts it is waiting, reserved or starting. While an attempt runs and after it
+ * ends, the task shows that attempt's state until Fleet verifies the result. `done` means the checks passed on its commit.
+ */
+export type TaskState =
+  'pending' | 'claimed' | 'dispatching' | 'dispatch_failed' | 'native' | AttemptState | 'verification_failed' | 'done'
+/** Where the leader stands between turns: not started yet, free, in a turn, or stopped until someone acts. */
+export type LeaderState = 'queued' | 'idle' | 'running' | 'blocked'
 /** What a saved record keeps about the processes behind it: the controller, the group it started and that group's guard. */
 export interface Supervision {
   owner?: number
@@ -109,9 +105,9 @@ export interface Supervision {
 /** Why a provider turned an attempt away. `unavailable` is an outage: the same request may work in a while. */
 export type Failure = 'login_required' | 'quota_exhausted' | 'unavailable'
 /** One attempt by one agent: how it was started, what its log proves and how it ended. */
-export interface Run extends Supervision, Isolated {
+export interface Attempt extends Supervision, Isolated {
   id: string
-  state?: Phase
+  state?: AttemptState
   agent?: Route
   // How it was started.
   argv?: string[]
@@ -163,19 +159,19 @@ export interface Run extends Supervision, Isolated {
   progressed?: boolean
 }
 /** An attempt that starts a process of its own, which needs a command and a log to write. */
-export type Launched = Run & { argv: string[]; log: string }
+export type Launched = Attempt & { argv: string[]; log: string }
 /** One unit of delegated work: its assignment, its checkout and every attempt at it. */
 export interface Task {
   id: string
   agent: Route
   type: 'implement' | 'verify'
   goal: string
-  state: Phase
+  state: TaskState
   paths: string[]
   after: string[]
   contracts: string[]
   skills?: string[]
-  runs: Run[]
+  attempts: Attempt[]
   // Its checkout, once claimed.
   worktree?: string
   branch?: string
@@ -192,7 +188,7 @@ export interface Task {
   dispatchError?: string
   dispatchFailures?: number
   separateStartFailures?: boolean
-  runLimit?: number
+  attemptLimit?: number
   /** A terminal a person has open on its session. */
   attachment?: { id: string; pid: number; startedAt: string }
   // What it waits for.
@@ -269,8 +265,8 @@ export interface Message {
   // worker_done and dispatch_failed
   dispatchOwner?: number
   outcome?: 'succeeded' | 'failed'
-  phase?: Phase
-  failure?: Run['failure']
+  phase?: TaskState
+  failure?: Attempt['failure']
   // handoff
   goal?: string
   summary?: string
@@ -302,7 +298,7 @@ export interface CheckRecord extends Supervision, Isolated {
 /** One review of a commit, or of a design before implementation: its checks and the reviewer's verdict. */
 export interface Audit extends CheckRecord {
   state: NonNullable<CheckRecord['state']>
-  run?: Run
+  reviewAttempt?: Attempt
   /** The design under review. Absent when the audit covers a commit's changes. */
   plan?: Fields
   /** Whether the commit touches protected paths and so needs an approval record. */
@@ -312,7 +308,28 @@ export interface Audit extends CheckRecord {
   /** What to do after a failed design review. */
   next?: string
 }
-export interface Fleet extends Fields {
+/** The agent that plans and coordinates a Run: its objective and every turn it took. */
+export interface Leader {
+  id: 'leader'
+  agent: Route
+  goal: string
+  state: LeaderState
+  /** Its turns, oldest first. Each turn is one attempt. */
+  attempts: Attempt[]
+  /** Seconds one turn may take. */
+  timeout?: number
+  turnLimit?: number
+  /** Fleet actions it has taken, which tell a turn that made progress from an idle one. */
+  actions?: number
+  /** The question it waits on. */
+  gate?: string
+  error?: string
+  userStopped?: boolean
+  /** The turn a wake was already retried for. */
+  preflight?: string
+}
+/** One collaboration on one objective: its conversation, leader, tasks, reviews and delivery. */
+export interface Run extends Fields {
   project?: import('./orchestration/project.ts').ProjectTask
   name: string
   title?: string

@@ -137,7 +137,7 @@ export function roster(view: Fields, width: number, style?: (key: string, value:
       .join(' ')
     return style ? cells + padding : cells.trimEnd()
   }
-  const title = `CODING FLEET  ${view.fleet}   ${view.head.slice(0, 8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`
+  const title = `CODING FLEET  ${view.run}   ${view.head.slice(0, 8)}   ${view.slots} free   ${view.progress.nextAction}   audit ${view.audit}`
   return [
     Number.isFinite(width) ? fit(title, width).trimEnd() : title,
     line(),

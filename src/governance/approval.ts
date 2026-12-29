@@ -146,7 +146,12 @@ export function autoAllow(request: Fields): string | undefined {
   return once(request)
 }
 
-export function ownCommand(request: Fields, fleet: string, root: string, taskRoot?: () => string): string | undefined {
+export function ownCommand(
+  request: Fields,
+  runName: string,
+  root: string,
+  taskRoot?: () => string,
+): string | undefined {
   const input = request?.toolCall?.rawInput
   if (!input || typeof input !== 'object' || Array.isArray(input)) return
   const lines = inputKeys.filter((k) => input[k] !== undefined).map((k) => input[k])
@@ -159,7 +164,7 @@ export function ownCommand(request: Fields, fleet: string, root: string, taskRoo
   for (let i = 2; i < tokens.length; i++) {
     const t = tokens[i]
     if (t === '-f') {
-      if (tokens[++i] !== fleet) return
+      if (tokens[++i] !== runName) return
     } else if (t.startsWith('--')) {
       const at = t.indexOf('='),
         key = t.slice(2, at < 0 ? undefined : at)
@@ -168,7 +173,7 @@ export function ownCommand(request: Fields, fleet: string, root: string, taskRoo
         bool.has(key) || key === 'json' ? (at < 0 ? true : undefined) : at < 0 ? tokens[++i] : t.slice(at + 1)
       if (value === undefined || value === '') return
       if (key === 'run') {
-        if (value !== fleet) return
+        if (value !== runName) return
       } else if (key === 'repo') {
         if (value !== root) return
       } else flags.set(key, value)

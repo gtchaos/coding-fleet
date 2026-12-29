@@ -32,7 +32,7 @@ export async function workspaceRequest(
   }
   if (method === 'list') {
     const location = selectRuns(ws, undefined, true)
-    return { value: (await listRuns(location)).map((row) => ({ ...row, dir: location.runDir(row.fleet) })) }
+    return { value: (await listRuns(location)).map((row) => ({ ...row, dir: location.runDir(row.run) })) }
   }
   need(method === 'create' && ['auto', 'ask'].includes(a.permissions), 'Invalid conversation request')
   if (a.defaultPermissions) need(a.permissions === chatPermissions(), 'Permissions changed. Send again to review them.')

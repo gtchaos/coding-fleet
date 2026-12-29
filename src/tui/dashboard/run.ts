@@ -1,4 +1,4 @@
-import type { Fields, Fleet, Route } from '../../types.ts'
+import type { Fields, Run, Route } from '../../types.ts'
 import type { view } from '../../store/view.ts'
 import { unreadMail, away, channel } from '../thread.ts'
 import { background } from '../../runtime/jobs/client.ts'
@@ -81,19 +81,19 @@ export function runSession(
       }
     })
   }
-  /** Whether a participant's latest run is still taking steps. */
+  /** Whether a participant's latest attempt is still taking steps. */
   function liveFor(row: Fields) {
     if (row.task !== 'leader' || row.userStopped) return
     const live = monitor.leader?.stream
     // The persisted reply can arrive before the host's final stream update.
-    if (live?.runId) {
-      const run = ui.snapshot.leader?.runs.at(-1)
-      if (run?.id !== live.runId || run.state !== 'running') return
+    if (live?.turnId) {
+      const turn = ui.snapshot.leader?.attempts.at(-1)
+      if (turn?.id !== live.turnId || turn.state !== 'running') return
     }
     return live
   }
   const working = (row: Fields) => !!ui.dir && (row.state === 'running' || !!liveFor(row)?.streaming)
-  function applyView(state: Fleet, next: ReturnType<typeof view>) {
+  function applyView(state: Run, next: ReturnType<typeof view>) {
     ui.unread = unreadMail(state.mail ?? [], runtime.positions(ui.dir))
     ui.snapshot = state
     ui.index = Math.max(
@@ -197,7 +197,7 @@ export function runSession(
     // The stream can be a turn ahead of the dashboard snapshot. Address the
     // exact attempt now, even while a different worker is starting up.
     const stream = monitor.leader?.stream
-    const attempt = source === 'chat' && row.task === 'leader' && stream?.streaming ? stream.runId : row.attempt
+    const attempt = source === 'chat' && row.task === 'leader' && stream?.streaming ? stream.turnId : row.attempt
     if (!attempt) {
       ui.notice = 'Waiting for the turn to start'
       refresh()

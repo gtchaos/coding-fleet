@@ -1,7 +1,7 @@
 import type { Input } from '@earendil-works/pi-tui'
 import type { TokenUsage } from '../../agents/usage.ts'
 import { chatReadOnly } from '../../orchestration/leader.ts'
-import type { Fields, Fleet, Route } from '../../types.ts'
+import type { Fields, Run, Route } from '../../types.ts'
 import type { View } from '../board.ts'
 import type { Block, Choice, Conversation } from '../chat.ts'
 import { channel } from '../thread.ts'
@@ -9,7 +9,7 @@ import type { Runtime } from './host.ts'
 
 /** The blank chat, shaped as a Run with an unstarted leader. */
 export const emptyView = (agent?: Route): View => ({
-  fleet: 'new',
+  run: 'new',
   head: '        ',
   pr: undefined,
   slots: 0,
@@ -46,8 +46,8 @@ export const emptyRun = (agent?: Route) =>
     mail: [],
     tasks: [],
     audits: [],
-    leader: { id: 'leader', agent, runs: [], state: 'ready' },
-  }) as unknown as Fleet
+    leader: { id: 'leader', agent, attempts: [], state: 'ready' },
+  }) as unknown as Run
 
 /** A one-line question under the roster. */
 export interface Prompt {
@@ -63,7 +63,7 @@ interface Start {
   options: Fields
   catalog: Partial<Pick<Catalog, 'permissions'>> & Pick<Catalog, 'names' | 'prior' | 'access'>
   draftAgent?: Route
-  saved?: { state: Fleet; next: View }
+  saved?: { state: Run; next: View }
 }
 type Catalog = Awaited<ReturnType<Runtime['catalog']>>
 
@@ -79,7 +79,7 @@ export class DashboardState {
   options: Fields
   catalog: Start['catalog']
   draftAgent: Route | undefined
-  snapshot: Fleet
+  snapshot: Run
   data: View
   unread = new Map<string, string>()
   absent: Block | undefined

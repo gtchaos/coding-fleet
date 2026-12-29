@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { guard } from './guard.ts'
 
 /** What tells Fleet that a command comes from an agent's turn, and from which one. */
-export const turnEnv = ['FLEET_ROLE', 'FLEET_TURN', 'FLEET_NAME'] as const
+export const turnEnv = ['FLEET_ROLE', 'FLEET_TURN', 'FLEET_RUN'] as const
 /** The environment for a process that is not an agent's turn: everything except what identifies one. */
 export const cleanEnv = () =>
   Object.fromEntries(Object.entries(process.env).filter(([k]) => !(turnEnv as readonly string[]).includes(k)))

@@ -57,7 +57,7 @@ test('dispatch startup errors have a receipt and permit retry', async (t) => {
   assert.equal(s.tasks[0].state, 'dispatch_failed')
   fs.unlinkSync(path.join(worktree, 'api'))
   r.fail('dispatch', 'api', '--wait')
-  assert.equal(r.call('history').tasks[0].runs.length, 1)
+  assert.equal(r.call('history').tasks[0].attempts.length, 1)
 })
 
 test('resume before reassignment, restore the pre-verification tree and swap reviewer atomically', (t) => {
@@ -140,14 +140,14 @@ test('dispatch reserves the worktree of a ready external task and leaves native 
     ],
   })
   r.call('dispatch', 'api', '--wait')
-  assert.equal(r.call('history').tasks[0].runs.length, 1)
+  assert.equal(r.call('history').tasks[0].attempts.length, 1)
   r.call('dispatch', 'web')
   const web = await until(
     () => r.history().tasks[1],
     'the web attempt to start',
-    (task) => task.runs.length,
+    (task) => task.attempts.length,
   )
-  assert.equal(web.runs.length, 1)
+  assert.equal(web.attempts.length, 1)
   r.fail('dispatch', 'docs')
   assert.equal(r.call('history').tasks[2].state, 'pending')
 })
@@ -262,7 +262,7 @@ test('three failed starts exhaust the budget and a user may dispatch once more',
   assert.equal(r.call('status').progress.nextAction, 'budget_exhausted')
   fs.unlinkSync(path.join(worktree, 'api'))
   assert.match(r.fail('dispatch', 'api').message, /dispatch api --once/)
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo' })
   assert.match(r.fail('dispatch', 'api', '--once').message, /Only a user/)
   delete r.env.FLEET_ROLE
   assert.equal(r.call('dispatch', 'api', '--wait', '--once').state, 'passed')
@@ -273,13 +273,13 @@ test('an attempt cut short counts toward the breaker and a user stop does not', 
   r.stub('codex', "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}))")
   r.init({ tasks: [task('api', { tool: 'codex' })] })
   r.fail('dispatch', 'api', '--wait')
-  assert.equal(r.call('history').tasks[0].runs[0].state, 'interrupted')
+  assert.equal(r.call('history').tasks[0].attempts[0].state, 'interrupted')
   assert.equal(r.call('status', 'api').tasks[0].remaining, 2)
   r.fail('resume', 'api')
   r.fail('resume', 'api')
   assert.equal(r.call('status').progress.nextAction, 'budget_exhausted')
   const s = r.history()
-  for (const run of s.tasks[0].runs) run.userStopped = true
+  for (const run of s.tasks[0].attempts) run.userStopped = true
   r.replaceState(s)
   assert.equal(r.call('status', 'api').tasks[0].remaining, 3)
 })
