@@ -8,6 +8,7 @@ export interface DraftImage {
   mimeType: string
   bytes: Uint8Array
 }
+export type DraftAttachment = DraftImage | { index: number; name: string; bytes: Uint8Array }
 function file(dir: string, id: string, { index, mimeType }: Pick<ImageFile, 'index' | 'mimeType'>) {
   need(
     /^[a-f0-9-]{36}$/.test(id) &&
@@ -19,21 +20,32 @@ function file(dir: string, id: string, { index, mimeType }: Pick<ImageFile, 'ind
   return path.join(dir, id + '-' + index + '.' + mimeType.slice(6))
 }
 
-// Images belong to the Run, like its private logs. Never infer attachments from message text.
-export function attachImages(dir: string, message: Message, images: DraftImage[] = []) {
-  if (!images.length) return message
-  need(message.from === 'user' && !process.env.FLEET_ROLE, 'Only a user can attach images')
-  const files: ImageFile[] = []
+// Use host-generated file names only. Display names are never resolved as paths.
+const created = new WeakMap<Message, string[]>()
+export function discardAttachments(message: Message) {
+  for (const name of created.get(message) ?? []) fs.rmSync(name, { force: true })
+  created.delete(message)
+}
+
+export function attachFiles(dir: string, message: Message, attachments: DraftAttachment[] = []) {
+  if (!attachments.length) return message
+  need(message.from === 'user' && !process.env.FLEET_ROLE, 'Only a user can attach files')
+  const paths: string[] = []
+  created.set(message, paths)
   try {
-    for (const { index, mimeType, bytes } of images) {
-      const name = file(dir, message.id, { index, mimeType })
-      fs.writeFileSync(name, bytes, { mode: 0o600, flag: 'wx' })
-      files.push({ index, mimeType, path: name })
+    for (const item of attachments) {
+      const { index, bytes } = item
+      need(/^[a-f0-9-]{36}$/.test(message.id) && Number.isSafeInteger(index) && index > 0, 'Invalid attachment')
+      const dest =
+        'name' in item ? path.join(dir, message.id + '-' + index + '.attachment') : file(dir, message.id, item)
+      fs.writeFileSync(dest, bytes, { mode: 0o600, flag: 'wx' })
+      paths.push(dest)
+      if ('name' in item) (message.files ??= []).push({ index, name: item.name, path: dest })
+      else (message.images ??= []).push({ index, mimeType: item.mimeType, path: dest })
     }
-    message.images = files
     return message
   } catch (error) {
-    for (const image of files) fs.rmSync(image.path, { force: true })
+    discardAttachments(message)
     throw error
   }
 }

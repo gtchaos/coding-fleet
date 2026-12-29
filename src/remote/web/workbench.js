@@ -254,11 +254,47 @@ function fileBrowser(view, state, runId, selection) {
   }
 }
 
-let fileRequest
+let fileRequest, syntaxWorker
+function stopHighlight() {
+  syntaxWorker?.terminate()
+  syntaxWorker = undefined
+}
+function highlight(code, path, text) {
+  if (!globalThis.Worker || !text || text.length > 120000) return
+  const extension = path.split('/').at(-1).split('.').at(-1).toLowerCase()
+  try {
+    const worker = new Worker('/syntax.js')
+    syntaxWorker = worker
+    const finish = () => {
+      if (syntaxWorker === worker) stopHighlight()
+    }
+    const timeout = setTimeout(finish, 8000)
+    worker.onerror = finish
+    worker.onmessage = ({ data: ranges }) => {
+      clearTimeout(timeout)
+      if (syntaxWorker !== worker) return
+      finish()
+      if (!ranges?.length || !code.isConnected) return
+      const fragment = document.createDocumentFragment()
+      let offset = 0
+      for (const [start, end, kind] of ranges) {
+        if (start > offset) fragment.append(text.slice(offset, start))
+        add(fragment, 'span', text.slice(start, end), 'syntax-' + kind)
+        offset = end
+      }
+      fragment.append(text.slice(offset))
+      code.replaceChildren(fragment)
+    }
+    worker.postMessage({ extension, text })
+  } catch {
+    stopHighlight()
+  }
+}
 function closePreview() {
   const preview = document.querySelector('#preview')
   if (!preview.open) return false
   fileRequest = undefined
+  stopHighlight()
   preview.close()
   preview.replaceChildren()
   return true
@@ -270,8 +306,9 @@ async function previewFile(input) {
   const back = button(bar, '', () => history.back(), 'icon-action')
   icon(back, 'arrow')
   back.setAttribute('aria-label', 'Back to files')
-  add(bar, 'strong', input.path).id = 'file-path'
-  add(bar, 'small', input.head.slice(0, 8))
+  const title = add(bar, 'div', '')
+  add(title, 'strong', input.path).id = 'file-path'
+  const info = add(title, 'small', input.head.slice(0, 8))
   const body = add(preview, 'pre', 'Reading file…', 'source')
   history.pushState({ ...history.state, reading: true }, '')
   preview.oncancel = (event) => {
@@ -281,7 +318,23 @@ async function previewFile(input) {
   preview.showModal()
   const result = await request('repository', input)
   if (fileRequest !== input || !preview.open) return
-  body.textContent = result.body ?? 'Binary, too large or no longer current. Refresh the repository and try again.'
+  if (typeof result.body !== 'string') {
+    body.textContent = 'Binary, too large or no longer current. Refresh the repository and try again.'
+    return
+  }
+  const text = result.body.replace(/\r\n?/g, '\n')
+  const count = text.split('\n').length - Number(!text || text.endsWith('\n'))
+  info.textContent = count.toLocaleString() + (count === 1 ? ' line' : ' lines') + ' · ' + input.head.slice(0, 8)
+  body.textContent = ''
+  if (!count) {
+    body.textContent = 'Empty file'
+    return
+  }
+  const source = add(body, 'span', '', 'source-lines')
+  const gutter = add(source, 'span', Array.from({ length: count }, (_, i) => i + 1).join('\n'), 'line-numbers')
+  gutter.setAttribute('aria-hidden', 'true')
+  const code = add(source, 'code', text)
+  highlight(code, input.path, text)
 }
 
 function hostDirectory(parent) {

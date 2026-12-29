@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
 import type { Fields, Fleet, Message } from '../types.ts'
-import { attachImages, type DraftImage } from './images.ts'
+import { attachFiles, discardAttachments, type DraftAttachment } from './images.ts'
 import fs from 'node:fs'
 import { locked } from './lock.ts'
 export { locked }
@@ -71,16 +71,16 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
 
 export const receipt = (index: string, key: string) => path.join(index, createHash('sha256').update(key).digest('hex'))
 
-export function save(dir: string, state: Fields, first?: Message, images?: DraftImage[]) {
+export function save(dir: string, state: Fields, first?: Message, attachments?: DraftAttachment[]) {
   fs.mkdirSync(dir, { mode: 0o700 })
   try {
-    if (first) attachImages(dir, first, images)
+    if (first) attachFiles(dir, first, attachments)
     state.updated = new Date().toISOString()
     writeRun(dir, state)
   } catch (error) {
     // Remove only this launch's attachments. Never recursively remove a Run.
     try {
-      for (const image of first?.images ?? []) fs.unlinkSync(image.path)
+      if (first) discardAttachments(first)
       fs.rmdirSync(dir)
     } catch {}
     throw error
@@ -127,7 +127,13 @@ export function edit<T>(dir: string, fn: (s: Fleet, prior?: Message) => T, opera
     const state = structuredClone(before)
     const result = fn(state)
     state.updated = new Date().toISOString()
-    writeRun(dir, state, stored)
+    try {
+      writeRun(dir, state, stored)
+    } catch (error) {
+      // Only this transaction's new attachments have a local creation record.
+      for (const message of state.mail.slice(before.mail.length)) discardAttachments(message)
+      throw error
+    }
     if (observers.size) change = [before, state]
     return result
   })

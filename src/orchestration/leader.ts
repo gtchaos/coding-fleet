@@ -4,7 +4,7 @@ import { remoteTargets } from './remote.ts'
 import { caller } from './caller.ts'
 import { readInbox } from '../store/db/messages/message-inbox.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { attachImages, type DraftImage } from '../store/images.ts'
+import { attachFiles, type DraftAttachment, type DraftImage } from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
 import type { Run, Launched, Fields, Message, Fleet, Tool, Route } from '../types.ts'
 import { instructions, cliPrefix } from '../governance/brief.ts'
@@ -156,8 +156,9 @@ export async function start(
   repo: string,
   a: Fields,
   goal: string,
-  host?: { home: string; agent?: Route; authorize: () => void },
+  host?: { home: string; agent?: Route; authorize: () => void; uploads?: { digest: string; files: DraftAttachment[] } },
 ) {
+  need(!a.team || host, 'Team membership requires a remote launch')
   if (a.key === undefined) return { dir: await bootstrap(repo, a, goal), duplicate: false }
   validateKey(a.key)
   const { root, home } = location(repo)
@@ -176,6 +177,8 @@ export async function start(
     a.permissions ?? 'auto',
     a.publish,
     ...(a.members === undefined ? [] : [a.members]),
+    ...(host && a.team ? [{ team: a.team }] : []),
+    ...(host?.uploads ? [{ attachments: host.uploads.digest }] : []),
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
@@ -198,7 +201,16 @@ export async function start(
     host?.authorize()
     return (
       lookup() ?? {
-        dir: await createRun(repo, a, goal, agent, { key: a.key, request }, undefined, host?.home, host?.authorize),
+        dir: await createRun(
+          repo,
+          a,
+          goal,
+          agent,
+          { key: a.key, request },
+          host?.uploads?.files,
+          host?.home,
+          host?.authorize,
+        ),
         duplicate: false,
       }
     )
@@ -224,7 +236,7 @@ export async function createRun(
   goal: string,
   agent: Route,
   startRequest?: { key: string; request: string },
-  images?: DraftImage[],
+  images?: DraftAttachment[],
   expectedHome?: string,
   authorize: () => void = () => {},
 ) {
@@ -243,6 +255,7 @@ export async function createRun(
     name,
     root,
     startRequest,
+    ...(startRequest && a.team ? { remoteTeam: a.team } : {}),
     vendors,
     base: workspaceHead(ws),
     tasks: [],
@@ -351,7 +364,7 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
         delete c.preflight
         c.state = 'idle'
       }
-      return attachImages(dir, post(s, 'user', 'leader', body, undefined, 'message', {}, true), images)
+      return attachFiles(dir, post(s, 'user', 'leader', body, undefined, 'message', {}, true), images)
     },
     'pending',
   )
@@ -368,6 +381,7 @@ export function send(
     replyId,
     key,
     remoteTarget,
+    attachmentDigest,
     required = false,
     multiline = false,
     images,
@@ -390,7 +404,13 @@ export function send(
       if (remoteTarget !== undefined) {
         need(from === 'user' && key && kind === 'message', 'Invalid remote chat')
         if (receipt)
-          need(receipt.remoteTarget === remoteTarget && receipt.to === to && receipt.body === body, 'Request changed')
+          need(
+            receipt.remoteTarget === remoteTarget &&
+              receipt.to === to &&
+              receipt.body === body &&
+              receipt.attachmentDigest === attachmentDigest,
+            'Request changed',
+          )
         else {
           const owner = to === 'leader' ? s.leader : s.tasks.find((t) => t.id === to)
           need(remoteTargets(to, owner).expected === remoteTarget, 'Recipient changed')
@@ -458,7 +478,7 @@ export function send(
       }
       if (asking) need(!['user', 'leader'].includes(from), 'Only workers can ask')
       if (from === 'leader' && to !== 'user') s.leader.actions = (s.leader.actions ?? 0) + 1
-      return attachImages(
+      return attachFiles(
         dir,
         post(
           s,
@@ -467,7 +487,7 @@ export function send(
           body,
           attempt,
           kind,
-          { ...fields, key, ...(remoteTarget ? { remoteTarget } : {}), reply: replyId, required },
+          { ...fields, key, ...(remoteTarget ? { remoteTarget, attachmentDigest } : {}), reply: replyId, required },
           multiline,
         ),
         images,
@@ -890,7 +910,10 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         if (retryHandoff) {
           for (const m of batch) (m.previousTurns ??= []).push(last.id)
         } else if (retryStart) {
-          batch.unshift(post(s, 'user', 'leader', c.goal, last.id, 'objective', {}, true))
+          // Keep attachments and the original delivery identity on authentication recovery.
+          const objective = s.mail[0]
+          ;(objective.previousTurns ??= []).push(last.id)
+          if (!batch.includes(objective)) batch.unshift(objective)
         } else if (resume && replacement) {
           batch.unshift(
             post(

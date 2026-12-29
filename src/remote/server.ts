@@ -4,10 +4,12 @@ import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
 import { pollCommit } from '../governance/git.ts'
-import { checkStart } from '../agents/doctor.ts'
-import { capabilities, route as agentRoute } from '../agents/agents.ts'
+import { execFile } from 'node:child_process'
+import { adapters } from '../agents/adapters.ts'
+import { checkStart, parseCatalog } from '../agents/doctor.ts'
+import { capabilities, discover, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
-import { isAction, phonePermission, valid } from './access.ts'
+import { isAction, phonePermission, uploadCount, uploadLimit, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
@@ -17,14 +19,10 @@ import { hostActions } from './host.ts'
 import type { maintenance } from './maintenance.ts'
 import { scope, type registry } from './devices.ts'
 
-// Resolve binaries on the gateway host. The Runtime daemon has a minimal PATH.
-function availableAgents() {
-  return capabilities()
-    .filter((c) => c.installed && !c.requiresModel)
-    .map((c) => c.tool)
-}
-
 const assets = new Map([
+  ['/team.js', ['team.js', 'text/javascript']],
+  ['/syntax.js', ['syntax.js', 'text/javascript']],
+  ['/prism.js', [import.meta.resolve('prismjs'), 'text/javascript']],
   ['/workbench.js', ['workbench.js', 'text/javascript']],
   ['/inbox.js', ['inbox.js', 'text/javascript']],
   ['/push.js', ['push.js', 'text/javascript']],
@@ -36,6 +34,41 @@ const assets = new Map([
   ['/app.webmanifest', ['app.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
 ])
+
+// Never resolve a browser-provided path on the host.
+for (const name of [
+  'typescript',
+  'jsx',
+  'tsx',
+  'json',
+  'yaml',
+  'toml',
+  'python',
+  'java',
+  'kotlin',
+  'swift',
+  'go',
+  'rust',
+  'c',
+  'cpp',
+  'csharp',
+  'ruby',
+  'sql',
+  'bash',
+  'markdown',
+  'docker',
+  'diff',
+]) {
+  assets.set('/prism/' + name + '.js', [
+    import.meta.resolve('prismjs/components/prism-' + name + '.min.js'),
+    'text/javascript',
+  ])
+}
+
+for (const tool of Object.keys(adapters)) {
+  const path = 'brands/' + tool + '.svg'
+  assets.set('/' + path, [path, 'image/svg+xml'])
+}
 
 export function gateway(
   ws: ReturnType<typeof workspace>,
@@ -56,6 +89,37 @@ export function gateway(
   }
   const push = notifications(ws, key, active, host?.switching)
   const actions = hostActions(ws, origin.origin, push, agents, host)
+  // Only a create-capable phone needs model discovery. Never delay the event
+  // stream or accept a model or executable from the phone.
+  let catalog: { binary: string; model?: string; expires: number } | undefined
+  function availableAgents() {
+    const tools = discover()
+    const binary = tools.agy
+    if (!agents.busy() && binary && (binary !== catalog?.binary || catalog.expires < Date.now())) {
+      const next: typeof catalog = { binary, expires: Date.now() + 60000 }
+      catalog = next
+      execFile(
+        binary,
+        adapters.agy.catalog!,
+        {
+          cwd: ws.root,
+          env: { ...process.env, NO_COLOR: '1' },
+          timeout: 20000,
+          killSignal: 'SIGKILL',
+          maxBuffer: 524288,
+        },
+        (error, stdout) => {
+          if (!error) {
+            next.model = parseCatalog('agy', stdout)[0]?.model
+            if (next.model) next.expires = Date.now() + 15 * 60 * 1000
+          }
+        },
+      ).stdin?.end()
+    }
+    return capabilities(tools)
+      .filter((c) => c.installed && (!c.requiresModel || (c.tool === 'agy' && catalog?.model)))
+      .map((c) => c.tool)
+  }
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
@@ -101,6 +165,7 @@ export function gateway(
         projects: devices.permissions(id).includes('projects') ? projects : undefined,
         device: id,
         allow: devices.permissions(id),
+        uploads: devices.permissions(id).includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
         agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
         snapshot: { ...outline, current: current ? detail : undefined },
       }
@@ -124,7 +189,7 @@ export function gateway(
     res.setHeader(
       'Content-Security-Policy',
       (previews.length ? 'frame-src https:; ' : '') +
-        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -175,7 +240,8 @@ export function gateway(
       )
         return deny(403)
       const size = Number(req.headers['content-length'])
-      if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= 24576)) return deny(400)
+      const limit = action === 'chat' || action === 'create' ? Math.ceil(uploadLimit / 3) * 4 + 49152 : 24576
+      if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= limit)) return deny(400)
       let body = ''
       req.setEncoding('utf8')
       req.on('data', (chunk) => {
@@ -197,6 +263,7 @@ export function gateway(
             (permission === 'observe' || devices.permissions(device).includes(permission))
           try {
             const result = await actions.execute(action, input, device, authorized)
+            if (action === 'agentAction') catalog = undefined
             if (!authorized()) return deny(403)
             if (result === undefined) return deny(409)
             res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
@@ -205,13 +272,13 @@ export function gateway(
           }
           return
         }
-        if (!valid(action, input)) return deny(400)
+        if (!valid(action, input) || (size > 24576 && !input.attachments)) return deny(400)
         try {
           if (!active(device) || (input.members !== undefined && !devices.permissions(device).includes('projects')))
             return deny(403)
           let agent =
             action === 'create' && !agents.busy() && availableAgents().includes(input.agent)
-              ? agentRoute({ tool: input.agent })
+              ? agentRoute({ tool: input.agent, model: input.agent === 'agy' ? catalog?.model : undefined })
               : undefined
           if (agent) {
             try {

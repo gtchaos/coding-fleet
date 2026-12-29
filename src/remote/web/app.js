@@ -32,6 +32,9 @@ function disconnect() {
 }
 function pair(renew = false) {
   fleetWorkbench.closePreview()
+  extras.close()
+  extras.replaceChildren()
+  sheet.replaceChildren()
   viewVersion++
   thread = undefined
   recipient = undefined
@@ -174,6 +177,9 @@ function add(parent, tag, text, cls = '') {
   return el
 }
 const icons = {
+  plus: 'M5 12h14M12 5v14',
+  photo:
+    'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 17l6-6 4 4 3-3 5 5M16 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3',
   more: 'M4 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M20 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
   next: 'm9 6 6 6-6 6',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
@@ -226,7 +232,7 @@ let listOffset = 0
 let viewVersion = 0
 let hiddenOffset
 let returnTab
-let submittingFirst
+let submittingFirst, sendingChat
 window.addEventListener('popstate', (event) => {
   if (form.hidden && !document.hidden) {
     if (fleetWorkbench.closePreview()) return
@@ -257,6 +263,7 @@ function go(index, id = '') {
   thread = undefined
   recipient = undefined
   hideDock()
+  extras.close()
   sheet.close()
   notice.hidden = true
   const restoring = selected && !id && tab === index
@@ -288,10 +295,32 @@ function stamp(value) {
     : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 function toolName(name) {
-  return { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini' }[name] ?? name
+  return (
+    {
+      codex: 'Codex',
+      claude: 'Claude Code',
+      gemini: 'Gemini',
+      agy: 'Antigravity',
+      opencode: 'OpenCode',
+      pi: 'Pi',
+      kimi: 'Kimi',
+      cursor: 'Cursor',
+      qwen: 'Qwen',
+    }[name] ?? name
+  )
+}
+function brand(parent, tool) {
+  if (!['codex', 'claude', 'agy', 'gemini', 'pi', 'opencode', 'kimi', 'qwen', 'cursor'].includes(tool)) return false
+  const mark = document.createElement('img')
+  mark.className = 'brand ' + tool
+  mark.alt = ''
+  mark.src = '/brands/' + tool + '.svg'
+  parent.prepend(mark)
+  return true
 }
 function avatar(parent, name) {
   const el = add(parent, 'span', '', 'avatar')
+  if (brand(el, name)) return
   icon(el, name === 'leader' ? 'leader' : name === 'review' ? 'review' : 'terminal')
 }
 // The host owns the choices. A stale card cannot target a replacement request.
@@ -355,8 +384,8 @@ function syncHistory(current) {
   }
   thread = { id: current.id, messages: [...current.messages], more: current.hasMore, rows: new Map() }
 }
-async function historyPage(mode, id) {
-  const response = await fetch('/history/' + selected + '/' + mode + '/' + id, {
+async function historyPage(mode, id, run = selected) {
+  const response = await fetch('/history/' + run + '/' + mode + '/' + id, {
     headers: { Authorization: 'Bearer ' + credential },
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
@@ -366,8 +395,15 @@ async function historyPage(mode, id) {
 }
 function savedMessage(m) {
   const mine = m.from === 'user'
-  const label = mine ? (m.to === 'leader' ? 'You' : 'You → ' + m.to) : m.from
-  const { row, block } = messageRow(label, m.at, mine)
+  const sourceTool = m.agent ?? data.snapshot.current?.participants.find((p) => p.name === m.from)?.tool
+  const label = mine
+    ? m.to === 'leader' && !m.agent
+      ? 'You'
+      : 'You → @' + (m.to === 'leader' ? m.agent : m.to)
+    : m.from === 'leader' && sourceTool
+      ? toolName(sourceTool)
+      : m.from
+  const { row, block } = messageRow(label, m.at, mine, sourceTool)
   const body = add(block, mine ? 'p' : 'div', '', mine ? '' : 'markdown')
   function display(value) {
     if (mine) body.textContent = value
@@ -377,6 +413,7 @@ function savedMessage(m) {
     }
   }
   display(m.body)
+  for (const file of m.attachments ?? []) icon(add(block, 'small', file, 'sent-file'), 'file')
   if (m.truncated) {
     let full,
       expanded = false
@@ -389,7 +426,7 @@ function savedMessage(m) {
         try {
           if (!full) {
             toggle.textContent = 'Loading…'
-            const page = await historyPage('message', m.id)
+            const page = await historyPage('message', m.id, m.run)
             if (!row.isConnected || page.messages[0]?.id !== m.id) throw Error()
             full = page.messages[0].body
           }
@@ -411,19 +448,36 @@ function savedMessage(m) {
   }
   return row
 }
-function showHistory() {
-  if (!thread.messages.length) add(content, 'p', 'No recent messages.')
+function queuedLabel(row) {
+  const label = add(row.querySelector('small'), 'span', 'Queued', 'queued-label')
+  label.setAttribute('role', 'status')
+}
+function showHistory(current, run) {
+  const peers = current.peers ?? []
+  const queued = new Set([...(current.queued ?? []), ...peers.flatMap((p) => p.queued ?? [])])
+  const timeline = peers.length
+    ? [
+        ...thread.messages.map((m) => ({ ...m, agent: run.tool })),
+        ...peers.flatMap((p) => p.messages.map((m) => ({ ...m, agent: p.tool, run: p.id }))),
+      ].sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''))
+    : thread.messages
+  if (!timeline.length) add(content, 'p', 'No recent messages.')
   if (thread.more) {
     if (thread.control) content.append(thread.control)
     else thread.control = button(content, 'Load earlier messages', loadEarlier, 'history-link earlier')
   }
-  for (const m of thread.messages) {
-    const row = thread.rows.get(m.id)
+  for (const m of timeline) {
+    const key = m.agent ? m.agent + ':' + m.id : m.id
+    let row = thread.rows.get(key)
     if (row) content.append(row)
     else {
-      const created = savedMessage(m)
-      if (m.id) thread.rows.set(m.id, created)
+      row = savedMessage(m)
+      if (m.id) thread.rows.set(key, row)
     }
+    if (m.from !== 'user') continue
+    const label = row.querySelector('.queued-label')
+    if (!queued.has(m.id)) label?.remove()
+    else if (!label) queuedLabel(row)
   }
 }
 async function loadEarlier() {
@@ -441,7 +495,8 @@ async function loadEarlier() {
       control.disabled = false
       return
     }
-    const anchor = current.rows.get(first)
+    const anchor =
+      current.rows.get(first) ?? current.rows.get(data.snapshot.runs.find((r) => r.id === selected)?.tool + ':' + first)
     const top = anchor.getBoundingClientRect().top
     current.messages.unshift(...page.messages)
     current.failed = false
@@ -474,7 +529,18 @@ function conversation(run, current) {
     if (device === data.device && id === run.id && !current.approvals?.some((a) => a.gate === gate))
       pendingApprovals.delete(key)
   }
-  add(content, 'h1', run.title, 'chat-title')
+  const room = data.snapshot.runs.find((r) => r.id === run.team)
+  add(content, 'h1', room?.title ?? run.title, 'chat-title')
+  if (current.peers?.length) {
+    const members = add(content, 'div', '', 'members')
+    for (const id of [run.id, ...current.peers.map((p) => p.id)]) {
+      const member = data.snapshot.runs.find((r) => r.id === id)
+      if (!member) continue
+      const link = button(members, '@' + member.tool + (member.needs ? ' · ' + member.needs : ''), () => openMember(id))
+      brand(link, member.tool)
+      link.setAttribute('aria-pressed', String(id === selected))
+    }
+  }
   if (run.code && data.allow.includes('code'))
     button(
       content,
@@ -516,8 +582,16 @@ function conversation(run, current) {
     }
   }
   for (const p of current.participants) {
+    if (
+      current.peers?.length &&
+      !team &&
+      !p.actions &&
+      p.state === 'idle' &&
+      !(p.attempt && data.allow.includes('stop'))
+    )
+      continue
     const row = add(group, 'div', '', 'agent')
-    avatar(row, p.name)
+    avatar(row, p.tool)
     const label = add(row, 'div', '')
     add(label, 'strong', team ? p.name : toolName(p.tool))
     if (team) add(label, 'small', toolName(p.tool))
@@ -529,27 +603,27 @@ function conversation(run, current) {
       const actions = add(row, 'div', '', 'actions')
       if (chat)
         button(actions, 'Message', () => {
-          recipient = { name: p.name, expected: p.expected }
-          syncDock(current)
-          dock.querySelector('textarea').focus()
+          chooseRecipient({ name: p.name, expected: p.expected })
         })
       if (stop) button(actions, 'Stop', () => compose('stop', { name: p.name, attempt: p.attempt }), 'stop')
     }
   }
   const heading = add(content, 'div', '', 'chat-tools')
   if (!data.allow.length) icon(add(heading, 'small', 'Read only'), 'eye')
-  const pending = sessionStorage.getItem(pendingKey(data.device, run.id))
-  if (pending) button(heading, 'Check delivery', () => checkDelivery(run.id, pending))
-  showHistory()
+  const pendingRun = recipient?.team ? '' : (recipient?.runId ?? run.id)
+  const pending = sessionStorage.getItem(pendingKey(data.device, pendingRun))
+  if (pending && pending !== sendingChat) button(heading, 'Check delivery', () => checkDelivery(pendingRun, pending))
+  showHistory(current, run)
   if (current.active && !needsAttention(run) && !current.decisions.length) {
     const running = current.participants.some((p) => p.name === 'leader' && p.state === 'running')
+    if (!running && current.queued?.length) return
     replyStatus = add(content, 'p', running ? 'Agent working…' : 'Message queued…', 'reply-status')
     replyStatus.setAttribute('role', 'status')
   }
 }
-function messageRow(label, at, mine = false) {
+function messageRow(label, at, mine = false, tool) {
   const row = add(content, 'article', '', mine ? 'mine' : 'reply')
-  if (!mine) icon(add(row, 'span', '', 'avatar'), 'agent')
+  if (!mine) avatar(row, tool)
   const block = add(row, 'div', '')
   const meta = add(block, 'small', label)
   add(meta, 'time', stamp(at))
@@ -567,7 +641,8 @@ function showReplyPreview() {
   if (!selected || !replyPreview) return
   const pinned = atBottom()
   if (!replyView) {
-    const { row, block } = messageRow('leader · Replying…', replyPreview.at)
+    const tool = data.snapshot.runs.find((r) => r.id === selected)?.tool
+    const { row, block } = messageRow((toolName(tool) ?? 'leader') + ' · Replying…', replyPreview.at, false, tool)
     replyView = { id: replyPreview.id, row, text: add(block, 'div', '', 'markdown') }
   }
   replyView.text.replaceChildren()
@@ -619,7 +694,14 @@ function render() {
     !sessionStorage.getItem(pendingKey(device, ''))
   // A live snapshot can include the new Run before the launch receipt arrives.
   const first = content.querySelector('.first-message')
-  if (first && (starter || first === submittingFirst)) return
+  // Catalog discovery may finish after the editor opens. Preserve its focus,
+  // selection and local File objects as the agent list changes.
+  if (extras.open) extras.querySelector('.recipient-list')?.syncAgents()
+  if (sheet.open) sheet.querySelector('.agent-picker')?.syncAgents()
+  if (first && (starter || first === submittingFirst)) {
+    first.querySelector('.agent-picker')?.syncAgents()
+    return
+  }
   content.replaceChildren()
   replyView = replyStatus = undefined
   Array.from(nav.children).forEach((button, i) => {
@@ -722,7 +804,32 @@ function render() {
     if (unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
     if ([...groups.values()].some((rows) => rows.length) || (pendingMessages && !query)) return
   }
-  const visible = tab === 0 ? matching : []
+  const visible = []
+  if (tab === 0) {
+    const shown = new Set()
+    for (const r of matching) {
+      if (!r.team) {
+        visible.push(r)
+        continue
+      }
+      if (shown.has(r.team)) continue
+      shown.add(r.team)
+      const members = runs.filter((peer) => peer.team === r.team)
+      const owner = members.find((peer) => peer.id === r.team)
+      visible.push(
+        members.length === 1
+          ? r
+          : {
+              ...r,
+              title: owner?.title ?? r.title,
+              agents: members.length,
+              needs: members.reduce((n, m) => n + m.needs, 0),
+              onHost: members.reduce((n, m) => n + (m.onHost ?? 0), 0),
+              tools: members.reduce((n, m) => n + (m.tools ?? 0), 0),
+            },
+      )
+    }
+  }
   if (!tab && unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
   if (!visible.length) {
     const empty = add(content, 'div', '', 'empty')
@@ -759,7 +866,10 @@ function chatList(visible, activity) {
     add(body, 'strong', r.title)
     const meta = add(body, 'div', '', 'meta')
     const agent = r.agents > 1 ? r.agents + ' agents' : toolName(r.tool)
-    if (agent) add(meta, 'span', agent)
+    if (agent) {
+      const name = add(meta, 'span', agent)
+      if (!activity && !(r.agents > 1)) brand(name, r.tool)
+    }
     if (activity || r.needs || r.state !== 'idle' || !agent)
       add(
         meta,
@@ -808,7 +918,9 @@ async function request(action, input) {
     const result = await fetch('/actions/' + action, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(['merge', 'publish', 'repository', 'agents'].includes(action) ? 90000 : 15000),
+      signal: AbortSignal.timeout(
+        input.attachments ? 90000 : ['merge', 'publish', 'repository', 'agents'].includes(action) ? 90000 : 15000,
+      ),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
       body: JSON.stringify(input),
     })
@@ -820,9 +932,21 @@ async function request(action, input) {
 function receipt(runId, requestId) {
   return runId ? request('receipt', { runId, requestId }) : request('created', { requestId })
 }
-function openCreated(result) {
-  history.pushState({ page: 0, run: result.runId }, '')
-  go(0, result.runId)
+function openCreated(result, firstMessage, joining = false) {
+  const page = joining ? tab : 0
+  if (joining) history.replaceState({ page, run: result.runId }, '')
+  else history.pushState({ page, run: result.runId }, '')
+  go(page, result.runId)
+  if (firstMessage && !thread) {
+    content.replaceChildren()
+    acceptedMessage('leader', firstMessage)
+  }
+}
+// A receipt can arrive before the next snapshot. Never infer delivery from matching text.
+function acceptedMessage(to, body, agent, attachments) {
+  const row = savedMessage({ from: 'user', to, body, agent, attachments, at: Date.now() })
+  queuedLabel(row)
+  main.scrollTop = main.scrollHeight
 }
 async function checkDelivery(runId, requestId) {
   if (!navigator.onLine) return notify('Offline. Reconnect to check delivery.')
@@ -833,7 +957,7 @@ async function checkDelivery(runId, requestId) {
   if (
     view !== viewVersion ||
     data?.device !== device ||
-    (selected !== runId && tab !== 1) ||
+    (selected !== runId && tab !== 1 && recipient?.runId !== runId && !(recipient?.team && !runId)) ||
     (sessionStorage.getItem(key) !== requestId &&
       ![...drafts.values()].some((draft) => draft.requestId === requestId && draft.uncertain))
   )
@@ -854,10 +978,30 @@ async function checkDelivery(runId, requestId) {
     )
     const actions = add(sheet, 'div', '', 'actions delivery-actions')
     button(actions, 'Close', () => sheet.close())
-    const first = drafts.get(JSON.stringify([device, '', 'create-v2', {}]))
+    const missing = [...drafts.entries()].find(
+      ([, draft]) => draft.requestId === requestId && draft.hasFiles && !localFiles.get(draft)?.length,
+    )
+    if (missing)
+      button(actions, 'Keep text as new draft', () => {
+        const [id, draft] = missing
+        const fresh = { ...draft }
+        delete fresh.requestId
+        delete fresh.uncertain
+        drafts.set(id, fresh)
+        if (!fleetInbox.saveDraft(id)) {
+          drafts.set(id, draft)
+          return
+        }
+        if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
+        if (activeDraft === draft) hideDock()
+        sheet.close()
+        render()
+      })
+    const first = drafts.get(JSON.stringify([device, '', 'create-v3', {}]))
     if (
       !runId &&
       !selected &&
+      !missing &&
       first?.uncertain &&
       first.requestId === requestId &&
       data.allow.includes('create') &&
@@ -890,17 +1034,27 @@ function hideDock() {
   activeDraft = undefined
 }
 function syncDock(current) {
-  // A stream update can remove a target, but cannot choose a worker for the user.
-  const target =
-    data.allow.includes('chat') &&
-    current?.participants.find(
-      (p) =>
-        p.expected &&
-        (recipient ? p.name === recipient.name && p.expected === recipient.expected : p.name === 'leader'),
-    )
-  if (!target) return hideDock()
+  if (!current || !data.allow.includes('chat')) return hideDock()
+  const choices = roomChoices()
+  const target = recipient
+    ? choices.find((c) => sameTarget(c.target, recipient))?.target
+    : fleetTeam.addressed('leader')?.target
+  if (!target) {
+    if (sendingChat && activeDraft?.requestId === sendingChat) {
+      nav.hidden = true
+      return
+    }
+    hideDock()
+    if (choices.some((c) => c.target)) {
+      nav.hidden = true
+      dock.hidden = false
+      const pick = button(dock, 'Choose agent', () => fleetTeam.openExtras(undefined, true), 'choose-recipient')
+      icon(pick, 'plus')
+    }
+    return
+  }
   nav.hidden = true
-  recipient = { name: target.name, expected: target.expected }
+  recipient = target
   compose('chat', recipient)
 }
 new ResizeObserver(() => {
@@ -937,16 +1091,19 @@ function sendIcon(submit) {
   submit.setAttribute('aria-label', 'Send message')
 }
 function compose(action, target, gate, starter) {
-  const runId = selected
+  const originRun = selected
+  const joining = !!target.team
+  const create = action === 'create' || joining
+  const runId = create ? '' : (target.runId ?? selected)
   const device = data.device
   const key = pendingKey(device, runId)
-  const create = action === 'create'
   const inline = action === 'chat'
   const chat = create || inline
   const stop = action === 'stop'
   // Older clients reconstruct create requests without selected repositories.
   // Give the draft a distinct action so a rollback cannot send it in the parent.
-  const id = JSON.stringify([device, runId, create ? 'create-v2' : action, target])
+  const address = target.runId ? { name: target.name, expected: target.expected } : target
+  const id = JSON.stringify([device, runId, create ? 'create-v3' : inline ? 'chat-v3' : action, address])
   const draft = drafts.get(id) ?? { message: '' }
   drafts.set(id, draft)
   const surface = starter ?? (inline ? dock : sheet)
@@ -956,13 +1113,15 @@ function compose(action, target, gate, starter) {
     dock.hidden = false
   }
   surface.replaceChildren()
-  const title = create
-    ? 'New chat'
-    : stop
-      ? 'Stop ' + target.name + '?'
-      : inline
-        ? 'Message ' + target.name
-        : 'Answer decision'
+  const title = joining
+    ? 'Message @' + target.agent
+    : create
+      ? 'New chat'
+      : stop
+        ? 'Stop ' + target.name + '?'
+        : inline
+          ? 'Message ' + target.name
+          : 'Answer decision'
   if (!inline && !starter) {
     add(sheet, 'h2', title).id = 'action-title'
     add(
@@ -978,7 +1137,7 @@ function compose(action, target, gate, starter) {
     )
   }
   let repositories
-  if (create && data.folder && data.allow.includes('projects')) {
+  if (create && !joining && data.folder && data.allow.includes('projects')) {
     repositories = add(surface, 'fieldset', '', 'device')
     repositories.disabled = !!draft.requestId
     const chosen = new Set(draft.members ? draft.members.split(',') : [])
@@ -1017,6 +1176,9 @@ function compose(action, target, gate, starter) {
     })
   }
   const editor = chat ? add(surface, 'div', '', 'composer') : surface
+  const choice = inline ? roomChoices().find((c) => sameTarget(c.target, target)) : undefined
+  const labelName = choice?.label
+  const tray = chat && (data.uploads || draft.hasFiles) ? fleetTeam.fileTray(editor, draft, id, sizeField) : undefined
   let field
   if (!stop) {
     if (gate?.options.length) {
@@ -1027,12 +1189,49 @@ function compose(action, target, gate, starter) {
       field = add(editor, chat ? 'textarea' : 'input', '')
       field.maxLength = 4000
       field.value = draft.message
-      field.placeholder = create ? 'Describe a task or ask a question' : inline ? title + '…' : 'Your answer'
+      field.placeholder = inline
+        ? 'Message @' + labelName + '…'
+        : create
+          ? 'Describe a task or ask a question'
+          : 'Your answer'
     }
     field.setAttribute('aria-label', title)
-    field.oninput = () => {
+    field.oninput = (event) => {
+      if (chat && !draft.requestId && !event?.isComposing) {
+        const mention = /^@([a-z0-9-]+)\s+([\s\S]*)$/i.exec(field.value)
+        if (mention) {
+          const name = mention[1].toLowerCase()
+          if (picker && data.agents.includes(name)) {
+            picker.value = name
+            picker.onchange()
+            field.value = mention[2]
+          } else if (inline) {
+            const next = mention[2].startsWith('@') ? undefined : fleetTeam.addressed(name)?.target
+            if (next && sameTarget(next, target)) field.value = mention[2]
+            else if (next && !draft.hasFiles) {
+              const prior = field.value
+              field.value = draft.message = ''
+              fleetInbox.saveDraft(id)
+              chooseRecipient(next)
+              const destination = dock.querySelector('textarea')
+              if (!mention[2]) return
+              if (destination && !destination.value && !destination.disabled && !activeDraft?.hasFiles) {
+                destination.value = mention[2]
+                destination.oninput()
+                return
+              }
+              chooseRecipient(target)
+              const restored = dock.querySelector('textarea')
+              restored.value = draft.message = prior
+              fleetInbox.saveDraft(id)
+              notify('That agent has a draft. Switch with + to review it.')
+              return
+            }
+          }
+        }
+      }
       draft.message = field.value
-      if (create) draft.agent = picker.value
+      if (picker) draft.agent = picker.value
       delete draft.refused
       if (chat) fleetInbox.saveDraft(id)
       if (chat) {
@@ -1043,20 +1242,48 @@ function compose(action, target, gate, starter) {
     if (draft.requestId) field.disabled = true
   }
   const actions = add(editor, 'div', '', chat ? 'composer-bar' : 'actions')
-  let picker, cancel
-  if (create) {
-    picker = add(actions, 'select', '')
+  let picker, cancel, plus
+  if (chat && (data.uploads || inline)) {
+    plus = button(
+      actions,
+      '＋',
+      () => fleetTeam.openExtras(draft.requestId ? undefined : tray?.pick, inline),
+      'add-options',
+    )
+    plus.setAttribute('aria-label', inline ? 'Attachments and agents' : 'Add attachments')
+  }
+  if (create && !joining) {
+    picker = add(actions, 'select', '', 'agent-picker')
     picker.setAttribute('aria-label', 'Agent')
-    for (const name of data.agents) add(picker, 'option', toolName(name)).value = name
-    if (draft.agent) picker.value = draft.agent
+    const mark = add(actions, 'span', '', 'picker-brand')
+    const refreshBrand = () => {
+      mark.replaceChildren()
+      brand(mark, picker.value)
+    }
+    let choices
+    picker.syncAgents = () => {
+      const agents = data.agents ?? []
+      const signature = agents.join(',')
+      if (choices === signature) return
+      const current = picker.value || draft.agent
+      choices = signature
+      picker.replaceChildren()
+      for (const name of agents) add(picker, 'option', toolName(name)).value = name
+      if (current) picker.value = agents.includes(current) ? current : ''
+      refreshBrand()
+    }
+    picker.syncAgents()
     picker.onchange = () => {
+      refreshBrand()
       draft.agent = picker.value
       fleetInbox.saveDraft(id)
     }
     picker.disabled = !!draft.requestId
   } else if (inline) {
-    const label = add(actions, 'strong', '@' + target.name)
-    icon(label, target.name === 'leader' ? 'leader' : 'agent')
+    const label = button(actions, '@' + labelName, () => fleetTeam.openExtras(undefined, true), 'recipient')
+    label.setAttribute('aria-label', 'Choose agent, current @' + labelName)
+    brand(label, choice?.tool)
+    icon(label, 'next')
   }
   if (!inline && !starter) cancel = button(actions, 'Cancel', () => sheet.close(), create ? 'plain' : '')
   const submit = button(actions, stop ? 'Stop attempt' : chat ? '' : 'Answer', submitAction, stop ? 'stop' : 'primary')
@@ -1064,7 +1291,7 @@ function compose(action, target, gate, starter) {
   feedback.setAttribute('role', 'status')
   if (chat) {
     sendIcon(submit)
-    if (draft.requestId)
+    if (draft.requestId && !(draft.hasFiles && !localFiles.get(draft)?.length))
       feedback.textContent = draft.outbox
         ? 'Queued offline. Manage in Activity.'
         : draft.uncertain
@@ -1088,31 +1315,47 @@ function compose(action, target, gate, starter) {
   function sizeField() {
     field.style.height = 'auto'
     field.style.height = field.scrollHeight + 'px'
-    submit.disabled = !field.value.trim() || !!draft.requestId
+    submit.disabled = (!field.value.trim() && !draft.hasFiles) || !!draft.requestId
   }
   function retryButton() {
+    if (draft.hasFiles && !localFiles.get(draft)?.length) return
     submit.textContent = 'Retry'
     submit.setAttribute('aria-label', 'Retry same message')
     submit.disabled = false
   }
   async function submitAction() {
-    if (!stop && !field.value.trim()) {
+    if (chat && !draft.requestId && field.value.trimStart().startsWith('@')) {
+      feedback.textContent = 'Choose one recipient with + before sending. Attach files after choosing.'
+      return
+    }
+    const files = localFiles.get(draft) ?? []
+    if (draft.hasFiles && !files.length) {
+      feedback.textContent = 'Choose the attachments again before sending.'
+      return
+    }
+    if (!stop && !field.value.trim() && !files.length) {
       feedback.textContent = 'Enter a message first.'
       return
     }
     if (draft.outbox) return
-    if (create) {
+    if (create && !joining) {
       if (!picker.value) {
         feedback.textContent = 'Choose an available agent.'
         return
       }
       draft.agent = picker.value
     }
-    const launch = create
-      ? { agent: picker.value, ...(draft.members ? { members: draft.members } : {}) }
-      : { runId, ...target }
+    const launch = joining
+      ? { team: target.team, agent: target.agent }
+      : create
+        ? { agent: picker.value, ...(draft.members ? { members: draft.members } : {}) }
+        : { runId, ...target }
     const retrying = !!draft.requestId
     if (!navigator.onLine) {
+      if (files.length || joining) {
+        feedback.textContent = 'Reconnect to send. Your draft is still here.'
+        return
+      }
       if (
         chat &&
         !retrying &&
@@ -1143,7 +1386,7 @@ function compose(action, target, gate, starter) {
       return
     }
     const body = launch
-    if (!stop) body.message = field.value
+    if (!stop) body.message = files.length && !field.value.trim() ? 'See attached files.' : field.value
     if (chat) {
       const pending = sessionStorage.getItem(key)
       if (pending && pending !== draft.requestId) {
@@ -1162,12 +1405,31 @@ function compose(action, target, gate, starter) {
     draft.uncertain = false
     if (cancel) cancel.disabled = true
     submit.disabled = true
-    if (field) field.disabled = true
+    if (chat) {
+      field.readOnly = true
+      feedback.textContent = ''
+      sendIcon(submit)
+      submit.setAttribute('aria-label', 'Sending message')
+      submit.setAttribute('aria-busy', 'true')
+      if (inline) sendingChat = body.requestId
+    } else {
+      if (field) field.disabled = true
+      feedback.textContent = 'Submitting…'
+    }
     if (picker) picker.disabled = true
     if (repositories) repositories.disabled = true
-    feedback.textContent = 'Submitting…'
     if (starter) submittingFirst = starter
-    let result = await request(action, body)
+    if (plus) plus.disabled = true
+    tray?.draw()
+    let result
+    try {
+      if (files.length) body.attachments = await fleetTeam.encodeFiles(files)
+      if (data?.device !== device || drafts.get(id) !== draft) throw Error()
+      result = await request(joining ? 'create' : action, body)
+    } catch {
+      result = { status: 'refused' }
+    }
+    if (plus) plus.disabled = false
     // A refused retry cannot settle the first request.
     if (retrying && result.status === 'refused') result = { status: 'unknown' }
     if (chat && result.status === 'unknown') {
@@ -1175,6 +1437,11 @@ function compose(action, target, gate, starter) {
       if (saved.status === 'queued') result = saved
     }
     if (starter && submittingFirst === starter) submittingFirst = undefined
+    if (inline && sendingChat === body.requestId) sendingChat = undefined
+    if (chat) {
+      submit.setAttribute('aria-busy', 'false')
+      field.readOnly = false
+    }
     draft.uncertain = chat && result.status === 'unknown'
     const success = ['queued', 'recorded', 'requested'].includes(result.status)
     if (success && drafts.get(id) === draft) drafts.delete(id)
@@ -1187,7 +1454,7 @@ function compose(action, target, gate, starter) {
       !document.hidden &&
       (inline || starter || sheet.open) &&
       submit.isConnected &&
-      selected === runId &&
+      selected === originRun &&
       data?.device === device
     // A late create receipt is the way back to the new Run when its composer is gone.
     const keepReceipt = create && result.status === 'queued' && !composerOpen
@@ -1200,12 +1467,29 @@ function compose(action, target, gate, starter) {
       sessionStorage.removeItem(key)
     if (!composerOpen) {
       if (activeDraft === draft) hideDock()
-      if (data?.device === device && selected === runId) render()
+      if (data?.device === device && selected === originRun) render()
       return
     }
     if (success) {
       if (!inline && !starter) sheet.close()
+      if (joining) return openCreated(result, body.message, true)
       if (inline) {
+        if (
+          result.id &&
+          !result.duplicate &&
+          !thread?.messages.some((m) => m.id === result.id) &&
+          !data.snapshot.current?.peers?.some((p) => p.messages.some((m) => m.id === result.id))
+        ) {
+          acceptedMessage(
+            target.name,
+            body.message,
+            labelName,
+            files.map((f) => f.name),
+          )
+        }
+        localFiles.delete(draft)
+        delete draft.hasFiles
+        tray?.draw()
         draft.message = field.value = ''
         sendIcon(submit)
         delete draft.requestId
@@ -1214,7 +1498,7 @@ function compose(action, target, gate, starter) {
         field.disabled = false
         sizeField()
       }
-      if (create) return openCreated(result)
+      if (create) return openCreated(result, result.duplicate ? undefined : body.message)
       if (result.status === 'recorded') notify('Decision recorded')
       if (result.status === 'requested') notify('Stop requested')
       connect()
@@ -1224,6 +1508,7 @@ function compose(action, target, gate, starter) {
     if (result.status === 'refused') {
       if (chat) {
         sendIcon(submit)
+        tray?.draw()
         if (picker) picker.disabled = false
         field.disabled = submit.disabled = false
         feedback.textContent = inline
@@ -1236,7 +1521,10 @@ function compose(action, target, gate, starter) {
       feedback.textContent = 'Request refused. Refresh the run and check access.'
     } else {
       feedback.textContent = 'Delivery unknown. Check the latest run state before retrying.'
-      if (chat) retryButton()
+      if (chat) {
+        field.disabled = true
+        retryButton()
+      }
     }
     render()
   }
@@ -1246,6 +1534,8 @@ document.addEventListener('visibilitychange', () => {
     viewVersion++
     if (fleetWorkbench.closePreview() && history.state?.reading) history.back()
     sheet.close()
+    extras.close()
+    extras.replaceChildren()
     disconnect()
     hideDock()
     if (data) hiddenOffset = selected && atBottom() ? null : main.scrollTop

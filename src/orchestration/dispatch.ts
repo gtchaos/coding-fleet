@@ -1,7 +1,7 @@
 /** Reserve the assignment before returning a PID. Only the owning child can settle startup. */
 import { isDeepStrictEqual } from 'node:util'
 import type { Fields, Task, Fleet } from '../types.ts'
-import { attachImages, type DraftImage } from '../store/images.ts'
+import { attachFiles, type DraftImage } from '../store/images.ts'
 import { alive } from '../agents/agents.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { UncertainDelivery } from '../runtime/rpc/client.ts'
@@ -44,7 +44,7 @@ export function dispatch(
           expected.transfer?.from === t.transfer?.from,
         'Task assignment changed. Reopen the conversation.',
       )
-      attachImages(dir, post(s, 'user', name, body, undefined, 'message', {}, true), instruction.images)
+      attachFiles(dir, post(s, 'user', name, body, undefined, 'message', {}, true), instruction.images)
     }
     // One command starts ready external work. Reserve only after every check above has passed.
     if (t.state === 'pending') reserveWorktree(s, t)

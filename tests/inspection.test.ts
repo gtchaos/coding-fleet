@@ -59,7 +59,10 @@ test('catalog discovery is explicit, scoped and never invents authorization', (t
     "if(process.argv[2]!=='--list-models')process.exit(1);console.log('provider  model  context\\ndeepseek  chat  128k')",
   )
   r.stub('opencode', "if(process.argv[2]!=='models')process.exit(1);console.log('zai/glm-5')")
-  r.stub('agy', "if(process.argv[2]!=='models')process.exit(1);console.log('Gemini High')")
+  r.stub(
+    'agy',
+    "if(process.argv[2]!=='models')process.exit(1);console.log('Gemini High\\ngemini-4-neon-high\\tGemini Neon (High)')",
+  )
   r.stub('gemini', 'process.exit(9)')
   r.stub('claude', 'process.exit(9)')
   assert.equal(r.call('discover').pi, r.bin + '/pi')
@@ -70,6 +73,7 @@ test('catalog discovery is explicit, scoped and never invents authorization', (t
   assert.deepEqual(row('pi').models, [{ provider: 'deepseek', model: 'chat' }])
   assert.equal(row('opencode').models[0].provider, 'zai')
   assert.equal(row('agy').models[0].model, 'Gemini High')
+  assert.equal(row('agy').models[1].model, 'gemini-4-neon-high')
   assert.ok(!fs.existsSync(r.cwd + '/unexpected'))
   r.stub('pi', "require('fs').writeFileSync('unexpected','x')")
   const selected = r.call('discover', '--models', '--agent', 'agy')

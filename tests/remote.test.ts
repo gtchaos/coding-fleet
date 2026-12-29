@@ -16,7 +16,9 @@ import { cli, repo, task, until, sid } from './helpers.ts'
 import { registry, scope } from '../src/remote/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
-import { openGate } from '../src/orchestration/protocol.ts'
+import { observe } from '../src/runtime/rpc/methods/runs/observe.ts'
+import { read as readRun, selectRuns as allRuns } from '../src/store/store.ts'
+import { agentMessages, openGate } from '../src/orchestration/protocol.ts'
 import { replyPreview } from '../src/orchestration/logs.ts'
 import type { Run } from '../src/types.ts'
 
@@ -242,7 +244,18 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   const other = grant('chat')
   const stop = grant('stop')
   const decide = grant('decision')
-  const send = { requestId: randomUUID(), name: 'api', expected: 'first', message: 'Implement\nnow' }
+  const attachment = { name: 'notes.txt', bytes: Buffer.alloc(32000, 67).toString('base64') }
+  const photo = {
+    name: 'shot.png',
+    bytes: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl4UAAAAASUVORK5CYII=',
+  }
+  const send = {
+    attachments: [photo, attachment],
+    requestId: randomUUID(),
+    name: 'api',
+    expected: 'first',
+    message: 'Implement\nnow',
+  }
   const query = { requestId: send.requestId }
   assert.equal((await post(grant(), 'chat', send)).status, 403)
   assert.equal((await post(chat, 'stop', { name: 'api', attempt: 'first' })).status, 403)
@@ -251,6 +264,15 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   }
   assert.equal((await post(chat, 'chat', { ...send, name: 'ready' })).status, 422)
   assert.equal((await post(chat, 'chat', { ...send, runId: 'run_' + '1'.repeat(24) })).status, 422)
+  for (const attachments of [
+    [],
+    [{ ...photo, path: dir }],
+    [{ ...photo, name: '../file' }],
+    [{ ...photo, bytes: 'ab==' }],
+    Array(7).fill(photo),
+  ]) {
+    assert.equal((await post(chat, 'chat', { ...send, attachments })).status, 400)
+  }
   const replies = await Promise.all([post(chat, 'chat', send), post(chat, 'chat', send)])
   assert.deepEqual(
     replies.map((r) => r.status),
@@ -261,7 +283,25 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   assert.equal(receipts.filter((r) => r.duplicate).length, 1)
   assert.deepEqual(await (await post(chat, 'receipt', query)).json(), { status: 'queued', id: receipts[0].id })
   assert.deepEqual(await (await post(other, 'receipt', query)).json(), { status: 'unknown' })
-  for (const patch of [{ message: 'different' }, { expected: 'second' }, { name: 'ready' }])
+  const saved = readRun(dir).mail.find((m) => m.id === receipts[0].id)!
+  const file = saved.files![0]
+  assert.equal(file.name, attachment.name)
+  assert.equal(file.path, dir + '/' + saved.id + '-2.attachment')
+  assert.equal(fs.statSync(file.path).mode & 0o777, 0o600)
+  assert.equal(fs.readFileSync(file.path).toString('base64'), attachment.bytes)
+  assert.equal(fs.readFileSync(saved.images![0].path).toString('base64'), photo.bytes)
+  assert.deepEqual(agentMessages([saved])[0].files, saved.files)
+  const frame = await observe(allRuns(ws), runId, new AbortController().signal)
+  assert.ok(!JSON.stringify(frame).includes(file.path))
+  assert.ok(!JSON.stringify(frame).includes(photo.bytes))
+  for (const patch of [
+    { attachments: undefined },
+    { attachments: [photo, { ...attachment, name: 'different.txt' }] },
+    { attachments: [photo, { ...attachment, bytes: 'YQ==' }] },
+    { message: 'different' },
+    { expected: 'second' },
+    { name: 'ready' },
+  ])
     assert.equal((await post(chat, 'chat', { ...send, ...patch })).status, 409)
   assert.equal(r.history().mail.filter((m: Fields) => m.body === send.message).length, 1)
   for (const gate of [question.id, approval.id]) {
@@ -510,7 +550,12 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
       body: JSON.stringify(input),
     })
   const requestId = randomUUID()
-  const input = { agent: 'codex', message: 'Explain\nthis project', requestId }
+  const input = {
+    attachments: [{ name: 'notes.txt', bytes: 'YQ==' }],
+    agent: 'codex',
+    message: 'Explain\nthis project',
+    requestId,
+  }
   const original = grant()
   const previousId = devices.identify(original)!
   // Unknown methods and device management are never available over HTTP.
@@ -579,6 +624,45 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.equal((await (await post(token, 'create', input)).json()).runId, first.runId)
   assert.equal((await post(token, 'create', { ...input, requestId: randomUUID() })).status, 422)
   assert.equal(fs.readFileSync(r.cwd + '/invocations', 'utf8'), 'start\n')
+  assert.equal((await post(token, 'create', { ...input, attachments: undefined })).status, 409)
+  assert.equal(read(dir).mail[0].files?.[0].name, 'notes.txt')
+  r.stub(
+    'claude',
+    "console.log(JSON.stringify({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'ack'}))",
+  )
+  const join = {
+    team: first.runId,
+    agent: 'claude',
+    requestId: randomUUID(),
+    message: 'Only Claude',
+    attachments: [{ name: 'review.md', bytes: 'Yg==' }],
+  }
+  assert.equal((await post(grant('chat'), 'create', join)).status, 403)
+  assert.equal((await post(token, 'create', { ...join, members: 'web' })).status, 400)
+  assert.equal((await post(token, 'create', { ...join, team: 'run_' + '1'.repeat(24) })).status, 422)
+  const response = await post(token, 'create', join)
+  assert.equal(response.status, 200)
+  const member = await response.json()
+  assert.notEqual(member.runId, first.runId)
+  assert.equal((await (await post(token, 'create', join)).json()).runId, member.runId)
+  assert.equal((await post(token, 'create', { ...join, requestId: randomUUID() })).status, 422)
+  const group = selectRuns(ws)
+  const child = group.runDir(group.list.find((name) => group.runDir(name) !== dir)!)
+  await until(
+    () => read(child).leader,
+    'joined agent',
+    (l) => l.runs.length > 0 && ['idle', 'blocked'].includes(l.state),
+    30000,
+  )
+  assert.equal(read(child).remoteTeam, first.runId)
+  assert.ok(!read(child).mail.some((m) => m.body === input.message))
+  assert.ok(!read(dir).mail.some((m) => m.body === join.message))
+  const snapshot = await observe(group, first.runId, new AbortController().signal)
+  const peers = (snapshot.current as Fields).peers
+  assert.equal(peers.length, 1)
+  assert.equal(peers[0].messages[0].body, join.message)
+  assert.deepEqual(peers[0].messages[0].attachments, ['review.md'])
+  assert.ok(!JSON.stringify(peers).includes(child))
 })
 
 test('an approval-capable phone starts a live leader, reconnects and answers only that native request', {
