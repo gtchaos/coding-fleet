@@ -1,0 +1,94 @@
+# RFC 0001 · Fleet Bot storage and migration
+
+[Design overview](0001-fleet-bots.md) · [Orca source map](0001-orca-storage.md) · Proposed for review. No new paths or commands exist in Fleet #239.
+
+## Decisions
+
+1. **Write knowledge as local Markdown.** A person can read, edit, diff and move a Bot's instructions and notes with ordinary tools. Keep them outside every checkout. Verify the real knowledge and history roots before activation and writes. Refuse overlap with a project or Git checkout, including a versioned home directory. Leave ordinary conversations available. Opening a document starts no model.
+2. **One owner per fact.** A file owns its words. The Runtime records which bytes the owner approved, for whom and when. Reuse SQLite transactions for competing writers, permissions, routing and receipts. Keep conversation text in its existing message store. Never mirror preferences or knowledge into startup JSON.
+3. **Keep knowledge independent of a live process.** A Bot directory, a Home chat, a project and a native agent session have separate lifetimes. A copied document cannot restore a process, grant permission or confer review authority.
+4. **Make movement explicit.** A new client can connect to an existing host. A new host can import selected knowledge offline. Restoring old work requires a consistent backup and fresh checks on the target.
+
+## Storage map
+
+`P` is `~/.coding-fleet` under the execution account. The [current store](../design.md#what-survives-when-you-leave) remains host-local. The proposed `bots/` directory is separate from the Run tree even for a plain folder.
+
+| Layer | Location and format | Owner and lifetime |
+| --- | --- | --- |
+| Host startup · existing | `P/settings.json` | Host operator sets listener defaults. No per-Bot settings here. |
+| Knowledge · proposed | `P/bots/<bot-id>/` · UTF-8 Markdown | Owner edits in place or through a local editor opened from Fleet. Survives rename, restart and Run deletion. |
+| Revision history · proposed | `P/bot-history/<bot-id>/<revision-id>/` · reviewed Markdown and `manifest.json` | Runtime keeps immutable snapshots outside the editable tree. Revision IDs, scope and approval live in the profile. No second editable copy. |
+| Registry and coordination | [`P/orchestration.db`](../../src/store/db/orchestration-connection.ts) · SQLite WAL | Existing preferences, Runs, messages, tasks, gates and receipts. Add Bot IDs, handles, workspace and route references, document approvals, binding generations and later trigger claims. Share one transaction where a send commits. |
+| Run files · existing | `<git-common-dir>/fleet-node/<run-name>/` or `P/workspaces/<root-hash>/<run-name>/` | [Workspace](../../src/store/workspace.ts) and [Run home](../../src/store/db/runs/home.ts) own attachments, logs and process files. Keep the project checkout as the working directory. |
+| Access · existing | [`P/remote/`](../../src/remote/devices.ts) · paired device records, [`P/credentials/`](../../src/store/notification-credentials.ts) · notification key, native CLI credential stores | Keep existing owners. No keys, bearer tokens, account files or pairing records in a Bot folder or portable package. |
+| Recovery · existing with proposed extension | [`P/backups/<id>/`](../../src/store/db/backups.ts) · SQLite snapshot and JSON manifest | Today's database backup does not capture external files. Extend and version the backup before enabling Bot writes. |
+
+## Files inside one Bot
+
+```text
+bots/<bot-id>/
+  SOUL.md
+  MEMORY.md
+  memory/
+    architecture.md
+    preferences.md
+    journal/2026-12.md
+  skills/
+    review/SKILL.md
+```
+
+Use a host-generated opaque directory ID, unique across the profile. Resolve the friendly handle through the registry. A rename never moves the folder. Reject arbitrary paths from clients. Topic and skill names above are examples.
+
+| Document | Write rule | Model input |
+| --- | --- | --- |
+| `SOUL.md` · phase 1 | One short purpose, working style and constraints. Seed only when absent at creation. Show the owner that the role applies across this Bot's contexts. | Approved role for a fresh session of this Bot, including a room. No secrets or grants. |
+| `MEMORY.md` · phase 2 | One dated fact per bullet. Link details with a relative Markdown link to `memory/<topic>.md`. | Approved index for this Bot's Home chat only by default. |
+| `memory/<topic>.md` · phase 2 | Reviewed details organized by topic. Keep temporary tasks and raw transcripts out. | Home only, on explicit selection. A link never reads another file automatically. |
+| `skills/<skill>/SKILL.md` · phase 2 | Optional local instructions. Review the exact document on adoption. No scripts, hooks, tool settings or automatic installation. | Only on explicit selection for this Bot and allowed context. Keep provider-native skills under their current owners. |
+| `memory/journal/YYYY-MM.md` · optional | Generated view of closed work from authorized Run events, one entry per close ID, UTC month. Rebuild on request. | Exclude from prompts, approvals and ordinary exports. Never infer durable facts from task status. |
+
+A typical Home index entry could read
+
+```md
+- 2026-12-29 Prefer a short test report with the PR. [Examples](memory/preferences.md)
+```
+
+Version 1 uses UTF-8, LF and a final newline. Validate bytes without silently rewriting a user's file. Use lowercase ASCII slugs matching `[a-z][a-z0-9-]{0,47}` for topics and skills. Reserve `journal`. Reject duplicate or case-colliding paths, links on disk, unsafe ownership, non-regular files, path traversal and malformed input. Use private directories (`0700`) and files (`0600`) on supported Unix hosts. JSON manifests use UTF-8 with unique keys. For version 1 require `version` equal to `1` and a `files` array ordered by relative path. Each entry has `path`, `bytes` and `sha256` as a lowercase hex digest of the exact bytes. Use forward slashes. Reject absolute names and unknown fields. Only portable manifests allow an optional `displayName`. Proposed limits are 8 KiB each for the role and index, 32 KiB per topic or skill and 1 MiB total for at most 128 source files. Show a local error on overflow. Never truncate silently.
+
+Require a verified private stdin or native protocol channel for Bot context. The [background path that appends input to argv](../../src/orchestration/leader.ts#L970-L979) cannot transport this data. Keep injected text out of arguments, environment variables, ordinary mail, diagnostics and logs. Check the adapter input budget including the user message. If the channel or budget is insufficient, block the send and explain how to change the route or reduce the selection. Do not write `AGENTS.md`, `CLAUDE.md` or tool policy into a user's repository. A project instruction stays project-scoped. A Bot document cannot authorize a command, override a gate or select a different recipient. Orca [generates adapter files](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/src/main/bots/workspaces/bot-home.ts#L217-L284) inside its Bot home. Fleet works in the selected project, so the Runtime passes approved text directly and needs no persistent generated prompt files.
+
+## From an edit to a turn
+
+1. **Edit locally.** The owner can edit Markdown in any editor. An agent may suggest a diff. Neither a suggestion nor a filesystem change means approval. A file watcher may flag a change. Correctness never depends on its events.
+2. **Review once per change.** Show the local owner the diff against the approved revision, affected contexts and provider destination. A phase 1 create can approve the role in the same action. Collect a bounded, consistent set of private files with safe opens under the verified root. Recheck the preview digest and base revision at commit. Conflicts require a fresh diff. Never overwrite an external edit.
+3. **Publish a revision.** Stage the reviewed bytes in a private temporary directory under `P/bot-history/<bot-id>/`. Write a versioned manifest of sorted relative paths, byte lengths and SHA-256 digests. Sync the files and directory, rename to a fresh immutable revision and sync the parent before the SQLite transaction. Compare the expected head, workspace, owner and Bot lifecycle inside that transaction. Record the manifest digest, parent, author, optional source reference, approval and new head. No Markdown body in the revision row. Reconcile abandoned directories only after excluding active writers, committed references and backup readers. A crash cannot select a partial revision.
+4. **Select the context.** Read only the required approved snapshot bytes, verify the manifest against SQLite and hold the checked bytes in memory. If an applicable source differs or is missing, pause the affected new injection for review. Corruption blocks use. Never adopt a newer file or silently fall back. Bind the exact revision, document selection and approved route to the new session. Recheck them at admission and before dispatch. A queued send must never pick up an edit made after acceptance. A changed or revoked authorization pauses pending work. Replaying a receipt never reinjects text.
+5. **Keep sessions separate.** Adding another Bot to a room starts a fresh session for that member. The shared timeline, peer messages, attachments, Home notes, journal and other workspaces stay out of its prompt. Explicit Forward can carry a selected excerpt. A new independent chat starts with just the role. Preview the actual selection before authorizing a new provider or a wider audience. No provider call during preview. Automatic PR diagnosis receives no Home notes.
+6. **Retire old context.** A live session keeps the version it saw. Apply updates by starting a fresh session explicitly. Undo creates a new reviewed revision. Forget removes the fact from the index and relevant topics, revokes affected revisions and blocks future invocation of sessions that saw them until replaced. Inspect outstanding and in-flight work separately. Prior prompts, replies, local history and offline backups can retain copies. Forget does not promise erasure. Reapplying old text requires explicit review.
+
+A Remote observer gets no knowledge file API, history paths or raw injected context. Model output can repeat its input. Before exposing a Home chat with notes to Remote, require separate local acknowledgment of that audience. Until then keep it out of Remote sends and reads, including legacy Run access. If that isolation is unavailable, keep memory off for Remote-visible sessions and do not reuse a session that has seen private notes. Same-user local tools can still read accessible files. Fleet's routing rules provide no OS sandbox.
+
+## Move a client, a Bot or a host
+
+| Goal | Required data | Result |
+| --- | --- | --- |
+| Change phones or laptops | Pair the new client to the original online host with scoped grants. | Existing projects, sessions and knowledge stay on that host. Revoke the old pairing separately. |
+| Move one Bot's knowledge | Import an offline folder of selected Markdown. The proposed export adds `manifest.json` with format version, optional display name, paths, lengths and digests. Include memory only by explicit selection. | Local review creates a new ID, target workspace binding and fresh native session on first send. Choose a local route. No original database required. |
+| Recover the original host | Restore a verified, consistent profile backup and referenced data with all writers stopped. | Preserve history. Revalidate workspace identities and access before new work. Never transplant a live process or replay an uncertain effect. |
+
+**Export.** Show a final file list and a local preview of the explicitly selected, currently approved snapshot. Recheck the selected revision at export. Exclude unapproved edits, revoked versions, history and journal entries. Only include topics selected by the owner. Flag any references to omitted topics.
+
+**Portable import.** A plain folder without a manifest works through the same bounded review. Treat all imported text as untrusted. Verify a supplied manifest, reject unsupported versions, missing or extra files, and show unresolved topic links. A digest checks integrity only. Review the actual text. Do not import grants, agent logins, absolute paths, sessions, claims, automation, chat history, attachments or approval evidence. A handle collision requires a choice. Never merge into a live Bot by name. Moving one Bot leaves the original instance untouched.
+
+**Recovery.** Before phase 1 writes, extend the [backup and restore path](../../src/store/db/backups.ts) together. Quiesce writers for a restorable snapshot. Pin referenced revisions against pruning, take a SQLite backup including committed WAL changes and enumerate revisions from that copy. Include the immutable documents, separately labeled unapproved edits and a manifest of captured Run data and external dependencies. Recheck for concurrent file changes. Verify by restoring to staging. Mark incomplete snapshots as history only. Keep existing database-only backups readable. Never offer them as complete Bot recovery.
+
+On every restore, including same-host rollback, quarantine restored Bot sessions, prompts, Remote visibility and automation before any writer starts. Merge newer revocations and preserve unapproved drafts as drafts. Where freshness cannot be established, require local review of the exact text and audience, start a clean session and leave old approvals inactive. A backup predating Forget cannot silently reactivate a note.
+
+Keep credentials and device trust outside the portable bundle. Protect host backups as private data. Stop the original writer before cutover. On a replacement host start with Remote and automations disabled, reauthenticate tools, rebind projects, reconcile outstanding receipts and pair devices again. Preserve original Run identities as history where the filesystem or native session cannot be verified. Never infer a valid checkout from its path. Missing files block affected Bot operations while ordinary chats stay usable. Do not sync a live profile via a shared drive.
+
+## Verification before shipping
+
+- **1A** Create, rename, archive and restore without spawning a model. Edit the role externally. Race two approvals and interrupt each step of file publication. Reject replaced directories, links, invalid bytes, oversized inputs and unsupported manifests. Recover the previous complete revision. Rehearse old-writer rejection, backup restoration and rollback.
+- **1B** Inspect captured adapter input, process arguments, diagnostics, logs and every Remote projection for distinct sentinel strings in two rooms, two Bots on the same CLI and two independent repositories. Retry a committed request after an edit. A stale draft cannot select new context.
+- **2** Exercise topic selection, stale approval, undo, forget, a queued send, provider change and Remote visibility across retries and restarts. Import one Bot on a clean second host without the old database. Confirm no implicit memory transfer, credentials, grants or session reuse. Restore a pre-Forget snapshot on the same host and verify that withdrawn notes stay inactive.
+- **3** Recover a host with pending PR events. Verify a single active writer, paused triggers, deduplication and explicit reactivation. A restored backup cannot silently restart unattended work.
