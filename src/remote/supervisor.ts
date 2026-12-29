@@ -12,16 +12,23 @@ import { deviceDirectory } from './devices.ts'
 const upstream = 'https://github.com/gtchaos/coding-fleet.git'
 const build = /^[a-f0-9]{40}$/
 const run = promisify(execFile)
-function execute(cwd: string, command: string, args: string[]) {
+function execute(signal: AbortSignal, cwd: string, command: string, args: string[]) {
+  signal.throwIfAborted()
   return run(command, args, {
+    signal,
     cwd,
     timeout: 180000,
     killSignal: 'SIGKILL',
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   })
 }
-export async function latestMain() {
-  const { stdout } = await execute(deviceDirectory(), 'git', ['ls-remote', '--exit-code', upstream, 'refs/heads/main'])
+export async function latestMain(signal: AbortSignal) {
+  const { stdout } = await execute(signal, deviceDirectory(), 'git', [
+    'ls-remote',
+    '--exit-code',
+    upstream,
+    'refs/heads/main',
+  ])
   const head = stdout.split('\t')[0]
   need(build.test(head), 'Invalid upstream revision')
   return head
@@ -30,23 +37,27 @@ function slot(head: string) {
   need(build.test(head), 'Invalid build')
   return path.join(deviceDirectory(), 'build-' + head)
 }
-export async function prepare(head: string) {
+export async function prepare(head: string, signal: AbortSignal) {
   const target = slot(head)
   const tmp = fs.mkdtempSync(path.join(deviceDirectory(), 'candidate-'))
   try {
-    await execute(tmp, 'git', ['clone', '--single-branch', '--branch', 'main', '--depth=1', upstream, '.'])
-    const { stdout } = await execute(tmp, 'git', ['rev-parse', 'HEAD'])
+    await execute(signal, tmp, 'git', ['clone', '--single-branch', '--branch', 'main', '--depth=1', upstream, '.'])
+    const { stdout } = await execute(signal, tmp, 'git', ['rev-parse', 'HEAD'])
     need(stdout.trim() === head, 'Main changed')
-    await execute(tmp, 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'])
-    await execute(tmp, 'npm', ['run', 'typecheck'])
+    await execute(signal, tmp, 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'])
+    await execute(signal, tmp, 'npm', ['run', 'typecheck'])
     need(fs.statSync(path.join(tmp, 'src/remote/managed-child.ts')).isFile(), 'Incompatible build')
-    if (!fs.existsSync(target)) fs.renameSync(tmp, target)
-    else
-      need(
-        (await execute(target, 'git', ['rev-parse', 'HEAD'])).stdout.trim() === head &&
-          !(await execute(target, 'git', ['status', '--porcelain'])).stdout,
-        'Build changed',
-      )
+    signal.throwIfAborted()
+    // Reinstall the checked tree, including ignored native dependencies.
+    const backup = tmp + '-old'
+    if (fs.existsSync(target)) fs.renameSync(target, backup)
+    try {
+      fs.renameSync(tmp, target)
+    } catch (error) {
+      if (fs.existsSync(backup)) fs.renameSync(backup, target)
+      throw error
+    }
+    fs.rmSync(backup, { recursive: true, force: true })
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -84,6 +95,7 @@ export async function supervise(args: Fields) {
   try {
     let proven: Installation = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { current: 'launcher' }
     let next = proven
+    let recovering = false
     while (!stopped) {
       const entry =
         next.current === 'launcher'
@@ -113,14 +125,22 @@ export async function supervise(args: Fields) {
           if (ready && (msg.activate === 'launcher' || build.test(msg.activate))) activation = msg.activate
         })
         child.send({ args, installation: next })
-      }).finally(() => clearTimeout(deadline))
+      })
+        .catch(() => {
+          stopChild()
+          return null
+        })
+        .finally(() => clearTimeout(deadline))
       if (stopped) break
-      if (!ready && next.current !== proven.current) {
-        next = { ...proven, result: 'Upgrade failed. Restored previous build.' }
+      if (!ready && !recovering && (next.current !== proven.current || proven.previous)) {
+        recovering = true
+        const fallback = next.current !== proven.current ? proven : { current: proven.previous! }
+        next = { ...fallback, result: 'Startup failed. Restored previous build.' }
         continue
       }
       need(ready && code === 0, 'Managed gateway stopped unexpectedly')
       if (!activation) break
+      recovering = false
       next = { current: activation, previous: proven.current, result: 'Activated ' + activation.slice(0, 12) }
     }
   } finally {

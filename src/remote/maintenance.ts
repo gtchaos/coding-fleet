@@ -15,6 +15,7 @@ export function maintenance(
   let revision = randomUUID()
   let latest: string | undefined
   let message = manager?.result ?? 'Ready'
+  let switching = false
   let busy = false
   let cancel: AbortController | undefined
   async function runtime(instance?: string) {
@@ -26,6 +27,7 @@ export function maintenance(
     return value as { instance: string; busy: boolean; retiring: boolean }
   }
   async function status() {
+    need(!switching, 'Switching')
     const state = await runtime()
     return {
       revision,
@@ -40,19 +42,27 @@ export function maintenance(
     }
   }
   async function perform(action: string, instance: string, authorized: () => boolean, wait: boolean) {
+    const operation = AbortSignal.any([signal, cancel!.signal])
+    const fence = setInterval(() => {
+      if (!authorized()) cancel?.abort()
+    }, 500)
     try {
       if (action === 'check') {
-        latest = await latestMain()
+        const head = await latestMain(operation)
+        need(authorized() && !operation.aborted, 'Cancelled')
+        latest = head
         message = latest === manager?.current ? 'Up to date' : 'Main checked'
         return
       }
       const target = action === 'update' ? latest : manager?.previous
-      if (action === 'update') await prepare(target!)
+      if (action === 'update') await prepare(target!, operation)
       const until = Date.now() + 3600000
       for (;;) {
         need(authorized() && !cancel?.signal.aborted && !signal.aborted, 'Cancelled')
+        switching = action !== 'restart'
         const result = await runtime(instance)
         if (result.retiring) break
+        switching = false
         need(wait && result.instance === instance && Date.now() < until, 'Runtime changed or busy')
         message = 'Waiting for Runtime to be idle'
         await sleep(2500, undefined, { signal: AbortSignal.any([signal, cancel!.signal]) })
@@ -68,6 +78,8 @@ export function maintenance(
     } catch {
       message = cancel?.signal.aborted ? 'Cancelled' : 'Could not complete maintenance. Check Runtime and refresh.'
     } finally {
+      clearInterval(fence)
+      switching = signal.aborted
       busy = false
       revision = randomUUID()
       cancel = undefined
@@ -75,6 +87,7 @@ export function maintenance(
   }
   return {
     status,
+    switching: () => switching,
     start(action: string, token: string, instance: string, wait: boolean, authorized: () => boolean) {
       need(authorized(), 'Access revoked')
       if (action === 'cancel' && token === revision && busy) {
