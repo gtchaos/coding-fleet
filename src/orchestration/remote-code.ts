@@ -1,5 +1,4 @@
-import path from 'node:path'
-import { taskRoot } from './project.ts'
+import { reviewMember } from './project.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { commit, git, need } from '../governance/git.ts'
 import { checks, github } from '../integrations/github.ts'
@@ -82,9 +81,7 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
       const { members, branch } = s.project
       const names = members.map((m) => m.name)
       if (input.member === undefined && input.kind === 'summary') return { members: names }
-      const member = members.find((m) => m.name === input.member)
-      need(member, 'Unknown member')
-      const root = path.join(taskRoot(s), member.name)
+      const { root, base } = reviewMember(s, input.member)
       const head = commit(root, 'HEAD')
       if (input.kind === 'file') return repository(root, head, undefined, input)
       const untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)
@@ -107,13 +104,13 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
       }
       // GitHub already compares the published head. Show only the local
       // edits on top when the PR is current.
-      const changes = repository(root, head, undefined, input, pr ? head : member.base)
+      const changes = repository(root, head, undefined, input, pr ? head : base)
       admission()
       return {
         ...changes,
         members: names,
         branch,
-        base: member.base,
+        base,
         target,
         pr,
         untracked: untracked.slice(0, 500),

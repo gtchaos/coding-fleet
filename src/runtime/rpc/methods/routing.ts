@@ -102,7 +102,7 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shu
     if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
       const { workspaceRequest } = await import('./runs/conversation.ts')
       shutdown.throwIfAborted()
-      return workspaceRequest(req)
+      return workspaceRequest(req, signal)
     }
   }
   need(role === undefined || (text(role) && text(turn) && text(fleet)), 'Invalid Fleet caller')

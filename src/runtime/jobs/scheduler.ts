@@ -42,7 +42,9 @@ function admit(dir: string, job: BackgroundJob) {
     default:
       throw Error('Unknown background action')
   }
-  return { root: s.root, id }
+  // The host must be able to record a blocked turn even if the task
+  // directory disappeared. Only the native agent needs the checkout.
+  return { root: s.project?.parent ?? s.root, id }
 }
 
 // Coalesce only automatic wakes. A wake arriving after the host's last scan

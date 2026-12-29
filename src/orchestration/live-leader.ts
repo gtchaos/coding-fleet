@@ -14,7 +14,14 @@ import { background } from '../runtime/jobs/client.ts'
 import { leaderResult } from '../runtime/rpc/protocol.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { taskRoot } from './project.ts'
-import { checkTurnBudget, beginLeaderTurn, finishLeaderTurn, loseTurn, remindUnfinished } from './leader.ts'
+import {
+  leaderTurnRoot,
+  checkTurnBudget,
+  beginLeaderTurn,
+  finishLeaderTurn,
+  loseTurn,
+  remindUnfinished,
+} from './leader.ts'
 import { claimSession, SessionBusy } from './session.ts'
 import { waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
 
@@ -234,17 +241,7 @@ export function createLiveLeader(
           if (!leader || leader.state === 'running' || leader.state === 'blocked' || attached(leader)) return
           const due = waiting(s)
           if (!due.length || !checkTurnBudget(s, due)) return
-          if (s.project) {
-            try {
-              taskRoot(s)
-            } catch {
-              leader.state = 'blocked'
-              leader.error = 'Task worktrees changed. Restore the original checkouts before resuming.'
-              const last = leader.runs.at(-1)
-              if (last?.state === 'passed') leader.preflight = last.id
-              return
-            }
-          }
+          if (!leaderTurnRoot(s)) return
           const batch = promptBatch(due, 8)
           const old = latestSession(leader)
           if (opened && leader.runs.at(-1)?.id !== lastRun) return

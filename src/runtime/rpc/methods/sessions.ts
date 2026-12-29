@@ -12,10 +12,8 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
   const { dir, env } = request
   need(!env.FLEET_ROLE && text(dir), 'Only a user can attach interactively')
   const leader = request.method === 'leaderStream'
-  const {
-    id: runId,
-    state: { root },
-  } = loadRun(dir, 'none')
+  const { id: runId, state } = loadRun(dir, 'none')
+  const root = state.project?.parent ?? state.root
   signal.throwIfAborted()
   if (leader) void keepFollowing(dir, runId, env).catch(() => {})
   const host = leader

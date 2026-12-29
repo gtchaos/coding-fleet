@@ -2,7 +2,8 @@
 // tab from replacing the rest of the queue while editing another conversation.
 let loadedDevice,
   draining = false
-const draftKey = (id) => 'fleet.draft.' + id
+const prefix = 'fleet.draft.'
+const draftKey = (id) => prefix + id
 const savedRows = new Map()
 function saveDraft(id) {
   if (!loadedDevice || JSON.parse(id)[0] !== loadedDevice) return false
@@ -14,7 +15,7 @@ function saveDraft(id) {
       notify('Draft changed in another tab. Reload before sending.')
       return false
     }
-    if (draft && (draft.message || draft.requestId)) {
+    if (draft && (draft.message || draft.members || draft.requestId)) {
       const row = JSON.stringify(draft)
       localStorage.setItem(key, row)
       savedRows.set(id, row)
@@ -41,21 +42,43 @@ function clearSent(requestId) {
       saveDraft(id)
       if (activeDraft === draft) hideDock()
     }
-  if (data) void drain(data.device)
+  if (data) {
+    for (const [id, draft] of drafts) {
+      if (draft.uncertain && draft.requestId) {
+        const [device, run] = JSON.parse(id)
+        sessionStorage.setItem(pendingKey(device, run), draft.requestId)
+      }
+    }
+    void drain(data.device)
+  }
 }
 function loadDrafts(device) {
   if (loadedDevice === device) return
   forgetDrafts(false)
   loadedDevice = device
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i)
-    if (!key?.startsWith('fleet.draft.')) continue
+  // Snapshot the keys before migrating legacy drafts. Preserve a newer
+  // draft if both versions wrote while switching gateway builds.
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+  for (const key of keys) {
+    if (!key?.startsWith(prefix)) continue
     try {
-      const id = key.slice('fleet.draft.'.length)
-      const [owner, run, action] = JSON.parse(id)
-      if (owner !== device || !['chat', 'create'].includes(action)) continue
+      const parts = JSON.parse(key.slice(prefix.length))
+      const [owner, run, action] = parts
+      if (owner !== device || !['chat', 'create', 'create-v2'].includes(action)) continue
       const row = localStorage.getItem(key)
       const draft = JSON.parse(row)
+      if (!draft) continue
+      if (action === 'create') parts[2] = 'create-v2'
+      // A rollback may have queued a different first message. Preserve its
+      // receipt and body independently of the current composer.
+      if (action === 'create' && localStorage.getItem(draftKey(JSON.stringify(parts))) !== null)
+        parts[3] = { recovered: draft.requestId ?? crypto.randomUUID() }
+      const id = JSON.stringify(parts)
+      if (action === 'create') {
+        localStorage.setItem(draftKey(id), row)
+        localStorage.removeItem(key)
+      }
+      if (parts[3]?.recovered && !draft.requestId) draft.refused = true
       if (draft.requestId && !draft.outbox) {
         draft.uncertain = true
         sessionStorage.setItem(pendingKey(device, run), draft.requestId)
@@ -72,7 +95,10 @@ function claimDraft(id, draft, cancel) {
   if (!draft.outbox || drafts.get(id) !== draft) return false
   const updated = { ...draft, uncertain: !cancel }
   delete updated.outbox
-  if (cancel) delete updated.requestId
+  if (cancel) {
+    delete updated.requestId
+    if (JSON.parse(id)[3]?.recovered) updated.refused = true
+  }
   drafts.set(id, updated)
   if (!saveDraft(id)) {
     drafts.set(id, draft)
@@ -94,7 +120,8 @@ async function drain(device) {
     for (const [id, draft] of queued()) {
       if (data?.device !== device) return
       if (!draft.outbox || drafts.get(id) !== draft) continue
-      const [, run, action] = JSON.parse(id)
+      const [, run, kind] = JSON.parse(id)
+      const action = kind === 'create-v2' ? 'create' : kind
       const key = pendingKey(device, run)
       // A lock may arrive after the phone sleeps or another tab withdraws
       // this message. Claim and start sending without yielding in between.
@@ -167,7 +194,7 @@ function outboxView() {
     add(item, 'strong', draft.outbox ? 'Queued on phone' : 'Check delivery')
     add(item, 'p', draft.message.slice(0, 100))
     if (draft.outbox)
-      button(item, 'Return to drafts', async () => {
+      button(item, JSON.parse(id)[3]?.recovered ? 'Keep unsent' : 'Return to drafts', async () => {
         if (await withDraftLock(id, () => claimDraft(id, draft, true))) render()
       })
     else button(item, 'Check delivery', () => checkDelivery(run, draft.requestId))

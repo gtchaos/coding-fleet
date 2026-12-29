@@ -26,6 +26,9 @@ class Element extends EventTarget {
   attributes = new Map<string, string>()
   isConnected = true
   style = {}
+  onchange?: () => unknown
+  oninput?: () => unknown
+  checked = false
   onclick?: () => unknown
   classList = { toggle() {} }
   readonly tag: string
@@ -205,7 +208,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
-      folder: (review: boolean) => {
+      folder: (review: boolean, create = false) => {
         const runs = [
           { id: 'chat', title: 'Plain chat', needs: 0, state: 'idle' },
           { id: 'task', title: 'Two apps', needs: 0, state: 'idle', code: review },
@@ -216,7 +219,8 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
               workspace: 'shop',
               device: 'phone',
               folder: true,
-              allow: ['projects', 'code'],
+              allow: ['projects', 'code', ...(create ? ['create'] : [])],
+              agents: ['codex'],
               snapshot: { runs },
             }),
         )
@@ -644,6 +648,105 @@ test('a second tab cannot send a withdrawn offline instruction and the draft sur
   click(fresh.element('#content'), '＋ New chat')
   assert.equal(fresh.element('dialog').find((el) => el.tag === 'textarea')?.value, 'Keep this private')
   assert.equal(fresh.element('dialog').find((el) => el.tag === 'select')?.value, 'codex')
+})
+
+test('a project selection survives reload, offline delivery and a gateway rollback', async (t) => {
+  const storage = new Map<string, string>()
+  const legacy = 'fleet.draft.' + JSON.stringify(['phone', '', 'create', {}])
+  storage.set(legacy, JSON.stringify({ message: 'Legacy draft', agent: 'codex' }))
+  async function open() {
+    const page = remotePage(t, '', storage)
+    page.stream(0).folder(false, true)
+    await setImmediate()
+    click(page.element('#content'), '＋ New chat')
+    const dialog = page.element('dialog')
+    page.requests[1].reply(Response.json({ members: ['web', 'api'] }))
+    await setImmediate()
+    const field = dialog.querySelector('textarea')!
+    const web = dialog.querySelector('input')!
+    return { page, dialog, field, web }
+  }
+  const first = await open()
+  assert.equal(first.field.value, 'Legacy draft')
+  assert.match(first.dialog.text, /original folder/)
+  first.web.checked = true
+  first.web.onchange!()
+  first.field.value = ''
+  first.field.oninput!()
+  assert.equal(storage.has(legacy), false)
+  const { page, dialog, field, web } = await open()
+  assert.equal(web.checked, true)
+  assert.match(dialog.text, /Isolated worktrees · web/)
+  field.value = 'Only change web'
+  field.oninput!()
+  Object.assign(page.window, { confirm: () => true })
+  page.network(false)
+  await click(dialog, '')
+  assert.equal(storage.has(legacy), false)
+  const fresh = remotePage(t, '', storage)
+  fresh.stream(0).folder(false, true)
+  await setImmediate()
+  const sent = fresh.requests[1]
+  assert.equal(sent.url, '/actions/create')
+  assert.equal(JSON.parse(sent.body!).members, 'web')
+  assert.equal(storage.has(legacy), false)
+  sent.reply(Response.json({ status: 'queued', runId: 'task' }))
+  await setImmediate()
+  assert.equal(storage.size, 0)
+})
+
+test('an offline request queued during rollback remains separate from the project draft', async (t) => {
+  const storage = new Map<string, string>()
+  const legacy = 'fleet.draft.' + JSON.stringify(['phone', '', 'create', {}])
+  const current = 'fleet.draft.' + JSON.stringify(['phone', '', 'create-v2', {}])
+  const scoped = JSON.stringify({ message: 'Project work', members: 'web', agent: 'codex' })
+  storage.set(current, scoped)
+  const body = { requestId: crypto.randomUUID(), message: 'Folder work', agent: 'codex' }
+  storage.set(legacy, JSON.stringify({ ...body, outbox: { time: 1, body } }))
+  const page = remotePage(t, '', storage)
+  page.stream(0).folder(false, true)
+  await setImmediate()
+  assert.equal(page.requests[1].url, '/actions/create')
+  assert.deepEqual(JSON.parse(page.requests[1].body!), body)
+  page.requests[1].reply(Response.json({ status: 'queued', runId: 'chat' }))
+  await setImmediate()
+  assert.deepEqual([...storage], [[current, scoped]])
+  click(page.element('#content'), '＋ New chat')
+  assert.equal(page.element('dialog').querySelector('textarea')?.value, 'Project work')
+  assert.match(page.element('dialog').text, /Isolated worktrees · web/)
+})
+
+test('Activity checks both uncertain create receipts without resending either after rollback', async (t) => {
+  const storage = new Map<string, string>()
+  const ids = [crypto.randomUUID(), crypto.randomUUID()]
+  for (const [index, kind] of ['create-v2', 'create'].entries()) {
+    const key = 'fleet.draft.' + JSON.stringify(['phone', '', kind, {}])
+    storage.set(key, JSON.stringify({ message: 'Message ' + index, agent: 'codex', requestId: ids[index] }))
+  }
+  const page = remotePage(t, '', storage)
+  page.stream(0).folder(false, true)
+  await setImmediate()
+  page.element('nav').children[1].onclick?.()
+  const activity = page.element('#content')
+  for (const [index, requestId] of ids.entries()) {
+    const item = activity.find((el) => el.tag === 'section' && el.text.includes('Message ' + index))
+    assert.ok(item)
+    const receipt = click(item, 'Check delivery')
+    const sent = page.requests.at(-1)!
+    assert.equal(sent.url, '/actions/created')
+    assert.deepEqual(JSON.parse(sent.body!), { requestId })
+    sent.reply(Response.json({ status: 'queued', runId: 'demo' }))
+    await receipt
+    assert.equal(storage.size, 1 - index)
+    if (index === 0) {
+      page.stream(page.requests.length - 1)('Run', 'demo', ['create'])
+      await setImmediate()
+      page.element('nav').children[1].onclick?.()
+      page.stream(page.requests.length - 1).folder(false, true)
+      await setImmediate()
+    }
+  }
+  assert.ok(page.requests.every((req) => req.url !== '/actions/create'))
 })
 
 test('GitHub PR taps use ordinary HTTPS links in chat and in the saved Run', async (t) => {

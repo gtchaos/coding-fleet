@@ -1,3 +1,4 @@
+import { taskRoot } from './project.ts'
 import { caller } from './caller.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
@@ -630,7 +631,7 @@ export async function permission(
     s.permissions !== 'ask'
       ? autoAllow(request)
       : name === 'leader'
-        ? ownCommand(request, s.name, s.project?.parent ?? s.root)
+        ? ownCommand(request, s.name, s.project?.parent ?? s.root, s.project ? () => taskRoot(s) : undefined)
         : undefined
   if (own) {
     // Keep a count beside the attempt so history shows how much ran without a human answer.

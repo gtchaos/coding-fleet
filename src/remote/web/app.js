@@ -709,11 +709,12 @@ async function checkDelivery(runId, requestId) {
     view !== viewVersion ||
     data?.device !== device ||
     (selected !== runId && tab !== 1) ||
-    sessionStorage.getItem(key) !== requestId
+    (sessionStorage.getItem(key) !== requestId &&
+      ![...drafts.values()].some((draft) => draft.requestId === requestId && draft.uncertain))
   )
     return
   if (result.status === 'queued') {
-    sessionStorage.removeItem(key)
+    if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
     fleetInbox.clearSent(requestId)
     if (!runId) return openCreated(result)
     notify('Delivery confirmed')
@@ -804,7 +805,9 @@ function compose(action, target, gate) {
   const inline = action === 'chat'
   const chat = create || inline
   const stop = action === 'stop'
-  const id = JSON.stringify([device, runId, action, target])
+  // Older clients reconstruct create requests without selected repositories.
+  // Give the draft a distinct action so a rollback cannot send it in the parent.
+  const id = JSON.stringify([device, runId, create ? 'create-v2' : action, target])
   const draft = drafts.get(id) ?? { message: '' }
   drafts.set(id, draft)
   const surface = inline ? dock : sheet
@@ -841,6 +844,13 @@ function compose(action, target, gate) {
     repositories.disabled = !!draft.requestId
     const chosen = new Set(draft.members ? draft.members.split(',') : [])
     const title = add(repositories, 'legend', 'Loading repositories…')
+    const scope = add(repositories, 'p', '')
+    function showScope() {
+      scope.textContent = chosen.size
+        ? 'Isolated worktrees · ' + [...chosen].join(', ')
+        : 'No selection · chat in the original folder'
+    }
+    showScope()
     request('projects', { branch: '' }).then((result) => {
       if (!title.isConnected) return
       if (result.members?.length === 0 && !chosen.size) {
@@ -860,6 +870,7 @@ function compose(action, target, gate) {
           if (box.checked) chosen.add(name)
           else chosen.delete(name)
           draft.members = [...chosen].join(',')
+          showScope()
           fleetInbox.saveDraft(id)
         }
       }

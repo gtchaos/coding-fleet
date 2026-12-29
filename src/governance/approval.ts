@@ -64,8 +64,9 @@ export function tokenize(line: string) {
   return tokens
 }
 
-// Text for a message may come only from a regular file in the repository or the temporary directory.
-function ownFile(file: string | true, root: string) {
+// A project uses the parent only for --repo. File arguments must stay
+// inside the verified task, even when the parent itself is under /tmp.
+function ownFile(file: string | true, root: string, taskRoot?: () => string) {
   if (typeof file !== 'string' || !path.isAbsolute(file)) return false
   const real = (p: string) => {
     try {
@@ -74,15 +75,17 @@ function ownFile(file: string | true, root: string) {
       return
     }
   }
-  const target = real(file)
-  return (
-    !!target &&
-    fs.statSync(target).isFile() &&
-    [root, os.tmpdir()].some((dir) => {
+  try {
+    const target = real(file)
+    if (!target || !fs.statSync(target).isFile()) return false
+    const roots = taskRoot ? [taskRoot()] : [root, os.tmpdir()]
+    return roots.some((dir) => {
       const base = real(dir)
       return !!base && target.startsWith(base + path.sep)
     })
-  )
+  } catch {
+    return false
+  }
 }
 
 function commandLine(request: Fields): string | null | undefined {
@@ -143,7 +146,7 @@ export function autoAllow(request: Fields): string | undefined {
   return once(request)
 }
 
-export function ownCommand(request: Fields, fleet: string, root: string): string | undefined {
+export function ownCommand(request: Fields, fleet: string, root: string, taskRoot?: () => string): string | undefined {
   const input = request?.toolCall?.rawInput
   if (!input || typeof input !== 'object' || Array.isArray(input)) return
   const lines = inputKeys.filter((k) => input[k] !== undefined).map((k) => input[k])
@@ -182,7 +185,7 @@ export function ownCommand(request: Fields, fleet: string, root: string): string
   for (const [key, value] of flags) {
     const text = key.endsWith('-file') ? key.slice(0, -5) : undefined
     if (key === 'once' || !known.has(text ?? key)) return
-    if (text !== undefined && (!fileText.has(text) || !ownFile(value, root))) return
+    if (text !== undefined && (!fileText.has(text) || !ownFile(value, root, taskRoot))) return
   }
   const once = (Array.isArray(request.options) ? request.options : []).filter(
     (o: Fields) => o?.kind === 'allow_once' && typeof o.optionId === 'string',
