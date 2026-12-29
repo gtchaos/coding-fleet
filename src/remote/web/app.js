@@ -1219,10 +1219,7 @@ function compose(action, target, gate, starter) {
       mentions?.()
       delete draft.refused
       if (chat) fleetInbox.saveDraft(id)
-      if (chat) {
-        sizeField()
-        if (draft.uncertain) retryButton()
-      }
+      if (chat) sizeField()
     }
     if (draft.requestId) field.disabled = true
   }
@@ -1303,10 +1300,7 @@ function compose(action, target, gate, starter) {
         : 'Tool approvals stay on the host.',
     )
   if (!inline && !starter) sheet.showModal()
-  if (chat) {
-    sizeField()
-    if (draft.uncertain) retryButton()
-  }
+  if (chat) sizeField()
   if (!inline && !starter && field && !field.disabled) field.focus()
   function sizeField() {
     field.style.height = 'auto'
@@ -1316,9 +1310,10 @@ function compose(action, target, gate, starter) {
       !!draft.requestId ||
       field.value.trimStart().startsWith('@') ||
       (!!picker && !picker.value)
+    if (draft.uncertain) retryButton()
   }
   function retryButton() {
-    if (draft.hasFiles && !localFiles.get(draft)?.length) return
+    if ((picker && !picker.value) || (draft.hasFiles && !localFiles.get(draft)?.length)) return
     submit.textContent = 'Retry'
     submit.setAttribute('aria-label', 'Retry same message')
     submit.disabled = false

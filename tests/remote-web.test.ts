@@ -29,6 +29,7 @@ class Element extends EventTarget {
   onchange?: () => unknown
   oninput?: () => unknown
   checked = false
+  disabled = false
   onclick?: () => unknown
   classList = { toggle() {} }
   readonly tag: string
@@ -1004,7 +1005,8 @@ test('the first chat can start directly with the chosen agent and keeps its deli
 
 test('an uncertain first message can be retried with its original body and request ID', async (t) => {
   const { element, requests, stream } = remotePage(t)
-  stream(0).chats([])
+  const live = stream(0)
+  live.chats([])
   await setImmediate()
   const first = element('#content')
   const editor = first.querySelector('textarea')!
@@ -1021,6 +1023,9 @@ test('an uncertain first message can be retried with its original body and reque
   const sheet = element('dialog')
   click(sheet, 'Review and retry')
   assert.equal(sheet.querySelector('textarea')!.value, editor.value)
+  live.chats([], undefined, ['codex', 'agy'])
+  await setImmediate()
+  assert.equal(sheet.find((el) => el.textContent === 'Retry')!.disabled, false)
   const retry = click(sheet, 'Retry')
   assert.equal(requests[4].url, '/actions/create')
   assert.equal(requests[4].body, requests[1].body)
