@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { commit, git, need } from '../governance/git.ts'
 import { github } from '../integrations/github.ts'
 import { registry, deviceDirectory, scope } from '../remote/devices.ts'
-import { selectRuns, read } from '../store/store.ts'
+import { findRunById, selectRuns, read, locked } from '../store/store.ts'
 import { runId } from '../store/db/runs/run-store.ts'
 import { binding } from '../store/db/runs/binding.ts'
 import { requireProject, workspace } from '../store/workspace.ts'
@@ -62,7 +62,7 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
   requireProject(ws)
   if (action === 'repository' && !input.runId) return repository(ws.root, commit(ws.root, 'HEAD'), undefined, input)
   const runs = selectRuns(ws, undefined, true)
-  const dir = runs.list.map(runs.runDir).find((d) => runId(d) === input.runId)
+  const dir = findRunById(runs, input.runId)
   need(dir, 'Unknown Run')
   function admission() {
     authorize()
@@ -126,7 +126,8 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
       'Delivery changed',
     )
     if (action === 'merge') {
-      mergeReviewed(dir, target, admission)
+      // Serialize phone taps, without holding the Run writer through GitHub calls.
+      locked(dir, () => mergeReviewed(dir, target, admission), 'phone-merge', false)
       return { status: 'merged' }
     }
     need(action === 'publish', 'Unknown action')

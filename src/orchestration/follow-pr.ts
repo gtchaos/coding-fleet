@@ -3,7 +3,7 @@ import type { FollowAction } from '../runtime/rpc/protocol.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Fields, Fleet } from '../types.ts'
 import { alive } from '../agents/agents.ts'
-import { gate } from '../governance/audit.ts'
+import { gate, requireDetached } from '../governance/audit.ts'
 import { commit, need } from '../governance/git.ts'
 import { checks, github, GithubUnreachable } from '../integrations/github.ts'
 import { edit, read } from '../store/store.ts'
@@ -221,8 +221,10 @@ export function pollPR(dir: string, startedAt?: string) {
       'Evidence changed during follow-up',
     )
     updateReview(state, p)
-    if (action === 'merge') now.phase = 'merging'
-    else {
+    if (action === 'merge') {
+      requireDetached(state)
+      now.phase = 'merging'
+    } else {
       need(!now.rounds.includes(f.head) && mayTurn(state.leader, []), 'Repair already requested or leader paused')
       now.rounds.push(f.head)
       now.phase = 'repairing'

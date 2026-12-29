@@ -7,7 +7,7 @@ import { locked } from './lock.ts'
 export { locked }
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { loadRun, runNames, writeRun } from './db/runs/run-store.ts'
+import { loadRun, runId, runNames, writeRun } from './db/runs/run-store.ts'
 export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
 import { need, text } from '../governance/git.ts'
@@ -37,6 +37,16 @@ export function selectRuns(ws: ReturnType<typeof workspace>, only?: string, visi
   if (ws.repository) collect(folderHome(ws.root))
   const runDir = (key: string) => runs.get(key) ?? path.join(ws.home, key)
   return { ...ws, list: [...runs.keys()].sort(), runDir }
+}
+// A moved directory must not hide other Runs still visible in the workspace.
+export function findRunById(ws: ReturnType<typeof selectRuns>, id: string) {
+  return ws.list.map(ws.runDir).find((path) => {
+    try {
+      return runId(path) === id
+    } catch {
+      return false
+    }
+  })
 }
 export function read(dir: string): Fleet {
   return loadRun(dir).state

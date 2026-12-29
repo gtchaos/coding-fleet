@@ -3,10 +3,10 @@ import type { Fields, Fleet } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
 import { commit, git, need, text } from '../governance/git.ts'
-import { gate } from '../governance/audit.ts'
+import { gate, requireDetached } from '../governance/audit.ts'
 import { reviewAction } from './follow-pr.ts'
 import { quiet, repairsLeft } from '../store/rules.ts'
-import { read, edit } from '../store/store.ts'
+import { read, edit, locked } from '../store/store.ts'
 import { deliveryReport, reportMarkdown } from '../store/report.ts'
 import { actor, post } from './protocol.ts'
 import { background } from '../runtime/jobs/client.ts'
@@ -44,6 +44,7 @@ function authorize(
       commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
       'Audit or branch changed',
     )
+    requireDetached(s)
     confirm?.(grant, s)
     const matches = isDeepStrictEqual(s.publication, grant)
     if (allow) {
@@ -271,7 +272,7 @@ export function delivery(
 // It cannot take over a managed monitor or target a different repository.
 export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () => void) {
   const { number, head, repo, branch, base, audit } = target
-  const checked = () => {
+  const eligible = () => {
     const s = read(dir)
     need(
       !process.env.FLEET_ROLE &&
@@ -282,19 +283,24 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
         !s.leader?.userStopped &&
         !s.tasks.some((t) => t.gate || t.userStopped) &&
         s.pr &&
+        s.pr.state === 'OPEN' &&
         s.pr.number === number &&
         s.pr.head === head &&
         s.pr.repo === repo &&
         s.pr.branch === branch &&
         s.pr.base === base &&
-        s.audits.at(-1)?.id === audit,
+        s.audits.at(-1)?.id === audit &&
+        s.audits.at(-1)?.state === 'pass',
       'Delivery changed',
     )
-    const g = gate(dir)
-    need(g.state === 'pass' && g.commit === head && read(dir).gated === audit, 'Gate changed')
     return s
   }
-  const s = checked()
+  const checkGate = () => {
+    const g = gate(dir)
+    need(g.state === 'pass' && g.commit === head, 'Gate changed')
+  }
+  const s = eligible()
+  checkGate()
   const client = github(s.root, s.ref)
   need(client.repo === repo && client.branch === branch && client.defaultBranch() === base, 'Repository changed')
   client.checkBase(base, s.base)
@@ -318,8 +324,15 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
     latest.state === 'OPEN' && latest.baseRefOid === p.baseRefOid && reviewAction(latest, head) === 'merge',
     'Review changed',
   )
-  checked()
-  authorizeDevice()
+  checkGate()
+  // The gate walks retained worktrees. A new turn, message, archive or
+  // revocation during that walk must win before this merge is admitted.
+  locked(dir, () => {
+    const current = eligible()
+    requireDetached(current)
+    need(current.gated === audit && commit(current.root, current.ref) === head, 'Gate changed')
+    authorizeDevice()
+  })
   try {
     client.merge(number, head)
   } catch {

@@ -9,7 +9,7 @@ import { remoteAction, methods, valid } from '../../../../remote/access.ts'
 import { registry, scope, deviceDirectory } from '../../../../remote/devices.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import { binding } from '../../../../store/db/runs/binding.ts'
-import { lookupLaunch, selectRuns } from '../../../../store/store.ts'
+import { findRunById, lookupLaunch, selectRuns } from '../../../../store/store.ts'
 import { withWriteSlot } from '../../../../store/lock.ts'
 import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
@@ -47,13 +47,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
     const id = runId(dir)
     return { value: { status: 'queued', runId: id, duplicate }, runId: id, liveWake, wake: duplicate ? undefined : dir }
   }
-  const dir = ws.list.map(ws.runDir).find((path) => {
-    try {
-      return runId(path) === req.runId
-    } catch {
-      return false
-    }
-  })
+  const dir = findRunById(ws, a.runId)
   need(dir, 'Unknown Run')
   const id = a.runId
   return binding.run({ dir, id }, () =>
