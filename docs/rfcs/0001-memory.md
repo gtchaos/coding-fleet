@@ -69,7 +69,9 @@ Use the publication sequence below. Recheck policy, source grants, route, active
 
 A new Home send pins the effective index and revision at admission. Include only verified new facts or supported correction deltas through a private adapter channel. Enforce a single ordered stream. Older queued sends keep their admitted version and can never run against a session already advanced past it. A revoked version blocks dispatch.
 
-Split [leader batches](../../src/orchestration/leader.ts#L909-L949) at every binding generation, policy, audience, route or effective revision boundary, including retries and handoffs. Isolate revoked queued sends and let the owner cancel or explicitly resubmit after inspecting the new context. An adapter without safe deltas applies changes on a fresh session. The active turn never changes halfway through. Topic details remain on demand. No injection into rooms, other Bots or unattended PR work.
+Track the Home cursor by Conversation, generation and event sequence across delegated Runs. Only eligible human messages contribute. Exclude automation inputs, result cards, Run mail and imported excerpts. Never replay the Home transcript into a fresh Run session.
+
+Split chat batches at every binding generation, policy, audience, route or effective revision boundary, including retries and handoffs. Isolate revoked queued sends and let the owner cancel or explicitly resubmit after inspecting the new context. An adapter without safe deltas applies changes on a fresh session. The active turn never changes halfway through. Topic details remain on demand. No injection into rooms, other Bots or unattended PR work.
 
 ## Markdown ownership and recovery
 

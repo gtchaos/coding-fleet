@@ -57,7 +57,11 @@ Use the [same mark mapping as Orca Mobile](https://github.com/stablyai/orca/blob
 | I type a leading mention while another draft already holds content. | Resolve only a single unambiguous target. If applying the typed body would transfer attachments or replace a nonempty destination, preserve the draft and require an explicit choice. |
 | A member joins or changes account while I type. | Preserve the selected ID, selection range and draft. If the route is unavailable, disable Send and explain. Never default to the first row. |
 | I inspect Mina's history from details while composing to Lin. | Keep Lin selected. Closing details restores the same scroll anchor and keyboard focus. |
-| I send to a new member. | Commit the Run binding only on Send. Reject an old draft if the member left and rejoined before the first send. Preserve the room URL and history entry, keyboard and visible transcript. Back still goes to Chats. |
+| Mina delivers a PR. | Normal messages stay in chat. Show **Follow up on this PR** for the exact Run and **Start work** with base and fresh-session preview for callers with create and chat grants. Preserve a stale draft for explicit retargeting. |
+| I open a previous PR after starting a new Run. | Preview first. An explicit follow-up opens a separate draft labelled with that Run and PR. Returning to Home restores its chat draft. |
+| A rule posts a result. | Label the rule and execution Chat. Show a passive card with a link only if authorized. Keep the composer and selection unchanged. |
+| Lin comments on Mina’s PR. | Label the reply **Second opinion**. Show **Required review** and its status on Mina’s Run. |
+| I send to a new member. | Commit the Conversation binding only on Send. Reject an old draft if the member left and rejoined before the first send. Preserve the room URL and history entry, keyboard and visible transcript. Back still goes to Chats. |
 | The first member leaves or its Run is archived. | Keep the same room URL, title and other members. Refresh the authorized timeline. Disable Send if the selected binding retired. An empty room stays readable within the caller’s grants. |
 | A reset or rebind happens while I am offline. | Keep the old draft separate. Check any pending receipt in its original scope. Never silently transfer content to a replacement generation. |
 | A teammate asks for another agent in its reply. | Render text. Only a human selection can start a Bot delivery. |

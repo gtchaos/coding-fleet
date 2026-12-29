@@ -36,6 +36,8 @@ A Bot record reserves a [folder](https://github.com/stablyai/orca/blob/04c0f11e4
 
 ## Runtime records outside the Bot home
 
+For the later Orca `de5bc7c` domain schema, see the [table comparison](0001-chat-schema.md#source-and-scope). The SQL sketch there is a Fleet proposal.
+
 | Location | What it holds |
 | --- | --- |
 | `U/orca-profile-index.json`, `U/profiles/<profileId>/profile-state.db` | [Profile lookup](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/src/main/orca-profiles/profile-storage-paths.ts) and [state file names](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/src/shared/orca-profiles/profile-state-storage-paths.ts). [Bot writes](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/src/main/persistence/loading-store/bot-state/bot-persistence.ts#L22-L31) persist profile domains such as Bot records, order and shares. A legacy `orca-data.json` may exist. Check [active profile resolution](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/src/main/persistence/profile-state/offline-access/profile-state-active-location.ts) and the [SQLite authority](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/src/main/persistence/profile-state/profile-state-sqlite-authority.ts) for the installed version. |

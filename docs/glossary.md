@@ -37,3 +37,22 @@ A task, an attempt and the leader each have their own states. Fleet's checks dec
 | [`AttemptState`](../src/types.ts) | `running`, then one of `passed`, `failed`, `interrupted`, `timed_out`, `no_output`, `inspection_required`, `modified`, `mismatch` | Whether one attempt is still going, or how it ended. |
 | [`TaskState`](../src/types.ts) | `pending`, `claimed`, `dispatching`, `dispatch_failed`, `native`, an attempt state, `verification_failed`, `done` | Before work starts the task is waiting, reserved or starting. During and after an attempt it shows that attempt's state. `done` means the checks passed on its commit. |
 | [`LeaderState`](../src/types.ts) | `queued`, `idle`, `running`, `blocked` | Not started yet, free, in a turn, or stopped until someone acts. |
+
+## Proposed terms in [RFC 0001](rfcs/0001-fleet-bots.md#identity-and-scope)
+
+Today the dashboard addresses one Run at a time. Under the proposed [lifecycle](rfcs/0001-conversations.md), ordinary messages can start chat turns without creating a Run. The definitions above describe the current release.
+
+| Word | Proposed meaning |
+| --- | --- |
+| Chat | A view for reading and sending messages. A blank Chat can exist before any work is saved. |
+| Conversation | One recipient’s durable messages, turns and references to zero or more Runs in a workspace. |
+| Session | Native model context for a chat or an individual assignment. A delegated leader starts fresh. |
+| Turn | One execution attempt owned by a Conversation or Run. |
+| Run | One independently tracked objective with its own execution policy, mailbox and outcome. It may include several Tasks and repairs. |
+| Automation | A rule specifying a trigger, execution Chat, action and result destination. |
+| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
+| Bot | A recurring teammate with a profile identity and separately granted workspace access. |
+| Home | The owner’s default conversation with one Bot in an authorized workspace. |
+| Room | A shared view of separate recipient conversations. Each recipient can have independent Runs. |
+| Binding | An explicit association of a Bot with a workspace or a recipient with a conversation. |
+| Generation | A counter that invalidates stale references after workspace rebinding, conversation reset or member replacement. Starting a Run leaves it unchanged. |
