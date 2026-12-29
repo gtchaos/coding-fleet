@@ -22,6 +22,8 @@ In [#239](https://github.com/gtchaos/coding-fleet/pull/239), [openExtras](../../
 | More | Available tools and host controls only | Code, hosts and terminal retain existing grants. No separate always-visible Bots or attachments tab. |
 | Code and Files | Repository, file name, line numbers and content | Revisions and actions only where applicable. GitHub PR, files and checks remain ordinary HTTPS destinations. |
 
+Keep [automatic memory](0001-memory.md) out of the normal chat flow. No approval sheet or Activity item for a learned preference. If a paired device has explicit permission to contribute, disclose that scope in Home details. Never list the saved notes or their sources on Remote.
+
 Use the system typeface, a neutral canvas, one subdued surface for the person's message and unboxed agent prose. Align agent text with the reading margin. The byline combines the product mark, Bot name and quiet time. A timestamp or color alone never conveys a required decision. Use a single accent for action and selection. No permanent “Live” badge in a healthy chat. Show loss of connectivity or stale state where it changes what the user can do.
 
 Start with 16 px page insets, 4/8/12/16/24 px spacing, 15–16 px body, 13 px metadata and a 16 px editable field. Controls have at least a 44 × 44 CSS pixel hit area. Support system light and dark appearance, safe areas, increased text and long names. Truncate only when a full label remains available. Check contrast and focus in each theme. These values adapt [Orca's theme](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/mobile/src/theme/mobile-theme.ts#L278-L338).
