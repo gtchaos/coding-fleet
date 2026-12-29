@@ -15,7 +15,8 @@ CREATE TABLE conversation_items (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply')),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work')),
+  run_id TEXT UNIQUE REFERENCES runs(id),
   body TEXT NOT NULL,
   caller TEXT,
   request_id TEXT,
@@ -27,10 +28,12 @@ CREATE TABLE conversation_items (
   FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
   CHECK((kind='reply')=(caller IS NULL)),
   CHECK((kind='reply')=(request_id IS NULL)),
-  CHECK(kind!='reply' OR attempt_id IS NOT NULL)
+  CHECK(kind!='reply' OR attempt_id IS NOT NULL),
+  CHECK((kind='work')=(run_id IS NOT NULL)),
+  CHECK(kind!='work' OR attempt_id IS NULL)
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
-CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL;
+CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind!='work';
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
 CREATE TABLE conversation_attempts (

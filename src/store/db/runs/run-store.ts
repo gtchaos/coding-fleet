@@ -7,6 +7,7 @@ import { need } from '../../../governance/git.ts'
 import type { Fields, Run } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
+import { linkWork } from '../conversations.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
@@ -95,6 +96,7 @@ export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeo
         startRequest?.key ?? null,
         startRequest?.request ?? null,
       )
+      if (startRequest?.origin) linkWork(db, startRequest.origin, run)
     }
     saveTasks(db, run, tasks, previous?.state.tasks ?? [])
     saveMessages(db, run, mail ?? [], previous?.state.mail ?? [])

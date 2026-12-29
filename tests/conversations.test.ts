@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
-import { testFolder } from './helpers.ts'
+import { repo, testFolder } from './helpers.ts'
+import { startWork } from '../src/orchestration/leader.ts'
+import { callers } from '../src/orchestration/caller.ts'
+import { findRunById, read, selectRuns } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
@@ -18,6 +21,96 @@ function setup(t: TestContext) {
 }
 
 const first = { request: 'start', body: 'What changed?\nGive me the details.' }
+
+function project(t: TestContext) {
+  const r = repo(t)
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  r.stub('codex', "throw Error('Admission cannot launch the agent')")
+  const ws = workspace(r.cwd)
+  transaction((db) => db.exec(conversationTables))
+  const chat = conversations(ws, 'owner')
+  const { conversation } = chat.send(first)
+  const request = { conversation, request: 'a', base: r.base, agent: 'codex' as const, goal: 'Implement A' }
+  return { r, ws, chat, request }
+}
+
+test('one discussion starts two independent Runs, and launch retry keeps the approved objective and base', async (t) => {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const turn = chat.claim(conversation)!
+  const a = await startWork(r.cwd, 'owner', request)
+  const b = await startWork(r.cwd, 'owner', { ...request, request: 'b', goal: 'Implement B' })
+  assert.notEqual(a.run, b.run)
+  assert.equal(a.duplicate, false)
+  const runs = selectRuns(ws)
+  assert.equal(runs.list.length, 2)
+  for (const [id, goal] of [
+    [a.run, 'Implement A'],
+    [b.run, 'Implement B'],
+  ]) {
+    const state = read(findRunById(runs, id)!)
+    assert.equal(state.base, r.base)
+    assert.equal(state.leader.goal, goal)
+    assert.deepEqual(state.leader.attempts, [])
+    assert.deepEqual(
+      state.mail.map((item) => item.body),
+      [goal],
+    )
+    assert.equal(state.autoPublish, undefined)
+  }
+  chat.submitting(turn)
+  chat.accepted(turn)
+  chat.settle(turn, 'done')
+  assert.deepEqual(chat.work(), [])
+  assert.equal(chat.claim(conversation), undefined)
+  assert.deepEqual(
+    chat
+      .history(conversation)
+      ?.filter((item) => item.from === 'work')
+      .map((item) => item.run),
+    [a.run, b.run],
+  )
+  fs.writeFileSync(r.cwd + '/new', 'advanced')
+  r.commit(r.cwd)
+  await assert.rejects(startWork(r.cwd, 'owner', { ...request, request: 'c' }), /Work base changed/)
+  await assert.rejects(startWork(r.cwd, 'owner', { ...request, goal: 'changed' }), /different request/)
+  await assert.rejects(startWork(r.cwd, 'owner', { ...request, request: first.request }), /Request changed/)
+  await assert.rejects(startWork(r.cwd, 'other', request), /Unknown conversation/)
+  await assert.rejects(
+    callers.run({ role: 'leader' }, () => startWork(r.cwd, 'owner', request)),
+    /Only the owner/,
+  )
+  transaction((db) => db.prepare('UPDATE conversations SET paused=1 WHERE id=?').run(conversation))
+  await assert.rejects(startWork(r.cwd, 'owner', { ...request, request: 'new' }), /paused/)
+  assert.deepEqual(await startWork(r.cwd, 'owner', request), { ...a, duplicate: true })
+  assert.equal(selectRuns(ws).list.length, 2)
+})
+
+test('a failed work link rolls back the Run, objective, receipt and directory together', async (t) => {
+  const { r, ws, chat, request } = project(t)
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER no_link BEFORE INSERT ON conversation_items WHEN NEW.kind='work'
+    BEGIN SELECT RAISE(ABORT,'cannot link work'); END`),
+  )
+  await assert.rejects(startWork(r.cwd, 'owner', request), /cannot link work/)
+  assert.deepEqual(selectRuns(ws).list, [])
+  assert.deepEqual(fs.readdirSync(ws.home), [])
+  assert.equal(chat.history(request.conversation)?.length, 1)
+  assert.equal(
+    query((db) => db.prepare('SELECT count(*) AS n FROM messages').get()?.n),
+    0,
+  )
+  transaction((db) => db.exec('DROP TRIGGER no_link'))
+  assert.equal((await startWork(r.cwd, 'owner', request)).duplicate, false)
+  assert.deepEqual(
+    query((db) => db.prepare('PRAGMA foreign_key_check').all()),
+    [],
+  )
+})
 
 test('two hosts race the first send and turn, then a restarted host recovers the receipt and full reply without a Run', async (t) => {
   const { cwd, env, chat } = setup(t)
