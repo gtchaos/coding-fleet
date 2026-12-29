@@ -797,3 +797,9 @@ nav button[hidden] {
   background: #151721;
   color: #f6f5fd;
 }
+.device iframe {
+  width: 100%;
+  height: 60dvh;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}

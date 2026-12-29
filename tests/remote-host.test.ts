@@ -135,3 +135,41 @@ test('mobile worktrees are generated on the host and PTY input is fenced by devi
   pty.stop('phone')
   assert.equal((await run('read')).status, 'closed')
 })
+
+test('agent commands are host-defined, single use and never expose raw account output', async (t) => {
+  const r = repo(t)
+  const { agentManager, previewOrigins } = await import('../src/remote/agents.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const ws = workspace(r.cwd)
+  const original = process.env.PATH
+  t.after(() => {
+    process.env.PATH = original
+  })
+  process.env.PATH = r.env.PATH
+  const fs = await import('node:fs')
+  fs.writeFileSync(
+    r.bin + '/codex',
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.2.3; else echo "Logged in PRIVATE"; fi\n',
+    { mode: 0o700 },
+  )
+  const manager = agentManager([
+    {
+      tool: 'codex',
+      label: 'stable',
+      action: 'update',
+      program: process.execPath,
+      args: ['-e', 'console.log("PRIVATE")'],
+    },
+  ])
+  const state = await manager.list(ws)
+  assert.equal(state.agents[0].auth, 'Signed in')
+  assert.equal(state.agents[0].version, '1.2.3')
+  assert.doesNotMatch(JSON.stringify(state), /PRIVATE|program/)
+  const a = { id: state.agents[0].actions[0].id, revision: state.revision }
+  await assert.rejects(manager.start(ws, a, () => false))
+  assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
+  await assert.rejects(manager.start(ws, a, () => true))
+  assert.throws(() => previewOrigins(['http://localhost:8080']))
+  assert.throws(() => previewOrigins(['https://preview.example/?secret=1']))
+  assert.deepEqual(previewOrigins(['https://preview.example']), ['https://preview.example'])
+})

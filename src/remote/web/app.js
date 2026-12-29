@@ -583,6 +583,8 @@ function render() {
   }
   if (tab === 2) {
     hostDirectory(content)
+    previews(content)
+    if (data.allow.includes('agents')) agentCard(content)
     if (data.allow.includes('maintain')) hostCard(add(content, 'section', '', 'device'))
     const card = add(content, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')

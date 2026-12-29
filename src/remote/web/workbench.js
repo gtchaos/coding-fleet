@@ -248,3 +248,79 @@ function terminalView(parent) {
   }
   run('read')
 }
+
+function agentCard(parent) {
+  const card = add(parent, 'section', '', 'device')
+  add(card, 'strong', 'Agents and accounts')
+  const load = async () => {
+    card.replaceChildren()
+    add(card, 'strong', 'Checking native CLIs…')
+    const state = await request('agents', {})
+    if (!card.isConnected) return
+    card.replaceChildren()
+    add(card, 'strong', 'Agents and accounts')
+    add(card, 'p', state.result || 'Sign in using the CLI on the host. Usage covers all projects over the last year.')
+    for (const a of state.agents ?? []) {
+      add(card, 'h2', a.tool + ' · ' + (a.version ?? 'Version unknown'))
+      add(
+        card,
+        'p',
+        a.vendor +
+          ' · ' +
+          a.auth +
+          ' · ' +
+          (a.tokens === undefined ? 'Usage unavailable' : a.tokens.toLocaleString() + ' tokens'),
+      )
+      if (a.report) {
+        add(card, 'small', 'Reported ' + new Date(a.report.time).toLocaleString())
+        for (const limit of a.report.limits) {
+          const line = add(
+            card,
+            'p',
+            limit.name + ' · ' + (limit.usedPercent === undefined ? 'Unknown' : limit.usedPercent + '% used'),
+          )
+          if (limit.resetsAt) add(line, 'small', ' · resets ' + new Date(limit.resetsAt).toLocaleString())
+        }
+      } else add(card, 'small', 'Quota unavailable')
+      for (const action of a.actions) {
+        const label = (action.action === 'update' ? 'Update ' : 'Switch to ') + action.label
+        const control = button(card, label, async () => {
+          if (!window.confirm(label + ' for ' + a.tool + ' on this host?')) return
+          control.disabled = true
+          const result = await request('agentAction', { id: action.id, revision: state.revision })
+          if (result.status !== 'requested') notify('Check host activity and refresh before retrying.')
+          if (card.isConnected) load()
+        })
+        control.disabled = state.busy
+      }
+    }
+    if (!state.agents?.length) add(card, 'p', state.agents ? 'No agents installed' : 'Status unavailable')
+    button(card, 'Refresh', load)
+    if (state.busy)
+      setTimeout(() => {
+        if (card.isConnected) load()
+      }, 3500)
+  }
+  button(card, 'Check accounts and usage', load)
+}
+function previews(parent) {
+  if (!data.previews?.length) return
+  const card = add(parent, 'section', '', 'device')
+  add(card, 'strong', 'Browser previews')
+  const panel = add(card, 'div', '')
+  for (const origin of data.previews) {
+    button(card, new URL(origin).host, () => {
+      panel.replaceChildren()
+      const link = add(panel, 'a', 'Open in browser ↗')
+      link.href = origin
+      link.rel = 'noopener noreferrer'
+      link.target = '_blank'
+      button(panel, 'Close', () => panel.replaceChildren())
+      const frame = add(panel, 'iframe', '')
+      frame.title = 'Preview ' + origin
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms')
+      frame.referrerPolicy = 'no-referrer'
+      frame.src = origin
+    })
+  }
+}

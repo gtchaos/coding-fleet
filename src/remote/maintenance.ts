@@ -11,6 +11,7 @@ export function maintenance(
   manager: Manager | undefined,
   shutdown: () => void,
   signal: AbortSignal,
+  agentBusy = () => false,
 ) {
   let revision = randomUUID()
   let latest: string | undefined
@@ -88,13 +89,17 @@ export function maintenance(
   return {
     status,
     switching: () => switching,
+    busy: () => busy,
     start(action: string, token: string, instance: string, wait: boolean, authorized: () => boolean) {
       need(authorized(), 'Access revoked')
       if (action === 'cancel' && token === revision && busy) {
         cancel?.abort()
         return { status: 'requested' }
       }
-      need(!busy && revision === token && typeof instance === 'string' && typeof wait === 'boolean', 'Refresh first')
+      need(
+        !agentBusy() && !busy && revision === token && typeof instance === 'string' && typeof wait === 'boolean',
+        'Refresh first',
+      )
       need(
         action === 'restart' ||
           (manager &&

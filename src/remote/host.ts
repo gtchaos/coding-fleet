@@ -1,3 +1,4 @@
+import type { agentManager } from './agents.ts'
 import { shells } from './terminal.ts'
 import { projects } from './projects.ts'
 import { operate } from '../runtime/jobs/client.ts'
@@ -9,6 +10,8 @@ import type { Fields } from '../types.ts'
 import { need } from '../governance/git.ts'
 
 const routes: Record<string, [Capability | 'observe', ...string[]]> = {
+  agents: ['agents'],
+  agentAction: ['agents', 'id', 'revision'],
   projects: ['projects', 'branch'],
   terminal: ['terminal', 'op', 'id', 'seq', 'input', 'tree'],
   repository: ['code', 'kind', 'runId', 'head', 'path'],
@@ -24,6 +27,7 @@ export function hostActions(
   ws: ReturnType<typeof workspace>,
   origin: string,
   push: ReturnType<typeof notifications>,
+  agents: ReturnType<typeof agentManager>,
   host?: ReturnType<typeof maintenance>,
 ) {
   const terminals = shells(ws)
@@ -45,6 +49,11 @@ export function hostActions(
         'Invalid request',
       )
       switch (name) {
+        case 'agents':
+          return agents.list(ws)
+        case 'agentAction':
+          need(!host?.busy(), 'Busy')
+          return agents.start(ws, a, () => !host?.busy() && authorized())
         case 'terminal':
           return terminals.terminal(device, a, authorized)
         case 'projects':

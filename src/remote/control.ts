@@ -13,6 +13,7 @@ import { acquire } from '../store/lock.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
 import { deviceDirectory, registry, scope } from './devices.ts'
+import { agentManager, previewOrigins, type AgentCommand } from './agents.ts'
 import { maintenance } from './maintenance.ts'
 import { supervise, type Manager } from './supervisor.ts'
 import { gateway } from './server.ts'
@@ -60,6 +61,8 @@ function endpoint(value: string | undefined, port: number) {
 function remoteDefaults(): {
   port?: number
   origin?: string
+  previews?: string[]
+  agentCommands?: AgentCommand[]
   projects?: { workspace: string; origin: string; port: number }[]
 } {
   const file = path.join(os.homedir(), '.coding-fleet', 'settings.json')
@@ -132,7 +135,10 @@ export async function remote(action: string | undefined, id: string | undefined,
   need(release, 'Fleet Remote is already running')
   try {
     const controller = new AbortController()
-    const host = maintenance(ws, manager, shutdown, controller.signal)
+    const agents = agentManager(defaults.agentCommands)
+    const previews = previewOrigins(defaults.previews)
+    need(!endpoints.some((e) => previews.includes(e.origin.origin)), 'Use separate origins for preview apps')
+    const host = maintenance(ws, manager, shutdown, controller.signal, agents.busy)
     const listeners = endpoints.map(({ origin, port, ws }) => {
       const devices = registry(dir, scope(ws, origin.origin))
       const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
@@ -141,7 +147,7 @@ export async function remote(action: string | undefined, id: string | undefined,
         origin: origin.origin,
         port,
         devices,
-        ...gateway(ws, origin, devices, host, projects),
+        ...gateway(ws, origin, devices, host, projects, agents, previews),
       }
     })
     function invitation(

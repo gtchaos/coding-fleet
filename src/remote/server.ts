@@ -10,6 +10,7 @@ import { isAction, methods, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
+import { agentManager } from './agents.ts'
 import { notifications } from './push.ts'
 import { hostActions } from './host.ts'
 import type { maintenance } from './maintenance.ts'
@@ -41,6 +42,8 @@ export function gateway(
   devices: ReturnType<typeof registry>,
   host?: ReturnType<typeof maintenance>,
   projects?: { name: string; origin: string }[],
+  agents = agentManager(),
+  previews: string[] = [],
 ) {
   const key = scope(ws, origin.origin)
   function active(device: string) {
@@ -51,7 +54,7 @@ export function gateway(
     }
   }
   const push = notifications(ws, key, active)
-  const actions = hostActions(ws, origin.origin, push, host)
+  const actions = hostActions(ws, origin.origin, push, agents, host)
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
@@ -88,6 +91,7 @@ export function gateway(
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
+        previews: devices.permissions(id).includes('projects') ? previews : undefined,
         projects: devices.permissions(id).includes('projects') ? projects : undefined,
         device: id,
         allow: devices.permissions(id),
@@ -113,7 +117,8 @@ export function gateway(
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      (previews.length ? 'frame-src ' + previews.join(' ') + '; ' : '') +
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
