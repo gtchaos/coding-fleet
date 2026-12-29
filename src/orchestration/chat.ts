@@ -62,13 +62,14 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
         { ...cleanEnv(), FLEET_ROLE: ':chat', FLEET_TURN: token },
         { old, token, auto: false, signal: controller.signal },
       )
+      if (live.pid && writer) writer.track(live.pid)
       controller.signal.throwIfAborted()
       const id = live.sessionId
       need(id && (!old || old === id) && (!live.requestedId || live.requestedId === id), 'Unconfirmed chat session')
       need(scope === storage(), 'Native storage changed')
       writer ??= claimSession(conversation, 'chat', agent, id, { live: true, fresh: true })
       need(writer, 'Missing session writer')
-      if (live.pid) writer.track(live.pid)
+      if (live.pid && !old) writer.track(live.pid)
       sessions.set(conversation, { live, writer })
       return live
     } catch (error) {
@@ -83,7 +84,12 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     }
   }
 
+  // If SQLite rejects a completed reply, retry only that write. On host loss
+  // the durable submitting phase still fences every subsequent model call.
+  const pending = new Map<string, () => string>()
   async function turn(conversation: string, onDelta?: (delta: string) => void) {
+    const save = pending.get(conversation)
+    if (save) return save()
     const claim = store.claim(conversation)
     if (!claim) return
     let live: LiveSession
@@ -98,9 +104,9 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     }
     const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
     const preview = previewWriter(log(claim.attempt))
-    let accepted = false
+    let result
     try {
-      const result = await live.turn(
+      result = await live.turn(
         claim.body,
         {
           onSession(id) {
@@ -121,17 +127,25 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
       if (result.session) witness(attempt, result.session)
       need(identified(attempt), 'Mismatched chat session')
       need(result.ok, 'Chat submission needs reconciliation')
-      store.accepted(claim)
-      accepted = true
-      return store.settle(claim, result.answer, result.tokens)
     } catch (error) {
       close(conversation)
-      // No failure after the submission boundary can safely requeue the input.
-      if (!accepted) store.hold(claim, attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain')
+      store.hold(claim, attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain')
       throw error
     } finally {
       preview.close()
     }
+    const body = result.answer.toWellFormed().replaceAll('\0', '�')
+    const tokens =
+      result.tokens !== undefined && Number.isSafeInteger(result.tokens) && result.tokens >= 0
+        ? result.tokens
+        : undefined
+    const persist = () => {
+      const reply = store.settle(claim, body, tokens)
+      pending.delete(conversation)
+      return reply
+    }
+    pending.set(conversation, persist)
+    return persist()
   }
 
   return {
@@ -173,6 +187,7 @@ function previewWriter(file: string) {
       if (fd === undefined) return
       try {
         fs.closeSync(fd)
+        fs.unlinkSync(file)
       } catch {
         /* No execution state lives in this file. */
       }

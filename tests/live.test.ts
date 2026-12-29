@@ -558,8 +558,16 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
     assert.throws(() => chatHost(ws, 'owner', { ...agent, model: 'other' }).send(next), /route changed/)
     await assert.rejects(b.turn(conversation), /already controlled/)
     const logs = path.join(r.tmp, '.coding-fleet', 'chat-logs')
+    assert.deepEqual(fs.readdirSync(logs), [])
     fs.rmSync(logs, { recursive: true })
     fs.writeFileSync(logs, 'unavailable')
+    transaction((db) =>
+      db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_items WHEN NEW.kind='reply'
+      BEGIN SELECT RAISE(ABORT,'no space'); END`),
+    )
+    await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(await b.turn(conversation), undefined)
+    transaction((db) => db.exec('DROP TRIGGER full'))
     await a.turn(conversation)
     assert.equal(a.history(conversation)?.at(-1)?.body, answer)
     assert.equal(fs.readFileSync(starts, 'utf8'), `${pid}\n${pid}\n`)
@@ -609,8 +617,14 @@ test('a live chat never repeats an uncertain submission or silently continues on
     a.close(conversation)
     await until(() => !running(Number(fs.readFileSync(starts, 'utf8'))), 'first protocol child to exit')
     a.send({ conversation, request: 'second', body: 'Two' })
-    r.stub('codex', slowCodex(starts, go, '', '', { session: '12345678-1234-1234-1234-123456789abd' }))
+    const wrong = starts + '.wrong'
+    r.stub(
+      'codex',
+      `require('fs').writeFileSync(${JSON.stringify(wrong)},String(process.pid));` +
+        slowCodex(starts, go, '', '', { session: '12345678-1234-1234-1234-123456789abd' }),
+    )
     await assert.rejects(a.turn(conversation), /Unconfirmed chat session/)
+    await until(() => !running(Number(fs.readFileSync(wrong, 'utf8'))), 'mismatched child to exit')
     assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n')
     r.stub('codex', slowCodex(starts, go, '', '', { loseReply: true }))
     await assert.rejects(a.turn(conversation), /reconciliation/)

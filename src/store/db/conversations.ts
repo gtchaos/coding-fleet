@@ -255,7 +255,9 @@ export function conversations(
         need(previous.body === body, 'Reply changed')
         return String(previous.id)
       }
-      advance(db, turn, 'accepted', 'settled')
+      // The live protocol confirms acceptance with its final result. Store both
+      // facts in this commit; no accepted-but-missing reply on a failed insert.
+      advance(db, turn, native ? 'submitting' : 'accepted', 'settled')
       if (tokens !== undefined)
         db.prepare('UPDATE conversation_attempts SET tokens=? WHERE id=?').run(tokens, turn.attempt)
       const reply = generateId('reply')
@@ -322,6 +324,7 @@ export function conversations(
       })
     },
     accepted(turn: Turn) {
+      need(!native, 'Live acceptance requires a final result')
       transaction((db) => {
         advance(db, turn, 'submitting', 'accepted')
       })
