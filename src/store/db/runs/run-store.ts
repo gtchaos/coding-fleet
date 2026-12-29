@@ -103,7 +103,10 @@ export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeo
     saveMessages(db, run, mail ?? [], previous?.state.mail ?? [])
     if (previous?.follow) {
       const next = mail[previous.state.mail.length]
-      need(next?.to === 'leader' && next.from === 'user' && next.kind === 'message' && next.key, 'Missing follow-up')
+      need(
+        next?.to === 'leader' && next.from === 'user' && (next.kind === 'message' || next.kind === 'reply') && next.key,
+        'Missing follow-up',
+      )
       recordFollowUp(db, previous.follow, run, next.id)
     }
   })

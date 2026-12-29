@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import { repo, testFolder } from './helpers.ts'
-import { followWork, startWork } from '../src/orchestration/leader.ts'
+import { askOwner, followWork, startWork } from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { edit, findRunById, read, selectRuns } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
@@ -126,6 +126,96 @@ test('follow-up targets A after B starts; a retry cannot change Run, conversatio
   assert.deepEqual(follow(), receipt)
   assert.throws(() => follow({ request: 'paused', transferId: 'latest' }), /paused/)
   assert.equal(read(dir).mail.length, 2)
+})
+
+test('a linked leader queues one attributed owner question; answering it targets only that question and Run', async (t) => {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const { run } = await startWork(r.cwd, 'owner', request)
+  const b = await startWork(r.cwd, 'owner', { ...request, request: 'b' })
+  const dir = findRunById(selectRuns(ws), run)!
+  const first = chat.claim(conversation)!
+  chat.submitting(first)
+  chat.accepted(first)
+  chat.settle(first, 'ok')
+  edit(dir, (s) => {
+    s.leader.state = 'running'
+    s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
+  })
+  const ask = () => callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which API?', 'ask'))
+  assert.throws(() => askOwner(dir, 'Which API?', 'ask'), /Only a running leader/)
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_items WHEN NEW.kind='question'
+ BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  assert.throws(ask, /no space/)
+  assert.equal(read(dir).mail.length, 1)
+  transaction((db) => db.exec('DROP TRIGGER full'))
+  const question = ask().id
+  assert.equal(ask().id, question)
+  edit(dir, (s) => {
+    s.leader.state = 'idle'
+    s.leader.attempts.at(-1).state = 'passed'
+  })
+  const history = chat.history(conversation)!
+  assert.equal(history.filter((x) => x.from === 'leader').length, 1)
+  assert.deepEqual(history.at(-1), { from: 'leader', id: history.at(-1)?.id, run, question, body: 'Which API?' })
+  const input = conversations(ws, 'owner').claim(conversation)!
+  assert.deepEqual(input.source, { run, question })
+  chat.submitting(input)
+  chat.accepted(input)
+  chat.settle(input, 'Let the owner choose')
+  assert.deepEqual(chat.work(), [])
+  assert.equal(read(dir).mail.at(-1)?.ack, undefined)
+  const draft = { conversation, run, question, request: 'answer', transferId: null, body: 'v2' }
+  const answer = (changes = {}) => followWork(r.cwd, 'owner', { ...draft, ...changes })
+  assert.throws(() => answer({ run: b.run }), /Unknown or answered/)
+  assert.throws(() => answer({ question: read(dir).mail[0].id }), /Unknown or answered/)
+  const receipt = answer()
+  assert.deepEqual(answer(), receipt)
+  assert.throws(() => answer({ request: 'again' }), /Unknown or answered/)
+  assert.throws(() => answer({ question: undefined }), /different event/)
+  assert.equal(read(dir).mail.at(-1)?.reply, question)
+  assert.equal(read(dir).mail.at(-1)?.to, 'leader')
+  assert.deepEqual(chat.work(), [])
+})
+
+test('a new attempt on the same warm session retires the draft; deleting the source fences claimed question text', async (t) => {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const { run } = await startWork(r.cwd, 'owner', request)
+  const dir = findRunById(selectRuns(ws), run)!
+  const initial = chat.claim(conversation)!
+  chat.submitting(initial)
+  chat.accepted(initial)
+  chat.settle(initial, 'ok')
+  edit(dir, (s) => {
+    s.leader.state = 'running'
+    s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
+  })
+  const question = callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which API?', 'ask')).id
+  const input = chat.claim(conversation)!
+  const target = edit(dir, (s) => {
+    s.leader.state = 'idle'
+    s.leader.attempts.at(-1).state = 'passed'
+    s.leader.attempts.push({ id: 'turn2', live: 'warm', state: 'passed' })
+    confirm(s.mail[0], 'leader')
+    return s.name
+  })
+  assert.throws(
+    () => followWork(r.cwd, 'owner', { conversation, run, question, request: 'stale', transferId: null, body: 'v2' }),
+    /Stale leader question/,
+  )
+  edit(dir, (s) => {
+    delete s.leader.attempts.at(-1).live
+  })
+  const signal = new AbortController().signal
+  await storage(ws, { action: 'archive', target }, signal)
+  await storage(ws, { action: 'delete', target, confirm: true }, signal)
+  assert.throws(() => chat.submitting(input), /Question removed/)
+  chat.release(input)
+  assert.deepEqual(chat.work(), [])
+  assert.equal(chat.history(conversation)?.at(-1)?.body, '')
 })
 
 test('archiving fences new follow-ups, deleting a Run retires the launch and follow-up keys but not the chat', async (t) => {

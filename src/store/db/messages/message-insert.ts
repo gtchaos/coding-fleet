@@ -37,6 +37,15 @@ export function saveMessages(db: DatabaseSync, run: string, mail: Message[], pre
         JSON.stringify(runtime),
       )
       recordReceipt(db, run, m)
+      if (kind === 'question' && from === 'leader' && to === 'user') {
+        // Only the linked conversation may receive the question. Keep its
+        // text in the Run so deleting the source revokes access to the body.
+        const queued = db
+          .prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,message_id)
+          SELECT ?,conversation_id,'question','',? FROM conversation_items WHERE kind='work' AND run_id=?`)
+          .run('question:' + id, id, run)
+        need(queued.changes === 1, 'Missing conversation for owner question')
+      }
     }
     saveDelivery(db, run, m, old)
   }
