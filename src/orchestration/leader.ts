@@ -38,7 +38,9 @@ import {
   resting,
 } from './protocol.ts'
 import { optionalRun, lookupLaunch, locked, id, location, read, edit, save, task } from '../store/store.ts'
-import { workspaceHead, requireProject } from '../store/workspace.ts'
+import { workspace, workspaceHead, requireProject } from '../store/workspace.ts'
+import { conversations, type WorkOrigin } from '../store/db/conversations.ts'
+import { runId } from '../store/db/runs/run-store.ts'
 import { progress } from '../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../store/rules.ts'
 import { adapters } from '../agents/adapters.ts'
@@ -151,12 +153,44 @@ export function choose(repo: string, a: Fields, draft = false) {
   return route({ tool, provider: a.provider, model: a.model, effort: a.effort, transport: a.transport })
 }
 
+// Phase 0: an explicit local delegation of the approved brief only. No transcript,
+// chat session, publication grant or arbitrary launch options cross the boundary.
+export async function startWork(
+  repo: string,
+  owner: string,
+  {
+    conversation,
+    request,
+    base,
+    goal,
+    agent,
+  }: { conversation: string; request: string; base: string; goal: string; agent: Tool },
+) {
+  need(!caller().role, 'Only the owner can start work')
+  validateKey(request)
+  const origin = conversations(workspace(repo), owner).origin(conversation, request, base)
+  const key =
+    'work:' +
+    createHash('sha256')
+      .update(JSON.stringify([owner, request]))
+      .digest('hex')
+  const { dir, duplicate } = await start(
+    repo,
+    { agent, key, permissions: 'ask', multiline: true },
+    goal,
+    undefined,
+    origin,
+  )
+  return { run: runId(dir), duplicate }
+}
+
 // A retry reads the original receipt even if its CLI disappeared or HEAD advanced.
 export async function start(
   repo: string,
   a: Fields,
   goal: string,
   host?: { home: string; agent?: Route; authorize: () => void; uploads?: { digest: string; files: DraftAttachment[] } },
+  origin?: WorkOrigin,
 ) {
   need(!a.team || host, 'Team membership requires a remote launch')
   if (a.key === undefined) return { dir: await bootstrap(repo, a, goal), duplicate: false }
@@ -179,6 +213,7 @@ export async function start(
     ...(a.members === undefined ? [] : [a.members]),
     ...(host && a.team ? [{ team: a.team }] : []),
     ...(host?.uploads ? [{ attachments: host.uploads.digest }] : []),
+    ...(origin ? [origin] : []),
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
@@ -206,7 +241,7 @@ export async function start(
           a,
           goal,
           agent,
-          { key: a.key, request },
+          { key: a.key, request, origin },
           host?.uploads?.files,
           host?.home,
           host?.authorize,
@@ -235,7 +270,7 @@ export async function createRun(
   a: Fields,
   goal: string,
   agent: Route,
-  startRequest?: { key: string; request: string },
+  startRequest?: { key: string; request: string; origin?: WorkOrigin },
   images?: DraftAttachment[],
   expectedHome?: string,
   authorize: () => void = () => {},
@@ -264,6 +299,12 @@ export async function createRun(
     leader,
     permissions: a.permissions ?? 'auto',
     autoPublish: a.publish,
+  }
+  const origin = startRequest?.origin
+  if (origin) {
+    need(origin.base === state.base, 'Work base changed. Confirm the new commit before starting.')
+    const current = conversations(ws, origin.owner).origin(origin.conversation, origin.request, origin.base)
+    need(current.scope === origin.scope, 'Workspace changed')
   }
   const first = post(state as Run, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
