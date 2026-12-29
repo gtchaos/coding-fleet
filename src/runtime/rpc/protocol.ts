@@ -9,6 +9,8 @@ export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
 }
 export type DashboardMethod =
   | RemoteMethod
+  | 'runtimeStatus'
+  | 'restartIdle'
   | 'watch'
   | 'screen'
   | 'inspect'

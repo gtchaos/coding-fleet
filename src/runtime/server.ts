@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type Socket } from 'node:net'
 import fs from 'node:fs'
@@ -33,6 +34,8 @@ export async function serve(idleMs = 60000) {
   }
   setTimeout(maintain, 1500).unref()
   setInterval(maintain, 60000).unref()
+  const instance = randomUUID()
+  let inFlight = 0
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
@@ -51,7 +54,7 @@ export async function serve(idleMs = 60000) {
       close()
       process.exit(0)
     })
-    for (const peer of clients) peer.end()
+    for (const peer of clients) if (!peer.writableEnded) peer.end()
     setTimeout(() => {
       for (const peer of clients) peer.destroy()
     }, 2000).unref()
@@ -82,6 +85,15 @@ export async function serve(idleMs = 60000) {
       try {
         const parsed = JSON.parse(frame)
         id = parsed.id
+        // Admit retirement only on the listener itself. No async gap between checking
+        // ongoing requests (including disconnected writers) and closing admission.
+        if (parsed.request.method === 'runtimeStatus' || parsed.request.method === 'restartIdle') {
+          const busy = holding() || clients.size > 1 || inFlight > 0
+          const retiring = parsed.request.method === 'restartIdle' && !busy && parsed.request.args.instance === instance
+          peer.end(JSON.stringify({ id, result: { value: { instance, busy, retiring } } }) + '\n')
+          if (retiring) stop()
+          return
+        }
         const streaming = parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
         peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()
@@ -103,7 +115,12 @@ export async function serve(idleMs = 60000) {
           })
         }
         const { runId, dir, args } = parsed.request
-        const result = await (runId ? binding.run({ dir: dir ?? args?.dir, id: runId }, invoke) : invoke())
+        inFlight++
+        const result = await (runId ? binding.run({ dir: dir ?? args?.dir, id: runId }, invoke) : invoke()).finally(
+          () => {
+            inFlight--
+          },
+        )
         if (peer.writableEnded) return
         const reply = JSON.stringify({ id, result }) + '\n'
         if (parsed.request.method === 'watch') {

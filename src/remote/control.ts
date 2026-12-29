@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
 import { imageProtocol, pairing } from './pairing.ts'
 import { tailscale } from './tailscale.ts'
-import { capabilities, grants } from './access.ts'
+import { conversationGrants, grants } from './access.ts'
 import path from 'node:path'
 import net from 'node:net'
 import { once } from 'node:events'
@@ -13,6 +13,8 @@ import { acquire } from '../store/lock.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
 import { deviceDirectory, registry, scope } from './devices.ts'
+import { maintenance } from './maintenance.ts'
+import { supervise, type Manager } from './supervisor.ts'
 import { gateway } from './server.ts'
 
 function privateDir(dir: string) {
@@ -81,17 +83,18 @@ function remoteDefaults(): { port?: number; origin?: string } {
   }
 }
 
-export async function remote(action: string | undefined, id: string | undefined, a: Fields) {
+export async function remote(action: string | undefined, id: string | undefined, a: Fields, manager?: Manager) {
   need(action, 'Use fleet remote --help')
   const all = a['allow-all']
   need(!all || a.allow === undefined, 'Choose either --allow or --allow-all')
-  const allow = all ? capabilities.join(',') : a.allow
+  const allow = all ? conversationGrants.join(',') : a.allow
   const access = grants(allow)
   const dir = privateDir(deviceDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
   if (action !== 'serve') return command(socket, action, id, allow, a.origin, a.qr)
+  if (a.managed && !manager) return supervise(a)
   const ws = workspace(a.workspace ?? '.')
   const defaults = remoteDefaults()
   need(!a.tailscale || !a.origin, 'Use --tailscale or --origin, not both')
@@ -109,9 +112,11 @@ export async function remote(action: string | undefined, id: string | undefined,
   const release = acquire(dir, 'serving', false)
   need(release, 'Fleet Remote is already running')
   try {
+    const controller = new AbortController()
+    const host = maintenance(ws, manager, shutdown, controller.signal)
     const listeners = endpoints.map(({ origin, port }) => {
       const devices = registry(dir, scope(ws, origin.origin))
-      return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices) }
+      return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices, host) }
     })
     function invitation(
       target: (typeof listeners)[number],
@@ -193,7 +198,6 @@ export async function remote(action: string | undefined, id: string | undefined,
         }
       })
     })
-    const controller = new AbortController()
     let lost = false
     function shutdown() {
       if (controller.signal.aborted) return
@@ -220,6 +224,10 @@ export async function remote(action: string | undefined, id: string | undefined,
       control.listen(socket)
       await once(control, 'listening')
       const closed = once(control, 'close')
+      if (manager) {
+        await host.status()
+        process.send?.({ ready: true })
+      }
       if (tail && process.stdout.isTTY) {
         console.log(invitation(listeners[0], access, true, imageProtocol()))
         if (listeners[1]) console.log('Also available at ' + listeners[1].origin)

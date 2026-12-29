@@ -1,15 +1,25 @@
 import { need, text } from '../governance/git.ts'
 
-export const capabilities = ['chat', 'decision', 'stop', 'create', 'approval'] as const
+export const conversationGrants = ['chat', 'decision', 'stop', 'create', 'approval'] as const
+export const capabilities = [
+  ...conversationGrants,
+  'maintain',
+  'code',
+  'publish',
+  'terminal',
+  'agents',
+  'projects',
+] as const
 export type Capability = (typeof capabilities)[number]
 export function grants(value: string | undefined): Capability[] {
   if (value === undefined) return []
   const list = value.split(',')
   need(
     list.every((c) => capabilities.some((v) => v === c)) && new Set(list).size === list.length,
-    'Use --allow chat,create,decision,approval,stop or a subset',
+    'Use --allow ' + capabilities.join(',') + ' or a subset',
   )
   need(!list.includes('create') || list.includes('chat'), 'Use --allow chat,create to start conversations')
+  need(!list.includes('publish') || list.includes('code'), 'Publication requires code access')
   return list as Capability[]
 }
 

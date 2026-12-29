@@ -1,0 +1,131 @@
+import { fork, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { entryPoint } from '../paths.ts'
+import { need } from '../governance/git.ts'
+import { acquire } from '../store/lock.ts'
+import type { Fields } from '../types.ts'
+import { deviceDirectory } from './devices.ts'
+
+const upstream = 'https://github.com/gtchaos/coding-fleet.git'
+const build = /^[a-f0-9]{40}$/
+const run = promisify(execFile)
+function execute(cwd: string, command: string, args: string[]) {
+  return run(command, args, {
+    cwd,
+    timeout: 180000,
+    killSignal: 'SIGKILL',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  })
+}
+export async function latestMain() {
+  const { stdout } = await execute(deviceDirectory(), 'git', ['ls-remote', '--exit-code', upstream, 'refs/heads/main'])
+  const head = stdout.split('\t')[0]
+  need(build.test(head), 'Invalid upstream revision')
+  return head
+}
+function slot(head: string) {
+  need(build.test(head), 'Invalid build')
+  return path.join(deviceDirectory(), 'build-' + head)
+}
+export async function prepare(head: string) {
+  const target = slot(head)
+  const tmp = fs.mkdtempSync(path.join(deviceDirectory(), 'candidate-'))
+  try {
+    await execute(tmp, 'git', ['clone', '--single-branch', '--branch', 'main', '--depth=1', upstream, '.'])
+    const { stdout } = await execute(tmp, 'git', ['rev-parse', 'HEAD'])
+    need(stdout.trim() === head, 'Main changed')
+    await execute(tmp, 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'])
+    await execute(tmp, 'npm', ['run', 'typecheck'])
+    need(fs.statSync(path.join(tmp, 'src/remote/managed-child.ts')).isFile(), 'Incompatible build')
+    if (!fs.existsSync(target)) fs.renameSync(tmp, target)
+    else
+      need(
+        (await execute(target, 'git', ['rev-parse', 'HEAD'])).stdout.trim() === head &&
+          !(await execute(target, 'git', ['status', '--porcelain'])).stdout,
+        'Build changed',
+      )
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+export interface Installation {
+  current: string
+  previous?: string
+  result?: string
+}
+export interface Manager extends Installation {
+  activate: (head: string) => void
+}
+
+// The parent never imports the candidate. Only commit the pointer after the new
+// gateway has bound its listeners, checked its private route and queried Runtime.
+export async function supervise(args: Fields) {
+  const dir = deviceDirectory()
+  const release = acquire(dir, 'supervisor', false)
+  need(release, 'Already supervised')
+  const file = path.join(dir, 'installation.json')
+  function save(next: Installation) {
+    const tmp = file + '.' + randomUUID()
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx', flush: true })
+    fs.renameSync(tmp, file)
+  }
+  let stopped = false
+  let stopChild = () => {}
+  function stop() {
+    stopped = true
+    stopChild()
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  try {
+    let proven: Installation = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { current: 'launcher' }
+    let next = proven
+    while (!stopped) {
+      const entry =
+        next.current === 'launcher'
+          ? entryPoint('./remote/managed-child')
+          : path.join(slot(next.current), 'src/remote/managed-child.ts')
+      const child = fork(entry, [], { execArgv: [], stdio: 'inherit' })
+      stopChild = () => {
+        child.kill('SIGTERM')
+      }
+      let ready = false
+      let activation: string | undefined
+      const deadline = setTimeout(() => child.kill('SIGKILL'), 45000)
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once('error', reject)
+        child.once('exit', resolve)
+        child.on('message', (msg: Fields) => {
+          if (msg.ready && !ready) {
+            clearTimeout(deadline)
+            try {
+              save(next)
+              proven = next
+              ready = true
+            } catch {
+              stopChild()
+            }
+          }
+          if (ready && (msg.activate === 'launcher' || build.test(msg.activate))) activation = msg.activate
+        })
+        child.send({ args, installation: next })
+      }).finally(() => clearTimeout(deadline))
+      if (stopped) break
+      if (!ready && next.current !== proven.current) {
+        next = { ...proven, result: 'Upgrade failed. Restored previous build.' }
+        continue
+      }
+      need(ready && code === 0, 'Managed gateway stopped unexpectedly')
+      if (!activation) break
+      next = { current: activation, previous: proven.current, result: 'Activated ' + activation.slice(0, 12) }
+    }
+  } finally {
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
+    release()
+  }
+}

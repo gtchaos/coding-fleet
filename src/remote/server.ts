@@ -10,6 +10,8 @@ import { isAction, methods, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
+import { hostActions } from './host.ts'
+import type { maintenance } from './maintenance.ts'
 import { scope, type registry } from './devices.ts'
 
 // Resolve binaries on the gateway host. The Runtime daemon has a minimal PATH.
@@ -29,7 +31,13 @@ const assets = new Map([
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
 ])
 
-export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: ReturnType<typeof registry>) {
+export function gateway(
+  ws: ReturnType<typeof workspace>,
+  origin: URL,
+  devices: ReturnType<typeof registry>,
+  host?: ReturnType<typeof maintenance>,
+) {
+  const actions = hostActions(ws, host)
   const key = scope(ws, origin.origin)
   function active(device: string) {
     try {
@@ -135,11 +143,11 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     }
     if (req.method === 'POST' && url.startsWith('/actions/')) {
       const action = url.slice('/actions/'.length)
-      if (!isAction(action)) return deny(404)
+      const permission = isAction(action) ? methods[action].permission : actions.permission(action)
+      if (!permission) return deny(404)
       const device = identify()
       if (!device) return deny(401)
-      if (req.headers.origin !== origin.origin || !devices.permissions(device).includes(methods[action].permission))
-        return deny(403)
+      if (req.headers.origin !== origin.origin || !devices.permissions(device).includes(permission)) return deny(403)
       const size = Number(req.headers['content-length'])
       if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= 24576)) return deny(400)
       let body = ''
@@ -153,6 +161,18 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
           input = JSON.parse(body)
         } catch {
           return deny(400)
+        }
+        if (!isAction(action)) {
+          const authorized = () => active(device) && devices.permissions(device).includes(permission)
+          try {
+            const result = await actions.execute(action, input, device, authorized)
+            if (!authorized()) return deny(403)
+            if (result === undefined) return deny(409)
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
+          } catch {
+            deny(409)
+          }
+          return
         }
         if (!valid(action, input)) return deny(400)
         try {

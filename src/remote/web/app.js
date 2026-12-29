@@ -562,7 +562,7 @@ function render() {
     main.scrollTop = pinned || opening ? main.scrollHeight : offset
     return
   }
-  const heading = add(content, 'h1', ['Runs', 'Needs you', 'This device'][tab])
+  const heading = add(content, 'h1', ['Runs', 'Needs you', 'Hosts'][tab])
   const canCreate = tab === 0 && data.allow.includes('create')
   if (canCreate) {
     heading.className = 'run-heading'
@@ -572,6 +572,7 @@ function render() {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 2) {
+    if (data.allow.includes('maintain')) hostCard(add(content, 'section', '', 'device'))
     const card = add(content, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
     add(card, 'p', 'Use a new code from your host to replace access for this browser.')
@@ -998,3 +999,54 @@ function scanInvitation() {
 }
 window.addEventListener('hashchange', scanInvitation)
 if (!scanInvitation()) connect()
+
+async function hostCard(card) {
+  const state = await request('status', {})
+  if (!card.isConnected) return
+  card.replaceChildren()
+  if (!state.instance) {
+    add(card, 'p', 'Host unavailable')
+    button(card, 'Retry', () => hostCard(card))
+    return
+  }
+  add(card, 'strong', 'Fleet ' + state.version + ' · ' + (state.current?.slice(0, 12) ?? 'Local'))
+  add(card, 'p', state.message)
+  const running = data.snapshot.runs.filter((r) => r.state === 'running')
+  add(card, 'p', state.occupied ? 'Runtime busy or dashboard attached' : 'Runtime idle')
+  for (const r of running) add(card, 'p', r.title)
+  async function perform(action) {
+    const wait = state.occupied
+    if (
+      !['check', 'cancel'].includes(action) &&
+      !window.confirm(
+        (wait ? 'Wait for idle, then ' : '') +
+          action +
+          ' Fleet? ' +
+          (action === 'update' ? state.latest : action === 'rollback' ? state.previous : '') +
+          ' Active Runtime clients block this action.',
+      )
+    )
+      return
+    card.replaceChildren()
+    add(card, 'p', 'Requesting ' + action + '…')
+    const reply = await request('maintenance', { action, wait, revision: state.revision, instance: state.instance })
+    if (reply.status !== 'requested')
+      notify(reply.status === 'unknown' ? 'Check host status before retrying' : 'Host changed. Refresh first.')
+    if (card.isConnected) hostCard(card)
+  }
+  if (state.busy) {
+    button(card, 'Cancel pending maintenance', () => perform('cancel'))
+    setTimeout(() => {
+      if (card.isConnected) hostCard(card)
+    }, 1800)
+    return
+  }
+  button(card, 'Restart Runtime', () => perform('restart'))
+  if (state.current) {
+    button(card, 'Check main', () => perform('check'))
+    if (state.latest && state.latest !== state.current)
+      button(card, 'Install ' + state.latest.slice(0, 12), () => perform('update'), 'primary')
+    if (state.previous) button(card, 'Roll back to ' + state.previous.slice(0, 12), () => perform('rollback'))
+  } else add(card, 'p', 'For upgrades start Fleet Remote with --managed.')
+  button(card, 'Refresh', () => hostCard(card))
+}
