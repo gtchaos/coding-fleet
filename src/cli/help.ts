@@ -15,7 +15,7 @@ const spec = (summary: string, arg = '', flags = '', children?: CommandSpec['chi
 const route = 'agent provider model effort transport'
 // Chosen by the user at startup and kept for the Run: who answers permission prompts, and whether a PR may be published.
 const policy = 'permissions publish'
-const launch = route + ' vendors timeout ' + policy
+const launch = route + ' members vendors timeout ' + policy
 const target = 'attempt session'
 export const commands: Record<string, CommandSpec> = {
   run: spec('Start a team', 'GOAL', launch + ' key'),
@@ -25,7 +25,7 @@ export const commands: Record<string, CommandSpec> = {
   fork: spec('Branch a native conversation in an independent worktree at HEAD', '[TASK]'),
   attach: spec('Reconnect to a terminal, observe a turn or resume an idle session', '[TASK]'),
   logs: spec('Read worker output', 'TASK', 'follow tail stderr raw'),
-  diff: spec('Patch and untracked names', 'TASK'),
+  diff: spec('Worker or project repository patch and untracked names', 'TASK'),
   send: spec('Send a message or passive note', 'TO', 'message note require-ack key subject priority thread-id payload'),
   inbox: spec('Inspect or claim events', '', 'take pending limit id ack'),
   stop: spec('Stop one managed attempt, or settle one whose process has exited', 'TASK', target),
@@ -121,6 +121,7 @@ export const commands: Record<string, CommandSpec> = {
 }
 const examples: Record<string, string[]> = {
   run: [
+    'fleet run "Add pagination" --members web,api   From a non-Git folder containing both repositories',
     'fleet run "Fix login" --key login-1 --vendors openai,google',
     'fleet run "Fix login" --publish merge   Follow reviews, repair up to three rounds, squash merge and notify PR owners',
     'fleet run "Fix login" --publish draft   Let the leader open a draft PR once the gate passes',
@@ -202,6 +203,7 @@ const labels: Record<string, string> = {
   mention: 'ALIAS[,ALIAS...]',
   request: 'review|merge',
   transport: 'acp|cli',
+  members: 'REPO[,REPO...]',
   permissions: 'auto|ask',
   publish: 'draft|ready|merge',
   message: 'TEXT',

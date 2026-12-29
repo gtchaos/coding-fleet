@@ -1,3 +1,4 @@
+import { taskRoot } from '../../orchestration/project.ts'
 import type { Route } from '../../types.ts'
 import type { DraftImage } from '../../store/images.ts'
 import { choose, chatReadOnly as readOnly } from '../../orchestration/leader.ts'
@@ -108,7 +109,7 @@ export function composer(
       if (images.length && /^[!/]/.test(text)) throw Error('Send images in a chat message, not a command')
       if (text.startsWith('!')) {
         const talk = chats.current()
-        talk.shell.run(text, ui.repo, () => {
+        talk.shell.run(text, ui.snapshot.project ? taskRoot(ui.snapshot) : ui.repo, () => {
           if (ui.attaching) return
           if (ui.conversations.get(ui.chat) !== talk) {
             if (!talk.shell.running) draw()

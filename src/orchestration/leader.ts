@@ -1,3 +1,5 @@
+import { createTask, taskRoot } from './project.ts'
+import { acquire } from '../store/lock.ts'
 import { remoteTargets } from './remote.ts'
 import { caller } from './caller.ts'
 import { readInbox } from '../store/db/messages/message-inbox.ts'
@@ -150,13 +152,13 @@ export function choose(repo: string, a: Fields, draft = false) {
 }
 
 // A retry reads the original receipt even if its CLI disappeared or HEAD advanced.
-export function start(
+export async function start(
   repo: string,
   a: Fields,
   goal: string,
   host?: { home: string; agent?: Route; authorize: () => void },
 ) {
-  if (a.key === undefined) return { dir: bootstrap(repo, a, goal), duplicate: false }
+  if (a.key === undefined) return { dir: await bootstrap(repo, a, goal), duplicate: false }
   validateKey(a.key)
   const { root, home } = location(repo)
   if (host) need(host.home === home, 'Workspace changed')
@@ -173,6 +175,7 @@ export function start(
     a.timeout,
     a.permissions ?? 'auto',
     a.publish,
+    ...(a.members === undefined ? [] : [a.members]),
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
@@ -189,20 +192,19 @@ export function start(
   const agent = host ? host.agent : choose(repo, a)
   need(agent && (!host || agent.tool === a.agent), 'Agent unavailable')
   if (!host) checkStart(root, agent, a.permissions !== 'ask')
-  return locked(
-    home,
-    () => {
-      host?.authorize()
-      return (
-        lookup() ?? {
-          dir: createRun(repo, a, goal, agent, { key: a.key, request }, undefined, host?.home),
-          duplicate: false,
-        }
-      )
-    },
-    '.starting',
-    !host,
-  )
+  const release = acquire(home, '.starting', !host)
+  need(release, 'Fleet lock busy')
+  try {
+    host?.authorize()
+    return (
+      lookup() ?? {
+        dir: await createRun(repo, a, goal, agent, { key: a.key, request }, undefined, host?.home, host?.authorize),
+        duplicate: false,
+      }
+    )
+  } finally {
+    release()
+  }
 }
 
 export function bootstrap(
@@ -216,7 +218,7 @@ export function bootstrap(
   if (!startRequest) checkStart(repo, agent, a.permissions !== 'ask')
   return createRun(repo, a, goal, agent, startRequest, images)
 }
-export function createRun(
+export async function createRun(
   repo: string,
   a: Fields,
   goal: string,
@@ -224,6 +226,7 @@ export function createRun(
   startRequest?: { key: string; request: string },
   images?: DraftImage[],
   expectedHome?: string,
+  authorize: () => void = () => {},
 ) {
   need(!caller().role, 'Agents cannot recursively start leaders')
   const name = id(a.fleet ?? 'run-' + randomUUID().slice(0, 8))
@@ -251,7 +254,27 @@ export function createRun(
   }
   const first = post(state as Fleet, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  save(dir, state, first, images)
+  if (a.members === undefined) save(dir, state, first, images)
+  else {
+    need(!ws.repository && !a.publish, 'Open a non-Git parent folder to start a multi-repo task')
+    const {
+      root: taskDir,
+      task,
+      discard,
+    } = await createTask(root, a.members, name, authorize).catch((error) => {
+      if (expectedHome && startRequest) throw Error('Project unavailable')
+      throw error
+    })
+    try {
+      authorize()
+      // A launcher predating projects may share the profile with a managed
+      // build. Its native session must also open in the isolated task.
+      save(dir, { ...state, root: taskDir, project: task }, first, images)
+    } catch (error) {
+      await discard()
+      throw error
+    }
+  }
   return dir
 }
 
@@ -468,8 +491,14 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
   const pointers = events.some((event) => 'read' in event)
   if (s.base === '') {
     return [
-      'Folder mode. Answer directly. Respect scope and approvals. Use your native tools and local skills.',
-      'Fleet teams, worktrees, forks and delivery require a Git repository with a commit and a new Run.',
+      s.project
+        ? 'Multi-repo task. Work only in these independent worktrees under the current folder: ' +
+          JSON.stringify(s.project.members.map((m) => m.name)) +
+          '. Check each repository separately. Do not publish or merge from this chat.'
+        : 'Folder mode. Answer directly. Respect scope and approvals. Use your native tools and local skills.',
+      s.project
+        ? 'Fleet review and delivery need a separate governed Run in each repository.'
+        : 'Fleet teams, worktrees, forks and delivery require a Git repository with a commit and a new Run.',
       'Fleet confirms ordinary user messages on success.',
       pointers || events.some((m) => m.action !== 'auto')
         ? cliPrefix(s) + ' Reply to questions and ack required messages.'
@@ -821,6 +850,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       if (!checkTurnBudget(s, pending)) return
       let writer: ReturnType<typeof claim>
       try {
+        const cwd = taskRoot(s)
         const prior =
           replacement || retryStart || retryHandoff
             ? undefined
@@ -875,7 +905,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               'resume',
             ),
           )
-        return { run, c, s, writer, input: beginLeaderTurn(s, run, batch, rules) }
+        return { run, c, s, cwd, writer, input: beginLeaderTurn(s, run, batch, rules) }
       } catch (e) {
         // No turn starts, so nothing holds the session.
         writer?.release()
@@ -902,7 +932,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         run,
         await execute(
           [...run.argv, input],
-          s.root,
+          turn.cwd,
           run.log,
           c.timeout,
           (pid, guard) => {

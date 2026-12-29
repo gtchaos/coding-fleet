@@ -364,13 +364,13 @@ export function teamBoard(
       const key = channel(row) + ':' + (row.task === 'review' ? snapshot.audits.at(-1)?.id : row.attempt)
       show([...outcome(snapshot, row.task, data.head), format(row)].join('\n'), key)
     },
-    output(patch: boolean, returnToChat?: number) {
+    output(patch: boolean, returnToChat?: number, member?: string) {
       const { data, index } = state()
       show('Loading…', undefined, patch)
       loading = true
       resume = returnToChat
       const pending = page
-      void loadOutput(patch, data.tasks[index].task)
+      void loadOutput(patch, member ?? data.tasks[index].task)
         .then(
           (text) => format(text) || '(empty)',
           (error) => clean(error),

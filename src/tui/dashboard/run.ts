@@ -160,6 +160,7 @@ export function runSession(
     clearRun(draft)
     visit = opened
     ui.absent = away(visit?.since, state)
+    delete ui.options.members
     ui.dir = next
     ui.snapshot = state
     ui.data = nextView

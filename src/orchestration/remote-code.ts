@@ -1,6 +1,8 @@
+import path from 'node:path'
+import { taskRoot } from './project.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { commit, git, need } from '../governance/git.ts'
-import { github } from '../integrations/github.ts'
+import { checks, github } from '../integrations/github.ts'
 import { registry, deviceDirectory, scope } from '../remote/devices.ts'
 import { findRunById, selectRuns, read, locked } from '../store/store.ts'
 import { runId } from '../store/db/runs/run-store.ts'
@@ -20,7 +22,7 @@ function files(root: string, head: string) {
     })
 }
 
-export function repository(root: string, head: string, base: string | undefined, input: Fields) {
+export function repository(root: string, head: string, base: string | undefined, input: Fields, workingBase?: string) {
   if (input.kind === 'file') {
     need(input.head === head && typeof input.path === 'string', 'Revision changed')
     const file = files(root, head).find((row) => row.path === input.path)
@@ -37,7 +39,7 @@ export function repository(root: string, head: string, base: string | undefined,
     '--no-ext-diff',
     '--no-textconv',
     '--no-color',
-    ...(base ? [base, head] : [head]),
+    ...(base ? [base, head] : [workingBase ?? head]),
     '--',
   )
   return {
@@ -56,10 +58,14 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
   const authorize = () => {
     need(!process.env.FLEET_ROLE && isDeepStrictEqual(workspace(ws.root), ws), 'Workspace changed')
     const grants = registry(deviceDirectory(), scope(ws, origin)).permissions(device)
+    if (!ws.repository || input.member !== undefined) need(grants.includes('projects'), 'Project access required')
     need(grants.includes('code') && (action === 'repository' || grants.includes('publish')), 'Access revoked')
   }
   authorize()
-  requireProject(ws)
+  if (ws.repository) {
+    requireProject(ws)
+    need(input.member === undefined, 'Unexpected project member')
+  } else need(action === 'repository' && input.runId, 'Select a project task')
   if (action === 'repository' && !input.runId) return repository(ws.root, commit(ws.root, 'HEAD'), undefined, input)
   const runs = selectRuns(ws, undefined, true)
   const dir = findRunById(runs, input.runId)
@@ -71,6 +77,49 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
   }
   return binding.run({ dir, id: input.runId }, () => {
     const s = read(dir)
+    if (!ws.repository) {
+      need(s.project && s.project.parent === ws.root && !s.base && !s.ref, 'Unknown project')
+      const { members, branch } = s.project
+      const names = members.map((m) => m.name)
+      if (input.member === undefined && input.kind === 'summary') return { members: names }
+      const member = members.find((m) => m.name === input.member)
+      need(member, 'Unknown member')
+      const root = path.join(taskRoot(s), member.name)
+      const head = commit(root, 'HEAD')
+      if (input.kind === 'file') return repository(root, head, undefined, input)
+      const untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)
+      let target, pr
+      try {
+        const client = github(root, 'refs/heads/' + branch)
+        const row = client.lookup()
+        if (row && row.headRefOid === head) {
+          target = { repo: client.repo, branch, base: row.baseRefName }
+          pr = {
+            number: row.number,
+            head,
+            state: row.state,
+            ci: checks(row.statusCheckRollup).ci,
+            review: row.reviewDecision,
+          }
+        }
+      } catch {
+        /* Keep local review available without gh. */
+      }
+      // GitHub already compares the published head. Show only the local
+      // edits on top when the PR is current.
+      const changes = repository(root, head, undefined, input, pr ? head : member.base)
+      admission()
+      return {
+        ...changes,
+        members: names,
+        branch,
+        base: member.base,
+        target,
+        pr,
+        untracked: untracked.slice(0, 500),
+        truncated: changes.truncated || untracked.length > 500,
+      }
+    }
     need(s.ref && workspace(s.root).home === ws.home, 'Unknown project')
     const head = commit(s.root, s.ref)
     if (action === 'repository' && input.kind === 'file') return repository(s.root, head, s.base, input)

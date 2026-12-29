@@ -63,6 +63,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const saved = dir ? await runtime.screen(dir) : undefined
   const ui = new DashboardState({ repo, cmd, dir, options, catalog, draftAgent, saved })
   if (startInChat === 'leader' ? ui.snapshot.leader : startInChat) ui.chat = ui.row ? channel(ui.row) : ''
+  if (dir) delete ui.options.members
   if (dir) ui.unread = unreadMail(ui.snapshot.mail ?? [], runtime.positions(dir))
 
   const bindings = getKeybindings()
@@ -76,7 +77,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const side = new Sidebar()
   const rows = () => Math.max(1, stdout.rows)
   // Keep Git off the streaming redraw path.
-  const root = resolve(ui.snapshot.root ?? repo)
+  const root = resolve(ui.snapshot.project?.parent ?? ui.snapshot.root ?? repo)
   const directory = root.startsWith(homedir() + '/') ? '~' + root.slice(homedir().length) : root
   const access = ui.dir ? 'ok' : ui.catalog.access
   const branch = workspaceHead(ws) ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim() : 'Folder mode'
@@ -147,6 +148,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const command = (text: string) => commands.run(text)
   const compose = composer(ui, { ...host, runtime, panes, tools, work, nav, run, chats, command })
   const commands = commandHandlers(ui, {
+    folder: !ws.repository,
     ...host,
     runtime,
     panes,

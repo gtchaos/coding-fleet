@@ -241,6 +241,8 @@ export async function runCommand(parsed: Command, tty: boolean) {
     }
     if (a.json) return output(data)
     console.log(roster(data, stdout.columns || Infinity).join('\n'))
+    if (data.project)
+      console.log(clean(data.project.branch + ' · ' + data.project.root + ' · ' + data.project.members.join(', ')))
     if (data.pr) console.log(clean(prSummary(data.pr)) + '\n' + prLink(data.pr))
     return
   }

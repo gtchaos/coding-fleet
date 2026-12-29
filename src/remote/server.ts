@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
+import { pollCommit } from '../governance/git.ts'
 import { checkStart } from '../agents/doctor.ts'
 import { capabilities, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
@@ -67,6 +68,8 @@ export function gateway(
     })
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
     res.flushHeaders()
+    const inspectGit = ws.repository && devices.permissions(id).some((c) => c === 'code' || c === 'projects')
+    const noHead = inspectGit && !(await pollCommit(ws.root, 'HEAD').catch(() => undefined))
     let previous = ''
     let previousPreview = ''
     while (!signal.aborted) {
@@ -92,6 +95,8 @@ export function gateway(
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
+        folder: !ws.repository,
+        noHead,
         previews: devices.permissions(id).includes('projects') ? previews : undefined,
         projects: devices.permissions(id).includes('projects') ? projects : undefined,
         device: id,
@@ -202,7 +207,8 @@ export function gateway(
         }
         if (!valid(action, input)) return deny(400)
         try {
-          if (!active(device)) return deny(403)
+          if (!active(device) || (input.members !== undefined && !devices.permissions(device).includes('projects')))
+            return deny(403)
           let agent =
             action === 'create' && !agents.busy() && availableAgents().includes(input.agent)
               ? agentRoute({ tool: input.agent })
@@ -235,6 +241,7 @@ export function gateway(
             return deny(409)
           if (
             [
+              'Project unavailable',
               'Agent unavailable',
               'Workspace changed',
               'Recipient changed',

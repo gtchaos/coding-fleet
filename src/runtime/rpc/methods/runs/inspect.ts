@@ -111,7 +111,14 @@ export async function inspect(
     const permissions = observer
       ? registry(deviceDirectory(), scope(workspace, observer.origin)).permissions(observer.device)
       : []
-    return observe(ws, a.selected, signal, permissions.includes('approval'), permissions.includes('code'))
+    return observe(
+      ws,
+      a.selected,
+      signal,
+      permissions.includes('approval'),
+      permissions.includes('code'),
+      permissions.includes('projects'),
+    )
   }
   if (a.op === 'list') {
     need(!role, 'Only a user can list Runs')
