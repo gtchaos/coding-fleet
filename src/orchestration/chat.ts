@@ -1,0 +1,181 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { cleanEnv, identified, witness } from '../agents/agents.ts'
+import { openLiveSession, type LiveSession } from '../agents/live.ts'
+import { need } from '../governance/git.ts'
+import { conversations } from '../store/db/conversations.ts'
+import { databaseFile } from '../store/db/orchestration-connection.ts'
+import type { workspace } from '../store/workspace.ts'
+import type { Attempt, Route } from '../types.ts'
+import { replyPreview, replyPreviewLimit } from './logs.ts'
+import { claimSession, sessionStorage } from './session.ts'
+
+// Phase 0, local text only. This controller belongs to the host, not to a
+// viewer. Closing a subscription must neither close it nor release its writer.
+export function chatHost(ws: ReturnType<typeof workspace>, owner: string, selected: Route) {
+  const agent = { ...selected }
+  const storage = () => JSON.stringify([agent.tool, sessionStorage(agent.tool)])
+  const scope = storage()
+  const route = JSON.stringify([
+    agent.tool,
+    agent.transport,
+    agent.vendor,
+    agent.provider,
+    agent.model,
+    agent.effort,
+    agent.binary,
+  ])
+  const store = conversations(ws, owner, { route, storage: scope })
+  const logs = path.join(path.dirname(databaseFile()), 'chat-logs')
+  const log = (attempt: string) => path.join(logs, attempt + '.log')
+  const sessions = new Map<string, { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>> }>()
+
+  const opening = new Map<string, AbortController>()
+  function close(id: string) {
+    opening.get(id)?.abort()
+    const session = sessions.get(id)
+    if (!session) return
+    sessions.delete(id)
+    try {
+      session.live.close()
+    } finally {
+      session.writer.release()
+    }
+  }
+
+  async function open(conversation: string, old?: string) {
+    need(scope === storage(), 'Native storage changed')
+    const current = sessions.get(conversation)
+    if (current && !current.live.closed && old && current.live.sessionId === old) return current.live
+    close(conversation)
+    const token = randomUUID()
+    let writer = claimSession(conversation, 'chat', agent, old, { live: true })
+    let live: LiveSession | undefined
+    const controller = new AbortController()
+    opening.set(conversation, controller)
+    try {
+      // This role cannot be a task name or a Run leader. No Fleet Run is inherited.
+      live = await openLiveSession(
+        agent,
+        ws.root,
+        { ...cleanEnv(), FLEET_ROLE: ':chat', FLEET_TURN: token },
+        { old, token, auto: false, signal: controller.signal },
+      )
+      controller.signal.throwIfAborted()
+      const id = live.sessionId
+      need(id && (!old || old === id) && (!live.requestedId || live.requestedId === id), 'Unconfirmed chat session')
+      need(scope === storage(), 'Native storage changed')
+      writer ??= claimSession(conversation, 'chat', agent, id, { live: true, fresh: true })
+      need(writer, 'Missing session writer')
+      if (live.pid) writer.track(live.pid)
+      sessions.set(conversation, { live, writer })
+      return live
+    } catch (error) {
+      try {
+        live?.close()
+      } finally {
+        writer?.release()
+      }
+      throw error
+    } finally {
+      opening.delete(conversation)
+    }
+  }
+
+  async function turn(conversation: string, onDelta?: (delta: string) => void) {
+    const claim = store.claim(conversation)
+    if (!claim) return
+    let live: LiveSession
+    try {
+      live = await open(conversation, claim.session)
+      need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
+      store.submitting(claim, live.sessionId)
+    } catch (error) {
+      close(conversation)
+      store.release(claim)
+      throw error
+    }
+    const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
+    const preview = previewWriter(log(claim.attempt))
+    let accepted = false
+    try {
+      const result = await live.turn(
+        claim.body,
+        {
+          onSession(id) {
+            if (!witness(attempt, id)) live.close()
+          },
+          onDelta(text) {
+            if (attempt.evidence === 'mismatch') return
+            preview.append(text)
+            try {
+              onDelta?.(text)
+            } catch {
+              /* Display failures are not turn failures. */
+            }
+          },
+        },
+        900000,
+      )
+      if (result.session) witness(attempt, result.session)
+      need(identified(attempt), 'Mismatched chat session')
+      need(result.ok, 'Chat submission needs reconciliation')
+      store.accepted(claim)
+      accepted = true
+      return store.settle(claim, result.answer, result.tokens)
+    } catch (error) {
+      close(conversation)
+      // No failure after the submission boundary can safely requeue the input.
+      if (!accepted) store.hold(claim, attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain')
+      throw error
+    } finally {
+      preview.close()
+    }
+  }
+
+  return {
+    send: store.send,
+    history: store.history,
+    work: store.work,
+    turn,
+    close,
+    preview(conversation: string) {
+      const active = store.work().find((item) => item.conversation === conversation)
+      if (!active?.attempt || active.phase !== 'submitting') return
+      return replyPreview({ id: active.attempt, log: log(active.attempt), state: 'running', live: active.attempt })
+    },
+  }
+}
+
+// The capped preview is disposable. Never put tool or provider events here.
+function previewWriter(file: string) {
+  let fd: number | undefined
+  let remaining = replyPreviewLimit
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fd = fs.openSync(file, 'wx', 0o600)
+  } catch {
+    /* A missing preview cannot prevent submission. */
+  }
+  return {
+    append(delta: string) {
+      if (fd === undefined || remaining <= 0) return
+      const text = delta.slice(0, remaining)
+      remaining -= text.length
+      try {
+        fs.writeSync(fd, JSON.stringify({ type: 'fleet.reply_delta', text }) + '\n')
+      } catch {
+        remaining = 0
+      }
+    },
+    close() {
+      if (fd === undefined) return
+      try {
+        fs.closeSync(fd)
+      } catch {
+        /* No execution state lives in this file. */
+      }
+    },
+  }
+}
