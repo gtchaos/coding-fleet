@@ -1,0 +1,321 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { pathToFileURL } from 'node:url'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
+import { cli, repo, root } from './helpers.ts'
+import type { Fields } from '../src/types.ts'
+import { attachRuntime, callRuntime, releaseRuntime } from '../src/runtime/rpc/client.ts'
+
+test('restart confirmation survives a missing Runtime directory during handover', async (t) => {
+  const { default: fs } = await import('node:fs')
+  const { maintenance } = await import('../src/remote/maintenance.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { endpoint } = await import('../src/runtime/rpc/endpoint.ts')
+  const r = repo(t)
+  const host = maintenance(workspace(r.cwd), undefined, () => {}, new AbortController().signal)
+  const before = await host.status()
+  // The retiring process can remove the empty socket directory between
+  // a client's failed connect and its attempt to start the successor.
+  const { dir } = endpoint()
+  const mkdir = fs.mkdirSync
+  let interrupted = false
+  t.mock.method(fs, 'mkdirSync', (path: string, options: number) => {
+    if (!interrupted && path.startsWith(dir + '/starting.')) {
+      interrupted = true
+      throw Object.assign(Error('directory gone'), { code: 'ENOENT' })
+    }
+    return mkdir(path, options)
+  })
+  host.start('restart', before.revision, before.instance, false, () => true)
+  for (let i = 0; i < 100 && host.busy(); i++) await delay(80)
+  assert.ok(interrupted)
+  const after = await host.status()
+  assert.equal(after.message, 'Runtime restarted')
+  assert.notEqual(after.instance, before.instance)
+})
+
+test('managed Remote restarts an idle Runtime once, preserves pairing and fences occupied clients', async (t) => {
+  const r = repo(t)
+  const fs = await import('node:fs')
+  // A moved historical Run must not prevent startup or rollback for other Runs.
+  r.init()
+  fs.renameSync(r.cwd + '/.git/fleet-node/demo', r.tmp + '/moved')
+  // Offline upstream. The candidate runs an actual independent copy of the gateway and Runtime.
+  const revision = 'a'.repeat(40)
+  const broken = 'b'.repeat(40)
+  const fixture = r.tmp + '/branch'
+  fs.writeFileSync(fixture, revision)
+  r.stub(
+    'git',
+    [
+      "const fs=require('node:fs'),arg=process.argv[2],head=fs.readFileSync(" +
+        JSON.stringify(fixture) +
+        ",'utf8'),root=" +
+        JSON.stringify(root),
+      "if(arg==='ls-remote')return console.log(head+'\\trefs/heads/main')",
+      "if(arg==='clone'){",
+      "fs.cpSync(root+'src','src',{recursive:true});fs.copyFileSync(root+'package.json','package.json');fs.symlinkSync(root+'node_modules','node_modules')",
+      "if(head.startsWith('b'))fs.writeFileSync('src/remote/managed-child.ts','process.exit(1)')",
+      'return}',
+      "if(arg==='rev-parse' && process.argv[3]==='HEAD')return console.log(head)",
+      "process.exit(require('child_process').spawnSync('/usr/bin/git',process.argv.slice(2),{stdio:'inherit'}).status)",
+    ].join('\n'),
+  )
+  r.stub('codex', "console.log(process.argv[2]==='--version'?'1.2.3':'Logged in')")
+  const finish = r.tmp + '/finish'
+  const command = {
+    tool: 'codex',
+    action: 'switch',
+    label: 'Test',
+    program: process.execPath,
+    args: [
+      '-e',
+      "setInterval(()=>{if(require('fs').existsSync(process.argv[1]))process.exit(0)},40);setTimeout(()=>process.exit(1),30000)",
+      finish,
+    ],
+  }
+  fs.writeFileSync(r.tmp + '/.coding-fleet/settings.json', JSON.stringify({ remote: { agentCommands: [command] } }), {
+    mode: 0o600,
+  })
+  r.env.NODE_ENV = 'production'
+  r.stub('npm', "if(process.argv[2]==='ci'&&!process.argv.includes('--include=dev')) process.exit(1)")
+  const probe = net.createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const { port } = probe.address() as net.AddressInfo
+  probe.close()
+  await once(probe, 'close')
+  const origin = 'http://127.0.0.1:' + port
+  const child = spawn(process.execPath, [cli, 'remote', 'serve', '--managed', '--port', String(port)], {
+    cwd: r.cwd,
+    env: r.env,
+  })
+  t.after(() => {
+    child.kill()
+  })
+  const [ready] = await Promise.race([once(child.stdout, 'data'), once(child.stderr, 'data')])
+  assert.match(String(ready), /Fleet Remote/)
+  async function pair(...args: string[]) {
+    const invite = r.invoke('remote', 'pair', ...args)
+    assert.equal(invite.status, 0, invite.stderr)
+    const res = await fetch(origin + '/pair', {
+      method: 'POST',
+      body: invite.stdout.trim().split(' ').at(-1),
+      headers: { origin, 'content-type': 'text/plain' },
+    })
+    assert.ok(res.ok)
+    const token = await res.text()
+    return (name: string, input: Fields = {}) =>
+      fetch(origin + '/actions/' + name, {
+        method: 'POST',
+        body: JSON.stringify(input),
+        headers: { origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      })
+  }
+  const chat = await pair('--allow-all')
+  for (const route of [
+    'status',
+    'maintenance',
+    'terminal',
+    'projects',
+    'agents',
+    'agentAction',
+    'repository',
+    'publish',
+    'merge',
+  ])
+    assert.equal((await chat(route)).status, 403)
+  const post = await pair('--allow', 'maintain,agents')
+  const status = async () => (await (await post('status')).json()) as Fields
+  const before = await status()
+  assert.equal(before.current, 'launcher')
+  const lease = await attachRuntime()
+  t.after(() => {
+    lease.destroy()
+  })
+  assert.equal((await status()).occupied, true)
+  const action = { action: 'restart', revision: before.revision, instance: before.instance, wait: true }
+  assert.equal((await post('maintenance', { ...action, pid: 1 })).status, 409)
+  assert.equal((await post('maintenance', action)).status, 200)
+  assert.equal((await post('maintenance', action)).status, 409)
+  assert.equal((await status()).instance, before.instance)
+  lease.destroy()
+  let after = await status()
+  for (let i = 0; i < 50 && after.busy; i++) {
+    await delay(160)
+    after = await status()
+  }
+  assert.equal(after.message, 'Runtime restarted')
+  assert.notEqual(after.instance, before.instance)
+  assert.equal((await post('maintenance', action)).status, 409)
+  const change = async (action: string, ready: (state: Fields) => boolean) => {
+    const { revision, instance } = await status()
+    assert.equal((await post('maintenance', { revision, instance, action, wait: true })).status, 200)
+    for (let i = 0; i < 150; i++) {
+      await delay(160)
+      const now = await status().catch(() => undefined)
+      if (now && !now.busy && ready(now)) return now
+    }
+    assert.fail('Did not finish ' + action + ' ' + JSON.stringify(await status()))
+  }
+  await change('check', (s) => s.latest === revision)
+  const installed = await change('update', (s) => s.current === revision)
+  assert.equal(installed.previous, 'launcher')
+  // The user can still have the original CLI open after a managed update.
+  // Both installations must agree before changing a shared CLI or account.
+  const { workspace } = await import('../src/store/workspace.ts')
+  const ws = workspace(r.cwd)
+  const candidate = await import(
+    pathToFileURL(r.tmp + '/.coding-fleet/remote/build-' + revision + '/src/runtime/rpc/client.ts').href
+  )
+  const listAgents = async () => (await (await post('agents')).json()) as Fields
+  const account = await listAgents()
+  const switchAccount = () => post('agentAction', { id: account.agents[0].actions[0].id, revision: account.revision })
+  const original = await attachRuntime()
+  await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
+  assert.equal((await switchAccount()).status, 409)
+  await releaseRuntime(original)
+  assert.equal((await switchAccount()).status, 200)
+  try {
+    // Even replacing the managed Runtime cannot release the gateway's lock.
+    const retired = await candidate.callRuntime({
+      method: 'restartIdle',
+      workspace: ws,
+      args: { instance: installed.instance },
+    })
+    assert.equal(retired.value.retiring, true)
+    await assert.rejects(candidate.callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+    await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+    assert.ok((await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })).value)
+  } finally {
+    fs.writeFileSync(finish, '')
+  }
+  for (let i = 0; i < 100 && (await listAgents()).busy; i++) await delay(80)
+  assert.ok(await callRuntime({ method: 'list', workspace: ws, args: {} }))
+  await change('rollback', (s) => s.current === 'launcher')
+  fs.writeFileSync(fixture, broken)
+  await change('check', (s) => s.latest === broken)
+  const recovered = await change('update', (s) => s.message?.includes('Restored'))
+  assert.equal(recovered.current, 'launcher')
+  const exited = once(child, 'exit')
+  assert.equal(r.invoke('remote', 'stop').status, 0)
+  assert.equal((await exited)[0], 0)
+})
+
+test('push subscriptions accept only supported HTTPS services', async () => {
+  const { subscription } = await import('../src/remote/push.ts')
+  const keys = { auth: 'a'.repeat(22), p256dh: 'b'.repeat(87) }
+  for (const endpoint of [
+    'https://127.0.0.1/',
+    'https://fcm.googleapis.com.evil.org',
+    'http://web.push.apple.com',
+    'https://fcm.googleapis.com:8443',
+  ]) {
+    assert.throws(() => subscription({ endpoint, keys }))
+  }
+  assert.equal(
+    subscription({ endpoint: 'https://web.push.apple.com/test', keys }).endpoint,
+    'https://web.push.apple.com/test',
+  )
+})
+
+test('Remote repository only reads regular Git blobs at the displayed commit', async (t) => {
+  const r = repo(t)
+  const fs = await import('node:fs')
+  const { repository } = await import('../src/orchestration/remote-code.ts')
+  fs.writeFileSync(r.cwd + '/hello.txt', 'saved')
+  fs.symlinkSync('/etc/passwd', r.cwd + '/outside')
+  r.git(r.cwd, 'add', '.')
+  r.git(r.cwd, 'commit', '-m', 'tracked files')
+  const head = r.git(r.cwd, 'rev-parse', 'HEAD')
+  fs.writeFileSync(r.cwd + '/hello.txt', 'changed')
+  const report = repository(r.cwd, head, undefined, { kind: 'summary' })
+  assert.match(report.diff!, /\+changed/)
+  assert.equal(repository(r.cwd, head, undefined, { kind: 'file', head, path: 'hello.txt' }).body, 'saved')
+  for (const path of ['outside', '../hello.txt', '.git/config', 'HEAD:hello.txt'])
+    assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head, path }))
+  assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head: 'other', path: 'hello.txt' }))
+})
+
+test('mobile worktrees are generated on the host and PTY input is fenced by device and sequence', async (t) => {
+  const r = repo(t)
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { projects } = await import('../src/remote/projects.ts')
+  const { shells } = await import('../src/remote/terminal.ts')
+  const ws = workspace(r.cwd)
+  await assert.rejects(projects(ws, '../elsewhere', () => true))
+  const { trees } = await projects(ws, 'docs', () => true)
+  const tree = trees.find((x) => x.branch === 'mobile/docs')!
+  assert.ok(tree)
+  const pty = shells(ws)
+  t.after(pty.close)
+  const run = (op: string, fields: Fields = {}, device = 'phone') => pty.terminal(device, { op, ...fields }, () => true)
+  const { id } = await run('open', { tree: tree.id })
+  const fields = { id, input: 'echo FLEET_$((17+23))\r', seq: 0 }
+  await assert.rejects(run('input', fields, 'other'))
+  assert.equal((await run('input', { ...fields, tree: 'different' })).status, 'different')
+  await run('input', fields)
+  await assert.rejects(run('input', fields))
+  let text = ''
+  for (let i = 0; i < 60 && !text.includes('FLEET_40'); i++) {
+    await delay(80)
+    text = (await run('read', { id })).lines!.join('\n')
+  }
+  assert.match(text, /FLEET_40/)
+  pty.stop('phone')
+  assert.equal((await run('read')).status, 'closed')
+  // Revoke the gateway before the asynchronous worktree lookup completes.
+  const opening = run('open', { tree: tree.id })
+  pty.close()
+  await assert.rejects(opening, /Workspace changed/)
+  await assert.rejects(run('open'), /Terminal unavailable/)
+})
+
+test('agent commands are host-defined, single use and never expose raw account output', async (t) => {
+  const r = repo(t)
+  const { agentManager, previewOrigins } = await import('../src/remote/agents.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const ws = workspace(r.cwd)
+  const original = process.env.PATH
+  t.after(() => {
+    process.env.PATH = original
+  })
+  process.env.PATH = r.env.PATH
+  const fs = await import('node:fs')
+  fs.writeFileSync(
+    r.bin + '/codex',
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.2.3; else echo "Logged in PRIVATE"; fi\n',
+    { mode: 0o700 },
+  )
+  const manager = agentManager([
+    {
+      tool: 'codex',
+      label: 'stable',
+      action: 'update',
+      program: process.execPath,
+      args: ['-e', 'setTimeout(()=>console.log("PRIVATE"),1200)'],
+    },
+  ])
+  const state = await manager.list(ws)
+  assert.equal(state.agents[0].auth, 'Signed in')
+  assert.equal(state.agents[0].version, '1.2.3')
+  assert.doesNotMatch(JSON.stringify(state), /PRIVATE|program/)
+  const a = { id: state.agents[0].actions[0].id, revision: state.revision }
+  await assert.rejects(manager.start(ws, a, () => false))
+  let active = true
+  const acquiring = manager.start(ws, a, () => active)
+  active = false
+  await assert.rejects(acquiring, /Stale request/)
+  assert.equal(manager.busy(), false)
+  assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
+  assert.deepEqual((await manager.list(ws)).agents, [])
+  await assert.rejects(manager.start(ws, a, () => true))
+  await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+  for (let i = 0; i < 100 && manager.busy(); i++) await delay(100)
+  assert.equal(manager.busy(), false)
+  assert.throws(() => previewOrigins(['http://localhost:8080']))
+  assert.throws(() => previewOrigins(['https://preview.example/?secret=1']))
+  assert.deepEqual(previewOrigins(['https://preview.example']), ['https://preview.example'])
+})

@@ -3,9 +3,10 @@ import type { Fields, Fleet } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
 import { commit, git, need, text } from '../governance/git.ts'
-import { gate } from '../governance/audit.ts'
-import { repairsLeft } from '../store/rules.ts'
-import { read, edit } from '../store/store.ts'
+import { gate, requireDetached } from '../governance/audit.ts'
+import { reviewAction } from './follow-pr.ts'
+import { quiet, repairsLeft } from '../store/rules.ts'
+import { read, edit, locked } from '../store/store.ts'
 import { deliveryReport, reportMarkdown } from '../store/report.ts'
 import { actor, post } from './protocol.ts'
 import { background } from '../runtime/jobs/client.ts'
@@ -35,6 +36,7 @@ function authorize(
   grant: Fields,
   allow: boolean,
   monitor?: Monitor,
+  confirm?: (grant: Fields, state: Fleet) => void,
 ): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     checkMonitor(s, monitor)
@@ -42,6 +44,8 @@ function authorize(
       commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
       'Audit or branch changed',
     )
+    requireDetached(s)
+    confirm?.(grant, s)
     const matches = isDeepStrictEqual(s.publication, grant)
     if (allow) {
       need(actor(s) === 'user' && s.leader, 'Use fleet pr create directly without a managed leader')
@@ -92,7 +96,13 @@ function authorize(
   })
 }
 
-export function delivery(dir: string, action: string, a: Fields, monitor?: Monitor) {
+export function delivery(
+  dir: string,
+  action: string,
+  a: Fields,
+  monitor?: Monitor,
+  confirm?: (grant: Fields, state: Fleet) => void,
+) {
   const s = read(dir),
     allow = action === 'allow',
     create = allow || action === 'create'
@@ -156,7 +166,7 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
     const before = remote()
     need(!before || before === head || (row && row.headRefOid === before), 'Remote branch belongs to other work')
     const grant = { repo, branch, base, head, draft: !!a.draft, audit: s.audits.at(-1)!.id }
-    const { wake, authority } = authorize(dir, grant, allow, monitor)
+    const { wake, authority } = authorize(dir, grant, allow, monitor, confirm)
     if (allow) {
       if (wake) background(dir, 'wake')
       return { allowed: grant }
@@ -256,4 +266,80 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
     } else result.action = 'Give this to the original host: ' + body
   }
   return automatic ? { ...result, follow: read(dir).follow } : result
+}
+
+// A one-shot human merge uses the same GitHub review and CI rules as followPR.
+// It cannot take over a managed monitor or target a different repository.
+export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () => void) {
+  const { number, head, repo, branch, base, audit } = target
+  const eligible = () => {
+    const s = read(dir)
+    need(
+      !process.env.FLEET_ROLE &&
+        !s.follow &&
+        s.autoPublish !== 'merge' &&
+        quiet(s) &&
+        !s.leader?.gate &&
+        !s.leader?.userStopped &&
+        !s.tasks.some((t) => t.gate || t.userStopped) &&
+        s.pr &&
+        s.pr.state === 'OPEN' &&
+        s.pr.number === number &&
+        s.pr.head === head &&
+        s.pr.repo === repo &&
+        s.pr.branch === branch &&
+        s.pr.base === base &&
+        s.audits.at(-1)?.id === audit &&
+        s.audits.at(-1)?.state === 'pass',
+      'Delivery changed',
+    )
+    return s
+  }
+  const checkGate = () => {
+    const g = gate(dir)
+    need(g.state === 'pass' && g.commit === head, 'Gate changed')
+  }
+  const s = eligible()
+  checkGate()
+  const client = github(s.root, s.ref)
+  need(client.repo === repo && client.branch === branch && client.defaultBranch() === base, 'Repository changed')
+  client.checkBase(base, s.base)
+  const inspect = () => {
+    const p = client.inspect(number)
+    need(
+      p.number === number &&
+        p.url?.toLowerCase() === 'https://github.com/' + repo + '/pull/' + number &&
+        p.headRefName === branch &&
+        p.headRefOid === head &&
+        p.baseRefName === base &&
+        p.isCrossRepository === false,
+      'PR changed',
+    )
+    return p
+  }
+  const p = inspect()
+  need(p.state === 'OPEN' && reviewAction(p, head) === 'merge', 'PR not ready')
+  const latest = inspect()
+  need(
+    latest.state === 'OPEN' && latest.baseRefOid === p.baseRefOid && reviewAction(latest, head) === 'merge',
+    'Review changed',
+  )
+  checkGate()
+  // The gate walks retained worktrees. A new turn, message, archive or
+  // revocation during that walk must win before this merge is admitted.
+  locked(dir, () => {
+    const current = eligible()
+    requireDetached(current)
+    need(current.gated === audit && commit(current.root, current.ref) === head, 'Gate changed')
+    authorizeDevice()
+  })
+  try {
+    client.merge(number, head)
+  } catch {
+    // A lost response is not authorization to repeat a merge.
+  }
+  need(inspect().state === 'MERGED', 'Confirm the merge on GitHub')
+  edit(dir, (state) => {
+    if (state.pr?.number === number && state.pr?.head === head) state.pr.state = 'MERGED'
+  })
 }

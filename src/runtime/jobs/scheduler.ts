@@ -150,13 +150,18 @@ interface Ownership {
 }
 
 export function startHost(entry: string, root: string, env: NodeJS.ProcessEnv, args: string[] = []) {
-  return fork(entryPoint(entry), args, {
+  const host = fork(entryPoint(entry), args, {
     cwd: root,
     env: { ...env, HOME: process.env.HOME },
     execArgv: [],
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
+  // Include the window before the job host attaches its own Runtime lease.
+  const release = hold()
+  host.once('exit', release)
+  if (!host.pid) host.once('error', release)
+  return host
 }
 
 export function foreground(

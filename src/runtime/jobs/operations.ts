@@ -25,6 +25,10 @@ async function loadCommand<T>(loading: Promise<T>) {
 export async function perform(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, args: a, dir } = request
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
+  if (cmd === 'remoteCode') {
+    const { remoteCode } = await loadCommand(import('../../orchestration/remote-code.ts'))
+    return remoteCode(a)
+  }
   if (cmd === 'notice') return deliverNotice({ event: a.event, title: a.title, body: a.body }, a.run, a.root)
   if (cmd === 'notify') {
     const { configure, notificationDetails } = await loadCommand(import('../../orchestration/notification-settings.ts'))

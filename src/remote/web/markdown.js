@@ -1,3 +1,33 @@
+// Keep the original user tap on a normal HTTPS anchor so the phone can hand
+// it to GitHub. Preserve the web route if the app isn't installed.
+const githubUrl = /^https:\/\/github\.com\//i
+function externalAnchor(link, url) {
+  link.setAttribute('href', url.href)
+  if (url.origin !== 'https://github.com') link.setAttribute('target', '_blank')
+  link.setAttribute('rel', 'noopener noreferrer')
+}
+
+globalThis.githubPull = (parent, { repo, number }) => {
+  if (
+    !/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo) ||
+    /\/\.{1,2}$/.test(repo) ||
+    !Number.isSafeInteger(number) ||
+    number < 1
+  )
+    return
+  const base = 'https://github.com/' + repo + '/pull/' + number
+  const row = add(parent, 'div', '', 'pr-links')
+  for (const [label, path] of [
+    ['GitHub PR #' + number, ''],
+    ['Files changed', '/files'],
+    ['Checks', '/checks'],
+  ]) {
+    const link = add(row, 'a', label)
+    externalAnchor(link, new URL(base + path))
+    link.setAttribute('aria-label', repo + ' #' + number + ' · ' + label)
+  }
+}
+
 // Render token contents into explicit DOM nodes. Agent output is never HTML.
 globalThis.renderMarkdown = (root, source) => {
   const text = (parent, value) => parent.append(document.createTextNode(value))
@@ -61,6 +91,20 @@ globalThis.renderMarkdown = (root, source) => {
           break
         }
         case 'link': {
+          // GFM can consume consecutive GitHub links and adjacent CJK prose
+          // as one bare URL. Never split an explicit Markdown destination.
+          const bare = token.raw === token.href && githubUrl.test(token.href)
+          if (bare) {
+            for (const part of token.href.split(/([，。；！？、：）】》」』])/u)) {
+              if (!part) continue
+              if (githubUrl.test(part)) {
+                const link = element(parent, 'a')
+                externalAnchor(link, new URL(part))
+                text(link, part)
+              } else text(parent, part)
+            }
+            break
+          }
           let url
           try {
             url = new URL(token.href)
@@ -70,9 +114,7 @@ globalThis.renderMarkdown = (root, source) => {
             break
           }
           const link = element(parent, 'a')
-          link.setAttribute('href', url.href)
-          link.setAttribute('target', '_blank')
-          link.setAttribute('rel', 'noopener noreferrer')
+          externalAnchor(link, url)
           inline(link, token)
           break
         }

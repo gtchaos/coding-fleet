@@ -72,7 +72,7 @@ class Element extends EventTarget {
   }
 }
 
-function remotePage(t: TestContext, hash = '') {
+function remotePage(t: TestContext, hash = '', shared = new Map<string, string>()) {
   const location = { protocol: hash ? 'https:' : 'http:', hash, origin: 'https://dev.example.ts.net' }
 
   const elements = new Map<string, Element>()
@@ -96,12 +96,13 @@ function remotePage(t: TestContext, hash = '') {
   const window = Object.assign(new EventTarget(), { visualViewport: viewport })
   const navigator = { onLine: true }
   const requests: { url: string; signal: AbortSignal; body?: string; reply: (response: Response) => void }[] = []
-  const storage = new Map<string, string>()
+  const storage = shared
+  const session = new Map<string, string>()
   const timers = new Set<NodeJS.Timeout>()
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  const scripts = ['markdown.js', 'app.js'].map((name) =>
+  const scripts = ['markdown.js', 'inbox.js', 'app.js'].map((name) =>
     readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
   )
   runInNewContext(scripts.join('\n'), {
@@ -117,7 +118,15 @@ function remotePage(t: TestContext, hash = '') {
         if (url === '/') location.hash = ''
       },
     },
-    localStorage: { getItem: () => 'paired-device', removeItem() {} },
+    localStorage: {
+      get length() {
+        return shared.size
+      },
+      key: (i: number) => [...shared.keys()][i],
+      getItem: (k: string) => (k === 'fleet.device' ? 'paired-device' : (storage.get(k) ?? null)),
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (key: string) => storage.delete(key),
+    },
     location,
     marked: { lexer },
     navigator,
@@ -132,9 +141,9 @@ function remotePage(t: TestContext, hash = '') {
       }
     },
     sessionStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-      removeItem: (key: string) => storage.delete(key),
+      getItem: (key: string) => session.get(key) ?? null,
+      setItem: (key: string, value: string) => session.set(key, value),
+      removeItem: (key: string) => session.delete(key),
     },
     setTimeout: (...args: Parameters<typeof setTimeout>) => {
       const timer = setTimeout(...args)
@@ -160,11 +169,19 @@ function remotePage(t: TestContext, hash = '') {
     let output: ReadableStreamDefaultController<Uint8Array>
     requests[index].reply(new Response(new ReadableStream({ start: (controller) => (output = controller) })))
     const write = (frame: string) => output.enqueue(new TextEncoder().encode(frame + '\n\n'))
-    const snapshotFrame = (body: string, run?: string, allow: string[] = [], prompt?: string, partial?: string) => {
+    const snapshotFrame = (
+      body: string,
+      run?: string,
+      allow: string[] = [],
+      prompt?: string,
+      partial?: string,
+      pr?: object,
+    ) => {
       const snapshot = {
         runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
         current: run && {
           id: run,
+          pr,
           decisions: [],
           participants: allow.includes('chat')
             ? [{ name: 'leader', tool: 'codex', state: 'idle', expected: 'turn' }]
@@ -195,11 +212,14 @@ function remotePage(t: TestContext, hash = '') {
     content,
     requests,
     network,
+    navigator,
     select,
     visibility,
     stream,
     location,
     viewport,
+    window,
+    storage,
     styles,
     observers,
   }
@@ -495,10 +515,10 @@ test('Remote can reopen a chat created while the phone was in the background wit
   assert.equal(firstLookup.url, '/actions/created')
   assert.deepEqual(JSON.parse(firstLookup.body!), { requestId })
   element('nav').children[1].onclick?.()
-  assert.match(element('#content').text, /Needs you/)
+  assert.match(element('#content').text, /Activity/)
   firstLookup.reply(Response.json(result))
   await abandoned
-  assert.match(element('#content').text, /Needs you/)
+  assert.match(element('#content').text, /Activity/)
   assert.equal(requests.filter(({ url }) => url === '/events/demo').length, 0)
 
   element('nav').children[0].onclick?.()
@@ -554,4 +574,124 @@ test('Remote clears scanned codes from history and waits for confirmation before
   assert.equal(element('#code').value, code)
   assert.equal(requests.length, 1)
   assert.match(element('#error').textContent, /Previous access expired/)
+})
+
+test('offline send requires consent, persists and drains once after the paired stream returns', async (t) => {
+  const page = remotePage(t)
+  const { dialog } = await draftChat(page, 'Only once')
+  Object.assign(page.window, { confirm: () => true })
+  page.network(false)
+  await click(dialog, '')
+  assert.match([...page.storage.values()].join(''), /Only once/)
+  page.network(true)
+  const send = page.stream(1)
+  send('Back', undefined, ['create'])
+  send('Another event', undefined, ['create'])
+  await setImmediate()
+  assert.equal(page.requests.length, 3)
+  assert.equal(page.requests[2].url, '/actions/create')
+  assert.equal(JSON.parse(page.requests[2].body!).message, 'Only once')
+  page.requests[2].reply(Response.json({ status: 'queued', runId: 'demo' }))
+  await setImmediate()
+  assert.equal([...page.storage.keys()].filter((k) => k.startsWith('fleet.draft.')).length, 0)
+})
+
+test('a second tab cannot send a withdrawn offline instruction and the draft survives reload', async (t) => {
+  const first = remotePage(t)
+  const { dialog } = await draftChat(first, 'Keep this private')
+  Object.assign(first.window, { confirm: () => true })
+  first.network(false)
+  await click(dialog, '')
+  const second = remotePage(t, '', first.storage)
+  second.stream(0)('Same device', undefined, [])
+  await setImmediate()
+  first.element('nav').children[1].onclick?.()
+  assert.match(first.content(), /Queued on phone/)
+  assert.doesNotMatch(first.content(), /All caught up/)
+  await click(first.element('#content'), 'Return to drafts')
+  assert.match(first.content(), /All caught up/)
+  second.network(false)
+  second.network(true)
+  second.stream(1)('Online', undefined, ['create'])
+  await setImmediate()
+  assert.equal(second.requests.length, 2)
+  const fresh = remotePage(t, '', first.storage)
+  fresh.stream(0)('Reload', undefined, ['create'])
+  await setImmediate()
+  click(fresh.element('#content'), '＋ New chat')
+  assert.equal(fresh.element('dialog').find((el) => el.tag === 'textarea')?.value, 'Keep this private')
+  assert.equal(fresh.element('dialog').find((el) => el.tag === 'select')?.value, 'codex')
+})
+
+test('GitHub PR taps use ordinary HTTPS links in chat and in the saved Run', async (t) => {
+  const page = remotePage(t)
+  page.stream(0)('Run list')
+  await setImmediate()
+  page.select('demo')
+  const live = page.stream(1)
+  const url = 'https://github.com/Acme/Example/pull/42'
+  const pr = { repo: 'Acme/Example', number: 42 }
+  const reply =
+    '已提交：' +
+    url +
+    '、https://github.com/Acme/Example/pull/43，请查收。 [Review](' +
+    url +
+    '/files#diff-123) [Other](https://github.com.example/abc)'
+  live(reply, 'demo', [], undefined, undefined, pr)
+  await setImmediate()
+  const root = page.element('#content')
+  const anchor = (name: string) => root.find((el) => el.tag === 'a' && el.text.trim() === name)
+  assert.equal(anchor(url)?.attributes.get('href'), url)
+  const other = 'https://github.com/Acme/Example/pull/43'
+  assert.equal(anchor(other)?.attributes.get('href'), other)
+  assert.match(root.text, /请查收。/)
+  assert.equal(anchor('Review')?.attributes.get('href'), url + '/files#diff-123')
+  assert.equal(anchor('Other')?.attributes.get('target'), '_blank')
+  assert.equal(anchor('GitHub PR #42'), undefined)
+  live(reply, 'demo', ['code'], undefined, undefined, pr)
+  await setImmediate()
+  for (const [label, path] of [
+    [url, ''],
+    ['GitHub PR #42', ''],
+    ['Files changed', '/files'],
+    ['Checks', '/checks'],
+  ]) {
+    const link = anchor(label)
+    assert.equal(link?.attributes.get('href'), url + path)
+    assert.equal(link?.attributes.has('target'), false)
+    assert.equal(link?.attributes.get('rel'), 'noopener noreferrer')
+  }
+  live(reply, 'demo', ['code'], undefined, undefined, { ...pr, repo: 'Acme/..' })
+  await setImmediate()
+  assert.equal(anchor('GitHub PR #42'), undefined)
+  assert.equal(page.requests.length, 2)
+})
+
+test('going into the background while waiting for a draft lock preserves the offline request', async (t) => {
+  const page = remotePage(t)
+  const { dialog } = await draftChat(page, 'Later')
+  Object.assign(page.window, { confirm: () => true })
+  page.network(false)
+  await click(dialog, '')
+  let unlock!: () => void
+  const wait = new Promise<void>((resolve) => {
+    unlock = resolve
+  })
+  Object.assign(page.navigator, { locks: { request: (_key: string, fn: () => unknown) => wait.then(fn) } })
+  page.network(true)
+  page.stream(1)('Online', undefined, ['create'])
+  await setImmediate()
+  page.visibility(true)
+  unlock()
+  await setImmediate()
+  assert.equal(page.requests.length, 2)
+  assert.match([...page.storage.values()].join(''), /outbox/)
+  page.visibility(false)
+  page.stream(2)('Back', undefined, ['create'])
+  await setImmediate()
+  assert.equal(page.requests[3].url, '/actions/create')
+  page.requests[3].reply(Response.json({ status: 'queued', runId: 'demo' }))
+  await setImmediate()
+  assert.equal(page.requests.length, 4)
+  assert.doesNotMatch([...page.storage.values()].join(''), /Later/)
 })

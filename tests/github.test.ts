@@ -863,3 +863,93 @@ test('follow-up rejects a replaced PR head and invalidated local evidence, and r
   assert.equal(read().follow.phase, 'paused')
   assert.ok(!r.calls().some((a) => a.includes('--method')))
 })
+
+test('phone merge rechecks publication grant, commit, independent review and CI on the bound PR', async (t) => {
+  const r = fixture(t)
+  r.audit()
+  r.call('pr', 'create')
+  const { deviceDirectory, registry, scope } = await import('../src/remote/devices.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { runId } = await import('../src/store/db/runs/run-store.ts')
+  const ws = workspace(r.cwd)
+  const id = runId(path.join(ws.home, 'demo'))
+  const origin = 'https://phone.example'
+  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(deviceDirectory(), scope(ws, origin))
+  devices.exchange(devices.invite(['code', 'publish']))
+  const device = devices.list()[0].id
+  const mod = new URL('../src/orchestration/remote-code.ts', import.meta.url).href
+  const invoke = (action: string, input: object) =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import {remoteCode} from ' +
+            JSON.stringify(mod) +
+            '; console.log(JSON.stringify(remoteCode(JSON.parse(process.argv[1]))))',
+          JSON.stringify({ device, origin, ws, action, input: { ...input, runId: id } }),
+        ],
+        { env: r.env, cwd: r.cwd, encoding: 'utf8', stdio: 'pipe' },
+      ),
+    )
+  // A stale sibling sorts first in the workspace. It must not mask demo.
+  r.init({ name: 'abandoned', branch: 'unused' })
+  fs.renameSync(path.join(ws.home, 'abandoned'), path.join(r.tmp, 'moved'))
+  const { target } = invoke('repository', { kind: 'summary' })
+  assert.equal(target.head, r.head)
+  r.env.REVIEW_DATA = JSON.stringify(reviewed(r.head, 'PENDING'))
+  assert.throws(() => invoke('merge', { target }), /PR not ready/)
+  r.env.REVIEW_DATA = JSON.stringify(reviewed(r.head))
+  assert.throws(() => invoke('merge', { target: { ...target, head: r.base } }), /Delivery changed/)
+  // Queue a message while the final gate is walking the integration checkout.
+  // The two PR reads are complete, but Fleet must still observe the new work.
+  const original = r.bin + '/git'
+  const saved = fs.readFileSync(original, 'utf8')
+  const queue = r.tmp + '/queue.mjs'
+  const store = new URL('../src/store/store.ts', import.meta.url).href
+  const protocol = new URL('../src/orchestration/protocol.ts', import.meta.url).href
+  fs.writeFileSync(
+    queue,
+    `import {edit} from ${JSON.stringify(store)}
+    import {post} from ${JSON.stringify(protocol)}
+    edit(${JSON.stringify(path.join(ws.home, 'demo'))},s=>post(s,'user','leader','Wait for my review'))`,
+  )
+  fs.writeFileSync(r.env.CALLS!, '')
+  fs.writeFileSync(
+    original,
+    [
+      '#!/bin/sh',
+      'case " $* " in *" diff "*)',
+      'if [ -f "$QUEUE" ] && [ "$(grep -c graphql "$CALLS")" = 2 ]; then',
+      'node "$QUEUE" && rm "$QUEUE" || exit 1',
+      'fi;; esac',
+      saved,
+    ].join('\n'),
+  )
+  r.env.QUEUE = queue
+  assert.throws(() => invoke('merge', { target }), /Delivery changed/)
+  assert.equal(r.history().mail.at(-1).body, 'Wait for my review')
+  const state = r.history()
+  state.mail.at(-1).status = 'processed'
+  r.replaceState(state)
+  fs.writeFileSync(r.env.CALLS!, '')
+  fs.writeFileSync(
+    queue,
+    `import {edit} from ${JSON.stringify(store)}
+    edit(${JSON.stringify(path.join(ws.home, 'demo'))},s=>{s.tasks[0].attachment={pid:${process.pid}}})`,
+  )
+  assert.throws(() => invoke('merge', { target }), /Release attached sessions/)
+  assert.equal(
+    r.calls().some((a) => a.includes('PUT')),
+    false,
+  )
+  fs.writeFileSync(original, saved)
+  r.replaceState(state)
+  assert.equal(invoke('merge', { target }).status, 'merged')
+  assert.equal(r.history().pr.state, 'MERGED')
+  devices.revoke(device)
+  assert.throws(() => invoke('merge', { target }), /Access revoked/)
+  assert.equal(r.calls().filter((a) => a.includes('PUT')).length, 1)
+})

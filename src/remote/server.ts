@@ -6,10 +6,14 @@ import { once } from 'node:events'
 import { checkStart } from '../agents/doctor.ts'
 import { capabilities, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
-import { isAction, methods, valid } from './access.ts'
+import { isAction, phonePermission, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
+import { agentManager } from './agents.ts'
+import { notifications } from './push.ts'
+import { hostActions } from './host.ts'
+import type { maintenance } from './maintenance.ts'
 import { scope, type registry } from './devices.ts'
 
 // Resolve binaries on the gateway host. The Runtime daemon has a minimal PATH.
@@ -20,6 +24,9 @@ function availableAgents() {
 }
 
 const assets = new Map([
+  ['/workbench.js', ['workbench.js', 'text/javascript']],
+  ['/inbox.js', ['inbox.js', 'text/javascript']],
+  ['/push.js', ['push.js', 'text/javascript']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/markdown.js', ['markdown.js', 'text/javascript']],
@@ -29,7 +36,15 @@ const assets = new Map([
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
 ])
 
-export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: ReturnType<typeof registry>) {
+export function gateway(
+  ws: ReturnType<typeof workspace>,
+  origin: URL,
+  devices: ReturnType<typeof registry>,
+  host?: ReturnType<typeof maintenance>,
+  projects?: { name: string; origin: string }[],
+  agents = agentManager(),
+  previews: string[] = [],
+) {
   const key = scope(ws, origin.origin)
   function active(device: string) {
     try {
@@ -38,6 +53,8 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       return false
     }
   }
+  const push = notifications(ws, key, active, host?.switching)
+  const actions = hostActions(ws, origin.origin, push, agents, host)
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
@@ -54,6 +71,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     let previousPreview = ''
     while (!signal.aborted) {
       if (!active(id)) return res.end('event: expired\ndata: {}\n\n')
+      if (host?.switching()) return res.end()
       const { value } = await callRuntime(
         {
           method: 'inspect',
@@ -61,7 +79,8 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
           args: {
             op: 'observe',
             selected,
-            approval: devices.permissions(id).includes('approval') ? { device: id, origin: origin.origin } : undefined,
+            // Keep the original wire key when talking to an earlier Runtime.
+            approval: { device: id, origin: origin.origin },
           },
         },
         undefined,
@@ -73,6 +92,8 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
+        previews: devices.permissions(id).includes('projects') ? previews : undefined,
+        projects: devices.permissions(id).includes('projects') ? projects : undefined,
         device: id,
         allow: devices.permissions(id),
         agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
@@ -97,11 +118,13 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      (previews.length ? 'frame-src https:; ' : '') +
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
     const deny = (status: number) => res.writeHead(status).end()
+    if (!server.listening || host?.switching()) return deny(503)
     const url = req.url ?? ''
     if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin))
       return deny(403)
@@ -119,6 +142,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
       })
       req.on('end', () => {
         try {
+          if (!server.listening || host?.switching()) return deny(503)
           const replace = req.headers.authorization ? identify() : undefined
           if (req.headers.authorization && !replace) {
             res.setHeader('X-Fleet-Device', 'expired')
@@ -126,6 +150,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
           }
           const token = devices.exchange(code, replace)
           if (!token) return deny(401)
+          if (replace) disconnect(replace)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
         } catch {
           deny(503)
@@ -135,10 +160,14 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     }
     if (req.method === 'POST' && url.startsWith('/actions/')) {
       const action = url.slice('/actions/'.length)
-      if (!isAction(action)) return deny(404)
+      const permission = phonePermission(action)
+      if (!permission) return deny(404)
       const device = identify()
       if (!device) return deny(401)
-      if (req.headers.origin !== origin.origin || !devices.permissions(device).includes(methods[action].permission))
+      if (
+        req.headers.origin !== origin.origin ||
+        (permission !== 'observe' && !devices.permissions(device).includes(permission))
+      )
         return deny(403)
       const size = Number(req.headers['content-length'])
       if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= 24576)) return deny(400)
@@ -148,17 +177,34 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
         body += chunk
       })
       req.on('end', async () => {
+        if (!server.listening || host?.switching()) return deny(503)
         let input
         try {
           input = JSON.parse(body)
         } catch {
           return deny(400)
         }
+        if (!isAction(action)) {
+          if (['merge', 'publish', 'repository', 'agents'].includes(action)) res.setTimeout(95000)
+          const authorized = () =>
+            server.listening &&
+            active(device) &&
+            (permission === 'observe' || devices.permissions(device).includes(permission))
+          try {
+            const result = await actions.execute(action, input, device, authorized)
+            if (!authorized()) return deny(403)
+            if (result === undefined) return deny(409)
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
+          } catch {
+            deny(409)
+          }
+          return
+        }
         if (!valid(action, input)) return deny(400)
         try {
           if (!active(device)) return deny(403)
           let agent =
-            action === 'create' && availableAgents().includes(input.agent)
+            action === 'create' && !agents.busy() && availableAgents().includes(input.agent)
               ? agentRoute({ tool: input.agent })
               : undefined
           if (agent) {
@@ -169,6 +215,7 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
               agent = undefined
             }
           }
+          if (host?.switching()) return res.end()
           const { value } = await callRuntime({
             method: `remote.${action}`,
             runId: input.runId,
@@ -246,17 +293,25 @@ export function gateway(ws: ReturnType<typeof workspace>, origin: URL, devices: 
     if (!id) return deny(401)
     void stream(res, id, route[1]).catch(() => res.destroy())
   })
+  server.once('close', push.close)
+  server.once('close', actions.close)
   server.maxConnections = 48
   server.setTimeout(30000)
+  // Retire all device-owned resources on replacement as well as revocation.
+  function disconnect(id: string) {
+    actions.stop(id)
+    push.remove(id)
+    for (const [res, device] of streams)
+      if (device === id) {
+        streams.delete(res)
+        res.end('event: expired\ndata: {}\n\n')
+      }
+  }
   return {
     server,
     revoke(id: string) {
       devices.revoke(id)
-      for (const [res, device] of streams)
-        if (device === id) {
-          streams.delete(res)
-          res.end('event: expired\ndata: {}\n\n')
-        }
+      disconnect(id)
     },
   }
 }

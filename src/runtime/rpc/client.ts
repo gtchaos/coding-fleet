@@ -34,8 +34,20 @@ export const undelivered = (error: unknown) =>
 
 // Retry only discovery. A disconnected request may have committed.
 export async function openRuntime() {
-  const { socket, dir } = endpoint()
   const deadline = Date.now() + 10000
+  for (;;) {
+    try {
+      return await connectOrStart(deadline)
+    } catch (e) {
+      // A retiring Runtime can remove its empty directory between discovery
+      // and taking the startup lock. Revalidate the endpoint before retrying.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT' || Date.now() >= deadline) throw e
+      await delay(40)
+    }
+  }
+}
+async function connectOrStart(deadline: number) {
+  const { socket, dir } = endpoint()
   let release: (() => void) | undefined
   let gone = false
   try {
@@ -140,6 +152,16 @@ export async function callRuntime(
   return result
 }
 
+export function releaseRuntime(socket: Socket) {
+  return new Promise<void>((resolve) => {
+    if (socket.destroyed) return resolve()
+    socket.ref()
+    socket.setTimeout(1500, () => socket.destroy())
+    socket.once('close', () => resolve())
+    socket.end()
+  })
+}
+
 // Keep the visit alive only while this connection is open. Even a lost first
 // reply releases it when the socket closes, without a separate logout RPC.
 export async function watchRuntime(request: RuntimeRequest) {
@@ -152,13 +174,7 @@ export async function watchRuntime(request: RuntimeRequest) {
       return !socket.destroyed && !socket.readableEnded
     },
     leave() {
-      return new Promise<void>((resolve) => {
-        if (socket.destroyed) return resolve()
-        socket.ref()
-        socket.setTimeout(1500, () => socket.destroy())
-        socket.once('close', () => resolve())
-        socket.end()
-      })
+      return releaseRuntime(socket)
     },
   }
 }

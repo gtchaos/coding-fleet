@@ -1,15 +1,25 @@
 import { need, text } from '../governance/git.ts'
 
-export const capabilities = ['chat', 'decision', 'stop', 'create', 'approval'] as const
+export const conversationGrants = ['chat', 'decision', 'stop', 'create', 'approval'] as const
+export const capabilities = [
+  ...conversationGrants,
+  'maintain',
+  'code',
+  'publish',
+  'terminal',
+  'agents',
+  'projects',
+] as const
 export type Capability = (typeof capabilities)[number]
 export function grants(value: string | undefined): Capability[] {
   if (value === undefined) return []
   const list = value.split(',')
   need(
     list.every((c) => capabilities.some((v) => v === c)) && new Set(list).size === list.length,
-    'Use --allow chat,create,decision,approval,stop or a subset',
+    'Use --allow ' + capabilities.join(',') + ' or a subset',
   )
   need(!list.includes('create') || list.includes('chat'), 'Use --allow chat,create to start conversations')
+  need(!list.includes('publish') || list.includes('code'), 'Publication requires code access')
   return list as Capability[]
 }
 
@@ -23,6 +33,38 @@ export const methods = {
   decision: { permission: 'decision', fields: ['runId', 'gate', 'message'] },
   stop: { permission: 'stop', fields: ['runId', 'name', 'attempt'] },
 } as const
+// Every phone method must declare both its grant and its accepted fields.
+// Only the conversation methods above can be forwarded as remote.* RPCs.
+const hostMethods: Record<string, [Capability | 'observe', ...string[]]> = {
+  agents: ['agents'],
+  agentAction: ['agents', 'id', 'revision'],
+  projects: ['projects', 'branch'],
+  terminal: ['terminal', 'op', 'id', 'seq', 'input', 'tree'],
+  repository: ['code', 'kind', 'runId', 'head', 'path'],
+  publish: ['publish', 'runId', 'target'],
+  merge: ['publish', 'runId', 'target'],
+  pushKey: ['observe'],
+  push: ['observe', 'subscription'],
+  status: ['maintain'],
+  maintenance: ['maintain', 'action', 'revision', 'instance', 'wait'],
+}
+
+export function phonePermission(name: string) {
+  if (isAction(name)) return methods[name].permission
+  return Object.hasOwn(hostMethods, name) ? hostMethods[name][0] : undefined
+}
+function exactFields(a: Record<string, unknown>, keys: readonly string[]) {
+  return (
+    !!a &&
+    typeof a === 'object' &&
+    !Array.isArray(a) &&
+    Object.keys(a).length === keys.length &&
+    keys.every((k) => Object.hasOwn(a, k))
+  )
+}
+export function validHostFields(name: string, a: Record<string, unknown>) {
+  return Object.hasOwn(hostMethods, name) && exactFields(a, hostMethods[name].slice(1))
+}
 export type Action = keyof typeof methods
 export type RemoteMethod = `remote.${Action}`
 export function remoteAction(method: string) {
@@ -34,8 +76,7 @@ export function isAction(value: string): value is Action {
 }
 export function valid(action: Action, a: Record<string, unknown>) {
   const keys = methods[action].fields
-  if (!a || typeof a !== 'object' || Object.keys(a).length !== keys.length || !keys.every((k) => Object.hasOwn(a, k)))
-    return false
+  if (!exactFields(a, keys)) return false
   const launch = action === 'create' || action === 'created'
   if (!launch && (!text(a.runId) || !/^run_[a-f0-9]{24}$/.test(a.runId))) return false
   if (launch || action === 'chat' || action === 'receipt') {

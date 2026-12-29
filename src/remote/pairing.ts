@@ -1,7 +1,7 @@
 import { crc32, deflateSync } from 'node:zlib'
 import { detectCapabilities, encodeITerm2, encodeKitty } from '@earendil-works/pi-tui'
 import { encode, renderUnicodeCompact } from 'uqr'
-import { capabilities, type Capability } from './access.ts'
+import { conversationGrants, type Capability } from './access.ts'
 
 // The terminal receiving the invitation may be different from the one running the gateway.
 export function imageProtocol() {
@@ -49,6 +49,12 @@ function matrix(link: string, protocol: ReturnType<typeof imageProtocol>) {
 }
 
 const labels: Record<Capability, string> = {
+  maintain: 'Restart and update Fleet',
+  code: 'Repository contents',
+  publish: 'Publish and merge',
+  terminal: 'Full host shell',
+  agents: 'Agent accounts and updates',
+  projects: 'Project list, previews and worktrees',
   chat: 'Chat',
   create: 'New chats',
   decision: 'Decisions',
@@ -63,9 +69,12 @@ export function pairing(
   qr: boolean,
   protocol: ReturnType<typeof imageProtocol>,
 ) {
-  const full = access.length === capabilities.length
-  const permissions = full ? 'Full mobile access' : access.map((c) => labels[c]).join(', ') || 'Read only'
+  const full = access.length === conversationGrants.length && conversationGrants.every((c) => access.includes(c))
+  const permissions = full
+    ? 'Full mobile access · Conversation controls only'
+    : access.map((c) => labels[c]).join(', ') || 'Read only'
   const lines = [workspace + ' · ' + permissions]
+  if (access.includes('terminal')) lines.push('Warning · Unrestricted shell access as the host user')
   if (access.includes('chat') || access.includes('approval')) {
     const actions = access.includes('chat') ? (access.includes('approval') ? 'run and approve' : 'run') : 'approve'
     lines.push('Trusted devices only · Can ' + actions + ' commands')

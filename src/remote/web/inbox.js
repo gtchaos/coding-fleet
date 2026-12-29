@@ -1,0 +1,216 @@
+// Only chat has a durable outbox. One storage key per draft prevents an older
+// tab from replacing the rest of the queue while editing another conversation.
+let loadedDevice,
+  draining = false
+const draftKey = (id) => 'fleet.draft.' + id
+const savedRows = new Map()
+function saveDraft(id) {
+  if (!loadedDevice || JSON.parse(id)[0] !== loadedDevice) return false
+  const draft = drafts.get(id)
+  const key = draftKey(id)
+  try {
+    const previous = localStorage.getItem(key)
+    if (previous !== (savedRows.get(id) ?? null)) {
+      notify('Draft changed in another tab. Reload before sending.')
+      return false
+    }
+    if (draft && (draft.message || draft.requestId)) {
+      const row = JSON.stringify(draft)
+      localStorage.setItem(key, row)
+      savedRows.set(id, row)
+    } else {
+      localStorage.removeItem(key)
+      savedRows.delete(id)
+    }
+    return true
+  } catch {
+    notify('Could not save drafts on this device.')
+    return false
+  }
+}
+function forgetDrafts(remove) {
+  if (remove) for (const key of savedRows.keys()) localStorage.removeItem(draftKey(key))
+  loadedDevice = undefined
+  savedRows.clear()
+  drafts.clear()
+}
+function clearSent(requestId) {
+  for (const [id, draft] of drafts)
+    if (draft.requestId === requestId) {
+      drafts.delete(id)
+      saveDraft(id)
+      if (activeDraft === draft) hideDock()
+    }
+  if (data) void drain(data.device)
+}
+function loadDrafts(device) {
+  if (loadedDevice === device) return
+  forgetDrafts(false)
+  loadedDevice = device
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (!key?.startsWith('fleet.draft.')) continue
+    try {
+      const id = key.slice('fleet.draft.'.length)
+      const [owner, run, action] = JSON.parse(id)
+      if (owner !== device || !['chat', 'create'].includes(action)) continue
+      const row = localStorage.getItem(key)
+      const draft = JSON.parse(row)
+      if (draft.requestId && !draft.outbox) {
+        draft.uncertain = true
+        sessionStorage.setItem(pendingKey(device, run), draft.requestId)
+      }
+      drafts.set(id, draft)
+      savedRows.set(id, row)
+    } catch {}
+  }
+}
+function withDraftLock(id, fn) {
+  return navigator.locks ? navigator.locks.request(draftKey(id), fn) : fn()
+}
+function claimDraft(id, draft, cancel) {
+  if (!draft.outbox || drafts.get(id) !== draft) return false
+  const updated = { ...draft, uncertain: !cancel }
+  delete updated.outbox
+  if (cancel) delete updated.requestId
+  drafts.set(id, updated)
+  if (!saveDraft(id)) {
+    drafts.set(id, draft)
+    return false
+  }
+  Object.assign(draft, updated)
+  delete draft.outbox
+  if (cancel) delete draft.requestId
+  drafts.set(id, draft)
+  return true
+}
+function queued() {
+  return [...drafts].filter(([, d]) => d.outbox).sort((a, b) => a[1].outbox.time - b[1].outbox.time)
+}
+async function drain(device) {
+  if (draining || !navigator.onLine) return
+  draining = true
+  try {
+    for (const [id, draft] of queued()) {
+      if (data?.device !== device) return
+      if (!draft.outbox || drafts.get(id) !== draft) continue
+      const [, run, action] = JSON.parse(id)
+      const key = pendingKey(device, run)
+      // A lock may arrive after the phone sleeps or another tab withdraws
+      // this message. Claim and start sending without yielding in between.
+      let result = await withDraftLock(id, () => {
+        if (data?.device !== device || !navigator.onLine || !data.allow.includes(action) || sessionStorage.getItem(key))
+          return
+        const body = draft.outbox?.body
+        if (!body || !claimDraft(id, draft, false)) return
+        sessionStorage.setItem(key, draft.requestId)
+        return request(action, body)
+      })
+      if (!result) continue
+      if (data?.device !== device || drafts.get(id) !== draft) return
+      if (result.status === 'unknown') {
+        const check = await receipt(run, draft.requestId)
+        if (check.status === 'queued') result = check
+      }
+      if (data?.device !== device || drafts.get(id) !== draft) return
+      if (result.status === 'queued') {
+        sessionStorage.removeItem(key)
+        drafts.delete(id)
+        notify('Offline message delivered')
+      } else if (result.status === 'refused') {
+        sessionStorage.removeItem(key)
+        delete draft.requestId
+        delete draft.uncertain
+        draft.refused = true
+        notify('Offline message refused. Check Activity.')
+      } else notify('Delivery unknown. Check activity.')
+      saveDraft(id)
+      if (activeDraft === draft) hideDock()
+      render()
+    }
+  } finally {
+    draining = false
+  }
+}
+function outboxView() {
+  for (const [id, draft] of drafts) {
+    if (draft.refused) {
+      const [, run, , target] = JSON.parse(id)
+      const item = add(content, 'section', '', 'device')
+      add(
+        item,
+        'strong',
+        'Not sent · ' +
+          (target.name ?? draft.agent ?? 'New chat') +
+          ' · ' +
+          (data.snapshot.runs.find((r) => r.id === run)?.title ?? run),
+      )
+      add(item, 'p', draft.message)
+      button(item, 'Copy', async () => {
+        try {
+          await navigator.clipboard.writeText(draft.message)
+          notify('Copied')
+        } catch {
+          notify('Select the text to copy it.')
+        }
+      })
+      button(item, 'Discard', () => {
+        drafts.delete(id)
+        saveDraft(id)
+        render()
+      })
+      continue
+    }
+    if (!draft.requestId) continue
+    const [, run] = JSON.parse(id)
+    const item = add(content, 'section', '', 'device')
+    add(item, 'strong', draft.outbox ? 'Queued on phone' : 'Check delivery')
+    add(item, 'p', draft.message.slice(0, 100))
+    if (draft.outbox)
+      button(item, 'Return to drafts', async () => {
+        if (await withDraftLock(id, () => claimDraft(id, draft, true))) render()
+      })
+    else button(item, 'Check delivery', () => checkDelivery(run, draft.requestId))
+  }
+}
+async function pushControl(parent) {
+  if (!navigator.serviceWorker || !window.PushManager) return
+  const info = await request('pushKey', {})
+  if (!info.key || !parent.isConnected) return
+  const toggle = button(parent, info.enabled ? 'Disable notifications' : 'Enable notifications', async () => {
+    toggle.disabled = true
+    try {
+      if (!info.enabled && (await Notification.requestPermission()) !== 'granted') throw Error()
+      await navigator.serviceWorker.register('/push.js')
+      const registration = await navigator.serviceWorker.ready
+      let current = await registration.pushManager.getSubscription()
+      if (current && !info.enabled) {
+        const key = new Uint8Array(current.options.applicationServerKey)
+        const encoded = btoa(String.fromCharCode(...key))
+          .replaceAll('+', '-')
+          .replaceAll('/', '_')
+          .replace(/=+$/, '')
+        if (encoded !== info.key) {
+          await current.unsubscribe()
+          current = null
+        }
+      }
+      const subscription = info.enabled
+        ? null
+        : (current ??
+          (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: info.key })))
+      const result = await request('push', { subscription })
+      if (result.enabled !== !info.enabled) throw Error()
+      if (info.enabled) await current?.unsubscribe()
+      if (parent.isConnected) {
+        toggle.remove()
+        await pushControl(parent)
+      }
+    } catch {
+      notify('Notifications unavailable. Check browser permissions.')
+      toggle.disabled = false
+    }
+  })
+}
+
+globalThis.fleetInbox = { saveDraft, forgetDrafts, clearSent, loadDrafts, drain, outboxView, pushControl }

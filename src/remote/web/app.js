@@ -15,7 +15,7 @@ window.addEventListener('storage', (event) => {
 let source,
   data,
   selected = '',
-  tab = 0,
+  tab = location.hash === '#activity' ? 1 : 0,
   retry,
   replyPreview,
   replyView,
@@ -35,7 +35,7 @@ function pair(renew = false) {
   recipient = undefined
   hideDock()
   sheet.close()
-  drafts.clear()
+  fleetInbox.forgetDrafts(!renew)
   pendingApprovals.clear()
   notice.hidden = true
   if (!renew) {
@@ -122,6 +122,7 @@ async function connect() {
     if (source !== active) return
     if (response.status === 401) return pair()
     if (!response.ok) throw Error()
+    if (tab === 2 && !selected) content.replaceChildren()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''
     while (source === active) {
@@ -140,10 +141,12 @@ async function connect() {
         }
         if (!record.startsWith('data: ')) continue
         data = JSON.parse(record.slice(6))
+        fleetInbox.loadDrafts(data.device)
         syncHistory(data.snapshot.current)
         replyPreview = data.preview
         status('Live')
         render()
+        void fleetInbox.drain(data.device)
         if (hiddenOffset !== undefined) {
           main.scrollTop = hiddenOffset === null ? main.scrollHeight : hiddenOffset
           hiddenOffset = undefined
@@ -220,7 +223,7 @@ const back = document.querySelector('#back')
 icon(back, 'arrow')
 back.onclick = () => (history.state?.run ? history.back() : go(tab))
 Array.from(nav.children).forEach((button, index) => {
-  icon(button, ['runs', 'bell', 'device'][index])
+  icon(button, ['runs', 'bell', 'device', 'review', 'terminal'][index])
   button.onclick = () => {
     if (selected && history.state?.run) {
       returnTab = index
@@ -240,11 +243,12 @@ function go(index, id = '') {
   if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
   if (tab !== index) filter.value = ''
+  if (index !== 3 && history.state?.codeRun !== undefined) history.replaceState(null, '')
   tab = index
   selected = id
   replyPreview = undefined
   filter.hidden = true
-  search.hidden = !!id || index === 2
+  search.hidden = !!id || index >= 2
   back.hidden = !id
   main.scrollTop = 0
   content.replaceChildren()
@@ -447,6 +451,7 @@ function conversation(run, current) {
       pendingApprovals.delete(key)
   }
   add(content, 'h1', run.title)
+  if (current.pr && data.allow.includes('code')) globalThis.githubPull(content, current.pr)
   for (const [index, question] of current.decisions.entries()) {
     const ordinary = current.questions.find((q) => q.index === index)
     const gate = data.allow.includes('decision') && ordinary
@@ -538,17 +543,24 @@ function render() {
   const { workspace, device, snapshot } = data
   const { runs, current, unavailable } = snapshot
   if (selected && current && current.id !== selected) return
-  const needs = runs.reduce((n, r) => n + r.needs, 0)
+  const pendingMessages = [...drafts.values()].filter((d) => d.outbox || d.uncertain || d.refused).length
+  const needs = runs.reduce((n, r) => n + r.needs, pendingMessages)
   form.hidden = true
-  content.replaceChildren()
-  replyView = replyStatus = undefined
+  if (tab === 3 && !data.allow.includes('code')) tab = 0
+  if (nav.children[3]) nav.children[3].hidden = !data.allow.includes('code')
+  if (nav.children[4]) nav.children[4].hidden = !data.allow.includes('terminal')
+
   badge.hidden = !needs
   badge.textContent = String(needs)
+  // Keep the active file, preview and shell intact while unrelated Runs change.
+  if (!selected && tab >= 2 && content.querySelector('.workbench')) return
+  content.replaceChildren()
+  replyView = replyStatus = undefined
   Array.from(nav.children).forEach((button, i) => {
     button.setAttribute('aria-current', String(i === tab))
   })
   nav.hidden = false
-  search.hidden = !!selected || tab === 2
+  search.hidden = !!selected || tab >= 2
   if (!search.hidden && filter.value) filter.hidden = false
   back.hidden = !selected
   icon(add(content, 'div', workspace, 'workspace'), 'folder')
@@ -562,7 +574,10 @@ function render() {
     main.scrollTop = pinned || opening ? main.scrollHeight : offset
     return
   }
-  const heading = add(content, 'h1', ['Runs', 'Needs you', 'This device'][tab])
+  const heading = add(content, 'h1', ['Runs', 'Activity', 'Hosts', 'Code', 'Terminal'][tab])
+  if (tab === 4) return fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
+  if (tab === 3) return fleetWorkbench.projectCode(add(content, 'div', '', 'workbench'))
+  if (tab === 1) fleetInbox.outboxView()
   const canCreate = tab === 0 && data.allow.includes('create')
   if (canCreate) {
     heading.className = 'run-heading'
@@ -572,9 +587,15 @@ function render() {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 2) {
-    const card = add(content, 'section', '', 'device')
+    const home = add(content, 'div', '', 'workbench')
+    if (data.allow.includes('maintain')) hostCard(add(home, 'section', 'Loading host…', 'device'))
+    fleetWorkbench.hostDirectory(home)
+    fleetWorkbench.previews(home)
+    if (data.allow.includes('agents')) fleetWorkbench.agentCard(home)
+    const card = add(home, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
     add(card, 'p', 'Use a new code from your host to replace access for this browser.')
+    void fleetInbox.pushControl(card)
     button(card, 'Update pairing', () => pair(true))
     add(card, 'p', 'To disconnect this browser, run this command on the host.')
     add(card, 'code', 'fleet remote revoke ' + device)
@@ -584,6 +605,7 @@ function render() {
   const visible = runs.filter((r) => (!tab || r.needs) && r.title.toLowerCase().includes(query))
   if (unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
   if (!visible.length) {
+    if (tab === 1 && pendingMessages && !query) return
     const empty = add(content, 'div', '', 'empty')
     icon(empty, tab ? 'review' : 'runs')
     add(empty, 'strong', query ? 'No matching runs' : tab ? 'All caught up' : 'No saved runs')
@@ -654,7 +676,7 @@ async function request(action, input) {
     const result = await fetch('/actions/' + action, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(['merge', 'publish', 'repository', 'agents'].includes(action) ? 90000 : 15000),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
       body: JSON.stringify(input),
     })
@@ -679,13 +701,13 @@ async function checkDelivery(runId, requestId) {
   if (
     view !== viewVersion ||
     data?.device !== device ||
-    selected !== runId ||
+    (selected !== runId && tab !== 1) ||
     sessionStorage.getItem(key) !== requestId
   )
     return
   if (result.status === 'queued') {
     sessionStorage.removeItem(key)
-    for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
+    fleetInbox.clearSent(requestId)
     if (!runId) return openCreated(result)
     notify('Delivery confirmed')
     render()
@@ -704,7 +726,7 @@ async function checkDelivery(runId, requestId) {
       'Clear warning',
       () => {
         if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
-        for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
+        fleetInbox.clearSent(requestId)
         sheet.close()
         render()
       },
@@ -822,6 +844,9 @@ function compose(action, target, gate) {
     field.setAttribute('aria-label', title)
     field.oninput = () => {
       draft.message = field.value
+      if (create) draft.agent = picker.value
+      delete draft.refused
+      if (chat) fleetInbox.saveDraft(id)
       if (chat) {
         sizeField()
         if (draft.uncertain) retryButton()
@@ -839,6 +864,7 @@ function compose(action, target, gate) {
     if (draft.agent) picker.value = draft.agent
     picker.onchange = () => {
       draft.agent = picker.value
+      fleetInbox.saveDraft(id)
     }
     picker.disabled = !!draft.requestId
   } else if (inline) {
@@ -851,7 +877,10 @@ function compose(action, target, gate) {
   feedback.setAttribute('role', 'status')
   if (chat) {
     sendIcon(submit)
-    if (draft.requestId) feedback.textContent = 'Check delivery before sending another message.'
+    if (draft.requestId)
+      feedback.textContent = draft.outbox
+        ? 'Queued offline. Manage in Activity.'
+        : 'Check delivery before sending another message.'
   }
   if (!inline) sheet.showModal()
   if (chat) {
@@ -874,8 +903,42 @@ function compose(action, target, gate) {
       feedback.textContent = 'Enter a message first.'
       return
     }
+    if (draft.outbox) return
+    if (create) {
+      if (!picker.value) {
+        feedback.textContent = 'Choose an available agent.'
+        return
+      }
+      draft.agent = picker.value
+    }
     const retrying = !!draft.requestId
     if (!navigator.onLine) {
+      if (
+        chat &&
+        !retrying &&
+        !sessionStorage.getItem(key) &&
+        window.confirm?.('Queue this message on the phone and send it automatically on reconnect?')
+      ) {
+        draft.requestId = crypto.randomUUID()
+        const body = {
+          ...(create ? { agent: picker.value } : { runId, ...target }),
+          message: field.value,
+          requestId: draft.requestId,
+        }
+        draft.message = field.value
+        delete draft.refused
+        draft.outbox = { time: Date.now(), body }
+        if (!fleetInbox.saveDraft(id)) {
+          delete draft.outbox
+          delete draft.requestId
+          return
+        }
+        field.disabled = submit.disabled = true
+        feedback.textContent = 'Queued offline. Manage in Activity.'
+        if (create) sheet.close()
+        render()
+        return
+      }
       feedback.textContent = retrying ? 'Offline. Earlier delivery is still unconfirmed.' : 'Offline. Nothing was sent.'
       return
     }
@@ -889,6 +952,11 @@ function compose(action, target, gate) {
       }
       draft.requestId ??= crypto.randomUUID()
       body.requestId = draft.requestId
+      draft.message = field.value
+      if (!fleetInbox.saveDraft(id)) {
+        if (!retrying) delete draft.requestId
+        return
+      }
       sessionStorage.setItem(key, draft.requestId)
     }
     draft.uncertain = false
@@ -910,6 +978,7 @@ function compose(action, target, gate) {
     if (result.status === 'refused') {
       delete draft.requestId
     }
+    if (chat) fleetInbox.saveDraft(id)
     const composerOpen =
       !document.hidden && (inline || sheet.open) && submit.isConnected && selected === runId && data?.device === device
     // A late create receipt is the way back to the new Run when its composer is gone.
@@ -997,4 +1066,76 @@ function scanInvitation() {
   return true
 }
 window.addEventListener('hashchange', scanInvitation)
-if (!scanInvitation()) connect()
+if (!scanInvitation()) {
+  if (credential && history.state?.run) go(tab, history.state.run)
+  else if (credential && history.state?.codeRun !== undefined) go(3)
+  else connect()
+}
+
+async function hostCard(card, retries = 4) {
+  const state = await request('status', {})
+  if (!card.isConnected) return
+  card.replaceChildren()
+  if (!state.instance) {
+    // Restart can briefly retire the status socket. Retry only the read.
+    if (retries && (state.code === 409 || state.status === 'unknown')) {
+      add(card, 'p', 'Reconnecting to host…')
+      setTimeout(() => {
+        if (card.isConnected) hostCard(card, retries - 1)
+      }, 1200)
+      return
+    }
+    add(card, 'p', 'Host unavailable')
+    button(card, 'Retry', () => hostCard(card))
+    return
+  }
+  add(card, 'strong', 'Fleet ' + state.version + ' · ' + (state.current?.slice(0, 12) ?? 'Local'))
+  add(card, 'p', state.message)
+  const running = data.snapshot.runs.filter((r) => r.state === 'running')
+  if (state.terminals) add(card, 'p', state.terminals + ' remote shells open. Close before updating.')
+  add(card, 'p', state.occupied ? 'Host busy or dashboard attached' : 'Runtime idle')
+  for (const r of running) add(card, 'p', r.title)
+  async function perform(action) {
+    const wait = state.occupied
+    if (
+      !['check', 'cancel'].includes(action) &&
+      !window.confirm(
+        (wait ? 'Wait for idle, then ' : '') +
+          action +
+          ' Fleet? ' +
+          (action === 'update' ? state.latest : action === 'rollback' ? state.previous : '') +
+          ' Active Runtime clients block this action.',
+      )
+    )
+      return
+    card.replaceChildren()
+    add(card, 'p', 'Requesting ' + action + '…')
+    const reply = await request('maintenance', { action, wait, revision: state.revision, instance: state.instance })
+    if (reply.status !== 'requested')
+      notify(reply.status === 'unknown' ? 'Check host status before retrying' : 'Host changed. Refresh first.')
+    if (card.isConnected) hostCard(card)
+  }
+  if (state.busy) {
+    button(card, 'Cancel pending maintenance', () => perform('cancel'))
+    setTimeout(() => {
+      if (card.isConnected) hostCard(card)
+    }, 1800)
+    return
+  }
+  button(card, 'Restart Runtime', () => perform('restart'))
+  if (state.current) {
+    button(card, 'Check main', () => perform('check'))
+    if (state.latest && state.latest !== state.current) {
+      const link = add(card, 'a', 'Review changes ↗')
+      const ref =
+        state.current === 'launcher' ? 'commit/' + state.latest : 'compare/' + state.current + '...' + state.latest
+      link.href = 'https://github.com/gtchaos/coding-fleet/' + ref
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      add(card, 'br', '')
+      button(card, 'Install ' + state.latest.slice(0, 12), () => perform('update'), 'primary')
+    }
+    if (state.previous) button(card, 'Roll back to ' + state.previous.slice(0, 12), () => perform('rollback'))
+  } else add(card, 'p', 'For upgrades start Fleet Remote with --managed.')
+  button(card, 'Refresh', () => hostCard(card))
+}

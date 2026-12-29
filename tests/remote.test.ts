@@ -74,6 +74,14 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const { post } = await import('../src/orchestration/protocol.ts')
   const long = 'x'.repeat(1999) + '🚀' + ' end of reply'
   edit(dir, (s) => {
+    s.pr = {
+      repo: 'acme/example',
+      number: 42,
+      head: r.base,
+      base: 'main',
+      branch: 'integration',
+      url: 'https://github.com/acme/example/pull/42',
+    }
     for (let i = 0; i < 125; i++) post(s, 'user', 'api', i === 82 ? long : 'History ' + i)
     for (let i = 0; i < 123; i++) post(s, 'api', 'docs', 'Private note')
   })
@@ -111,8 +119,8 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     fetch(origin + path, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) })
   assert.equal((await get('/events')).status, 401)
   const code = local('pair').split(' ').at(-1)!
-  const pair = (from: string) =>
-    fetch(origin + '/pair', { method: 'POST', headers: { origin: from, 'content-type': 'text/plain' }, body: code })
+  const pair = (from: string, body = code) =>
+    fetch(origin + '/pair', { method: 'POST', headers: { origin: from, 'content-type': 'text/plain' }, body })
   assert.equal((await pair('https://other')).status, 403)
   const response = await pair(origin)
   assert.equal(response.status, 200)
@@ -143,6 +151,11 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     ['Which format?'],
   )
   assert.ok(!JSON.stringify(detail.frame).includes('sensitive approval'))
+  assert.equal(detail.frame.snapshot.current.pr, undefined)
+  const granted = await pair(origin, local('pair', '--allow', 'code').split(' ').at(-1)!)
+  const codeDetail = await read(await get('/events/' + run.id, await granted.text()))
+  assert.deepEqual(codeDetail.frame.snapshot.current.pr, { repo: 'acme/example', number: 42 })
+  await codeDetail.reader.cancel()
   const history = '/history/' + run.id
   const latest = detail.frame.snapshot.current
   assert.equal(latest.messages.length, 40)
@@ -499,6 +512,21 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const requestId = randomUUID()
   const input = { agent: 'codex', message: 'Explain\nthis project', requestId }
   const original = grant()
+  const previousId = devices.identify(original)!
+  // Unknown methods and device management are never available over HTTP.
+  for (const name of ['pairing.revokeDevice', '__proto__', 'constructor', 'restartIdle'])
+    assert.equal((await post(original, name, {})).status, 404)
+  for (const name of ['maintenance', 'terminal', 'projects', 'agentAction', 'publish', 'merge', 'repository'])
+    assert.equal((await post(original, name, {})).status, 403)
+  assert.equal((await post(original, 'pushKey', [])).status, 409)
+  assert.equal((await post(original, 'pushKey', {})).status, 200)
+  const subscription = {
+    endpoint: 'https://web.push.apple.com/test',
+    keys: { auth: 'a'.repeat(22), p256dh: 'b'.repeat(87) },
+  }
+  assert.equal((await post(original, 'push', { subscription })).status, 200)
+  const stored = () => fs.readFileSync(deviceDirectory() + '/' + scope(ws, origin.origin) + '.push.json', 'utf8')
+  assert.ok(stored().includes(previousId))
   const exchange = (code: string) =>
     fetch(origin.origin + '/pair', {
       method: 'POST',
@@ -510,6 +538,8 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.ok(devices.identify(original))
   const token = await (await exchange(invite)).text()
   assert.equal(devices.identify(original), undefined)
+  assert.ok(!stored().includes(previousId))
+  assert.equal((await post(original, 'pushKey', {})).status, 401)
   assert.equal(devices.list().length, 1)
   assert.deepEqual(await (await post(token, 'created', { requestId })).json(), { status: 'unknown' })
   assert.equal((await post(grant('chat'), 'create', input)).status, 403)

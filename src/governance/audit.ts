@@ -369,6 +369,10 @@ function checkCheckouts(s: Fleet, head: string) {
   }
 }
 
+export function requireDetached(s: Fleet) {
+  need(!(s.leader && attached(s.leader)) && !s.tasks.some(attached), 'Release attached sessions before delivery')
+}
+
 export function gate(dir: string) {
   const s = read(dir)
   requirePlan(s)
@@ -377,7 +381,7 @@ export function gate(dir: string) {
   need(!a?.plan, 'Require independent code review after design review')
   const protectedChange = inspect(s, head)
   need(a?.commit === head && validChecks(s, a), 'Missing, stale or failed audit')
-  need(!(s.leader && attached(s.leader)) && !s.tasks.some(attached), 'Release attached sessions before delivery')
+  requireDetached(s)
   try {
     checkCheckouts(s, head)
   } catch (e) {

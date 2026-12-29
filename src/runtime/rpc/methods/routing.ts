@@ -1,3 +1,4 @@
+import { hold } from '../../jobs/hold.ts'
 import { remoteAction } from '../../../remote/access.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { need, text } from '../../../governance/git.ts'
@@ -9,10 +10,12 @@ import { isMailboxMethod, type HostRequest, type RuntimeRequest, type RuntimeRes
 // Give the live subscription first chance to stream the turn. A closed
 // dashboard may never receive the new directory or send its pump command.
 // Only retry a wake for the same Run with pending work, never the mutation.
-const pending = new Map<string, { timer: NodeJS.Timeout; live: boolean }>()
+const pending = new Map<string, { timer: NodeJS.Timeout; live: boolean; release: () => void }>()
 function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv, live = false) {
   const earlier = pending.get(id)
   clearTimeout(earlier?.timer)
+  earlier?.release()
+  const release = hold()
   live ||= !!earlier?.live
   const wake = async () => {
     pending.delete(id)
@@ -23,9 +26,11 @@ function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv, live = fals
         await scheduleJob(dir, { kind: 'wake', live: live && current.state.permissions === 'ask' }, env)
     } catch {
       // A removed Run cannot be resumed. Otherwise the event remains durable.
+    } finally {
+      release()
     }
   }
-  pending.set(id, { live, timer: setTimeout(() => binding.run({ dir, id }, wake), 2000) })
+  pending.set(id, { release, live, timer: setTimeout(() => binding.run({ dir, id }, wake), 2000) })
 }
 
 // Once a write commits the sender may have already disconnected. Submit the

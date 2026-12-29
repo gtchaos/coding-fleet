@@ -112,6 +112,7 @@ export async function observe(
   selected: string | undefined,
   signal: AbortSignal,
   allowTools = false,
+  allowCode = false,
 ) {
   const runs = []
   let current
@@ -146,7 +147,14 @@ export async function observe(
       })
       if (selected === id) {
         const next = loadRun(dir, { conversation: true, limit: pageSize + 1 })
-        if (next.id === selected) current = { id, ...detail(next.state, dir, id, allowTools) }
+        if (next.id === selected) {
+          const pr = allowCode && next.state.pr
+          current = {
+            id,
+            pr: pr ? { repo: pr.repo, number: pr.number } : undefined,
+            ...detail(next.state, dir, id, allowTools),
+          }
+        }
       }
     } catch {
       unavailable++

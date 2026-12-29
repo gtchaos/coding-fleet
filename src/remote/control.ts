@@ -4,15 +4,19 @@ import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
 import { imageProtocol, pairing } from './pairing.ts'
 import { tailscale } from './tailscale.ts'
-import { capabilities, grants } from './access.ts'
+import { conversationGrants, grants } from './access.ts'
 import path from 'node:path'
 import net from 'node:net'
 import { once } from 'node:events'
 import { need } from '../governance/git.ts'
 import { acquire } from '../store/lock.ts'
+import { callRuntime } from '../runtime/rpc/client.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
 import { deviceDirectory, registry, scope } from './devices.ts'
+import { agentManager, previewOrigins, type AgentCommand } from './agents.ts'
+import { maintenance } from './maintenance.ts'
+import { supervise, type Manager } from './supervisor.ts'
 import { gateway } from './server.ts'
 
 function privateDir(dir: string) {
@@ -55,7 +59,13 @@ function endpoint(value: string | undefined, port: number) {
   return { origin, port }
 }
 
-function remoteDefaults(): { port?: number; origin?: string } {
+function remoteDefaults(): {
+  port?: number
+  origin?: string
+  previews?: string[]
+  agentCommands?: AgentCommand[]
+  projects?: { workspace: string; origin: string; port: number }[]
+} {
   const file = path.join(os.homedir(), '.coding-fleet', 'settings.json')
   if (!fs.existsSync(file)) return {}
   const stat = fs.lstatSync(file)
@@ -81,17 +91,18 @@ function remoteDefaults(): { port?: number; origin?: string } {
   }
 }
 
-export async function remote(action: string | undefined, id: string | undefined, a: Fields) {
+export async function remote(action: string | undefined, id: string | undefined, a: Fields, manager?: Manager) {
   need(action, 'Use fleet remote --help')
   const all = a['allow-all']
   need(!all || a.allow === undefined, 'Choose either --allow or --allow-all')
-  const allow = all ? capabilities.join(',') : a.allow
+  const allow = all ? conversationGrants.join(',') : a.allow
   const access = grants(allow)
   const dir = privateDir(deviceDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
   if (action !== 'serve') return command(socket, action, id, allow, a.origin, a.qr)
+  if (a.managed && !manager) return supervise(a)
   const ws = workspace(a.workspace ?? '.')
   const defaults = remoteDefaults()
   need(!a.tailscale || !a.origin, 'Use --tailscale or --origin, not both')
@@ -99,19 +110,49 @@ export async function remote(action: string | undefined, id: string | undefined,
   const port = Number(a.port ?? defaults.port ?? 8765)
   const tail = a.tailscale ? await tailscale(port) : undefined
   const primary = endpoint(tail?.origin ?? a.origin ?? defaults.origin, port)
-  const endpoints = [primary]
+  const endpoints = [{ ...primary, ws }]
   if (a['extra-origin'] || a['extra-port']) {
     need(a['extra-origin'] && a['extra-port'], 'Specify both --extra-origin and --extra-port')
     const extra = endpoint(a['extra-origin'], Number(a['extra-port']))
     need(extra.port !== primary.port && extra.origin.origin !== primary.origin.origin, 'Use distinct ports and origins')
-    endpoints.push(extra)
+    endpoints.push({ ...extra, ws })
+  }
+  for (const project of defaults.projects ?? []) {
+    need(
+      project &&
+        typeof project.workspace === 'string' &&
+        path.isAbsolute(project.workspace) &&
+        typeof project.origin === 'string',
+      'Invalid project',
+    )
+    const extra = endpoint(project.origin, project.port)
+    need(
+      endpoints.every((e) => e.port !== extra.port && e.origin.origin !== extra.origin.origin),
+      'Use distinct ports and origins',
+    )
+    endpoints.push({ ...extra, ws: workspace(project.workspace) })
   }
   const release = acquire(dir, 'serving', false)
   need(release, 'Fleet Remote is already running')
   try {
-    const listeners = endpoints.map(({ origin, port }) => {
+    const controller = new AbortController()
+    const agents = agentManager(defaults.agentCommands)
+    const previews = previewOrigins(defaults.previews)
+    need(!endpoints.some((e) => previews.includes(e.origin.origin)), 'Use separate origins for preview apps')
+    const host = maintenance(ws, manager, shutdown, controller.signal, agents.busy)
+    // A candidate must not consume phone requests while its startup checks run.
+    let ready = !manager
+    const accessHost = { ...host, switching: () => !ready || host.switching() }
+    const listeners = endpoints.map(({ origin, port, ws }) => {
       const devices = registry(dir, scope(ws, origin.origin))
-      return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices) }
+      const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
+      return {
+        name: clean(path.basename(ws.root)),
+        origin: origin.origin,
+        port,
+        devices,
+        ...gateway(ws, origin, devices, accessHost, projects, agents, previews),
+      }
     })
     function invitation(
       target: (typeof listeners)[number],
@@ -119,7 +160,7 @@ export async function remote(action: string | undefined, id: string | undefined,
       qr: boolean,
       images: ReturnType<typeof imageProtocol>,
     ) {
-      return pairing(clean(path.basename(ws.root)), target.origin, access, target.devices.invite(access), qr, images)
+      return pairing(target.name, target.origin, access, target.devices.invite(access), qr, images)
     }
     const control = net.createServer((peer) => {
       peer.setTimeout(7000, () => peer.destroy())
@@ -193,7 +234,6 @@ export async function remote(action: string | undefined, id: string | undefined,
         }
       })
     })
-    const controller = new AbortController()
     let lost = false
     function shutdown() {
       if (controller.signal.aborted) return
@@ -220,7 +260,17 @@ export async function remote(action: string | undefined, id: string | undefined,
       control.listen(socket)
       await once(control, 'listening')
       const closed = once(control, 'close')
-      if (tail && process.stdout.isTTY) {
+      if (manager) {
+        await host.status()
+        for (const target of new Set(endpoints.map((e) => e.ws))) {
+          const { value } = await callRuntime({ method: 'inspect', workspace: target, args: { op: 'observe' } })
+          // One unavailable Run must not prevent healthy projects connecting.
+          need(Array.isArray((value as Fields)?.runs), 'Cannot read managed workspace')
+        }
+        process.send?.({ ready: true })
+        ready = true
+      }
+      if (tail && process.stdout.isTTY && !manager?.relaunch) {
         console.log(invitation(listeners[0], access, true, imageProtocol()))
         if (listeners[1]) console.log('Also available at ' + listeners[1].origin)
       } else console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))
