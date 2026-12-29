@@ -9,6 +9,34 @@ import { cli, repo, root } from './helpers.ts'
 import type { Fields } from '../src/types.ts'
 import { attachRuntime, callRuntime, releaseRuntime } from '../src/runtime/rpc/client.ts'
 
+test('restart confirmation survives a missing Runtime directory during handover', async (t) => {
+  const { default: fs } = await import('node:fs')
+  const { maintenance } = await import('../src/remote/maintenance.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { endpoint } = await import('../src/runtime/rpc/endpoint.ts')
+  const r = repo(t)
+  const host = maintenance(workspace(r.cwd), undefined, () => {}, new AbortController().signal)
+  const before = await host.status()
+  // The retiring process can remove the empty socket directory between
+  // a client's failed connect and its attempt to start the successor.
+  const { dir } = endpoint()
+  const mkdir = fs.mkdirSync
+  let interrupted = false
+  t.mock.method(fs, 'mkdirSync', (path: string, options: number) => {
+    if (!interrupted && path.startsWith(dir + '/starting.')) {
+      interrupted = true
+      throw Object.assign(Error('directory gone'), { code: 'ENOENT' })
+    }
+    return mkdir(path, options)
+  })
+  host.start('restart', before.revision, before.instance, false, () => true)
+  for (let i = 0; i < 100 && host.busy(); i++) await delay(80)
+  assert.ok(interrupted)
+  const after = await host.status()
+  assert.equal(after.message, 'Runtime restarted')
+  assert.notEqual(after.instance, before.instance)
+})
+
 test('managed Remote restarts an idle Runtime once, preserves pairing and fences occupied clients', async (t) => {
   const r = repo(t)
   const fs = await import('node:fs')

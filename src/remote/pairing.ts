@@ -54,7 +54,7 @@ const labels: Record<Capability, string> = {
   publish: 'Publish and merge',
   terminal: 'Full host shell',
   agents: 'Agent accounts and updates',
-  projects: 'Project management',
+  projects: 'Project list, previews and worktrees',
   chat: 'Chat',
   create: 'New chats',
   decision: 'Decisions',

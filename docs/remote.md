@@ -128,9 +128,9 @@ fleet remote pair --qr --allow-all
 | maintain | Restart Runtime and manage builds. | Installation-wide. Managed mode enables main updates and rollback. |
 | code | Browse repository files and diffs. | Can reveal sensitive tracked content. |
 | publish | Authorize publication and merge a reviewed PR. | Requires code and current delivery evidence. |
-| projects | List configured projects, open previews and create worktrees. | Reveals the configured host directory and preview origins. |
+| projects | List configured projects, open previews and create worktrees. | Each project still needs its own pairing. New worktrees use a mobile/ branch in the current repository. |
 | terminal | Open a shell as the host user. | Unrestricted access. Excluded from --allow-all. |
-| agents | Check accounts and usage, run configured actions. | Applies to the entire host. |
+| agents | Check accounts and usage, run configured actions. | A host-configured account switch or CLI update can affect other projects using the same native CLI. Sign in on the host. |
 
 Following [Orca’s phone routing table](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/src/main/runtime/rpc/server/runtime-rpc-mobile-method-routing.ts), Fleet lists each phone action with its required permission and accepted fields. Unknown actions are denied. Only the local host can issue invitations, list devices or revoke another device. Replacing or revoking a pairing ends its event streams and shell, and removes its push subscription. Never give a device shell access unless you trust it as much as a local login. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
 
