@@ -86,6 +86,7 @@ export const operations = [
   'notice',
   'fork',
   'attachTarget',
+  'remoteCode',
 ] as const
 export type Operation = {
   op: (typeof operations)[number]

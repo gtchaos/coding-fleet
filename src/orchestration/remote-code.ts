@@ -1,0 +1,120 @@
+import { isDeepStrictEqual } from 'node:util'
+import { commit, git, need } from '../governance/git.ts'
+import { github } from '../integrations/github.ts'
+import { registry, deviceDirectory, scope } from '../remote/devices.ts'
+import { selectRuns, read } from '../store/store.ts'
+import { runId } from '../store/db/runs/run-store.ts'
+import { binding } from '../store/db/runs/binding.ts'
+import { requireProject, workspace } from '../store/workspace.ts'
+import type { Fields } from '../types.ts'
+import { delivery, mergeReviewed } from './delivery.ts'
+
+const maxText = 250000
+function files(root: string, head: string) {
+  return git(root, 'ls-tree', '-r', '-z', head)
+    .split('\0')
+    .flatMap((row) => {
+      const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/.exec(row)
+      return match ? [{ path: match[2], oid: match[1] }] : []
+    })
+}
+
+export function repository(root: string, head: string, base: string | undefined, input: Fields) {
+  if (input.kind === 'file') {
+    need(input.head === head && typeof input.path === 'string', 'Revision changed')
+    const file = files(root, head).find((row) => row.path === input.path)
+    need(file && Number(git(root, 'cat-file', '-s', file.oid)) <= maxText, 'File unavailable')
+    const body = git(root, 'cat-file', 'blob', file.oid)
+    need(!body.includes('\0'), 'Binary file')
+    return { body }
+  }
+  need(input.kind === 'summary', 'Invalid operation')
+  const paths = files(root, head)
+  const diff = git(
+    root,
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-color',
+    ...(base ? [base, head] : [head]),
+    '--',
+  )
+  return {
+    head,
+    files: paths.slice(0, 5000).map((row) => row.path),
+    total: paths.length,
+    diff: diff.slice(0, maxText),
+    truncated: diff.length > maxText,
+    log: git(root, 'log', '-12', '--format=%h %s', head, '--').slice(0, 5000),
+  }
+}
+
+// This operation runs in an isolated job host. No browser path, revision, Git
+// argument or publication policy is forwarded to the command line.
+export function remoteCode({ origin, device, ws, input, action }: Fields) {
+  const authorize = () => {
+    need(!process.env.FLEET_ROLE && isDeepStrictEqual(workspace(ws.root), ws), 'Workspace changed')
+    const grants = registry(deviceDirectory(), scope(ws, origin)).permissions(device)
+    need(grants.includes('code') && (action === 'repository' || grants.includes('publish')), 'Access revoked')
+  }
+  authorize()
+  requireProject(ws)
+  if (action === 'repository' && !input.runId) return repository(ws.root, commit(ws.root, 'HEAD'), undefined, input)
+  const runs = selectRuns(ws, undefined, true)
+  const dir = runs.list.map(runs.runDir).find((d) => runId(d) === input.runId)
+  need(dir, 'Unknown Run')
+  return binding.run({ dir, id: input.runId }, () => {
+    const s = read(dir)
+    need(s.ref && workspace(s.root).home === ws.home, 'Unknown project')
+    const head = commit(s.root, s.ref)
+    if (action === 'repository' && input.kind === 'file') return repository(s.root, head, s.base, input)
+    const audit = s.audits.at(-1)
+    let target
+    try {
+      const client = github(s.root, s.ref)
+      const pr = s.pr
+      if (!pr || pr.repo === client.repo) {
+        target = {
+          head,
+          repo: client.repo,
+          branch: client.branch,
+          base: pr?.base ?? client.defaultBranch(),
+          audit: audit?.id ?? null,
+          number: pr?.number ?? null,
+        }
+      }
+    } catch {
+      // Local Git browsing works even without GitHub.
+    }
+    if (action === 'repository') {
+      const pr = s.pr
+      return {
+        ...repository(s.root, head, s.base, input),
+        target,
+        audit: audit?.state,
+        pr: pr && { number: pr.number, head: pr.head, state: pr.state, ci: pr.ci, review: pr.review },
+      }
+    }
+    need(
+      target && audit?.state === 'pass' && audit.commit === head && isDeepStrictEqual(target, input.target),
+      'Delivery changed',
+    )
+    if (action === 'merge') {
+      mergeReviewed(dir, target, authorize)
+      return { status: 'merged' }
+    }
+    need(action === 'publish', 'Unknown action')
+    const result = delivery(dir, 'allow', { base: target.base }, undefined, (grant) => {
+      authorize()
+      need(
+        grant.audit === target.audit &&
+          grant.repo === target.repo &&
+          grant.branch === target.branch &&
+          grant.head === target.head &&
+          grant.base === target.base,
+        'Publication changed',
+      )
+    })
+    return { status: result.allowed ? 'allowed' : 'unknown' }
+  })
+}

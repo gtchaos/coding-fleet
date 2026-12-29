@@ -23,6 +23,7 @@ function availableAgents() {
 }
 
 const assets = new Map([
+  ['/workbench.js', ['workbench.js', 'text/javascript']],
   ['/inbox.js', ['inbox.js', 'text/javascript']],
   ['/push.js', ['push.js', 'text/javascript']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -49,7 +50,7 @@ export function gateway(
     }
   }
   const push = notifications(ws, key, active)
-  const actions = hostActions(ws, push, host)
+  const actions = hostActions(ws, origin.origin, push, host)
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()

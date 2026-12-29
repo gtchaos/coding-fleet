@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
 import { commit, git, need, text } from '../governance/git.ts'
 import { gate } from '../governance/audit.ts'
-import { repairsLeft } from '../store/rules.ts'
+import { reviewAction } from './follow-pr.ts'
+import { quiet, repairsLeft } from '../store/rules.ts'
 import { read, edit } from '../store/store.ts'
 import { deliveryReport, reportMarkdown } from '../store/report.ts'
 import { actor, post } from './protocol.ts'
@@ -92,7 +93,7 @@ function authorize(
   })
 }
 
-export function delivery(dir: string, action: string, a: Fields, monitor?: Monitor) {
+export function delivery(dir: string, action: string, a: Fields, monitor?: Monitor, confirm?: (grant: Fields) => void) {
   const s = read(dir),
     allow = action === 'allow',
     create = allow || action === 'create'
@@ -156,6 +157,7 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
     const before = remote()
     need(!before || before === head || (row && row.headRefOid === before), 'Remote branch belongs to other work')
     const grant = { repo, branch, base, head, draft: !!a.draft, audit: s.audits.at(-1)!.id }
+    confirm?.(grant)
     const { wake, authority } = authorize(dir, grant, allow, monitor)
     if (allow) {
       if (wake) background(dir, 'wake')
@@ -256,4 +258,68 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
     } else result.action = 'Give this to the original host: ' + body
   }
   return automatic ? { ...result, follow: read(dir).follow } : result
+}
+
+// A one-shot human merge uses the same GitHub review and CI rules as followPR.
+// It cannot take over a managed monitor or target a different repository.
+export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () => void) {
+  const { number, head, repo, branch, base, audit } = target
+  const checked = () => {
+    const s = read(dir)
+    need(
+      !process.env.FLEET_ROLE &&
+        !s.follow &&
+        s.autoPublish !== 'merge' &&
+        quiet(s) &&
+        !s.leader?.gate &&
+        !s.leader?.userStopped &&
+        !s.tasks.some((t) => t.gate || t.userStopped) &&
+        s.pr &&
+        s.pr.number === number &&
+        s.pr.head === head &&
+        s.pr.repo === repo &&
+        s.pr.branch === branch &&
+        s.pr.base === base &&
+        s.audits.at(-1)?.id === audit,
+      'Delivery changed',
+    )
+    const g = gate(dir)
+    need(g.state === 'pass' && g.commit === head && read(dir).gated === audit, 'Gate changed')
+    return s
+  }
+  const s = checked()
+  const client = github(s.root, s.ref)
+  need(client.repo === repo && client.branch === branch && client.defaultBranch() === base, 'Repository changed')
+  client.checkBase(base, s.base)
+  const inspect = () => {
+    const p = client.inspect(number)
+    need(
+      p.number === number &&
+        p.url === 'https://github.com/' + repo + '/pull/' + number &&
+        p.headRefName === branch &&
+        p.headRefOid === head &&
+        p.baseRefName === base &&
+        p.isCrossRepository === false,
+      'PR changed',
+    )
+    return p
+  }
+  const p = inspect()
+  need(p.state === 'OPEN' && reviewAction(p, head) === 'merge', 'PR not ready')
+  checked()
+  const latest = inspect()
+  need(
+    latest.state === 'OPEN' && latest.baseRefOid === p.baseRefOid && reviewAction(latest, head) === 'merge',
+    'Review changed',
+  )
+  authorizeDevice()
+  try {
+    client.merge(number, head)
+  } catch {
+    // A lost response is not authorization to repeat a merge.
+  }
+  need(inspect().state === 'MERGED', 'Confirm the merge on GitHub')
+  edit(dir, (state) => {
+    if (state.pr?.number === number && state.pr?.head === head) state.pr.state = 'MERGED'
+  })
 }

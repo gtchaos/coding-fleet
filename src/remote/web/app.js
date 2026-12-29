@@ -224,7 +224,7 @@ const back = document.querySelector('#back')
 icon(back, 'arrow')
 back.onclick = () => (history.state?.run ? history.back() : go(tab))
 Array.from(nav.children).forEach((button, index) => {
-  icon(button, ['runs', 'bell', 'device'][index])
+  icon(button, ['runs', 'bell', 'device', 'review', 'terminal'][index])
   button.onclick = () => {
     if (selected && history.state?.run) {
       returnTab = index
@@ -248,7 +248,7 @@ function go(index, id = '') {
   selected = id
   replyPreview = undefined
   filter.hidden = true
-  search.hidden = !!id || index === 2
+  search.hidden = !!id || index >= 2
   back.hidden = !id
   main.scrollTop = 0
   content.replaceChildren()
@@ -544,6 +544,9 @@ function render() {
   if (selected && current && current.id !== selected) return
   const needs = runs.reduce((n, r) => n + r.needs, 0)
   form.hidden = true
+  if (nav.children[3]) nav.children[3].hidden = !data.allow.includes('code')
+  if (nav.children[4]) nav.children[4].hidden = !data.allow.includes('terminal')
+  if (!selected && tab >= 3 && content.querySelector('.workbench')) return
   content.replaceChildren()
   replyView = replyStatus = undefined
   badge.hidden = !needs
@@ -552,7 +555,7 @@ function render() {
     button.setAttribute('aria-current', String(i === tab))
   })
   nav.hidden = false
-  search.hidden = !!selected || tab === 2
+  search.hidden = !!selected || tab >= 2
   if (!search.hidden && filter.value) filter.hidden = false
   back.hidden = !selected
   icon(add(content, 'div', workspace, 'workspace'), 'folder')
@@ -566,7 +569,8 @@ function render() {
     main.scrollTop = pinned || opening ? main.scrollHeight : offset
     return
   }
-  const heading = add(content, 'h1', ['Runs', 'Needs you', 'Hosts'][tab])
+  const heading = add(content, 'h1', ['Runs', 'Activity', 'Hosts', 'Code', 'Terminal'][tab])
+  if (tab === 3) return projectCode(add(content, 'div', '', 'workbench'))
   if (tab === 1) outboxView()
   const canCreate = tab === 0 && data.allow.includes('create')
   if (canCreate) {

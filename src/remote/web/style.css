@@ -727,3 +727,58 @@ aside .actions .action {
   width: auto;
   margin: 0;
 }
+.device + .device {
+  margin-top: 14px;
+}
+.device .action {
+  margin: 4px 6px 4px 0;
+}
+.device a {
+  color: var(--accent);
+}
+.picker {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 16px;
+  margin-bottom: 12px;
+}
+.source {
+  font:
+    13px / 1.5 ui-monospace,
+    monospace;
+  background: var(--soft);
+  white-space: pre;
+  overflow: auto;
+  max-height: 55dvh;
+  padding: 12px;
+  border-radius: 12px;
+}
+.source .plus {
+  color: var(--green);
+}
+.source .minus {
+  color: var(--red);
+}
+.file-list {
+  max-height: 30dvh;
+  overflow: auto;
+}
+.file-list button.action {
+  display: block;
+  background: transparent;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+  padding: 6px;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+nav button[hidden] {
+  display: none;
+}

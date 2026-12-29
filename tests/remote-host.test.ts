@@ -89,3 +89,21 @@ test('push subscriptions accept only supported HTTPS services', async () => {
     'https://web.push.apple.com/test',
   )
 })
+
+test('Remote repository only reads regular Git blobs at the displayed commit', async (t) => {
+  const r = repo(t)
+  const fs = await import('node:fs')
+  const { repository } = await import('../src/orchestration/remote-code.ts')
+  fs.writeFileSync(r.cwd + '/hello.txt', 'saved')
+  fs.symlinkSync('/etc/passwd', r.cwd + '/outside')
+  r.git(r.cwd, 'add', '.')
+  r.git(r.cwd, 'commit', '-m', 'tracked files')
+  const head = r.git(r.cwd, 'rev-parse', 'HEAD')
+  fs.writeFileSync(r.cwd + '/hello.txt', 'changed')
+  const report = repository(r.cwd, head, undefined, { kind: 'summary' })
+  assert.match(report.diff!, /\+changed/)
+  assert.equal(repository(r.cwd, head, undefined, { kind: 'file', head, path: 'hello.txt' }).body, 'saved')
+  for (const path of ['outside', '../hello.txt', '.git/config', 'HEAD:hello.txt'])
+    assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head, path }))
+  assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head: 'other', path: 'hello.txt' }))
+})

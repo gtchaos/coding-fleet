@@ -1,3 +1,4 @@
+import { operate } from '../runtime/jobs/client.ts'
 import type { notifications } from './push.ts'
 import type { Capability } from './access.ts'
 import type { maintenance } from './maintenance.ts'
@@ -6,6 +7,9 @@ import type { Fields } from '../types.ts'
 import { need } from '../governance/git.ts'
 
 const routes: Record<string, [Capability | 'observe', ...string[]]> = {
+  repository: ['code', 'kind', 'runId', 'head', 'path'],
+  publish: ['publish', 'runId', 'target'],
+  merge: ['publish', 'runId', 'target'],
   pushKey: ['observe'],
   push: ['observe', 'subscription'],
   status: ['maintain'],
@@ -14,6 +18,7 @@ const routes: Record<string, [Capability | 'observe', ...string[]]> = {
 
 export function hostActions(
   ws: ReturnType<typeof workspace>,
+  origin: string,
   push: ReturnType<typeof notifications>,
   host?: ReturnType<typeof maintenance>,
 ) {
@@ -33,6 +38,10 @@ export function hostActions(
         'Invalid request',
       )
       switch (name) {
+        case 'repository':
+        case 'publish':
+        case 'merge':
+          return operate('remoteCode', '', { origin, device, ws, input: a, action: name })
         case 'pushKey':
           return push.key(device)
         case 'push':
