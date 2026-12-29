@@ -10,6 +10,7 @@ CREATE TABLE conversations (
   route TEXT,
   native_scope TEXT,
   session TEXT,
+  owner_read_through INTEGER NOT NULL DEFAULT 0 CHECK(owner_read_through>=0),
   paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
   CHECK((route IS NULL)=(native_scope IS NULL)),
   CHECK(session IS NULL OR native_scope IS NOT NULL),

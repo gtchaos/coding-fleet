@@ -154,6 +154,8 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
   return {
     send: store.send,
     history: store.history,
+    markRead: store.markRead,
+    firstUnread: store.firstUnread,
     work: store.work,
     turn,
     close,

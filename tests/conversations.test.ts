@@ -40,6 +40,39 @@ function project(t: TestContext) {
   return { r, ws, chat, request }
 }
 
+test('only explicitly reading an incoming item advances the owner across restarts and late windows', (t) => {
+  const { ws, chat } = setup(t)
+  const { conversation, input } = chat.send(first)
+  const other = chat.send({ request: 'new', body: 'New' }).conversation
+  const late = conversations(ws, 'owner')
+  const stranger = conversations(ws, 'other')
+  assert.equal(chat.firstUnread(conversation), undefined)
+  assert.throws(() => chat.markRead(conversation, input), /Unknown incoming/)
+  const answer = () => {
+    const turn = chat.claim(conversation)!
+    chat.submitting(turn)
+    chat.accepted(turn)
+    return chat.settle(turn, 'reply')
+  }
+  const firstReply = answer()
+  chat.send({ conversation, request: 'again', body: 'Again' })
+  const second = answer()
+  assert.equal(chat.history(conversation, undefined, 1)?.[0].id, second)
+  assert.equal(chat.firstUnread(conversation), firstReply)
+  assert.throws(() => stranger.firstUnread(conversation), /Unknown conversation/)
+  assert.throws(() => stranger.markRead(conversation, second), /Unknown conversation/)
+  assert.throws(() => chat.markRead(other, second), /Unknown incoming/)
+  late.markRead(conversation, firstReply)
+  assert.equal(chat.firstUnread(conversation), second)
+  chat.markRead(conversation, second)
+  late.markRead(conversation, firstReply)
+  assert.equal(conversations(ws, 'owner').firstUnread(conversation), undefined)
+  assert.equal(
+    query((db) => db.prepare('SELECT count(*) AS n FROM runs').get()?.n),
+    0,
+  )
+})
+
 test('one discussion starts two independent Runs, and launch retry keeps the approved objective and base', async (t) => {
   const { r, ws, chat, request } = project(t)
   const { conversation } = request
@@ -161,6 +194,9 @@ test('a linked leader queues one attributed owner question; answering it targets
   const history = chat.history(conversation)!
   assert.equal(history.filter((x) => x.from === 'leader').length, 2)
   assert.deepEqual(history.at(-2), { from: 'leader', id: history.at(-2)?.id, run, question, body: 'Which API?' })
+  chat.markRead(conversation, history.at(-1)!.id)
+  assert.equal(chat.firstUnread(conversation), undefined)
+  assert.equal(read(dir).mail.at(-1)?.ack, undefined)
   const input = conversations(ws, 'owner').claim(conversation)!
   assert.deepEqual(input.source, { run, question })
   chat.submitting(input)
