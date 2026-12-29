@@ -1,0 +1,47 @@
+// Phase 0: installed only in isolated profiles, not by the deployed schema initializer.
+export const conversationTables = `
+CREATE TABLE conversations (
+  id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+  UNIQUE(id,owner)
+) STRICT;
+CREATE INDEX conversations_by_owner ON conversations(workspace,owner);
+
+-- For one text recipient the input is also its queue entry and immutable send receipt.
+-- The first send targets a blank chat; a retry targeting the resulting ID is not the same request.
+CREATE TABLE conversation_items (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply')),
+  body TEXT NOT NULL,
+  caller TEXT,
+  request_id TEXT,
+  attempt_id TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(caller,request_id),
+  UNIQUE(conversation_id,id),
+  FOREIGN KEY(conversation_id,caller) REFERENCES conversations(id,owner),
+  FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
+  CHECK((kind='reply')=(caller IS NULL)),
+  CHECK((kind='reply')=(request_id IS NULL)),
+  CHECK(kind!='reply' OR attempt_id IS NOT NULL)
+) STRICT;
+CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
+CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL;
+CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
+
+CREATE TABLE conversation_attempts (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  input_id TEXT NOT NULL,
+  phase TEXT NOT NULL CHECK(phase IN ('claimed','submitting','accepted','released','settled')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(conversation_id,id),
+  FOREIGN KEY(conversation_id,input_id) REFERENCES conversation_items(conversation_id,id)
+) STRICT;
+CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
+  WHERE phase NOT IN ('released','settled');
+`
