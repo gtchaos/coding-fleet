@@ -59,27 +59,41 @@ function checkout(root: string, source: string) {
   return fs.realpathSync(git(root, 'rev-parse', '--absolute-git-dir').trim())
 }
 
+function checkedMember(root: string, task: ProjectTask, member: Member) {
+  const dir = path.join(root, member.name)
+  need(
+    identity(dir) === member.identity &&
+      checkout(dir, member.source) === member.checkout &&
+      git(dir, 'branch', '--show-current').trim() === task.branch,
+    'Task checkout replaced',
+  )
+  return dir
+}
+
+// A read-only review needs just the selected checkout. A turn or shell
+// can touch all repositories and must still pass the full taskRoot check.
+export function reviewMember(s: Pick<Fleet, 'root' | 'project'>, name: string) {
+  const task = s.project
+  const member = task?.members.find((m) => m.name === name)
+  need(task && member, 'Choose a repository from this task')
+  need(identity(s.root) === task.identity, 'Task folder changed')
+  return { root: checkedMember(s.root, task, member), base: member.base }
+}
+
 // Reopen precisely the recorded task. Never fall back to the parent after a
 // missing checkout or follow a replacement into another repository.
 export function taskRoot(s: Pick<Fleet, 'root' | 'project'>) {
   const task = s.project
   if (!task) return s.root
   need(identity(s.root) === task.identity, 'Task folder changed')
-  for (const member of task.members) {
-    const root = path.join(s.root, member.name)
-    need(
-      identity(root) === member.identity &&
-        checkout(root, member.source) === member.checkout &&
-        git(root, 'branch', '--show-current').trim() === task.branch,
-      'Task checkout replaced',
-    )
-  }
+  for (const member of task.members) checkedMember(s.root, task, member)
   return s.root
 }
 
 export async function createTask(parent: string, members: string, name: string, authorize: () => void) {
   parent = fs.realpathSync(parent)
   need(/^[a-z0-9][a-z0-9-]{0,47}$/.test(name), 'Invalid task name')
+  const parentId = identity(parent)
   const selected = selectMembers(parent, members).map((name) => {
     const { root, source } = sourceRoot(parent, name)
     return { name, root, source, base: commit(root, 'HEAD') }
@@ -155,6 +169,7 @@ export async function createTask(parent: string, members: string, name: string, 
       created.add(repo.name)
     }
     authorize()
+    need(identity(parent) === parentId && !workspace(parent).repository, 'Project folder changed')
     taskRoot({ root, project: task })
     return { root, task, discard }
   } catch (error) {

@@ -46,6 +46,9 @@ export interface RuntimeResult {
   notice?: { event: string; title: string; body: string; run: string; root: string }
 }
 export function requestTimeout(request: RuntimeRequest | HostRequest) {
+  // Checkout filters can take minutes. A timeout here restores the TUI
+  // draft while the server can still commit and wake its first turn.
+  if (request.method === 'create' && request.args.members !== undefined) return 0
   if (request.method === 'storage') return 0
   if (request.method === 'operation') return 0
   if (request.method === 'inspect' && request.args.follow) return 0

@@ -183,7 +183,7 @@ Like [Orca’s mobile PR menu](https://github.com/stablyai/orca/blob/07f7dcd78eb
 
 To work on a front end and back end in one chat, start Remote in their shared [project folder](guide.md#multi-repo-projects) and pair that folder. For a new Tailscale gateway use `fleet remote serve --tailscale --allow chat,create,projects,code`. On an existing gateway use `fleet remote pair --qr --allow chat,create,projects,code` for the correct origin.
 
-- In **New chat** select the repositories for this task before sending the first message. An empty selection starts a regular chat in the parent folder. Grant access only to a parent whose contents you trust this device and its agent to access.
+- In **New chat** select the repositories for this task before sending the first message. An empty selection starts a regular chat in the parent folder. New chat drafts keep the selection on this device. If the gateway rolls back to a version without this draft format, reopen the draft after upgrading again. Grant access only to a parent whose contents you trust this device and its agent to access.
 - **Projects** allows listing direct clones and selecting them at creation. **Review repositories** uses both **Projects** and **Code**. Choose a repository to compare its worktree with the starting commit and browse files at the current commit. When GitHub reports a matching PR for that branch and head, use its review links for the published changes. Expand **Uncommitted changes** for local edits on top.
 - The project conversation cannot authorize publication or merge for any member. Each repository needs its own governed Run for Fleet delivery.
 

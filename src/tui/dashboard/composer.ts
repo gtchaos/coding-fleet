@@ -108,6 +108,8 @@ export function composer(
       const images = chats.current().editor.attachments(text)
       if (images.length && /^[!/]/.test(text)) throw Error('Send images in a chat message, not a command')
       if (text.startsWith('!')) {
+        if (!ui.dir && ui.options.members)
+          throw Error('Send the first message to create task worktrees before running shell commands')
         const talk = chats.current()
         talk.shell.run(text, ui.snapshot.project ? taskRoot(ui.snapshot) : ui.repo, () => {
           if (ui.attaching) return

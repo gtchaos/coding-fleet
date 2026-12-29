@@ -12,7 +12,10 @@ import { renameRun, selectRuns } from '../../../../store/store.ts'
 import { usageReport, listRuns } from '../worker/dispatch.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
-export async function workspaceRequest({ method, workspace: ws, args: a }: RuntimeRequest): Promise<RuntimeResult> {
+export async function workspaceRequest(
+  { method, workspace: ws, args: a }: RuntimeRequest,
+  signal: AbortSignal,
+): Promise<RuntimeResult> {
   if (method === 'access') return { value: workspaceAccess(ws, a.committed) }
   if (method === 'catalog')
     return {
@@ -56,6 +59,7 @@ export async function workspaceRequest({ method, workspace: ws, args: a }: Runti
     undefined,
     images(a.images),
     ws.home,
+    () => signal.throwIfAborted(),
   )
   return { value: dir, runId: runId(dir) }
 }

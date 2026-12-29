@@ -730,12 +730,29 @@ function cleanStart(root: string) {
     .digest('hex')
 }
 
+// Both a warm session and a background wake must leave due messages
+// unclaimed until every checkout is safe to use again.
+export function leaderTurnRoot(s: Fleet) {
+  try {
+    return taskRoot(s)
+  } catch {
+    const leader = s.leader
+    leader.state = 'blocked'
+    leader.error = 'Task worktrees changed. Restore the original checkouts before resuming.'
+    const last = leader.runs.at(-1)
+    if (last?.state === 'passed') {
+      leader.preflight = last.id
+      leader.error += ' Run fleet resume leader.'
+    }
+  }
+}
+
 export async function wake(dir: string, resume?: Fields, transfer = false) {
   if (resume) {
     const s = read(dir)
     need(!process.env.FLEET_ROLE && s.leader && !resume['verify-only'], 'Only a user can resume a managed leader')
     resume = { ...resume, attempt: resume.attempt ?? s.leader.runs.at(-1)?.id }
-    if (!transfer) checkStart(s.root, s.leader.agent, s.permissions !== 'ask')
+    if (!transfer) checkStart(taskRoot(s), s.leader.agent, s.permissions !== 'ask')
   }
   const result = () => {
     const s = read(dir),
@@ -756,7 +773,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   if (replacement) {
     const s = read(dir)
     need(!s.vendors?.length || s.vendors.includes(replacement.vendor), 'Leader outside authorized vendors')
-    checkStart(s.root, replacement, s.permissions !== 'ask')
+    checkStart(taskRoot(s), replacement, s.permissions !== 'ask')
   }
   const rules = instructions('Leader')
   for (;;) {
@@ -848,9 +865,10 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       if (retryWake) need(pending.length, 'No pending events to resume')
       if (!resume && !pending.length) return
       if (!checkTurnBudget(s, pending)) return
+      const cwd = resume ? taskRoot(s) : leaderTurnRoot(s)
+      if (!cwd) return
       let writer: ReturnType<typeof claim>
       try {
-        const cwd = taskRoot(s)
         const prior =
           replacement || retryStart || retryHandoff
             ? undefined

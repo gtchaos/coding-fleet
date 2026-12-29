@@ -125,6 +125,32 @@ test('message text from a file is allowed only from the repository or the tempor
   assert.equal(send(path.join(dir, 'missing')), undefined)
 })
 
+test('project commands locate the Run in the parent but only read files in the verified task', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet task '))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const parent = path.join(home, 'project')
+  const task = path.join(home, 'task')
+  for (const dir of [parent, task]) {
+    fs.mkdirSync(dir)
+    fs.writeFileSync(path.join(dir, 'file'), 'note')
+  }
+  fs.symlinkSync(path.join(parent, 'file'), path.join(task, 'link'))
+  const send = (file: string, repo = parent, check = () => task) => {
+    const command = prefix + " --repo '" + repo + "' -f demo send api --message-file '" + file + "'"
+    return ownCommand({ toolCall: { rawInput: { command } }, options }, 'demo', parent, check)
+  }
+  assert.equal(send(task + '/file'), 'once')
+  assert.equal(send(parent + '/file'), undefined)
+  assert.equal(send(task + '/link'), undefined)
+  assert.equal(send(task + '/file', task), undefined)
+  assert.equal(
+    send(task + '/file', parent, () => {
+      throw Error('Replaced task')
+    }),
+    undefined,
+  )
+})
+
 test('the automatic policy allows once unless Fleet runs inside a shell or behind another command', () => {
   const auto = (command?: string, extra = {}) =>
     autoAllow({ toolCall: { rawInput: command === undefined ? extra : { command, ...extra } }, options })

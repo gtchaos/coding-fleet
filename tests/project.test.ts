@@ -8,6 +8,7 @@ import { attachTarget } from '../src/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/orchestration/project.ts'
 import { registry, scope, deviceDirectory } from '../src/remote/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
+import { runId as identity } from '../src/store/db/runs/run-store.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { remoteCode } from '../src/orchestration/remote-code.ts'
 import { findRunById, selectRuns, read } from '../src/store/store.ts'
@@ -26,7 +27,7 @@ function project(t: import('node:test').TestContext) {
   }
   return r
 }
-test('one native conversation edits two isolated repositories and keeps its launch receipt', (t) => {
+test('one native conversation edits two isolated repositories and keeps its launch receipt', async (t) => {
   const r = project(t)
   fs.writeFileSync(r.cwd + '/web/file', 'original draft')
   r.stub(
@@ -42,7 +43,9 @@ test('one native conversation edits two isolated repositories and keeps its laun
   const run = r.call(...args, 'web,api')
   assert.equal(run.answer, 'Both changed', JSON.stringify(run))
   const { project: p } = r.call('status', '-f', 'two')
-  const saved = read(selectRuns(workspace(r.cwd)).runDir('two'))
+  const ws = workspace(r.cwd)
+  const dir = selectRuns(ws).runDir('two')
+  const saved = read(dir)
   assert.equal(saved.root, p.root)
   assert.equal(saved.project?.parent, fs.realpathSync(r.cwd))
   const priorPath = process.env.PATH
@@ -66,6 +69,28 @@ test('one native conversation edits two isolated repositories and keeps its laun
   assert.match(r.fail(...args, 'web').message, /different request/)
   assert.equal(r.fail('gate', '-f', 'two').status, 'error')
   assert.equal(fs.readdirSync(r.tmp + '/fleet-worktrees').length, 1)
+
+  const origin = 'https://example.test'
+  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(deviceDirectory(), scope(ws, origin))
+  const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  const runId = identity(dir)
+  fs.renameSync(p.root, p.root + '-moved')
+  const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
+  await callRuntime({ method: 'remote.chat', workspace: ws, runId, wakeEnv: r.env, args: { input, device, origin } })
+  const blocked = await until(
+    () => read(dir),
+    'missing task blocks the queued turn',
+    (s) => s.leader.state === 'blocked',
+    15000,
+  )
+  assert.match(blocked.leader.error, /worktrees changed/)
+  assert.equal(blocked.leader.runs.length, 1)
+  assert.ok(blocked.mail.some((m) => m.status === 'queued' && m.body === 'Continue'))
+  fs.renameSync(p.root + '-moved', p.root)
+  assert.equal(r.call('resume', 'leader', '-f', 'two').state, 'idle')
+  assert.equal(read(dir).leader.runs.length, 2)
+  assert.equal(fs.readFileSync(r.cwd + '/api/file', 'utf8'), 'api')
 })
 test('task creation rejects invalid members and cleans up a partial checkout without discarding edits', async (t) => {
   const r = project(t)
@@ -159,6 +184,9 @@ test('phone creation and per-repo review bind the project, device, selected memb
   fs.symlinkSync(r.cwd + '/api', root + '/api')
   assert.throws(() => taskRoot(s))
   assert.throws(() => view({ member: 'api' }))
+  assert.match(view({ member: 'web' }).diff, /frontend change/)
+  assert.match(r.call('diff', 'web', '-f', s.name), /frontend change/)
+  assert.equal(r.fail('diff', 'api', '-f', s.name).status, 'error')
 })
 test('select repositories from a fresh chat and open the task folder in a local shell', {
   skip: !typesKeys,
@@ -201,6 +229,10 @@ test('select repositories from a fresh chat and open the task folder in a local 
   screen.type('\x1b[B\r')
   await screen.see('api,web')
   assert.equal(fs.existsSync(r.tmp + '/fleet-worktrees'), false)
+  screen.type('!echo wrong > web/file\r')
+  await screen.see('Send the first message to create task worktrees')
+  screen.type('\x15')
+  assert.equal(fs.readFileSync(r.cwd + '/web/file', 'utf8'), 'web')
   screen.type('Update both\r')
   await screen.see('Both done', 25000)
   screen.type('!echo from-task > web/file && git -C api branch --show-current\r')
@@ -220,6 +252,36 @@ test('select repositories from a fresh chat and open the task folder in a local 
   screen.type('/quit\r')
   assert.equal(await screen.exited, 0)
 })
+test('disconnect during a local project checkout cancels before saving or waking the Run', async (t) => {
+  const r = project(t)
+  const ws = workspace(r.cwd)
+  const web = r.cwd + '/web'
+  fs.writeFileSync(web + '/.git/info/attributes', 'file filter=slow\n')
+  r.git(web, 'config', 'filter.slow.smudge', 'touch "$HOME/in-filter" && sleep 1 && cat')
+  const controller = new AbortController()
+  const args = { agent: { tool: 'codex', vendor: 'openai' }, permissions: 'ask', members: 'web', message: 'Only once' }
+  const request = callRuntime({ method: 'create', workspace: ws, args, wakeEnv: r.env }, undefined, controller.signal)
+  await until(() => fs.existsSync(r.tmp + '/in-filter'), 'checkout filter')
+  controller.abort()
+  await assert.rejects(request, /disconnected/)
+  await until(() => fs.readdirSync(r.tmp + '/fleet-worktrees').length === 0, 'checkout rollback', Boolean, 15000)
+  assert.deepEqual(selectRuns(ws, undefined, true).list, [])
+  assert.equal(r.git(web, 'branch', '--list', 'fleet/*'), '')
+})
+
+test('project creation stops if the parent becomes a repository during checkout', async (t) => {
+  const r = project(t)
+  let calls = 0
+  await assert.rejects(
+    createTask(r.cwd, 'web', 'task', () => {
+      if (++calls === 2) r.git(r.cwd, 'init', '-q')
+    }),
+    /Project folder changed/,
+  )
+  assert.equal(r.git(r.cwd + '/web', 'branch', '--list', 'fleet/*'), '')
+  assert.deepEqual(fs.readdirSync(r.tmp + '/fleet-worktrees'), [])
+})
+
 test('a failed second checkout leaves no branch and never redirects writes to the original repository', async (t) => {
   const r = project(t)
   const api = path.join(r.cwd, 'api')

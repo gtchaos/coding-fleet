@@ -812,10 +812,9 @@ export function canDiff(t?: Task): t is Task & { worktree: string; base: string 
 export async function diff(dir: string, name: string) {
   const s = read(dir)
   if (s.project) {
-    const member = s.project.members.find((member) => member.name === name)
-    need(member, 'Choose a repository from this task')
-    const { taskRoot } = await import('./project.ts')
-    return worktreeDiff(path.join(taskRoot(s), member.name), member.base)
+    const { reviewMember } = await import('./project.ts')
+    const { root, base } = reviewMember(s, name)
+    return worktreeDiff(root, base)
   }
   const t = task(s, name)
   need(canDiff(t), 'No active worktree')
