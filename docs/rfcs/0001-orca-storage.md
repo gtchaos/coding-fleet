@@ -36,7 +36,7 @@ A Bot record reserves a [folder](https://github.com/stablyai/orca/blob/04c0f11e4
 
 ## Runtime records outside the Bot home
 
-For the later Orca `de5bc7c` domain schema, see the [table comparison](0001-chat-schema.md#source-and-scope). The SQL sketch there is a Fleet proposal.
+For the later Orca `de5bc7c` domain schema and why Fleet keeps execution independent of display storage, see [Conversation storage and recovery](0003-chat-schema.md#source-and-scope).
 
 | Location | What it holds |
 | --- | --- |

@@ -20,7 +20,7 @@ Use the Runtime's [room identity and membership](0001-fleet-bots.md#rooms-and-co
 | --- | --- | --- |
 | Chats | Title, recent conversations with one preview line, unread or needs-you marker | Search, new chat, Home or room. No onboarding step for existing users. |
 | Conversation | Back, one-line title, quiet workspace name, details menu, transcript and one composer | Details contains participants, earlier member history, decisions and applicable review actions. Inspecting a member never retargets a draft. |
-| Activity | Decisions and blocked work first, then active work. A quiet empty state. | Open the relevant Run and exact decision. Return restores the previous list position. |
+| Activity | Decisions and blocked work first, then active work. A quiet empty state. | Open the exact question, decision or result, with or without a Run. Return restores the previous list position. |
 | More | Available tools and host controls only | Code, hosts and terminal retain existing grants. No separate always-visible Bots or attachments tab. |
 | Code and Files | Repository, file name, line numbers and content | Revisions and actions only where applicable. GitHub PR, files and checks remain ordinary HTTPS destinations. |
 
@@ -29,6 +29,14 @@ Keep [automatic memory](0001-memory.md) out of the normal chat flow. No approval
 Use the system typeface, a neutral canvas, one subdued surface for the person's message and unboxed agent prose. Align agent text with the reading margin. The byline combines the product mark, Bot name and quiet time. A timestamp or color alone never conveys a required decision. Use a single accent for action and selection. No permanent “Live” badge in a healthy chat. Show loss of connectivity or stale state where it changes what the user can do.
 
 Start with 16 px page insets, 4/8/12/16/24 px spacing, 15–16 px body, 13 px metadata and a 16 px editable field. Controls have at least a 44 × 44 CSS pixel hit area. Support system light and dark appearance, safe areas, increased text and long names. Truncate only when a full label remains available. Check contrast and focus in each theme. These values adapt [Orca's theme](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/mobile/src/theme/mobile-theme.ts#L278-L338).
+
+## Activity across workspaces
+
+In 1D, show one Activity list for the paired host. Label each row with its workspace and Bot. Check each workspace's own grant before including even a count or preview, and check again when opening a row. A revoked workspace disappears without changing the target of a draft. Opening a result does not approve anything. The composer still addresses one workspace at a time.
+
+When offline show **Last connected** with the time, not an empty inbox. After reconnect refresh from authorized orchestration state, including unanswered chat questions, decisions, completed work and work held by Pause or a [budget](0001-fleet-bots.md#phone-work-and-limits). Distinguish **Queued · waiting for a slot** from **Daily limit reached**. Show the limit and reset time. A generic push is a hint; losing one must not hide a decision or result.
+
+**Locked-phone test.** With the terminal closed and the gateway running as a login service, start work on two Bots in separately granted workspaces, then lock the phone. Expect one notice for a question in a chat with no Run and one for a finished Run. Fill a concurrency slot and verify the next objective waits without pausing the Bot. Exhaust one Bot's daily budget: expect one notice, no new calls for that Bot and no lost input. Drop a push, reconnect and find the item in Activity. Revoke one workspace and verify that its rows, counts and deep links no longer disclose anything.
 
 ## Attach something
 

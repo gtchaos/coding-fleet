@@ -40,15 +40,19 @@ A task, an attempt and the leader each have their own states. Fleet's checks dec
 
 ## Proposed terms in [RFC 0001](rfcs/0001-fleet-bots.md#identity-and-scope)
 
-Today the dashboard addresses one Run at a time. Under the proposed [lifecycle](rfcs/0001-conversations.md), ordinary messages can start chat turns without creating a Run. The definitions above describe the current release.
+Today the dashboard addresses one Run at a time. Under the proposed [lifecycle](rfcs/0002-conversations.md), ordinary messages can start chat turns without creating a Run. The definitions above describe the current release.
 
 | Word | Proposed meaning |
 | --- | --- |
 | Chat | A view for reading and sending messages. A blank Chat can exist before any work is saved. |
-| Conversation | One recipient’s durable messages, turns and references to zero or more Runs in a workspace. |
+| Conversation | One recipient’s durable messages, turns and references to zero or more Runs in a workspace. A Run leader and each addressable worker have their own Conversations. |
+| Journal | Optional store in [prototype B2](rfcs/0003-chat-schema.md#prototype-b) for the text of replies in progress. Final replies, read positions and execution state stay in orchestration. |
 | Session | Native model context for a chat or an individual assignment. A delegated leader starts fresh. |
 | Turn | One execution attempt owned by a Conversation or Run. |
-| Run | One independently tracked objective with its own execution policy, mailbox and outcome. It may include several Tasks and repairs. |
+| Work item | One deliverable as the owner sees it in a Conversation: a title, what done means, a status, an open question and links. It can exist before any Run and links to the Run and PR that deliver it. |
+| Run | The governed record behind a work item: one objective with its own leader, execution policy, mailbox and outcome. Its leader does the work or splits it into Tasks. |
+| Self | Code-work preference for direct editing by the native chat agent under existing permissions, without a governed Run. |
+| Workers | Code-work preference for delegating an objective to a governed Run. It does not grant authority to start or publish work. |
 | Automation | A rule specifying a trigger, execution Chat, action and result destination. |
 | Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
 | Bot | A recurring teammate with a profile identity and separately granted workspace access. |
