@@ -20,9 +20,9 @@
       <div>
         <button type="button" id="back" aria-label="Back to list" hidden></button>
         <img src="/icon.svg" alt="" width="30" height="30">
-        <strong>Fleet <span>Remote</span></strong>
+        <strong id="project">Fleet Remote</strong>
         <small id="status" role="status">Connecting</small>
-        <button type="button" id="search" aria-label="Search runs" hidden></button>
+        <button type="button" id="search" aria-label="Search chats" hidden></button>
       </div>
     </header>
     <main>
@@ -36,18 +36,17 @@
         <button class="cancel" type="button" hidden>Cancel</button>
         <p id="error" role="alert"></p>
       </form>
-      <input id="filter" type="search" enterkeyhint="search" placeholder="Search runs" aria-label="Filter runs" hidden>
+      <input id="filter" type="search" enterkeyhint="search" placeholder="Search chats" aria-label="Filter chats" hidden>
       <div id="content"></div>
     </main>
     <footer id="dock" hidden></footer>
     <dialog aria-labelledby="action-title"></dialog>
+    <dialog id="preview" aria-labelledby="file-path"></dialog>
     <div role="status" id="notice" hidden></div>
     <nav aria-label="Fleet" hidden>
-      <button type="button">Runs</button>
+      <button type="button">Chats</button>
       <button type="button">Activity</button>
-      <button type="button">Hosts</button>
-      <button type="button" hidden>Code</button>
-      <button type="button" hidden>Terminal</button>
+      <button type="button">More</button>
     </nav>
   </body>
 </html>

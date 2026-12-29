@@ -127,6 +127,14 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
     'merge',
   ])
     assert.equal((await chat(route)).status, 403)
+  const review = await pair('--allow', 'code')
+  fs.writeFileSync(r.cwd + '/private-untracked-note', 'private content')
+  const state = await review('repository', { kind: 'summary', runId: '', head: '', path: '' })
+  assert.equal(state.status, 200)
+  const checkout = (await state.json()) as Fields
+  assert.equal(checkout.workspaceBranch, 'integration')
+  assert.equal(checkout.untrackedCount, 1)
+  assert.doesNotMatch(JSON.stringify(checkout), /private-untracked-note|private content/)
   const post = await pair('--allow', 'maintain,agents')
   const status = async () => (await (await post('status')).json()) as Fields
   const before = await status()

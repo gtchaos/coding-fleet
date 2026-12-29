@@ -1,4 +1,10 @@
 function projectCode(root) {
+  root.replaceChildren()
+  const title = add(root, 'div', '', 'repo-title')
+  add(title, 'h1', data.workspace)
+  const refresh = button(title, '', () => projectCode(root), 'icon-action')
+  refresh.setAttribute('aria-label', 'Refresh')
+  icon(refresh, 'refresh')
   const picker = add(root, 'select', '', 'picker')
   picker.setAttribute('aria-label', 'Compare changes')
   if (!data.folder) add(picker, 'option', 'Workspace · uncommitted changes').value = ''
@@ -6,7 +12,7 @@ function projectCode(root) {
   for (const run of reviews) add(picker, 'option', run.title).value = run.id
   if (picker.children.length === 1) {
     picker.hidden = true
-    add(root, 'strong', picker.children[0].textContent)
+    if (data.folder) add(root, 'strong', picker.children[0].textContent)
   }
   // Returning from GitHub can reload the page on mobile. Keep only the
   // selected Run in this history entry and refresh its review on return.
@@ -14,13 +20,13 @@ function projectCode(root) {
   const repos = add(root, 'select', '', 'picker')
   repos.hidden = true
   repos.setAttribute('aria-label', 'Task repository')
-  const panel = add(root, 'section', '', 'device')
+  const panel = add(root, 'div', '', 'repo-panel')
   let seq = 0
   async function load() {
     const runId = picker.value
     const previous = history.state?.codeRun === runId ? history.state.codeMember : undefined
     repos.hidden = true
-    history.replaceState({ codeRun: runId }, '')
+    history.replaceState({ ...history.state, codeRun: runId, codeMember: previous }, '')
     const pending = ++seq
     panel.replaceChildren()
     add(panel, 'p', 'Reading repository…')
@@ -34,26 +40,27 @@ function projectCode(root) {
       repos.hidden = state.members.length === 1
       repos.value = state.members.includes(previous) ? previous : state.members[0]
       selection.member = repos.value
-      history.replaceState({ codeRun: runId, codeMember: repos.value }, '')
+      history.replaceState({ ...history.state, codeRun: runId, codeMember: repos.value }, '')
       state = await request('repository', { ...summary, ...selection })
     }
     if (!panel.isConnected || pending !== seq) return
     panel.replaceChildren()
-    button(panel, 'Refresh', load)
+
     if (!state.head) {
-      add(panel, 'p', 'No Git plan available, or repository changed.')
+      add(panel, 'p', 'Could not read this checkout. Check the connection and refresh.')
       return
     }
-    if (state.branch)
-      add(
-        panel,
-        'p',
-        (repos.hidden ? selection.member + ' · ' : '') +
-          state.branch +
-          (state.pr ? '' : ' · from ' + state.base.slice(0, 8)),
-      )
     const { target, pr, head } = state
-    add(panel, 'h2', head.slice(0, 12) + (state.audit ? ' · Audit ' + state.audit : ''))
+    const meta = add(panel, 'div', '', 'repo-meta')
+    icon(meta, 'branch')
+    const branch = state.workspaceBranch ?? state.branch ?? target?.branch
+    if (repos.hidden && selection.member) add(meta, 'strong', selection.member)
+    if (branch) add(meta, 'span', branch)
+    add(meta, 'code', head.slice(0, 8))
+    if (state.audit) add(meta, 'span', 'Audit ' + state.audit)
+    if (!runId && !state.diff && state.untrackedCount === 0) {
+      icon(add(meta, 'span', 'Clean', 'clean'), 'review')
+    }
     if (target) {
       add(panel, 'p', target.repo + ' · ' + target.branch + ' → ' + target.base)
       if (pr) {
@@ -102,58 +109,179 @@ function projectCode(root) {
         })
       }
     }
-    if (!pr || state.diff || state.untracked?.length) {
-      const changes = pr && target ? add(panel, 'details', '') : panel
-      if (changes === panel) add(panel, 'h2', 'Changes')
-      else add(changes, 'summary', state.branch ? 'Uncommitted changes' : 'Local changes')
-      const diff = add(changes, 'pre', '', 'source')
-      for (const line of (state.diff || 'No changes').split('\n'))
-        add(diff, 'span', line + '\n', line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '')
-      if (state.truncated) add(panel, 'p', 'Partial diff. Review the complete change on the host.')
-      if (state.untracked?.length) add(changes, 'pre', 'Untracked files\n' + state.untracked.join('\n'), 'source')
-    }
-    const commits = add(panel, 'details', '')
-    add(commits, 'summary', 'Recent commits')
-    add(commits, 'pre', state.log, 'source')
-    add(panel, 'h2', 'Files at ' + head.slice(0, 8))
-    const filter = add(panel, 'input', '', 'picker')
-    filter.type = 'search'
-    filter.placeholder = 'Find a tracked file'
-    const rows = add(panel, 'div', '', 'file-list')
-    const file = add(panel, 'div', '')
-    let reading = 0
-    function list() {
-      const matches = state.files.filter((name) => name.toLowerCase().includes(filter.value.toLowerCase()))
-      rows.replaceChildren()
-      for (const path of matches.slice(0, 60))
-        button(rows, path, async () => {
-          const current = ++reading
-          const result = await request('repository', { kind: 'file', runId, head, path, ...selection })
-          if (current !== reading || pending !== seq || !panel.isConnected) return
-          file.replaceChildren()
-          add(file, 'h2', path)
-          add(file, 'pre', result.body ?? 'Binary, too large or no longer current.', 'source')
-          file.scrollIntoView({ block: 'start' })
-        })
-      add(
-        rows,
-        'p',
-        Math.min(matches.length, 60) +
-          ' of ' +
-          matches.length +
-          ' matches' +
-          (state.total > state.files.length ? ' · first 5,000 files' : ''),
-      )
-    }
-    filter.oninput = list
-    list()
+    codeSections(panel, state, runId, selection)
   }
   repos.onchange = () => {
-    history.replaceState({ codeRun: picker.value, codeMember: repos.value }, '')
+    history.replaceState({ ...history.state, codeRun: picker.value, codeMember: repos.value }, '')
     load()
   }
   picker.onchange = load
   load()
+}
+
+function codeSections(panel, state, runId, selection) {
+  const changed = !!(state.diff || state.untracked?.length || state.untrackedCount)
+  const tabs = add(panel, 'div', '', 'segments')
+  const body = add(panel, 'div', '', 'repo-body')
+  const pages = new Map()
+  const show = (name) => {
+    for (const [key, { control }] of pages) control.setAttribute('aria-pressed', String(name === key))
+    body.replaceChildren()
+    pages.get(name).draw()
+  }
+  const page = (name, draw) => {
+    pages.set(name, { draw, control: button(tabs, name, () => show(name)) })
+  }
+  const view = add(body, 'div', '')
+  page('Files', () => body.replaceChildren(view))
+  fileBrowser(view, state, runId, selection)
+  if (changed) page('Changes', () => patchList(body, state, runId))
+  page('Commits', () => {
+    const rows = add(body, 'section', '', 'list')
+    for (const line of state.log.trim().split('\n')) {
+      const split = line.indexOf(' ')
+      const row = add(rows, 'div', '', 'commit-row')
+      add(row, 'div', line.slice(split + 1))
+      if (split > 0) add(row, 'small', line.slice(0, split))
+    }
+  })
+  show(changed && !state.pr ? 'Changes' : 'Files')
+}
+
+function patchList(body, state, runId) {
+  const label =
+    !runId || (state.pr && state.branch)
+      ? 'Uncommitted changes'
+      : state.base
+        ? 'Changes since ' + state.base.slice(0, 8)
+        : 'Changes from base'
+  add(body, 'p', label)
+  if (state.truncated) add(body, 'p', 'Partial diff. Review the complete change on the host.')
+  if (state.untrackedCount) add(body, 'p', state.untrackedCount + ' untracked on host. Only tracked files are shown.')
+  if (state.untracked?.length) add(body, 'pre', 'Untracked files\n' + state.untracked.join('\n'), 'source')
+  if (!state.diff) return
+  const patches = state.diff.split(/(?=^diff --git )/m)
+  for (const patch of patches) {
+    const block = add(body, 'details', '', 'patch')
+    const lines = patch.split('\n')
+    const name = lines[0].match(/^diff --git a\/(.+) b\/\1$/)?.[1] ?? lines[0].replace(/^diff --git /, '')
+    add(block, 'summary', name)
+    function draw() {
+      if (!block.open || block.querySelector('pre')) return
+      const diff = add(block, 'pre', '', 'source')
+      for (const line of lines.slice(1))
+        add(diff, 'span', line + '\n', line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '')
+    }
+    block.ontoggle = draw
+    block.open = patches.length === 1
+    draw()
+  }
+}
+
+// The browser only navigates paths already listed in this committed tree.
+// Searching matches the entire tree, including collapsed directories.
+function fileBrowser(view, state, runId, selection) {
+  const filter = add(view, 'input', '', 'picker')
+  filter.type = 'search'
+  filter.placeholder = 'Find a file'
+  filter.setAttribute('aria-label', 'Find a file')
+  filter.autocapitalize = 'none'
+  filter.spellcheck = false
+  const rows = add(view, 'section', '', 'list file-list')
+  const expanded = new Set()
+  const tree = new Map()
+  for (const path of state.files) {
+    const parts = path.split('/')
+    let node = tree
+    for (const folder of parts.slice(0, -1)) {
+      if (!node.has(folder)) node.set(folder, new Map())
+      node = node.get(folder)
+    }
+    node.set(parts.at(-1), path)
+  }
+  function file(parent, label, path) {
+    const row = button(parent, label, () => previewFile({ kind: 'file', runId, head: state.head, path, ...selection }))
+    icon(row, 'file')
+  }
+  function folder(parent, items) {
+    let offset = 0
+    const entries = [...items].sort(([, a], [, b]) => Number(b instanceof Map) - Number(a instanceof Map))
+    function append() {
+      for (const [name, item] of entries.slice(offset, offset + 60)) {
+        if (typeof item === 'string') {
+          file(parent, name, item)
+          continue
+        }
+        const row = button(parent, name, () => {
+          if (expanded.has(item)) expanded.delete(item)
+          else expanded.add(item)
+          toggle()
+        })
+        icon(row, 'folder')
+        icon(add(row, 'span', '', 'chevron'), 'next')
+        const children = add(parent, 'div', '', 'subtree')
+        function toggle() {
+          children.hidden = !expanded.has(item)
+          row.setAttribute('aria-expanded', String(!children.hidden))
+          if (!children.hidden && !children.children.length) folder(children, item)
+        }
+        toggle()
+      }
+      offset += 60
+      if (offset < entries.length) {
+        const more = button(parent, 'Show more', () => {
+          more.remove()
+          append()
+        })
+      }
+    }
+    append()
+  }
+  const browse = add(rows, 'div', '')
+  folder(browse, tree)
+  const results = add(rows, 'div', '')
+  if (state.total > state.files.length)
+    add(view, 'p', 'Showing the first ' + state.files.length.toLocaleString() + ' tracked files.')
+  filter.oninput = () => {
+    const query = filter.value.trim().toLowerCase()
+    results.replaceChildren()
+    browse.hidden = !!query
+    if (!query) return
+    const matches = state.files.filter((path) => path.toLowerCase().includes(query))
+    if (!matches.length) add(results, 'p', 'No matching files.')
+    for (const path of matches.slice(0, 60)) file(results, path, path)
+    if (matches.length > 60) add(results, 'p', 'Showing 60 of ' + matches.length + ' matches. Refine your search.')
+  }
+}
+
+let fileRequest
+function closePreview() {
+  const preview = document.querySelector('#preview')
+  if (!preview.open) return false
+  fileRequest = undefined
+  preview.close()
+  preview.replaceChildren()
+  return true
+}
+async function previewFile(input) {
+  const preview = document.querySelector('#preview')
+  fileRequest = input
+  const bar = add(preview, 'div', '', 'file-bar')
+  const back = button(bar, '', () => history.back(), 'icon-action')
+  icon(back, 'arrow')
+  back.setAttribute('aria-label', 'Back to files')
+  add(bar, 'strong', input.path).id = 'file-path'
+  add(bar, 'small', input.head.slice(0, 8))
+  const body = add(preview, 'pre', 'Reading file…', 'source')
+  history.pushState({ ...history.state, reading: true }, '')
+  preview.oncancel = (event) => {
+    event.preventDefault()
+    history.back()
+  }
+  preview.showModal()
+  const result = await request('repository', input)
+  if (fileRequest !== input || !preview.open) return
+  body.textContent = result.body ?? 'Binary, too large or no longer current. Refresh the repository and try again.'
 }
 
 function hostDirectory(parent) {
@@ -226,7 +354,7 @@ function hostDirectory(parent) {
       if (data.allow.includes('terminal'))
         button(row, 'Shell', () => {
           requestedTree = t.id
-          go(4)
+          openTool(4)
         })
     }
     button(trees, 'New worktree', () => {
@@ -400,4 +528,4 @@ function previews(parent) {
   }
 }
 
-globalThis.fleetWorkbench = { terminalView, projectCode, hostDirectory, previews, agentCard }
+globalThis.fleetWorkbench = { closePreview, terminalView, projectCode, hostDirectory, previews, agentCard }

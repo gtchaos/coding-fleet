@@ -143,6 +143,8 @@ export async function observe(
           s.tasks.some((t) => t.state === 'running') || s.audits.at(-1)?.state === 'running'
             ? 'running'
             : (s.leader?.state ?? (s.tasks.every((t) => t.state === 'done') ? 'done' : 'idle')),
+        tool: s.leader?.agent?.tool,
+        finished: s.leader?.runs.at(-1)?.state === 'passed' || undefined,
         needs: waiting.length,
         tools,
         onHost: protectedGates.length - tools,

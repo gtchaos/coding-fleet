@@ -1,6 +1,6 @@
 import { reviewMember } from './project.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { commit, git, need } from '../governance/git.ts'
+import { commit, git, gitResult, need } from '../governance/git.ts'
 import { checks, github } from '../integrations/github.ts'
 import { registry, deviceDirectory, scope } from '../remote/devices.ts'
 import { findRunById, selectRuns, read, locked } from '../store/store.ts'
@@ -65,7 +65,20 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
     requireProject(ws)
     need(input.member === undefined, 'Unexpected project member')
   } else need(action === 'repository' && input.runId, 'Select a project task')
-  if (action === 'repository' && !input.runId) return repository(ws.root, commit(ws.root, 'HEAD'), undefined, input)
+  if (action === 'repository' && !input.runId) {
+    const result = repository(ws.root, commit(ws.root, 'HEAD'), undefined, input)
+    if (input.kind === 'file') return result
+    // A clean tracked patch can still have new files. Workspace review
+    // exposes the count only. File reads stay pinned to regular Git blobs.
+    const listing = gitResult(ws.root, ['ls-files', '--others', '--exclude-standard', '-z'])
+    need(listing.status === 0, 'Untracked file count unavailable')
+    const untrackedCount = listing.stdout.reduce((count, byte) => (byte === 0 ? count + 1 : count), 0)
+    return {
+      ...result,
+      workspaceBranch: git(ws.root, 'branch', '--show-current').trim() || 'Detached HEAD',
+      untrackedCount,
+    }
+  }
   const runs = selectRuns(ws, undefined, true)
   const dir = findRunById(runs, input.runId)
   need(dir, 'Unknown Run')
