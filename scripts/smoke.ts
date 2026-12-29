@@ -8,7 +8,7 @@ import { execute, identified, invocation, observe, route } from '../src/agents/a
 import { openLiveSession, supportsLive } from '../src/agents/live.ts'
 import { cliVersion } from '../src/agents/doctor.ts'
 import { git, need } from '../src/governance/git.ts'
-import type { Run, Launched, Tool } from '../src/types.ts'
+import type { Attempt, Launched, Tool } from '../src/types.ts'
 
 const { values } = parseArgs({
   options: {
@@ -28,34 +28,34 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-smoke-'))
 try {
   git(dir, 'init', '-q')
   const nonce = randomUUID()
-  let previous: Run | undefined
+  let previous: Attempt | undefined
   for (const prompt of [
     'Remember this random identifier and reply with it only: ' + nonce,
     'Repeat only the random identifier from my previous message.',
   ]) {
-    const run: Launched = {
+    const attempt: Launched = {
       ...invocation(agent, previous),
       id: randomUUID(),
       log: path.join(dir, randomUUID() + '.log'),
     }
     Object.assign(
-      run,
+      attempt,
       await execute(
-        [...run.argv, 'Do not use tools or files. ' + prompt],
+        [...attempt.argv, 'Do not use tools or files. ' + prompt],
         dir,
-        run.log,
+        attempt.log,
         90,
         undefined,
         process.env,
-        run.acp,
+        attempt.acp,
       ),
     )
-    const answer = observe(agent.tool, run)
+    const answer = observe(agent.tool, attempt)
     need(
-      run.state === 'passed' && run.success !== false && identified(run) && answer.includes(nonce),
+      attempt.state === 'passed' && attempt.success !== false && identified(attempt) && answer.includes(nonce),
       previous ? 'Resume identity or recall failed' : 'Initial session or response failed',
     )
-    previous = run
+    previous = attempt
   }
   const checks = ['per-turn session']
   // The chat's leader keeps one process across turns. Check that path too where the agent has one.
