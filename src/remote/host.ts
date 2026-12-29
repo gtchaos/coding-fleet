@@ -1,3 +1,5 @@
+import { shells } from './terminal.ts'
+import { projects } from './projects.ts'
 import { operate } from '../runtime/jobs/client.ts'
 import type { notifications } from './push.ts'
 import type { Capability } from './access.ts'
@@ -7,6 +9,8 @@ import type { Fields } from '../types.ts'
 import { need } from '../governance/git.ts'
 
 const routes: Record<string, [Capability | 'observe', ...string[]]> = {
+  projects: ['projects', 'branch'],
+  terminal: ['terminal', 'op', 'id', 'seq', 'input', 'tree'],
   repository: ['code', 'kind', 'runId', 'head', 'path'],
   publish: ['publish', 'runId', 'target'],
   merge: ['publish', 'runId', 'target'],
@@ -22,7 +26,10 @@ export function hostActions(
   push: ReturnType<typeof notifications>,
   host?: ReturnType<typeof maintenance>,
 ) {
+  const terminals = shells(ws)
   return {
+    stop: terminals.stop,
+    close: terminals.close,
     permission(name: string) {
       return Object.hasOwn(routes, name) ? routes[name][0] : undefined
     },
@@ -38,6 +45,10 @@ export function hostActions(
         'Invalid request',
       )
       switch (name) {
+        case 'terminal':
+          return terminals.terminal(device, a, authorized)
+        case 'projects':
+          return projects(ws, a.branch, authorized)
         case 'repository':
         case 'publish':
         case 'merge':

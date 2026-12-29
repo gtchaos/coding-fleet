@@ -90,3 +90,161 @@ function projectCode(root) {
   picker.onchange = load
   load()
 }
+
+function hostDirectory(parent) {
+  const card = add(parent, 'section', '', 'device')
+  add(card, 'strong', location.host)
+  const key = 'fleet.hosts'
+  let saved = []
+  try {
+    saved = JSON.parse(localStorage.getItem(key) ?? '[]')
+  } catch {}
+  const list = add(card, 'div', '', 'directory')
+  function paint() {
+    list.replaceChildren()
+    for (const item of [...(data.projects ?? []), ...saved]) {
+      if (item.origin === location.origin || !/^https:\/\//.test(item.origin)) continue
+      const row = add(list, 'div', '')
+      const link = add(row, 'a', item.name + ' · ' + new URL(item.origin).host)
+      link.href = item.origin
+      link.rel = 'noreferrer noopener'
+      if (saved.includes(item))
+        button(row, 'Forget', () => {
+          saved = saved.filter((v) => v !== item)
+          localStorage.setItem(key, JSON.stringify(saved))
+          paint()
+        })
+    }
+  }
+  paint()
+  button(card, 'Add host', () => {
+    const url = window.prompt('Fleet HTTPS address. Pair separately on each host.')
+    if (!url) return
+    try {
+      const target = new URL(url)
+      if (
+        target.protocol !== 'https:' ||
+        target.username ||
+        target.password ||
+        target.hash ||
+        target.search ||
+        target.pathname !== '/'
+      )
+        throw Error()
+      const name = window.prompt('Display name', target.hostname)
+      if (!name) return
+      saved = [...saved.filter((i) => i.origin !== target.origin), { origin: target.origin, name }]
+      localStorage.setItem(key, JSON.stringify(saved))
+      paint()
+    } catch {
+      notify('Enter an HTTPS origin without a path or pairing code.')
+    }
+  })
+  if (!data.allow.includes('projects')) return
+  const trees = add(parent, 'section', '', 'device')
+  async function load(branch = '') {
+    trees.replaceChildren()
+    add(trees, 'strong', 'Worktrees')
+    const result = await request('projects', { branch })
+    if (!trees.isConnected) return
+    if (!result.trees) add(trees, 'p', 'Could not read worktrees. Refresh before retrying.')
+    for (const t of result.trees ?? []) {
+      const row = add(trees, 'p', t.branch + ' · ' + t.head.slice(0, 8))
+      if (data.allow.includes('terminal'))
+        button(row, 'Shell', () => {
+          requestedTree = t.id
+          go(4)
+        })
+    }
+    button(trees, 'New worktree', () => {
+      const name = window.prompt('New branch under mobile/ · letters, digits, - or _')
+      if (name) load(name)
+    })
+    button(trees, 'Refresh', () => load())
+  }
+  load()
+}
+let requestedTree = ''
+function terminalView(parent) {
+  const tree = requestedTree
+  requestedTree = ''
+  const info = add(
+    parent,
+    'p',
+    'Full host shell · 5 min idle timeout. Closing this page leaves this shell running until timeout.',
+  )
+  const screen = add(parent, 'pre', '', 'source console')
+  const input = add(parent, 'input', '', 'picker')
+  input.placeholder = 'Shell input'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  input.autocapitalize = 'off'
+  const controls = add(parent, 'div', '', 'device')
+  let id = '',
+    seq = 0,
+    timer,
+    reading = 0,
+    sending = false
+  async function run(op, text = '') {
+    if (!parent.isConnected || document.hidden || sending) return
+    const latest = ++reading
+    clearTimeout(timer)
+    sending = op !== 'read'
+    const result = await request('terminal', { op, id, seq, input: text, tree })
+    if (latest !== reading || !parent.isConnected) return
+    sending = false
+    if (!result.lines) {
+      id = ''
+      input.disabled = true
+      controls.replaceChildren()
+      screen.textContent =
+        result.status === 'closed' ? 'Shell closed' : 'Check shell status. Input may have been received.'
+      button(controls, 'Reconnect', () => run('read'))
+      button(controls, tree ? 'Open worktree shell' : 'Open shell', () => {
+        if (window.confirm('Start an unrestricted shell as the host user?')) run('open')
+      })
+      return
+    }
+    if (!id) {
+      controls.replaceChildren()
+      for (const [name, key] of [
+        ['Enter', '\r'],
+        ['Ctrl C', '\x03'],
+        ['Tab', '\t'],
+        ['↑', '\x1b[A'],
+        ['↓', '\x1b[B'],
+        ['Esc', '\x1b'],
+      ]) {
+        button(controls, name, () => send(key))
+      }
+      button(
+        controls,
+        'Close shell',
+        () => {
+          if (window.confirm('End this shell?')) run('close')
+        },
+        'stop',
+      )
+    }
+    if (tree) info.textContent = 'One shell per device. Close an existing shell before opening another worktree.'
+    id = result.id
+    seq = result.seq
+    input.disabled = false
+    screen.textContent = result.lines.join('\n').trimEnd()
+    screen.scrollTop = screen.scrollHeight
+    timer = setTimeout(() => run('read'), 850)
+  }
+  function send(key) {
+    if (!id || sending) return
+    const body = key === '\r' || key === '\t' ? input.value : ''
+    if (body) input.value = ''
+    run('input', body + key)
+  }
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault()
+      send('\r')
+    }
+  }
+  run('read')
+}

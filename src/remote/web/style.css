@@ -782,3 +782,18 @@ aside .actions .action {
 nav button[hidden] {
   display: none;
 }
+.directory > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+.directory .action {
+  flex: none;
+}
+.console {
+  min-height: 180px;
+  background: #151721;
+  color: #f6f5fd;
+}

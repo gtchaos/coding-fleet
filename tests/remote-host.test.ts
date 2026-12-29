@@ -107,3 +107,31 @@ test('Remote repository only reads regular Git blobs at the displayed commit', a
     assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head, path }))
   assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head: 'other', path: 'hello.txt' }))
 })
+
+test('mobile worktrees are generated on the host and PTY input is fenced by device and sequence', async (t) => {
+  const r = repo(t)
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { projects } = await import('../src/remote/projects.ts')
+  const { shells } = await import('../src/remote/terminal.ts')
+  const ws = workspace(r.cwd)
+  await assert.rejects(projects(ws, '../elsewhere', () => true))
+  const { trees } = await projects(ws, 'docs', () => true)
+  const tree = trees.find((x) => x.branch === 'mobile/docs')!
+  assert.ok(tree)
+  const pty = shells(ws)
+  t.after(pty.close)
+  const run = (op: string, fields: Fields = {}, device = 'phone') => pty.terminal(device, { op, ...fields }, () => true)
+  const { id } = await run('open', { tree: tree.id })
+  const fields = { id, input: 'echo FLEET_$((17+23))\r', seq: 0 }
+  await assert.rejects(run('input', fields, 'other'))
+  await run('input', fields)
+  await assert.rejects(run('input', fields))
+  let text = ''
+  for (let i = 0; i < 60 && !text.includes('FLEET_40'); i++) {
+    await delay(80)
+    text = (await run('read', { id })).lines!.join('\n')
+  }
+  assert.match(text, /FLEET_40/)
+  pty.stop('phone')
+  assert.equal((await run('read')).status, 'closed')
+})

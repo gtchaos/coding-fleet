@@ -40,6 +40,7 @@ export function gateway(
   origin: URL,
   devices: ReturnType<typeof registry>,
   host?: ReturnType<typeof maintenance>,
+  projects?: { name: string; origin: string }[],
 ) {
   const key = scope(ws, origin.origin)
   function active(device: string) {
@@ -87,6 +88,7 @@ export function gateway(
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
+        projects: devices.permissions(id).includes('projects') ? projects : undefined,
         device: id,
         allow: devices.permissions(id),
         agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
@@ -281,12 +283,14 @@ export function gateway(
     void stream(res, id, route[1]).catch(() => res.destroy())
   })
   server.once('close', push.close)
+  server.once('close', actions.close)
   server.maxConnections = 48
   server.setTimeout(30000)
   return {
     server,
     revoke(id: string) {
       devices.revoke(id)
+      actions.stop(id)
       for (const [res, device] of streams)
         if (device === id) {
           streams.delete(res)

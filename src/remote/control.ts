@@ -57,7 +57,11 @@ function endpoint(value: string | undefined, port: number) {
   return { origin, port }
 }
 
-function remoteDefaults(): { port?: number; origin?: string } {
+function remoteDefaults(): {
+  port?: number
+  origin?: string
+  projects?: { workspace: string; origin: string; port: number }[]
+} {
   const file = path.join(os.homedir(), '.coding-fleet', 'settings.json')
   if (!fs.existsSync(file)) return {}
   const stat = fs.lstatSync(file)
@@ -102,21 +106,43 @@ export async function remote(action: string | undefined, id: string | undefined,
   const port = Number(a.port ?? defaults.port ?? 8765)
   const tail = a.tailscale ? await tailscale(port) : undefined
   const primary = endpoint(tail?.origin ?? a.origin ?? defaults.origin, port)
-  const endpoints = [primary]
+  const endpoints = [{ ...primary, ws }]
   if (a['extra-origin'] || a['extra-port']) {
     need(a['extra-origin'] && a['extra-port'], 'Specify both --extra-origin and --extra-port')
     const extra = endpoint(a['extra-origin'], Number(a['extra-port']))
     need(extra.port !== primary.port && extra.origin.origin !== primary.origin.origin, 'Use distinct ports and origins')
-    endpoints.push(extra)
+    endpoints.push({ ...extra, ws })
+  }
+  for (const project of defaults.projects ?? []) {
+    need(
+      project &&
+        typeof project.workspace === 'string' &&
+        path.isAbsolute(project.workspace) &&
+        typeof project.origin === 'string',
+      'Invalid project',
+    )
+    const extra = endpoint(project.origin, project.port)
+    need(
+      endpoints.every((e) => e.port !== extra.port && e.origin.origin !== extra.origin.origin),
+      'Use distinct ports and origins',
+    )
+    endpoints.push({ ...extra, ws: workspace(project.workspace) })
   }
   const release = acquire(dir, 'serving', false)
   need(release, 'Fleet Remote is already running')
   try {
     const controller = new AbortController()
     const host = maintenance(ws, manager, shutdown, controller.signal)
-    const listeners = endpoints.map(({ origin, port }) => {
+    const listeners = endpoints.map(({ origin, port, ws }) => {
       const devices = registry(dir, scope(ws, origin.origin))
-      return { origin: origin.origin, port, devices, ...gateway(ws, origin, devices, host) }
+      const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
+      return {
+        name: clean(path.basename(ws.root)),
+        origin: origin.origin,
+        port,
+        devices,
+        ...gateway(ws, origin, devices, host, projects),
+      }
     })
     function invitation(
       target: (typeof listeners)[number],
@@ -124,7 +150,7 @@ export async function remote(action: string | undefined, id: string | undefined,
       qr: boolean,
       images: ReturnType<typeof imageProtocol>,
     ) {
-      return pairing(clean(path.basename(ws.root)), target.origin, access, target.devices.invite(access), qr, images)
+      return pairing(target.name, target.origin, access, target.devices.invite(access), qr, images)
     }
     const control = net.createServer((peer) => {
       peer.setTimeout(7000, () => peer.destroy())

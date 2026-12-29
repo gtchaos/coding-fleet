@@ -570,6 +570,7 @@ function render() {
     return
   }
   const heading = add(content, 'h1', ['Runs', 'Activity', 'Hosts', 'Code', 'Terminal'][tab])
+  if (tab === 4) return terminalView(add(content, 'div', '', 'workbench'))
   if (tab === 3) return projectCode(add(content, 'div', '', 'workbench'))
   if (tab === 1) outboxView()
   const canCreate = tab === 0 && data.allow.includes('create')
@@ -581,6 +582,7 @@ function render() {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 2) {
+    hostDirectory(content)
     if (data.allow.includes('maintain')) hostCard(add(content, 'section', '', 'device'))
     const card = add(content, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
