@@ -31,6 +31,7 @@ const currentQuestion = `EXISTS (
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question')
   AND (i.kind!='question' OR ${currentQuestion})`
+const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL))`
 const timeline = `SELECT i.id,i.kind,i.message_id,coalesce(i.run_id,m.run_id) AS run_id,coalesce(m.body,i.body) AS body
   FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id`
 
@@ -44,7 +45,9 @@ export interface WorkOrigin {
 
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false) {
   const row = db
-    .prepare('SELECT paused,route,native_scope,session FROM conversations WHERE id=? AND workspace=? AND owner=?')
+    .prepare(
+      'SELECT paused,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace=? AND owner=?',
+    )
     .get(id, scope, owner)
   need(row, 'Unknown conversation')
   if (start) need(!row.paused, 'Conversation paused')
@@ -288,6 +291,36 @@ export function conversations(
     })
   }
 
+  // The owner may read on multiple devices. Reading a page is a preview;
+  // only an explicit action advances the cursor, never a mailbox receipt.
+  function markRead(conversation: string, item: string) {
+    checkWorkspace()
+    transaction((db) => {
+      access(db, scope, owner, conversation)
+      const target = db
+        .prepare(`SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=? AND ${incoming}`)
+        .get(conversation, item)
+      need(target, 'Unknown incoming item')
+      db.prepare(`UPDATE conversations SET owner_read_through=? WHERE id=? AND owner_read_through<?`).run(
+        target.sequence,
+        conversation,
+        target.sequence,
+      )
+    })
+  }
+
+  function firstUnread(conversation: string) {
+    checkWorkspace()
+    return query((db) => {
+      const position = access(db, scope, owner, conversation).owner_read_through
+      const row = db
+        .prepare(`SELECT id FROM conversation_items WHERE conversation_id=? AND sequence>? AND ${incoming}
+        ORDER BY sequence LIMIT 1`)
+        .get(conversation, position)
+      return row ? String(row.id) : undefined
+    })
+  }
+
   function history(conversation: string, before?: string, limit = 50) {
     checkWorkspace()
     need(Number.isInteger(limit) && limit > 0 && limit <= 100, 'Invalid page size')
@@ -326,6 +359,8 @@ export function conversations(
     origin,
     follow,
     history,
+    markRead,
+    firstUnread,
     work,
     claim,
     release,
