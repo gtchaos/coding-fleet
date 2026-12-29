@@ -731,11 +731,12 @@ test('first login rejection retries the unchanged objective once without a phant
   r.stub('codex', "console.log(JSON.stringify({type:'turn.failed',error:{code:'login_expired'}}))")
   r.fail('run', 'original objective', '-f', 'demo')
   const attempt = state(r).leader.runs[0].id
+  const objective = r.history().mail[0]
   r.call('wake')
   mock(
     r,
     'codex',
-    "if(process.argv.includes('resume')||events()[0].body!=='original objective')process.exit(2);emit({type:'thread.started',thread_id:sid})",
+    `if(process.argv.includes('resume')||events()[0].id!=='${objective.id}'||events()[0].body!=='original objective')process.exit(2);emit({type:'thread.started',thread_id:sid})`,
   )
   r.call('resume', 'leader', '--attempt', attempt)
   r.fail('resume', 'leader', '--attempt', attempt)

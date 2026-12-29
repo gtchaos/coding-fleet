@@ -250,6 +250,8 @@ export interface Message {
   notBefore?: string
   duplicate?: boolean
   images?: ImageFile[]
+  files?: { index: number; name: string; path: string }[]
+  attachmentDigest?: string
   /** The turn that took it up, and the turns that did so before without finishing. */
   turn?: string
   previousTurns?: string[]

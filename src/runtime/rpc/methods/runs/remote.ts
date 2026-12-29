@@ -13,6 +13,27 @@ import { findRunById, lookupLaunch, selectRuns } from '../../../../store/store.t
 import { withWriteSlot } from '../../../../store/lock.ts'
 import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
+function uploads(input?: { name: string; bytes: string }[]) {
+  if (!input) return
+  const hash = createHash('sha256')
+  const files = input.map(({ name, bytes: encoded }, i) => {
+    hash.update(JSON.stringify([name, encoded]))
+    const bytes = Buffer.from(encoded, 'base64')
+    const prefix = bytes.subarray(0, 12).toString('hex')
+    const mimeType = prefix.startsWith('89504e470d0a1a0a')
+      ? 'image/png'
+      : prefix.startsWith('ffd8ff')
+        ? 'image/jpeg'
+        : /^47494638(37|39)61/.test(prefix)
+          ? 'image/gif'
+          : /^52494646.{8}57454250/.test(prefix)
+            ? 'image/webp'
+            : undefined
+    return mimeType ? { index: i + 1, bytes, mimeType } : { index: i + 1, bytes, name }
+  })
+  return { digest: hash.digest('hex'), files }
+}
+
 export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): Promise<RuntimeResult> {
   const action = remoteAction(req.method)
   const { input: a, device, origin } = req.args
@@ -39,11 +60,46 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       const name = existsSync(ws.home) ? lookupLaunch(ws.home, key) : undefined
       return { value: name ? { status: 'queued', runId: runId(ws.runDir(name)) } : { status: 'unknown' } }
     }
+    // Recheck the room under the same launch lock as the keyed start. A tool
+    // joins with a fresh session, never by attaching a similarly named Run.
+    function admit() {
+      authorize()
+      if (!a.team) return
+      const visible = selectRuns(req.workspace, undefined, true)
+      const root = findRunById(visible, a.team)
+      need(root, 'Unknown Run')
+      const owner = loadRun(root, 'none')
+      need(
+        owner.id === a.team &&
+          !owner.state.remoteTeam &&
+          !!owner.state.leader &&
+          !owner.state.project &&
+          owner.state.root === ws.root,
+        'Project unavailable',
+      )
+      // Archived members retain their alias if restored. A moved unrelated
+      // conversation must not prevent new conversations elsewhere.
+      const all = selectRuns(req.workspace)
+      const peers = all.list
+        .flatMap((name) => {
+          try {
+            return [loadRun(all.runDir(name), 'none')]
+          } catch {
+            return []
+          }
+        })
+        .filter((r) => r.id === a.team || r.state.remoteTeam === a.team)
+      need(
+        peers.length < 8 &&
+          !peers.some((r) => r.state.leader?.agent.tool === a.agent || r.state.tasks.some((t) => t.id === a.agent)),
+        'Recipient changed',
+      )
+    }
     const { dir, duplicate } = await start(
       ws.root,
-      { key, members: a.members, agent: a.agent, permissions: 'ask', timeout: 900, multiline: true },
+      { key, team: a.team, members: a.members, agent: a.agent, permissions: 'ask', timeout: 900, multiline: true },
       a.message,
-      { agent: req.args.agent, home: ws.home, authorize },
+      { agent: req.args.agent, home: ws.home, authorize: admit, uploads: uploads(a.attachments) },
     )
     const id = runId(dir)
     return { value: { status: 'queued', runId: id, duplicate }, runId: id, liveWake, wake: duplicate ? undefined : dir }
@@ -97,7 +153,14 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
           const { replay } = loadRun(dir, { limit: 1 }, { from: 'user', key })
           return { value: replay ? { status: 'queued', id: replay } : { status: 'unknown' } }
         }
-        const message = send(dir, a.name, a.message, { key, multiline: true, remoteTarget: a.expected })
+        const batch = uploads(a.attachments)
+        const message = send(dir, a.name, a.message, {
+          key,
+          multiline: true,
+          remoteTarget: a.expected,
+          images: batch?.files,
+          attachmentDigest: batch?.digest,
+        })
         const wake = a.name === 'leader' && !message.duplicate ? dir : undefined
         return { value: { status: 'queued', id: message.id, duplicate: !!message.duplicate }, liveWake, wake }
       },

@@ -209,7 +209,7 @@ export async function probeAcp({ tools, root }: Pick<Diagnosis, 'tools' | 'root'
 }
 
 type Model = { provider: string; model: string }
-function parseCatalog(tool: Tool, output: string) {
+export function parseCatalog(tool: Tool, output: string) {
   const models: Model[] = []
   let table = false
   for (const raw of output.split('\n')) {
@@ -219,7 +219,8 @@ function parseCatalog(tool: Tool, output: string) {
       continue
     }
     if (tool === 'agy') {
-      const label = line.replace(/^[*•-]\s*/, '')
+      // Newer CLIs print an ID and a tab-separated display label.
+      const label = line.replace(/^[*•-]\s*/, '').split('\t')[0]
       if (/^Gemini[\w .:/()+-]{0,120}$/i.test(label)) models.push({ provider: 'google', model: label })
       continue
     }

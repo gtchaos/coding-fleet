@@ -235,6 +235,7 @@ export function agentMessages(batch: Message[], live = false) {
       ...(m.threadId ? { threadId: m.threadId } : {}),
       ...(m.payload ? { payload: m.payload } : {}),
       ...(from === 'user' && m.images?.length ? { images: m.images } : {}),
+      ...(from === 'user' && m.files?.length ? { files: m.files } : {}),
       required: required || undefined,
       redelivered: m.previousTurns?.length ? true : undefined,
     }

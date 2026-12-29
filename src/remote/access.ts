@@ -76,11 +76,52 @@ export function remoteAction(method: string) {
 export function isAction(value: string): value is Action {
   return Object.hasOwn(methods, value)
 }
+export const uploadLimit = 8 * 1024 * 1024
+export const uploadCount = 6
+interface Upload {
+  name: string
+  bytes: string
+}
+function validUploads(files: unknown): files is Upload[] {
+  if (!Array.isArray(files) || !files.length || files.length > uploadCount) return false
+  let size = 0
+  for (const file of files) {
+    if (
+      !exactFields(file, ['name', 'bytes']) ||
+      !text(file.name) ||
+      file.name.length > 255 ||
+      file.name === '.' ||
+      file.name === '..' ||
+      /[\\/\u0080-\u009f\u2028-\u202e\u2066-\u2069]/u.test(file.name) ||
+      typeof file.bytes !== 'string' ||
+      !file.bytes ||
+      file.bytes.length % 4 ||
+      file.bytes.length > Math.ceil(uploadLimit / 3) * 4
+    )
+      return false
+    const bytes = Buffer.from(file.bytes, 'base64')
+    size += bytes.length
+    if (size > uploadLimit || bytes.toString('base64') !== file.bytes) return false
+  }
+  return true
+}
 export function valid(action: Action, a: Record<string, unknown>) {
   const keys = methods[action].fields
   const multi = action === 'create' && a && Object.hasOwn(a, 'members')
   if (multi && !text(a.members)) return false
-  if (!exactFields(a, multi ? [...keys, 'members'] : keys)) return false
+  const team = action === 'create' && a && Object.hasOwn(a, 'team')
+  if (team && (multi || !text(a.team) || !/^run_[a-f0-9]{24}$/.test(a.team))) return false
+  const attached = (action === 'chat' || action === 'create') && a && Object.hasOwn(a, 'attachments')
+  if (
+    !exactFields(a, [
+      ...keys,
+      ...(team ? ['team'] : []),
+      ...(multi ? ['members'] : []),
+      ...(attached ? ['attachments'] : []),
+    ])
+  )
+    return false
+  if (attached && !validUploads(a.attachments)) return false
   const launch = action === 'create' || action === 'created'
   if (!launch && (!text(a.runId) || !/^run_[a-f0-9]{24}$/.test(a.runId))) return false
   if (launch || action === 'chat' || action === 'receipt') {

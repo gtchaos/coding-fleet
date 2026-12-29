@@ -15,6 +15,13 @@ function participant(name: string, tool: string, state: string, run?: Run) {
   return { name, tool, state, actions: steps.length, recent: steps.slice(-6).map((step) => step.result ?? 'started') }
 }
 
+function queued(mail: Fleet['mail']) {
+  return mail
+    .slice(-pageSize)
+    .filter((m) => m.from === 'user' && m.status === 'queued')
+    .map((m) => m.id)
+}
+
 function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
   const { leader, tasks, mail } = state
   const turn: Run | undefined = leader?.runs.at(-1)
@@ -28,6 +35,7 @@ function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
   const questions = [...mail, ...(older?.id === id ? older.state.mail : [])].filter((m) => m.kind === 'decision_gate')
   return {
     active,
+    queued: queued(mail),
     preview: preview && turn ? { id: turn.id, at: turn.startedAt, body: prose(preview) } : undefined,
     participants: [
       ...(leader
@@ -75,7 +83,24 @@ function conversationPage(mail: Message[], full = false) {
     const text =
       m.kind === 'worker_done' ? 'Worker ' + (m.outcome === 'succeeded' ? 'succeeded' : 'failed') : prose(m.body)
     const body = full ? text : text.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '')
-    return { id: m.id, from: m.from, to: m.to, at: m.at, body, truncated: body.length < text.length }
+    const attachments =
+      m.from === 'user'
+        ? [
+            ...(m.images ?? []).map((i) => ({ index: i.index, name: 'Image #' + i.index })),
+            ...(m.files ?? []).map((f) => ({ index: f.index, name: f.name })),
+          ]
+            .sort((a, b) => a.index - b.index)
+            .map((f) => f.name)
+        : []
+    return {
+      id: m.id,
+      from: m.from,
+      to: m.to,
+      at: m.at,
+      body,
+      truncated: body.length < text.length,
+      attachments: attachments.length ? attachments : undefined,
+    }
   })
   return { messages, hasMore: mail.length > pageSize }
 }
@@ -116,6 +141,7 @@ export async function observe(
   allowProjects = false,
 ) {
   const runs = []
+  const rooms = new Map<string, { id: string; dir: string; tool: string; expected?: string }[]>()
   let current
   let unavailable = 0
   for (const name of ws.list) {
@@ -134,8 +160,15 @@ export async function observe(
         ? protectedGates.filter((q) => q.permission && !q.approval && q.toolChoices && q.attempt).length
         : 0
       const project = allowProjects && !ws.repository && !!s.project
+      const team = s.leader && !s.project && s.root === ws.root ? (s.remoteTeam ?? id) : undefined
+      if (team) {
+        const group = rooms.get(team) ?? []
+        group.push({ id, dir, tool: s.leader.agent.tool, expected: remoteTargets('leader', s.leader).expected })
+        rooms.set(team, group)
+      }
       runs.push({
         id,
+        team,
         code: (allowCode && (project || (ws.repository && !!s.ref))) || undefined,
         title: clean(s.title || s.leader?.goal || s.tasks[0]?.goal || name).slice(0, 180),
         updated: s.updated,
@@ -164,6 +197,35 @@ export async function observe(
       }
     } catch {
       unavailable++
+    }
+  }
+  if (current) {
+    const team = runs.find((r) => r.id === selected)?.team
+    // Room history is a browser projection only. Never feed it into another agent's mailbox.
+    if (team) {
+      const peers = []
+      for (const member of rooms.get(team) ?? []) {
+        if (member.id === selected) continue
+        try {
+          const next = loadRun(member.dir, { conversation: true, limit: pageSize })
+          if (next.id !== member.id) continue
+          const messages = conversationPage(
+            next.state.mail.filter(
+              (m) => (m.from === 'user' && m.to === 'leader') || (m.from === 'leader' && m.to === 'user'),
+            ),
+          ).messages
+          peers.push({
+            id: member.id,
+            tool: member.tool,
+            expected: member.expected,
+            queued: queued(next.state.mail),
+            messages,
+          })
+        } catch {
+          unavailable++
+        }
+      }
+      Object.assign(current, { peers })
     }
   }
   return { runs: runs.sort((a, b) => b.updated.localeCompare(a.updated)), current, unavailable }

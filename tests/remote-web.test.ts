@@ -29,6 +29,7 @@ class Element extends EventTarget {
   onchange?: () => unknown
   oninput?: () => unknown
   checked = false
+  disabled = false
   onclick?: () => unknown
   classList = { toggle() {} }
   readonly tag: string
@@ -46,6 +47,7 @@ class Element extends EventTarget {
     this.children.unshift(child)
   }
   replaceChildren(...children: Element[]) {
+    if (this.tag === 'select') this.selected = undefined
     for (const child of this.children) child.parent = undefined
     this.children = []
     this.append(...children)
@@ -113,7 +115,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  const scripts = ['markdown.js', 'inbox.js', 'workbench.js', 'app.js'].map((name) =>
+  const scripts = ['markdown.js', 'inbox.js', 'workbench.js', 'team.js', 'app.js'].map((name) =>
     readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
   )
   const entries: unknown[] = [null]
@@ -220,11 +222,44 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
-      chats: (runs: object[], allow: string[] = ['chat', 'create']) =>
+      team: (busy = true, duplicate = false) => {
+        const agents = ['codex', 'claude', 'agy']
+        const runs = (duplicate ? ['codex', 'claude', 'claude'] : agents.slice(0, 2)).map((tool, i) => ({
+          id: i ? 'peer' + i : 'demo',
+          tool,
+          team: 'demo',
+          title: 'Room',
+          needs: 0,
+          state: 'idle',
+          agents: 1,
+        }))
+        const peers = runs.slice(1).map((r) => ({
+          id: r.id,
+          tool: r.tool,
+          expected: 'unique-' + r.id,
+          queued: busy ? [r.id] : [],
+          messages: [{ id: r.id, from: 'user', to: 'leader', body: 'Review', at: '2026-01-01' }],
+        }))
+        const current = {
+          id: 'demo',
+          participants: [{ name: 'leader', tool: 'codex', expected: 'turn', state: 'idle' }],
+          decisions: [],
+          messages: [],
+          peers,
+        }
         write(
           'data: ' +
-            JSON.stringify({ workspace: 'sample', device: 'phone', agents: ['codex'], allow, snapshot: { runs } }),
-        ),
+            JSON.stringify({
+              device: 'phone',
+              workspace: 'shop',
+              agents,
+              allow: ['chat', 'create'],
+              snapshot: { runs, current },
+            }),
+        )
+      },
+      chats: (runs: object[], allow: string[] = ['chat', 'create'], agents = ['codex']) =>
+        write('data: ' + JSON.stringify({ workspace: 'sample', device: 'phone', agents, allow, snapshot: { runs } })),
       folder: (review: boolean, create = false, id = 'task') => {
         const runs = [
           { id: 'chat', title: 'Plain chat', needs: 0, state: 'idle' },
@@ -379,6 +414,74 @@ test('Remote merges earlier messages with live replies, expands once and ignores
   assert.doesNotMatch(content.text, /wrong run|complete answer/)
 })
 
+test('A reload never retries an incomplete upload and recovers text only after checking the receipt', async (t) => {
+  const id = crypto.randomUUID()
+  const key = 'fleet.draft.' + JSON.stringify(['phone', 'demo', 'chat-v3', { name: 'leader', expected: 'turn' }])
+  const storage = new Map([[key, JSON.stringify({ requestId: id, message: 'Review this', hasFiles: true })]])
+  const { element, stream, select, requests } = remotePage(t, '', storage)
+  stream(0)('List')
+  await setImmediate()
+  select('demo')
+  stream(1)('Ready', 'demo', ['chat'])
+  await setImmediate()
+  const dock = element('#dock')
+  assert.doesNotMatch(dock.text, /Retry/)
+  assert.match(dock.text, /Check delivery/)
+  const check = click(element('#content'), 'Check delivery')
+  assert.equal(requests[2].url, '/actions/receipt')
+  requests[2].reply(Response.json({ status: 'unknown' }))
+  await check
+  click(element('dialog'), 'Keep text as new draft')
+  assert.equal(dock.querySelector('textarea')!.value, 'Review this')
+  assert.deepEqual(JSON.parse(storage.get(key)!), { message: 'Review this', hasFiles: true })
+  await click(dock, '')
+  assert.equal(requests.length, 3)
+})
+
+test('Team routing preserves drafts, rejects ambiguous mentions and keeps peer queue status until claimed', async (t) => {
+  const { element, select, requests, stream } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  live.team(true, true)
+  await setImmediate()
+  const dock = element('#dock')
+  const field = () => dock.querySelector('textarea')!
+  const type = (s: string) => {
+    field().value = s
+    field().oninput!()
+  }
+  type('@claude hello')
+  await click(dock, '')
+  assert.equal(requests.length, 2)
+  live.team()
+  await setImmediate()
+  assert.ok(element('#content').querySelector('.queued-label'))
+  live.team(false)
+  await setImmediate()
+  assert.ok(!element('#content').querySelector('.queued-label'))
+  type('Codex draft')
+  click(dock, '＋')
+  const claude = element('#extras').find((e) => e.tag === 'button' && e.text.includes('@claude'))!
+  assert.equal(claude.querySelector('img')?.className, 'brand claude')
+  claude.onclick!()
+  assert.equal(field().value, '')
+  type('@codex ')
+  assert.equal(field().value, 'Codex draft')
+  type('@cl')
+  click(dock, '@claude')
+  assert.equal(field().value, '')
+  type('review this')
+  const sent = click(dock, '')
+  const body = JSON.parse(requests[2].body!)
+  assert.equal(body.runId, 'peer1')
+  assert.equal(body.expected, 'unique-peer1')
+  assert.equal(body.message, 'review this')
+  requests[2].reply(Response.json({ status: 'queued', id: 'added' }))
+  await sent
+})
+
 test('Remote shows queue status only in the conversation until the reply starts', async (t) => {
   const { element, select, requests, stream } = remotePage(t)
   stream(0)('Run list')
@@ -390,6 +493,8 @@ test('Remote shows queue status only in the conversation until the reply starts'
   dock.querySelector('textarea')!.value = 'Hello'
   const sent = click(dock, '')
   assert.equal(requests[2].url, '/actions/chat')
+  assert.doesNotMatch(dock.text, /Submitting/)
+  assert.ok(dock.find((e) => e.attributes.get('aria-busy') === 'true'))
   requests[2].reply(Response.json({ status: 'queued', id: 'message' }))
   await sent
   assert.ok(element('#notice').hidden)
@@ -715,7 +820,7 @@ test('a project selection survives reload, offline delivery and a gateway rollba
 test('an offline request queued during rollback remains separate from the project draft', async (t) => {
   const storage = new Map<string, string>()
   const legacy = 'fleet.draft.' + JSON.stringify(['phone', '', 'create', {}])
-  const current = 'fleet.draft.' + JSON.stringify(['phone', '', 'create-v2', {}])
+  const current = 'fleet.draft.' + JSON.stringify(['phone', '', 'create-v3', {}])
   const scoped = JSON.stringify({ message: 'Project work', members: 'web', agent: 'codex' })
   storage.set(current, scoped)
   const body = { requestId: crypto.randomUUID(), message: 'Folder work', agent: 'codex' }
@@ -841,6 +946,32 @@ test('going into the background while waiting for a draft lock preserves the off
   assert.doesNotMatch([...page.storage.values()].join(''), /Later/)
 })
 
+test('A late model refresh cannot redirect a new chat or lose its text', async (t) => {
+  const { element, requests, stream } = remotePage(t)
+  const live = stream(0)
+  const update = async (agents: string[]) => {
+    live.chats([], undefined, agents)
+    await setImmediate()
+  }
+  await update(['codex', 'agy'])
+  const content = element('#content')
+  const field = content.querySelector('textarea')!
+  field.value = '@agy first'
+  field.oninput!()
+  await update(['codex'])
+  field.value += ' more'
+  field.oninput!()
+  await click(content, '')
+  assert.equal(requests.length, 1)
+  await update(['codex', 'agy'])
+  const sent = click(content, '')
+  const body = JSON.parse(requests[1].body!)
+  assert.equal(body.agent, 'agy')
+  assert.equal(body.message, 'first more')
+  requests[1].reply(Response.json({ status: 'queued', runId: 'new' }))
+  await sent
+})
+
 test('the first chat can start directly with the chosen agent and keeps its delivery receipt', async (t) => {
   const { element, requests, stream } = remotePage(t)
   const send = stream(0)
@@ -852,6 +983,12 @@ test('the first chat can start directly with the chosen agent and keeps its deli
   assert.equal(element('dialog').open, false)
   editor.value = 'Check the frontend'
   editor.oninput!()
+  send.chats([], undefined, ['codex', 'agy'])
+  await setImmediate()
+  assert.equal(first.querySelector('textarea'), editor)
+  assert.equal(first.querySelector('select')?.value, 'codex')
+  assert.match(first.querySelector('select')!.text, /Antigravity/)
+
   const sent = click(first, '')
   assert.equal(requests[1].url, '/actions/create')
   const payload = JSON.parse(requests[1].body!)
@@ -868,7 +1005,8 @@ test('the first chat can start directly with the chosen agent and keeps its deli
 
 test('an uncertain first message can be retried with its original body and request ID', async (t) => {
   const { element, requests, stream } = remotePage(t)
-  stream(0).chats([])
+  const live = stream(0)
+  live.chats([])
   await setImmediate()
   const first = element('#content')
   const editor = first.querySelector('textarea')!
@@ -885,6 +1023,9 @@ test('an uncertain first message can be retried with its original body and reque
   const sheet = element('dialog')
   click(sheet, 'Review and retry')
   assert.equal(sheet.querySelector('textarea')!.value, editor.value)
+  live.chats([], undefined, ['codex', 'agy'])
+  await setImmediate()
+  assert.equal(sheet.find((el) => el.textContent === 'Retry')!.disabled, false)
   const retry = click(sheet, 'Retry')
   assert.equal(requests[4].url, '/actions/create')
   assert.equal(requests[4].body, requests[1].body)
@@ -974,6 +1115,13 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   assert.match(content(), /GitHub PR #42/)
   assert.doesNotMatch(content(), /Uncommitted changes|No changes|Authorize publication/)
   const update = stream(requests.findLastIndex((r) => r.url === '/events'))
+  const preview = element('#preview')
+  const opened = click(panel, 'file')
+  requests.at(-1)!.reply(Response.json({ body: 'one\r\ntwo\n' }))
+  await opened
+  assert.equal(preview.querySelector('.line-numbers')?.text, '1\n2')
+  assert.equal(preview.querySelector('code')?.text.trim(), 'one\ntwo')
+  preview.find((el) => el.attributes.get('aria-label') === 'Back to files')!.onclick!()
   const reading = click(panel, 'file')
   const file = requests.at(-1)!
   assert.equal(element('#preview').open, true)

@@ -25,6 +25,7 @@
     "@lydell/node-pty": "1.2.0-beta.19",
     "@xterm/headless": "5.5.0",
     "marked": "18.0.11",
+    "prismjs": "1.30.0",
     "uqr": "0.1.3",
     "web-push": "3.6.7"
   }

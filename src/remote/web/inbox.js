@@ -15,7 +15,7 @@ function saveDraft(id) {
       notify('Draft changed in another tab. Reload before sending.')
       return false
     }
-    if (draft && (draft.message || draft.members || draft.requestId)) {
+    if (draft && (draft.message || draft.members || draft.requestId || draft.hasFiles)) {
       const row = JSON.stringify(draft)
       localStorage.setItem(key, row)
       savedRows.set(id, row)
@@ -64,17 +64,19 @@ function loadDrafts(device) {
     try {
       const parts = JSON.parse(key.slice(prefix.length))
       const [owner, run, action] = parts
-      if (owner !== device || !['chat', 'create', 'create-v2'].includes(action)) continue
+      if (owner !== device || !['chat', 'create', 'create-v2', 'create-v3', 'chat-v3'].includes(action)) continue
       const row = localStorage.getItem(key)
       const draft = JSON.parse(row)
       if (!draft) continue
-      if (action === 'create') parts[2] = 'create-v2'
+      // Earlier clients could retry a text-only copy of an attachment or team draft.
+      parts[2] = action.startsWith('chat') ? 'chat-v3' : 'create-v3'
+      const migrate = action !== parts[2]
       // A rollback may have queued a different first message. Preserve its
       // receipt and body independently of the current composer.
-      if (action === 'create' && localStorage.getItem(draftKey(JSON.stringify(parts))) !== null)
+      if (migrate && localStorage.getItem(draftKey(JSON.stringify(parts))) !== null)
         parts[3] = { recovered: draft.requestId ?? crypto.randomUUID() }
       const id = JSON.stringify(parts)
-      if (action === 'create') {
+      if (migrate) {
         localStorage.setItem(draftKey(id), row)
         localStorage.removeItem(key)
       }
@@ -121,7 +123,7 @@ async function drain(device) {
       if (data?.device !== device) return
       if (!draft.outbox || drafts.get(id) !== draft) continue
       const [, run, kind] = JSON.parse(id)
-      const action = kind === 'create-v2' ? 'create' : kind
+      const action = kind === 'create-v3' ? 'create' : 'chat'
       const key = pendingKey(device, run)
       // A lock may arrive after the phone sleeps or another tab withdraws
       // this message. Claim and start sending without yielding in between.

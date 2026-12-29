@@ -12,6 +12,16 @@ Fleet keeps conversations, activity and occasional tools separate, following [Or
 - **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
 - **More** contains **Hosts** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
 
+## Address a teammate
+
+In a chat, type `@` to filter teammates and tap an icon, type `@claude ` followed by your request, or tap **＋** and choose one recipient. Check the name and icon beside Send. Each recipient has a separate draft. Ambiguous mentions require an explicit selection. An existing task can be addressed only while the host offers it as a recipient. When the host lists Antigravity, Fleet uses the first Gemini model reported by the installed `agy models`.
+
+Following [Orca’s group mentions](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/docs/site/content/docs/bots/index.mdx), a new teammate joins on the first send. This requires **create** and a regular single-workspace chat. Each added agent gets a fresh ask-mode Run. A room supports up to eight Runs including archived members. The phone combines recent messages and replies. Tap the group icons in the header and choose a member for earlier history, live output and decisions. Only the addressed session receives the new message and attachments. To hand off work, share the PR or specific context explicitly. The sessions share host access and the checkout. Use separate worktrees for concurrent edits.
+
+Choose the recipient first, then **＋ → Photos** or **Files**. Attach up to six nonempty files totaling 8 MiB. Send while connected. The browser keeps file data in memory until sent or dismissed. Reloading requires reselecting unsent files. If delivery is unknown after reload, check the receipt and host history before keeping the text as a new draft. The host stores attachments in the Run directory. Image input depends on the native agent, and other files are supplied by host path.
+
+In **Code → Files**, text previews show a line count and fixed line numbers. Common languages get local syntax highlighting. Large or unsupported sources remain readable as plain text.
+
 ## Pair a phone with Tailscale
 
 Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same tailnet. On the host, check that `tailscale status` works as the user who runs Fleet. Enable MagicDNS and HTTPS certificates for your tailnet. From your project directory in an interactive terminal, run:
