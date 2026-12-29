@@ -169,11 +169,19 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
     let output: ReadableStreamDefaultController<Uint8Array>
     requests[index].reply(new Response(new ReadableStream({ start: (controller) => (output = controller) })))
     const write = (frame: string) => output.enqueue(new TextEncoder().encode(frame + '\n\n'))
-    const snapshotFrame = (body: string, run?: string, allow: string[] = [], prompt?: string, partial?: string) => {
+    const snapshotFrame = (
+      body: string,
+      run?: string,
+      allow: string[] = [],
+      prompt?: string,
+      partial?: string,
+      pr?: object,
+    ) => {
       const snapshot = {
         runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
         current: run && {
           id: run,
+          pr,
           decisions: [],
           participants: allow.includes('chat')
             ? [{ name: 'leader', tool: 'codex', state: 'idle', expected: 'turn' }]
@@ -609,6 +617,44 @@ test('a second tab cannot send a withdrawn offline instruction and the draft sur
   await setImmediate()
   click(fresh.element('#content'), '＋ New chat')
   assert.equal(fresh.element('dialog').find((el) => el.tag === 'textarea')?.value, 'Keep this private')
+})
+
+test('GitHub PR taps use ordinary HTTPS links in chat and in the saved Run', async (t) => {
+  const page = remotePage(t)
+  page.stream(0)('Run list')
+  await setImmediate()
+  page.select('demo')
+  const live = page.stream(1)
+  const url = 'https://github.com/Acme/Example/pull/42'
+  const pr = { repo: 'Acme/Example', number: 42 }
+  const reply =
+    '已提交：' + url + '，请查收。 [Review](' + url + '/files#diff-123) [Other](https://github.com.example/abc)'
+  live(reply, 'demo', [], undefined, undefined, pr)
+  await setImmediate()
+  const root = page.element('#content')
+  const anchor = (name: string) => root.find((el) => el.tag === 'a' && el.text.trim() === name)
+  assert.equal(anchor(url)?.attributes.get('href'), url)
+  assert.match(root.text, /，请查收。/)
+  assert.equal(anchor('Review')?.attributes.get('href'), url + '/files#diff-123')
+  assert.equal(anchor('Other')?.attributes.get('target'), '_blank')
+  assert.equal(anchor('GitHub PR #42'), undefined)
+  live(reply, 'demo', ['code'], undefined, undefined, pr)
+  await setImmediate()
+  for (const [label, path] of [
+    [url, ''],
+    ['GitHub PR #42', ''],
+    ['Files changed', '/files'],
+    ['Checks', '/checks'],
+  ]) {
+    const link = anchor(label)
+    assert.equal(link?.attributes.get('href'), url + path)
+    assert.equal(link?.attributes.has('target'), false)
+    assert.equal(link?.attributes.get('rel'), 'noopener noreferrer')
+  }
+  live(reply, 'demo', ['code'], undefined, undefined, { ...pr, repo: 'Acme/..' })
+  await setImmediate()
+  assert.equal(anchor('GitHub PR #42'), undefined)
+  assert.equal(page.requests.length, 2)
 })
 
 test('going into the background while waiting for a draft lock preserves the offline request', async (t) => {

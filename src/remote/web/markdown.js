@@ -1,3 +1,32 @@
+// Keep the original user tap on a normal HTTPS anchor so the phone can hand
+// it to GitHub. Preserve the web route if the app isn't installed.
+function externalAnchor(link, url) {
+  link.setAttribute('href', url.href)
+  if (url.origin !== 'https://github.com') link.setAttribute('target', '_blank')
+  link.setAttribute('rel', 'noopener noreferrer')
+}
+
+globalThis.githubPull = (parent, { repo, number }) => {
+  if (
+    !/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo) ||
+    /\/\.{1,2}$/.test(repo) ||
+    !Number.isSafeInteger(number) ||
+    number < 1
+  )
+    return
+  const base = 'https://github.com/' + repo + '/pull/' + number
+  const row = add(parent, 'div', '', 'pr-links')
+  for (const [label, path] of [
+    ['GitHub PR #' + number, ''],
+    ['Files changed', '/files'],
+    ['Checks', '/checks'],
+  ]) {
+    const link = add(row, 'a', label)
+    externalAnchor(link, new URL(base + path))
+    link.setAttribute('aria-label', repo + ' #' + number + ' · ' + label)
+  }
+}
+
 // Render token contents into explicit DOM nodes. Agent output is never HTML.
 globalThis.renderMarkdown = (root, source) => {
   const text = (parent, value) => parent.append(document.createTextNode(value))
@@ -61,19 +90,24 @@ globalThis.renderMarkdown = (root, source) => {
           break
         }
         case 'link': {
-          let url
+          let url,
+            href = token.href
           try {
-            url = new URL(token.href)
+            // GFM includes adjacent CJK punctuation and prose in bare URLs.
+            const bare = token.raw === token.href && /^https:\/\/github\.com\//i.test(token.href)
+            if (bare) href = href.split(/[，。；！？、：）】》」』]/, 1)[0]
+            url = new URL(href)
           } catch {}
           if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
             inline(parent, token)
             break
           }
           const link = element(parent, 'a')
-          link.setAttribute('href', url.href)
-          link.setAttribute('target', '_blank')
-          link.setAttribute('rel', 'noopener noreferrer')
-          inline(link, token)
+          externalAnchor(link, url)
+          if (href !== token.href) {
+            text(link, href)
+            text(parent, token.href.slice(href.length))
+          } else inline(link, token)
           break
         }
         case 'html':

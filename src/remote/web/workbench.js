@@ -3,10 +3,14 @@ function projectCode(root) {
   picker.setAttribute('aria-label', 'Compare changes')
   add(picker, 'option', 'Workspace · uncommitted changes').value = ''
   for (const run of data.snapshot.runs) add(picker, 'option', run.title).value = run.id
+  // Returning from GitHub can reload the page on mobile. Keep only the
+  // selected Run in this history entry and refresh its review on return.
+  if (data.snapshot.runs.some((run) => run.id === history.state?.codeRun)) picker.value = history.state.codeRun
   const panel = add(root, 'section', '', 'device')
   let seq = 0
   async function load() {
     const runId = picker.value
+    history.replaceState({ codeRun: runId }, '')
     const pending = ++seq
     panel.replaceChildren()
     add(panel, 'p', 'Reading repository…')
@@ -23,10 +27,7 @@ function projectCode(root) {
     if (target) {
       add(panel, 'p', target.repo + ' · ' + target.branch + ' → ' + target.base)
       if (pr) {
-        const link = add(panel, 'a', 'Review #' + pr.number + ' on GitHub ↗')
-        link.href = 'https://github.com/' + target.repo + '/pull/' + pr.number + '/files'
-        link.target = '_blank'
-        link.rel = 'noopener noreferrer'
+        globalThis.githubPull(panel, { repo: target.repo, number: pr.number })
         const live = state.review ?? pr
         add(
           panel,
@@ -71,8 +72,10 @@ function projectCode(root) {
         })
       }
     }
-    add(panel, 'h2', 'Changes')
-    const diff = add(panel, 'pre', '', 'source')
+    const changes = pr && target ? add(panel, 'details', '') : panel
+    if (changes === panel) add(panel, 'h2', 'Changes')
+    else add(changes, 'summary', 'Local changes')
+    const diff = add(changes, 'pre', '', 'source')
     for (const line of (state.diff || 'No changes').split('\n'))
       add(diff, 'span', line + '\n', line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '')
     if (state.truncated) add(panel, 'p', 'Partial diff. Review the complete change on the host.')

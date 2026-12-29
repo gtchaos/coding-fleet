@@ -79,7 +79,8 @@ export function gateway(
           args: {
             op: 'observe',
             selected,
-            approval: devices.permissions(id).includes('approval') ? { device: id, origin: origin.origin } : undefined,
+            // Keep the original wire key when talking to an earlier Runtime.
+            approval: { device: id, origin: origin.origin },
           },
         },
         undefined,

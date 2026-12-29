@@ -243,6 +243,7 @@ function go(index, id = '') {
   if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
   if (tab !== index) filter.value = ''
+  if (index !== 3 && history.state?.codeRun !== undefined) history.replaceState(null, '')
   tab = index
   selected = id
   replyPreview = undefined
@@ -450,6 +451,7 @@ function conversation(run, current) {
       pendingApprovals.delete(key)
   }
   add(content, 'h1', run.title)
+  if (current.pr && data.allow.includes('code')) globalThis.githubPull(content, current.pr)
   for (const [index, question] of current.decisions.entries()) {
     const ordinary = current.questions.find((q) => q.index === index)
     const gate = data.allow.includes('decision') && ordinary
@@ -543,6 +545,7 @@ function render() {
   if (selected && current && current.id !== selected) return
   const needs = runs.reduce((n, r) => n + r.needs, 0)
   form.hidden = true
+  if (tab === 3 && !data.allow.includes('code')) tab = 0
   if (nav.children[3]) nav.children[3].hidden = !data.allow.includes('code')
   if (nav.children[4]) nav.children[4].hidden = !data.allow.includes('terminal')
 
@@ -1053,7 +1056,11 @@ function scanInvitation() {
   return true
 }
 window.addEventListener('hashchange', scanInvitation)
-if (!scanInvitation()) connect()
+if (!scanInvitation()) {
+  if (credential && history.state?.run) go(tab, history.state.run)
+  else if (credential && history.state?.codeRun !== undefined) go(3)
+  else connect()
+}
 
 async function hostCard(card, retries = 4) {
   const state = await request('status', {})

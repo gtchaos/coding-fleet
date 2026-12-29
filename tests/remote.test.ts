@@ -74,6 +74,14 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const { post } = await import('../src/orchestration/protocol.ts')
   const long = 'x'.repeat(1999) + '🚀' + ' end of reply'
   edit(dir, (s) => {
+    s.pr = {
+      repo: 'acme/example',
+      number: 42,
+      head: r.base,
+      base: 'main',
+      branch: 'integration',
+      url: 'https://github.com/acme/example/pull/42',
+    }
     for (let i = 0; i < 125; i++) post(s, 'user', 'api', i === 82 ? long : 'History ' + i)
     for (let i = 0; i < 123; i++) post(s, 'api', 'docs', 'Private note')
   })
@@ -111,8 +119,8 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     fetch(origin + path, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) })
   assert.equal((await get('/events')).status, 401)
   const code = local('pair').split(' ').at(-1)!
-  const pair = (from: string) =>
-    fetch(origin + '/pair', { method: 'POST', headers: { origin: from, 'content-type': 'text/plain' }, body: code })
+  const pair = (from: string, body = code) =>
+    fetch(origin + '/pair', { method: 'POST', headers: { origin: from, 'content-type': 'text/plain' }, body })
   assert.equal((await pair('https://other')).status, 403)
   const response = await pair(origin)
   assert.equal(response.status, 200)
@@ -143,6 +151,11 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     ['Which format?'],
   )
   assert.ok(!JSON.stringify(detail.frame).includes('sensitive approval'))
+  assert.equal(detail.frame.snapshot.current.pr, undefined)
+  const granted = await pair(origin, local('pair', '--allow', 'code').split(' ').at(-1)!)
+  const codeDetail = await read(await get('/events/' + run.id, await granted.text()))
+  assert.deepEqual(codeDetail.frame.snapshot.current.pr, { repo: 'acme/example', number: 42 })
+  await codeDetail.reader.cancel()
   const history = '/history/' + run.id
   const latest = detail.frame.snapshot.current
   assert.equal(latest.messages.length, 40)
