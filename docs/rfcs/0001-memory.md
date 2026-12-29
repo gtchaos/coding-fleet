@@ -19,7 +19,15 @@
 - In the local Bot editor, offer **Automatic**, **Manual** and **Off**. Automatic is the suggested choice for a new compatible Bot. Confirm once when saving, alongside the source, audience, route, cost limit and schedule. Existing and imported Bots stay manual until enabled. Unsupported providers show the missing capability. No silent fallback.
 - **Automatic** enables turn-end capture plus **Daily**, **Weekly** or **No scheduled cleanup**. **Tidy now** uses the same source limits and budget. **Manual** uses owner-curated notes and suspends learned-note writes and injection. **Off** suspends all long-term memory reads and writes. The role still applies. Preserve files and offer deletion separately. To stop using prior context, fence the affected session and require a fresh one.
 - Within the selected policy, successful changes are quiet. One local **Memory** view shows the current index, last update, sources, diff, **Undo**, **Forget** and **Pin**. Pin copies selected wording into owner notes through the explicit edit path and retires the learned copy. No approval queue, chat banner or push for each fact. Show persistent failures once with a remedy. Remote Activity receives no memory excerpts.
-- Bind policy to one Bot, workspace, Home, source identities, audience and provider account/route. Start with local owner messages. A separately authorized paired device may contribute only if explicitly named as a trusted source by the local owner. An ordinary chat grant never suffices. Widening audience, changing route or adding a device requires a local decision. Revocation fences pending work and further use of its contributions until resolved. No retrospective ingestion on enable or re-enable.
+- Scope the policy to a profile Bot ID, workspace generation, owner Home ID, source identities, audience and provider account/route. Start with local owner messages. A separately authorized paired device may contribute only if explicitly named as a trusted source by the local owner. An ordinary chat grant never suffices. Widening audience, changing route or adding a device requires a local decision. Revocation fences pending work and further use of its contributions until resolved. No retrospective ingestion on enable or re-enable.
+
+### Scope and reset
+
+The Bots module selects eligible evidence and validates typed edits under the owner's policy. The Runtime schedules work and supplies the [same admission checks](0001-fleet-bots.md#lifecycle) as interactive turns. The adapter delivers private input and reports a result. The store commits the revision, receipt and checkpoint together. The agent never writes an approved revision directly.
+
+- A Home reset preserves the approved knowledge for the same owner, workspace generation, audience and route. Start a new source cursor. Allocate a fresh session on the next send. Reject late candidates, queued injections and cleanup writes from the retired conversation generation. Carry forward the suppression history for Undo and Forget.
+- A workspace rebind retires the old policy. Manual files remain inactive until approved for the new workspace. Never transfer a learned head, credential, grant, checkpoint or pending job. A new policy starts from its activation point. Keep retired material out of automatic discovery.
+- Personal notes stay in the authorized Home. A project convention learned there is a Home note. It cannot become a project rule or flow to workers, other private chats or rooms. Any broader recall requires a separately reviewed audience policy.
 
 ## What may be learned
 
@@ -39,7 +47,7 @@ A verified adapter may return a bounded candidate with the existing completed Ho
 
 ### At cleanup
 
-Use the existing [job scheduler](../../src/runtime/jobs/scheduler.ts) on the execution host. Start after 03:00 host local time with a stable per-Bot spread. Weekly runs on Monday. Persist the time zone and claim one occurrence per local date or week. Coalesce missed occurrences after wake. Skip paused, archived, busy or quota-blocked Bots. A manual run and a scheduled one share a fenced single-writer claim. Never wake a model for an empty scheduled batch.
+Use the existing [job scheduler](../../src/runtime/jobs/scheduler.ts) and the shared [managed host](0001-fleet-bots.md#host-availability-and-automation) for scheduled upkeep. Show missed work as pending while offline. Manual cleanup may run on an interactive host. Start after 03:00 host local time with a stable per-Bot spread. Weekly runs on Monday. Persist the time zone and claim one occurrence per local date or week. Coalesce missed occurrences after wake. Skip paused, draining, archived, busy or quota-blocked Bots. A manual run and a scheduled one share a fenced single-writer claim. Never wake a model for an empty scheduled batch.
 
 ### Collect a bounded batch
 
@@ -55,13 +63,13 @@ Target 60 index facts, up to six new facts and 20 moves per batch within the [fi
 
 ### Commit once
 
-Use the publication sequence below. Recheck policy, source grants, route, pause state, binding, lease generation and base revision. Advance the checkpoint only through fully handled input, including explicit skips and valid no-ops. Leave failed or deferred input pending. Deduplicate on Bot, Home generation, source ID and fact identity across both paths. If a receipt already exists, reuse it. No replay of a model call with uncertain completion until reconciled. Restart and lease expiry cannot authorize stale writes.
+Use the publication sequence below. Recheck policy, source grants, route, active lifecycle, workspace and conversation generations, lease generation and base revision. Discard a stale proposal without advancing the checkpoint. Acknowledge the attempt independently. Advance the checkpoint only through fully handled input, including explicit skips and valid no-ops. Leave failed or deferred input pending. Deduplicate on Bot, Home generation, source ID and fact identity across both paths. If a receipt already exists, reuse it. No replay of a model call with uncertain completion until reconciled. Restart and lease expiry cannot authorize stale writes.
 
 ### Apply on the next eligible turn
 
 A new Home send pins the effective index and revision at admission. Include only verified new facts or supported correction deltas through a private adapter channel. Enforce a single ordered stream. Older queued sends keep their admitted version and can never run against a session already advanced past it. A revoked version blocks dispatch.
 
-Split [leader batches](../../src/orchestration/leader.ts#L909-L949) at every policy, audience, route or effective revision boundary, including retries and handoffs. Isolate revoked queued sends and let the owner cancel or explicitly resubmit after inspecting the new context. An adapter without safe deltas applies changes on a fresh session. The active turn never changes halfway through. Topic details remain on demand. No injection into rooms, other Bots or unattended PR work.
+Split [leader batches](../../src/orchestration/leader.ts#L909-L949) at every binding generation, policy, audience, route or effective revision boundary, including retries and handoffs. Isolate revoked queued sends and let the owner cancel or explicitly resubmit after inspecting the new context. An adapter without safe deltas applies changes on a fresh session. The active turn never changes halfway through. Topic details remain on demand. No injection into rooms, other Bots or unattended PR work.
 
 ## Markdown ownership and recovery
 
@@ -80,5 +88,5 @@ Block reuse of sessions containing withdrawn context. A fresh explicit owner sta
 ## Required evidence
 
 - Demonstrate an eligible preference learned without a confirmation, then a correction, duplicate, explicit pin, Undo and Forget. Verify the actual next prompt and an already queued send. Check another Bot, room, workspace and a phone with only chat permission.
-- Test negated and conditional statements, a pending paraphrase surviving until after Forget, an older correction arriving late, and two queued messages with different revisions. Test empty nights, weekly boundaries, sleep, a repeated local hour, a busy host, revocation during inference, manual versus scheduled contention, budget exhaustion and unsupported adapters. Count actual provider calls in fixtures.
+- Test negated and conditional statements, a pending paraphrase surviving until after Forget, an older correction arriving late, and two queued messages with different revisions. Test empty nights, weekly boundaries, sleep, a repeated local hour, a busy host, revocation, rebind or Home reset during inference, manual versus scheduled contention, budget exhaustion and unsupported adapters. Count actual provider calls in fixtures.
 - Race manual edits, first writes, topic moves, expired leases and crashes around both file and database publication. Test source forgery, unsupported operations, overflows, missing files and restored old backups. Assert no unapproved input, private notes in Activity, silent data loss or duplicate facts.

@@ -12,6 +12,8 @@ Left to right, a room, **Add to message** and **Send to**. The latter two are al
 
 In [#239](https://github.com/gtchaos/coding-fleet/pull/239), [openExtras](../../src/remote/web/team.js) can show Photos and Files under “Send to”. The options look like destinations. The header opens another member's Run and the composer changes the target. First contact can also navigate away. In the proposal the room owns navigation and scroll. A member owns a delivery target. Choosing a target has no navigation side effect.
 
+Use the Runtime's [room identity and membership](0001-fleet-bots.md#rooms-and-compatibility) for the URL, title and roster. Keep the selected recipient separate from the room and from the member being inspected. Require both `chat` and `create` to create a room or confirm a new member. Selecting a draft makes no membership change. A legacy team stays on the existing protocol. Opening a new room from Home or a legacy team needs confirmation and starts with no copied history or attachments. A client without Bot support leaves the draft unsent.
+
 ## Pages and visual hierarchy
 
 | Surface | Visible at rest | On demand |
@@ -41,7 +43,7 @@ The web client should borrow [Orca's add sheet](https://github.com/stablyai/orca
 
 Invoke the native chooser directly during the tap. Do not await the dismiss animation and lose browser user activation. Browsers control [capture behavior](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/capture). Orca uses native APIs. Fleet Remote is mobile web and cannot guarantee the same OS sheet, camera or HEIC conversion. Treat unsupported image formats as files with an explicit label or offer conversion with consent. Never promise vision support without an adapter capability.
 
-Retain the existing [six-file, 8 MiB total limit](../../src/remote/access.ts). Validate the complete added batch. On failure keep earlier files, show the reason and leave the sheet dismissible. Show a compact strip only when it has items. Opening a picker, choosing an item or closing a preview sends no bytes. Recheck the originating draft and device after a picker returns. A stale selection is never applied to another draft. Revoke temporary preview URLs when no longer needed.
+Retain the existing [six-file, 8 MiB total limit](../../src/remote/access.ts). Validate the complete added batch. On failure keep earlier files, show the reason and leave the sheet dismissible. Show a compact strip only when it has items. Opening a picker, choosing an item or closing a preview sends no bytes. When a picker returns, recheck the device, workspace ID and applicable generation, room or chat ID, membership revision, recipient kind and ID, and conversation generation against the originating draft. A stale selection is never applied to another draft. Revoke temporary preview URLs when no longer needed.
 
 ## Pick one recipient
 
@@ -55,7 +57,9 @@ Use the [same mark mapping as Orca Mobile](https://github.com/stablyai/orca/blob
 | I type a leading mention while another draft already holds content. | Resolve only a single unambiguous target. If applying the typed body would transfer attachments or replace a nonempty destination, preserve the draft and require an explicit choice. |
 | A member joins or changes account while I type. | Preserve the selected ID, selection range and draft. If the route is unavailable, disable Send and explain. Never default to the first row. |
 | I inspect Mina's history from details while composing to Lin. | Keep Lin selected. Closing details restores the same scroll anchor and keyboard focus. |
-| I send to a new member. | Commit the binding only on Send. Preserve the room URL and history entry, keyboard and visible transcript. Back still goes to Chats. |
+| I send to a new member. | Commit the Run binding only on Send. Reject an old draft if the member left and rejoined before the first send. Preserve the room URL and history entry, keyboard and visible transcript. Back still goes to Chats. |
+| The first member leaves or its Run is archived. | Keep the same room URL, title and other members. Refresh the authorized timeline. Disable Send if the selected binding retired. An empty room stays readable within the caller’s grants. |
+| A reset or rebind happens while I am offline. | Keep the old draft separate. Check any pending receipt in its original scope. Never silently transfer content to a replacement generation. |
 | A teammate asks for another agent in its reply. | Render text. Only a human selection can start a Bot delivery. |
 
 ## Motion and delivery
@@ -71,7 +75,7 @@ The measurements below are initial design targets adapted from Orca's [motion ro
 | Read earlier history | Preserve the first visible message and offset through inserts, inline media sizing and older-page loads. Do not write scroll during touch or momentum. Offer jump to latest when parked. |
 | Reduce Motion | No travel, scale or animated height. Swap in place or use a short opacity transition, at most 200 ms. Screen reader focus returns to the invoking control. Announce state changes once. |
 
-A confirmed receipt means accepted, not completed. A lost response offers **Check delivery** on the same row. Retry only with the same identity, target, body and bytes. After reload the browser may have text without files. Disable incomplete retries and require a receipt check before starting a separate draft. Definite refusal leaves an editable draft. Offline attachments and first joins stay unsent. Text-only offline queueing still requires explicit consent.
+A receipt confirms acceptance. Completion is a separate event. Order committed messages by the server projection. Keep the opaque pagination cursor scoped to the current room and audience. Refresh on a membership change and remove newly inaccessible rows, previews and pending details. A lost response offers **Check delivery** on the same row. Retry only with the same identity, target, body and bytes. After reload the browser may have text without files. Disable incomplete retries and require a receipt check before starting a separate draft. Definite refusal leaves an editable draft. Offline attachments and first joins stay unsent. Text-only offline queueing still requires explicit consent.
 
 ## Prototype and review gate
 
@@ -79,7 +83,7 @@ The image above records a local browser study. It uses fixture messages, local f
 
 - Rehearse at 320, 390 and 430 px widths in both themes, with large text and reduced motion. Keep the send control reachable and the active recipient legible. Check keyboard-only navigation, VoiceOver labels, focus trap, Back and dismissal.
 - On iOS Safari and Android Chrome, test library, camera, cloud file, cancel, repeated selections, oversize batches, keyboard open during selection, app backgrounding, rotating mid-picker and a route disappearing mid-draft.
-- Verify one thumb tap produces one action. Check a sub-300 ms response, a slow upload, a rejected upload, lost receipt, reload, duplicate stream frame and an interrupted sheet. No provider request on picker open. No misdelivery after switching recipients.
+- Verify one thumb tap produces one action. Check a sub-300 ms response, a slow upload, a rejected upload, lost receipt, reload, duplicate stream frame and an interrupted sheet. No provider request on picker open. No misdelivery after switching recipients, removing the first member, revoking a device, resetting Home or replacing a workspace. Verify that an old client cannot join a protected room through the legacy team flow.
 - Review all existing pages before rollout. Remove a status, avatar, action or menu row if it duplicates another affordance without a distinct purpose. Screens outside this study still need separate visual acceptance.
 
 The illustration uses OpenAI and Claude paths from [Orca's icon component](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/mobile/src/components/icons/AgentIcons.tsx) under its [MIT notice](../../src/store/db/ORCA-LICENSE), and the [Antigravity product mark](https://antigravity.google/assets/image/antigravity-logo.png). Product marks belong to their respective owners.
