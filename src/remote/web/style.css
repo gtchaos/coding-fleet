@@ -702,6 +702,32 @@ dialog textarea {
   flex: none;
   border-radius: 22px;
 }
+.chat-jumps {
+  display: flex;
+  justify-content: center;
+  align-items: end;
+  gap: 8px;
+  flex: none;
+  height: 0;
+  position: relative;
+  pointer-events: none;
+}
+.chat-jumps button {
+  pointer-events: auto;
+  margin-bottom: 8px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 2px 8px #0001;
+}
+#review-pending {
+  color: var(--amber);
+  background: var(--sand);
+}
 #dock {
   flex: none;
   width: 100%;
