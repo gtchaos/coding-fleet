@@ -7,7 +7,7 @@ import { authStatus } from '../agents/auth.ts'
 import { cliVersion } from '../agents/doctor.ts'
 import type { Fields, Tool } from '../types.ts'
 import { need } from '../governance/git.ts'
-import { callRuntime } from '../runtime/rpc/client.ts'
+import { agentMaintenance, callRuntime } from '../runtime/rpc/client.ts'
 import type { workspaceUsage } from '../store/usage.ts'
 import type { workspace } from '../store/workspace.ts'
 
@@ -70,8 +70,12 @@ export function agentManager(commands: AgentCommand[] = []) {
     async start(ws: Workspace, a: Fields, authorized: () => boolean) {
       const choice = choices.find((c) => c.id === a.id)
       need(choice && capabilities().some((c) => c.installed && c.tool === choice.tool), 'Unknown command')
-      const { value } = await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
-      need(!(value as Fields).busy && !busy && revision === a.revision && authorized(), 'Busy or stale request')
+      need(!busy && revision === a.revision && authorized(), 'Stale request')
+      const release = await agentMaintenance(ws)
+      if (!authorized() || busy || revision !== a.revision) {
+        release()
+        throw Error('Stale request')
+      }
       busy = true
       revision = randomUUID()
       const name = choice.tool + ' · ' + choice.label
@@ -79,6 +83,7 @@ export function agentManager(commands: AgentCommand[] = []) {
       // The host owns the executable and all arguments. Never forward status
       // output, prompts or authentication material to a browser.
       const done = (ok: boolean) => {
+        release()
         result = name + (ok ? ' finished. Refresh account status.' : ' failed. Check on host.')
         busy = false
         revision = randomUUID()

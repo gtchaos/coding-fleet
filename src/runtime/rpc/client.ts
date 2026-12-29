@@ -107,7 +107,7 @@ async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: str
           }
         }
       }
-      if (request.method === 'watch' && text.endsWith('\n')) resolve(text)
+      if ((request.method === 'watch' || request.method === 'agentMaintenance') && text.endsWith('\n')) resolve(text)
     })
     socket.once('end', () => (text.endsWith('\n') ? resolve(text) : reject(uncertain)))
     socket.once('error', () => reject(uncertain))
@@ -161,4 +161,12 @@ export async function watchRuntime(request: RuntimeRequest) {
       })
     },
   }
+}
+
+// The listener admits no work while a host-controlled updater is switching
+// native CLI files or accounts. Disconnecting always releases the lease.
+export async function agentMaintenance(workspace: RuntimeRequest['workspace']) {
+  const { socket } = await exchange({ method: 'agentMaintenance', workspace, args: {} })
+  socket.setTimeout(0)
+  return () => socket.end()
 }

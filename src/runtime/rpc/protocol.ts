@@ -11,6 +11,7 @@ export type DashboardMethod =
   | RemoteMethod
   | 'runtimeStatus'
   | 'restartIdle'
+  | 'agentMaintenance'
   | 'watch'
   | 'screen'
   | 'inspect'

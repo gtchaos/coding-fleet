@@ -30,7 +30,7 @@ export function hostActions(
   agents: ReturnType<typeof agentManager>,
   host?: ReturnType<typeof maintenance>,
 ) {
-  const terminals = shells(ws)
+  const terminals = shells(ws, host?.trackTerminal, host?.busy)
   return {
     stop: terminals.stop,
     close: terminals.close,

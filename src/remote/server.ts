@@ -53,7 +53,7 @@ export function gateway(
       return false
     }
   }
-  const push = notifications(ws, key, active)
+  const push = notifications(ws, key, active, host?.switching)
   const actions = hostActions(ws, origin.origin, push, agents, host)
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
@@ -117,7 +117,7 @@ export function gateway(
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      (previews.length ? 'frame-src ' + previews.join(' ') + '; ' : '') +
+      (previews.length ? 'frame-src https:; ' : '') +
         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -182,6 +182,7 @@ export function gateway(
           return deny(400)
         }
         if (!isAction(action)) {
+          if (['merge', 'publish', 'repository', 'agents'].includes(action)) res.setTimeout(95000)
           const authorized = () =>
             active(device) && (permission === 'observe' || devices.permissions(device).includes(permission))
           try {

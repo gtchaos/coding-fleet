@@ -35,9 +35,7 @@ function pair(renew = false) {
   recipient = undefined
   hideDock()
   sheet.close()
-  if (loadedDevice && !renew) localStorage.removeItem('fleet.drafts.' + loadedDevice)
-  loadedDevice = undefined
-  drafts.clear()
+  fleetInbox.forgetDrafts(!renew)
   pendingApprovals.clear()
   notice.hidden = true
   if (!renew) {
@@ -124,6 +122,7 @@ async function connect() {
     if (source !== active) return
     if (response.status === 401) return pair()
     if (!response.ok) throw Error()
+    if (tab === 2 && !selected) content.replaceChildren()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''
     while (source === active) {
@@ -142,12 +141,12 @@ async function connect() {
         }
         if (!record.startsWith('data: ')) continue
         data = JSON.parse(record.slice(6))
-        loadDrafts(data.device)
+        fleetInbox.loadDrafts(data.device)
         syncHistory(data.snapshot.current)
         replyPreview = data.preview
         status('Live')
         render()
-        void drain(data.device)
+        void fleetInbox.drain(data.device)
         if (hiddenOffset !== undefined) {
           main.scrollTop = hiddenOffset === null ? main.scrollHeight : hiddenOffset
           hiddenOffset = undefined
@@ -546,11 +545,13 @@ function render() {
   form.hidden = true
   if (nav.children[3]) nav.children[3].hidden = !data.allow.includes('code')
   if (nav.children[4]) nav.children[4].hidden = !data.allow.includes('terminal')
-  if (!selected && tab >= 3 && content.querySelector('.workbench')) return
-  content.replaceChildren()
-  replyView = replyStatus = undefined
+
   badge.hidden = !needs
   badge.textContent = String(needs)
+  // Keep the active file, preview and shell intact while unrelated Runs change.
+  if (!selected && tab >= 2 && content.querySelector('.workbench')) return
+  content.replaceChildren()
+  replyView = replyStatus = undefined
   Array.from(nav.children).forEach((button, i) => {
     button.setAttribute('aria-current', String(i === tab))
   })
@@ -570,9 +571,9 @@ function render() {
     return
   }
   const heading = add(content, 'h1', ['Runs', 'Activity', 'Hosts', 'Code', 'Terminal'][tab])
-  if (tab === 4) return terminalView(add(content, 'div', '', 'workbench'))
-  if (tab === 3) return projectCode(add(content, 'div', '', 'workbench'))
-  if (tab === 1) outboxView()
+  if (tab === 4) return fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
+  if (tab === 3) return fleetWorkbench.projectCode(add(content, 'div', '', 'workbench'))
+  if (tab === 1) fleetInbox.outboxView()
   const canCreate = tab === 0 && data.allow.includes('create')
   if (canCreate) {
     heading.className = 'run-heading'
@@ -582,14 +583,15 @@ function render() {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 2) {
-    hostDirectory(content)
-    previews(content)
-    if (data.allow.includes('agents')) agentCard(content)
-    if (data.allow.includes('maintain')) hostCard(add(content, 'section', '', 'device'))
-    const card = add(content, 'section', '', 'device')
+    const home = add(content, 'div', '', 'workbench')
+    if (data.allow.includes('maintain')) hostCard(add(home, 'section', 'Loading host…', 'device'))
+    fleetWorkbench.hostDirectory(home)
+    fleetWorkbench.previews(home)
+    if (data.allow.includes('agents')) fleetWorkbench.agentCard(home)
+    const card = add(home, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
     add(card, 'p', 'Use a new code from your host to replace access for this browser.')
-    void pushControl(card)
+    void fleetInbox.pushControl(card)
     button(card, 'Update pairing', () => pair(true))
     add(card, 'p', 'To disconnect this browser, run this command on the host.')
     add(card, 'code', 'fleet remote revoke ' + device)
@@ -669,7 +671,7 @@ async function request(action, input) {
     const result = await fetch('/actions/' + action, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(['merge', 'publish', 'repository', 'agents'].includes(action) ? 90000 : 15000),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
       body: JSON.stringify(input),
     })
@@ -700,8 +702,7 @@ async function checkDelivery(runId, requestId) {
     return
   if (result.status === 'queued') {
     sessionStorage.removeItem(key)
-    for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
-    saveDrafts()
+    fleetInbox.clearSent(requestId)
     if (!runId) return openCreated(result)
     notify('Delivery confirmed')
     render()
@@ -720,8 +721,7 @@ async function checkDelivery(runId, requestId) {
       'Clear warning',
       () => {
         if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
-        for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
-        saveDrafts()
+        fleetInbox.clearSent(requestId)
         sheet.close()
         render()
       },
@@ -839,7 +839,8 @@ function compose(action, target, gate) {
     field.setAttribute('aria-label', title)
     field.oninput = () => {
       draft.message = field.value
-      if (chat) saveDrafts()
+      delete draft.refused
+      if (chat) fleetInbox.saveDraft(id)
       if (chat) {
         sizeField()
         if (draft.uncertain) retryButton()
@@ -857,7 +858,7 @@ function compose(action, target, gate) {
     if (draft.agent) picker.value = draft.agent
     picker.onchange = () => {
       draft.agent = picker.value
-      saveDrafts()
+      fleetInbox.saveDraft(id)
     }
     picker.disabled = !!draft.requestId
   } else if (inline) {
@@ -912,8 +913,9 @@ function compose(action, target, gate) {
           requestId: draft.requestId,
         }
         draft.message = field.value
+        delete draft.refused
         draft.outbox = { time: Date.now(), body }
-        if (!saveDrafts()) {
+        if (!fleetInbox.saveDraft(id)) {
           delete draft.outbox
           delete draft.requestId
           return
@@ -937,8 +939,12 @@ function compose(action, target, gate) {
       }
       draft.requestId ??= crypto.randomUUID()
       body.requestId = draft.requestId
+      draft.message = field.value
+      if (!fleetInbox.saveDraft(id)) {
+        if (!retrying) delete draft.requestId
+        return
+      }
       sessionStorage.setItem(key, draft.requestId)
-      saveDrafts()
     }
     draft.uncertain = false
     if (cancel) cancel.disabled = true
@@ -959,7 +965,7 @@ function compose(action, target, gate) {
     if (result.status === 'refused') {
       delete draft.requestId
     }
-    if (chat) saveDrafts()
+    if (chat) fleetInbox.saveDraft(id)
     const composerOpen =
       !document.hidden && (inline || sheet.open) && submit.isConnected && selected === runId && data?.device === device
     // A late create receipt is the way back to the new Run when its composer is gone.
@@ -1061,7 +1067,8 @@ async function hostCard(card) {
   add(card, 'strong', 'Fleet ' + state.version + ' · ' + (state.current?.slice(0, 12) ?? 'Local'))
   add(card, 'p', state.message)
   const running = data.snapshot.runs.filter((r) => r.state === 'running')
-  add(card, 'p', state.occupied ? 'Runtime busy or dashboard attached' : 'Runtime idle')
+  if (state.terminals) add(card, 'p', state.terminals + ' remote shells open. Close before updating.')
+  add(card, 'p', state.occupied ? 'Host busy or dashboard attached' : 'Runtime idle')
   for (const r of running) add(card, 'p', r.title)
   async function perform(action) {
     const wait = state.occupied
@@ -1093,8 +1100,16 @@ async function hostCard(card) {
   button(card, 'Restart Runtime', () => perform('restart'))
   if (state.current) {
     button(card, 'Check main', () => perform('check'))
-    if (state.latest && state.latest !== state.current)
+    if (state.latest && state.latest !== state.current) {
+      const link = add(card, 'a', 'Review changes ↗')
+      const ref =
+        state.current === 'launcher' ? 'commit/' + state.latest : 'compare/' + state.current + '...' + state.latest
+      link.href = 'https://github.com/gtchaos/coding-fleet/' + ref
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      add(card, 'br', '')
       button(card, 'Install ' + state.latest.slice(0, 12), () => perform('update'), 'primary')
+    }
     if (state.previous) button(card, 'Roll back to ' + state.previous.slice(0, 12), () => perform('rollback'))
   } else add(card, 'p', 'For upgrades start Fleet Remote with --managed.')
   button(card, 'Refresh', () => hostCard(card))

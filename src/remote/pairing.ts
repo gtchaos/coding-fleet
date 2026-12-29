@@ -70,7 +70,9 @@ export function pairing(
   protocol: ReturnType<typeof imageProtocol>,
 ) {
   const full = access.length === conversationGrants.length && conversationGrants.every((c) => access.includes(c))
-  const permissions = full ? 'Full mobile access' : access.map((c) => labels[c]).join(', ') || 'Read only'
+  const permissions = full
+    ? 'Full mobile access · Conversation controls only'
+    : access.map((c) => labels[c]).join(', ') || 'Read only'
   const lines = [workspace + ' · ' + permissions]
   if (access.includes('terminal')) lines.push('Warning · Unrestricted shell access as the host user')
   if (access.includes('chat') || access.includes('approval')) {

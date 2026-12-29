@@ -16,6 +16,7 @@ export function maintenance(
   let revision = randomUUID()
   let latest: string | undefined
   let message = manager?.result ?? 'Ready'
+  const terminals = new Set<string>()
   let switching = false
   let busy = false
   let cancel: AbortController | undefined
@@ -38,7 +39,8 @@ export function maintenance(
       latest,
       message,
       busy,
-      occupied: state.busy,
+      terminals: terminals.size,
+      occupied: state.busy || terminals.size > 0,
       instance: state.instance,
     }
   }
@@ -60,6 +62,12 @@ export function maintenance(
       const until = Date.now() + 3600000
       for (;;) {
         need(authorized() && !cancel?.signal.aborted && !signal.aborted, 'Cancelled')
+        if (terminals.size && action !== 'restart') {
+          need(wait && Date.now() < until, 'Shell active')
+          message = 'Waiting for remote shells to close'
+          await sleep(2000, undefined, { signal: operation })
+          continue
+        }
         switching = action !== 'restart'
         const result = await runtime(instance)
         if (result.retiring) break
@@ -88,6 +96,10 @@ export function maintenance(
   }
   return {
     status,
+    trackTerminal(id: string, open: boolean) {
+      if (open) terminals.add(id)
+      else terminals.delete(id)
+    },
     switching: () => switching,
     busy: () => busy,
     start(action: string, token: string, instance: string, wait: boolean, authorized: () => boolean) {

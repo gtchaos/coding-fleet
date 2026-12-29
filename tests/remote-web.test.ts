@@ -72,7 +72,7 @@ class Element extends EventTarget {
   }
 }
 
-function remotePage(t: TestContext, hash = '') {
+function remotePage(t: TestContext, hash = '', shared = new Map<string, string>()) {
   const location = { protocol: hash ? 'https:' : 'http:', hash, origin: 'https://dev.example.ts.net' }
 
   const elements = new Map<string, Element>()
@@ -96,7 +96,8 @@ function remotePage(t: TestContext, hash = '') {
   const window = Object.assign(new EventTarget(), { visualViewport: viewport })
   const navigator = { onLine: true }
   const requests: { url: string; signal: AbortSignal; body?: string; reply: (response: Response) => void }[] = []
-  const storage = new Map<string, string>()
+  const storage = shared
+  const session = new Map<string, string>()
   const timers = new Set<NodeJS.Timeout>()
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
@@ -118,9 +119,13 @@ function remotePage(t: TestContext, hash = '') {
       },
     },
     localStorage: {
+      get length() {
+        return shared.size
+      },
+      key: (i: number) => [...shared.keys()][i],
       getItem: (k: string) => (k === 'fleet.device' ? 'paired-device' : (storage.get(k) ?? null)),
       setItem: (k: string, v: string) => storage.set(k, v),
-      removeItem() {},
+      removeItem: (key: string) => storage.delete(key),
     },
     location,
     marked: { lexer },
@@ -136,9 +141,9 @@ function remotePage(t: TestContext, hash = '') {
       }
     },
     sessionStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-      removeItem: (key: string) => storage.delete(key),
+      getItem: (key: string) => session.get(key) ?? null,
+      setItem: (key: string, value: string) => session.set(key, value),
+      removeItem: (key: string) => session.delete(key),
     },
     setTimeout: (...args: Parameters<typeof setTimeout>) => {
       const timer = setTimeout(...args)
@@ -501,10 +506,10 @@ test('Remote can reopen a chat created while the phone was in the background wit
   assert.equal(firstLookup.url, '/actions/created')
   assert.deepEqual(JSON.parse(firstLookup.body!), { requestId })
   element('nav').children[1].onclick?.()
-  assert.match(element('#content').text, /Needs you/)
+  assert.match(element('#content').text, /Activity/)
   firstLookup.reply(Response.json(result))
   await abandoned
-  assert.match(element('#content').text, /Needs you/)
+  assert.match(element('#content').text, /Activity/)
   assert.equal(requests.filter(({ url }) => url === '/events/demo').length, 0)
 
   element('nav').children[0].onclick?.()
@@ -568,7 +573,7 @@ test('offline send requires consent, persists and drains once after the paired s
   Object.assign(page.window, { confirm: () => true })
   page.network(false)
   await click(dialog, '')
-  assert.match(page.storage.get('fleet.drafts.phone')!, /Only once/)
+  assert.match([...page.storage.values()].join(''), /Only once/)
   page.network(true)
   const send = page.stream(1)
   send('Back', undefined, ['create'])
@@ -579,5 +584,28 @@ test('offline send requires consent, persists and drains once after the paired s
   assert.equal(JSON.parse(page.requests[2].body!).message, 'Only once')
   page.requests[2].reply(Response.json({ status: 'queued', runId: 'demo' }))
   await setImmediate()
-  assert.equal(page.storage.get('fleet.drafts.phone'), '[]')
+  assert.equal([...page.storage.keys()].filter((k) => k.startsWith('fleet.draft.')).length, 0)
+})
+
+test('a second tab cannot send a withdrawn offline instruction and the draft survives reload', async (t) => {
+  const first = remotePage(t)
+  const { dialog } = await draftChat(first, 'Keep this private')
+  Object.assign(first.window, { confirm: () => true })
+  first.network(false)
+  await click(dialog, '')
+  const second = remotePage(t, '', first.storage)
+  second.stream(0)('Same device', undefined, [])
+  await setImmediate()
+  first.element('nav').children[1].onclick?.()
+  await click(first.element('#content'), 'Return to drafts')
+  second.network(false)
+  second.network(true)
+  second.stream(1)('Online', undefined, ['create'])
+  await setImmediate()
+  assert.equal(second.requests.length, 2)
+  const fresh = remotePage(t, '', first.storage)
+  fresh.stream(0)('Reload', undefined, ['create'])
+  await setImmediate()
+  click(fresh.element('#content'), '＋ New chat')
+  assert.equal(fresh.element('dialog').find((el) => el.tag === 'textarea')?.value, 'Keep this private')
 })

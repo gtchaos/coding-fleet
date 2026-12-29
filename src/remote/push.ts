@@ -30,7 +30,12 @@ export function changeNotice(before: List, after: List) {
   if (after.some((r) => r.needs > (prior.get(r.id)?.needs ?? 0))) return 'A decision is waiting'
   if (after.some((r) => prior.get(r.id)?.state === 'running' && r.state !== 'running')) return 'A task stopped running'
 }
-export function notifications(ws: ReturnType<typeof workspace>, scope: string, active: (id: string) => boolean) {
+export function notifications(
+  ws: ReturnType<typeof workspace>,
+  scope: string,
+  active: (id: string) => boolean,
+  switching = () => false,
+) {
   const file = path.join(deviceDirectory(), scope + '.push.json')
   let keys: push.VapidKeys | undefined
   let subscriptions = new Map<string, Subscription>()
@@ -47,7 +52,7 @@ export function notifications(ws: ReturnType<typeof workspace>, scope: string, a
   let timer: NodeJS.Timeout | undefined
   let previous: List | undefined
   let stopped = false
-  function schedule() {
+  function schedule(delay = 10000) {
     if (stopped || timer || !subscriptions.size) return
     timer = setTimeout(async () => {
       try {
@@ -56,10 +61,10 @@ export function notifications(ws: ReturnType<typeof workspace>, scope: string, a
             subscriptions.delete(device)
             save()
           }
-        if (!subscriptions.size) return
+        if (!subscriptions.size || switching()) return
         const { value } = await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })
         const current = (value as { runs: List }).runs
-        const notice = previous && changeNotice(previous, current)
+        const notice = changeNotice(previous ?? [], current)
         previous = current
         if (!notice || !keys || stopped) return
         const vapidDetails = { subject: 'https://github.com/gtchaos/coding-fleet', ...keys }
@@ -69,7 +74,10 @@ export function notifications(ws: ReturnType<typeof workspace>, scope: string, a
             try {
               await push.sendNotification(subscription(item), notice, { vapidDetails, TTL: 300, timeout: 10000 })
             } catch (error) {
-              if ([404, 410].includes((error as push.WebPushError).statusCode) && subscriptions.get(device) === item) {
+              if (
+                [401, 403, 404, 410].includes((error as push.WebPushError).statusCode) &&
+                subscriptions.get(device) === item
+              ) {
                 subscriptions.delete(device)
                 save()
               }
@@ -82,10 +90,10 @@ export function notifications(ws: ReturnType<typeof workspace>, scope: string, a
         timer = undefined
         schedule()
       }
-    }, 10000)
+    }, delay)
     timer.unref()
   }
-  schedule()
+  schedule(0)
   return {
     key(device: string) {
       if (!keys) {
@@ -99,7 +107,7 @@ export function notifications(ws: ReturnType<typeof workspace>, scope: string, a
       if (value === null) subscriptions.delete(device)
       else subscriptions.set(device, subscription(value))
       save()
-      schedule()
+      schedule(0)
       return { enabled: subscriptions.has(device) }
     },
     close() {

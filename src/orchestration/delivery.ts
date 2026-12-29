@@ -36,6 +36,7 @@ function authorize(
   grant: Fields,
   allow: boolean,
   monitor?: Monitor,
+  confirm?: (grant: Fields, state: Fleet) => void,
 ): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     checkMonitor(s, monitor)
@@ -43,6 +44,7 @@ function authorize(
       commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
       'Audit or branch changed',
     )
+    confirm?.(grant, s)
     const matches = isDeepStrictEqual(s.publication, grant)
     if (allow) {
       need(actor(s) === 'user' && s.leader, 'Use fleet pr create directly without a managed leader')
@@ -93,7 +95,13 @@ function authorize(
   })
 }
 
-export function delivery(dir: string, action: string, a: Fields, monitor?: Monitor, confirm?: (grant: Fields) => void) {
+export function delivery(
+  dir: string,
+  action: string,
+  a: Fields,
+  monitor?: Monitor,
+  confirm?: (grant: Fields, state: Fleet) => void,
+) {
   const s = read(dir),
     allow = action === 'allow',
     create = allow || action === 'create'
@@ -157,8 +165,7 @@ export function delivery(dir: string, action: string, a: Fields, monitor?: Monit
     const before = remote()
     need(!before || before === head || (row && row.headRefOid === before), 'Remote branch belongs to other work')
     const grant = { repo, branch, base, head, draft: !!a.draft, audit: s.audits.at(-1)!.id }
-    confirm?.(grant)
-    const { wake, authority } = authorize(dir, grant, allow, monitor)
+    const { wake, authority } = authorize(dir, grant, allow, monitor, confirm)
     if (allow) {
       if (wake) background(dir, 'wake')
       return { allowed: grant }
@@ -295,7 +302,7 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
     const p = client.inspect(number)
     need(
       p.number === number &&
-        p.url === 'https://github.com/' + repo + '/pull/' + number &&
+        p.url?.toLowerCase() === 'https://github.com/' + repo + '/pull/' + number &&
         p.headRefName === branch &&
         p.headRefOid === head &&
         p.baseRefName === base &&
@@ -306,12 +313,12 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   }
   const p = inspect()
   need(p.state === 'OPEN' && reviewAction(p, head) === 'merge', 'PR not ready')
-  checked()
   const latest = inspect()
   need(
     latest.state === 'OPEN' && latest.baseRefOid === p.baseRefOid && reviewAction(latest, head) === 'merge',
     'Review changed',
   )
+  checked()
   authorizeDevice()
   try {
     client.merge(number, head)

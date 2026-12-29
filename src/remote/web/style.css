@@ -730,7 +730,7 @@ aside .actions .action {
 .device + .device {
   margin-top: 14px;
 }
-.device .action {
+section.device .action {
   margin: 4px 6px 4px 0;
 }
 .device a {
@@ -789,7 +789,7 @@ nav button[hidden] {
   gap: 12px;
   padding: 6px 0;
 }
-.directory .action {
+.device .directory .action {
   flex: none;
 }
 .console {

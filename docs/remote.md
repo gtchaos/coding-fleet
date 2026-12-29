@@ -2,7 +2,7 @@
 
 [User guide](guide.md) · [Gateway architecture](design.md#fleet-remote)
 
-Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions, one-time command approvals and stopping individual attempts. Governance approvals, publication controls and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
+Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions, one-time command approvals and stopping individual attempts. Separate grants enable [host maintenance](#maintain-a-host-from-the-phone), code review, publication, projects, shell access and agent controls. Governance overrides and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
 ## Pair a phone with Tailscale
 
@@ -20,7 +20,7 @@ The default is read-only. For a trusted phone that should start chats, send mess
 fleet remote serve --tailscale --allow chat,create,decision
 ```
 
-For a trusted browser that needs every mobile permission, use `fleet remote serve --tailscale --allow-all`. This includes one-time tool approvals and stopping attempts. Publication and governance decisions stay on the host. Choose either `--allow` or `--allow-all`.
+For a trusted browser that needs every conversation permission, use `fleet remote serve --tailscale --allow-all`. This includes one-time tool approvals and stopping attempts. The additional host permissions below always require explicit grants. Choose either `--allow` or `--allow-all`.
 
 Keep that terminal open. To issue a fresh QR or change permissions, run `fleet remote pair --qr` in another terminal and specify the desired [grants](#grant-control-to-a-trusted-browser) again. Redirected startup output omits invitations to keep them out of service logs. Run the pairing command in a private terminal. A browser with a valid pairing will ask to update its access. If its previous grant has expired, confirm the new pairing again.
 
@@ -97,7 +97,7 @@ Without `--origin`, pairing targets the primary listener. Invitations, devices a
 
 ## Manage access
 
-One gateway runs per local user profile. The commands below talk to the running gateway over a private Unix socket. The Device tab shows the current browser's ID.
+One gateway runs per local user profile. The commands below talk to the running gateway over a private Unix socket. The Hosts tab shows the current browser's ID.
 
 ```sh
 fleet remote devices
@@ -109,7 +109,7 @@ Revocation closes live streams. Stopping the gateway invalidates outstanding cod
 
 ## Grant control to a trusted browser
 
-Run one pairing command on the host. Use a comma-separated subset of the grants below. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access on a trusted browser, choose **Device → Update pairing**. A valid new code replaces the old credential and grants in one write. Revoke lost devices from the host.
+Run one pairing command on the host. Use a comma-separated subset of the grants below. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access on a trusted browser, choose **Hosts → Update pairing**. A valid new code replaces the old credential and grants in one write. Revoke lost devices from the host.
 
 ```sh
 fleet remote pair --allow decision
@@ -125,35 +125,93 @@ fleet remote pair --qr --allow-all
 | decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. This cannot authorize tools or governance approvals. |
 | approval | Read the command and requester, then choose **Deny** or **Allow once**. | Only a pending native command request for this Run and attempt. No session-wide permission, publication or policy changes. |
 | stop | Tap Stop and confirm the named participant. | Request interruption of that supervised attempt. Stopping the Leader leaves its Workers running. Check the subsequent state for completion. |
+| maintain | Restart Runtime and manage builds. | Installation-wide. Managed mode enables main updates and rollback. |
+| code | Browse repository files and diffs. | Can reveal sensitive tracked content. |
+| publish | Authorize publication and merge a reviewed PR. | Requires code and current delivery evidence. |
+| projects | List configured projects, open previews and create worktrees. | Reveals the configured host directory and preview origins. |
+| terminal | Open a shell as the host user. | Unrestricted access. Excluded from --allow-all. |
+| agents | Check accounts and usage, run configured actions. | Applies to the entire host. |
 
-The gateway accepts no terminal, PID, environment, filesystem path or arbitrary Runtime method from the browser. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
+The gateway accepts only enumerated actions. Never give a device shell access unless you trust it as much as a local login. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
 
-New chat lists installed CLI adapters that can launch without extra model or provider parameters. Sign in on the host first. Selecting a tool does not launch it. The first message uses the same launch receipt as a keyed local start. A matching retry opens the same Run. Check the **Needs you** tab for outstanding decisions. Items labeled **on host** require review in the host TUI.
+New chat lists installed CLI adapters that can launch without extra model or provider parameters. Sign in on the host first. Selecting a tool does not launch it. The first message uses the same launch receipt as a keyed local start. A matching retry opens the same Run. Check the **Activity** tab for outstanding decisions. Items labeled **on host** require review in the host TUI.
 
 ### Review a tool request
 
-Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **Device → Update pairing** to replace an existing grant with a fresh code.
+Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **Hosts → Update pairing** to replace an existing grant with a fresh code.
 
-In an ask-mode conversation, a wake from an approval-enabled device prefers Fleet's live leader controller. It can receive native requests without an open TUI. Keep the host online. Open **Needs you** and select a Run. Review the command, its requester and any agent-supplied reason. The reason is untrusted text. Approval can permit execution outside the sandbox. A choice applies once to that native prompt. Reload if the response is uncertain and check the current state before acting again. Closing the page cannot cancel a submitted choice.
+In an ask-mode conversation, a wake from an approval-enabled device prefers Fleet's live leader controller. It can receive native requests without an open TUI. Keep the host online. Open **Activity** and select a Run. Review the command, its requester and any agent-supplied reason. The reason is untrusted text. Approval can permit execution outside the sandbox. A choice applies once to that native prompt. Reload if the response is uncertain and check the current state before acting again. Closing the page cannot cancel a submitted choice.
 
 The agent must supply a clear execution request, a complete single-line command and unique one-time allow and reject options. Unsupported tools, ambiguous commands, commands naming Fleet, explicit Claude sandbox bypasses and approval gates remain on the host. A CLI that cannot offer interactive permission requests may decline the operation itself. Pairing does not change an existing Run's automatic tool policy.
 
 ### Delivery after a disconnect
 
-A queued message has a durable receipt. It does not promise the agent has read the message or completed the task. If a reply is lost, the phone asks for the receipt before offering a retry with the same request ID and target. The browser keeps drafts in memory and the pending request ID in tab storage. After a reload, use **Check delivery**. If the result is still unknown, check host history before clearing the warning. Clearing the warning cannot cancel an in-flight request. Only send a new message if you are sure the original is no longer outstanding.
+A queued message has a durable receipt. It does not promise the agent has read the message or completed the task. If a reply is lost, the phone asks for the receipt before offering a retry with the same request ID and target. The browser stores chat drafts and queued text in local storage scoped to the pairing. Clear site data before giving someone else this device. After a reload, use **Check delivery**. If the result is still unknown, check host history before clearing the warning. Clearing the warning cannot cancel an in-flight request. Only send a new message if you are sure the original is no longer outstanding.
 
-If the browser reports `Offline` before you send, Fleet Remote keeps the draft editable and does not submit it. Reconnecting does not send it automatically. If you switch away while Fleet Remote starts a chat, return to **Runs → Check delivery**. A confirmed receipt opens the original Run without sending the first message again.
+If the browser reports `Offline` before you send, choose whether to queue that message. Confirmed offline sends drain when the paired page reconnects. Before then, open **Activity** and choose **Return to drafts** to cancel one. Unsent drafts stay editable. If you switch away while Fleet Remote starts a chat, return to **Runs → Check delivery**. A confirmed receipt opens the original Run without sending the first message again.
 
 A decision uses the original gate ID. A stop uses the displayed attempt ID. Neither automatically retargets a later attempt. If the outcome is unclear, check current state before acting again.
 
 The implementation follows Orca's [mutation admission](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-admission.ts) and [unknown delivery handling](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/mobile/src/transport/rpc/rpc-delivery-ambiguity.ts). Fleet keeps the message and its receipt in the existing SQLite transaction.
 
+## Maintain a host from the phone
+
+To run a development host that can switch to upstream main, start the managed gateway once. Use a persistent session or your service manager. Keep the launcher installation intact.
+
+```sh
+fleet remote serve --managed --tailscale --allow chat,create,decision,approval,stop,maintain,code,publish,projects,agents
+```
+
+Existing pairings keep their grants. Replace a pairing with `fleet remote pair --qr --allow chat,create,decision,approval,stop,maintain,code,publish,projects,agents` to enable these controls on a trusted device.
+
+1. Open **Hosts** to check the Runtime, open shells and running work. **Restart Runtime** works with or without managed mode. Active clients, attached dashboards and supervised work block retirement. A busy host offers to wait up to an hour. You can cancel a pending request.
+2. In managed mode, tap **Check main**. Review the target commit before choosing **Install**. The supervisor uses the HTTPS origin of `gtchaos/coding-fleet`, Node 24+, Git and npm on the host. It clones the selected main revision into private storage, checks the SHA again, runs `npm ci --ignore-scripts` and typechecks the candidate. If main moves, check again. This channel trusts the upstream source and dependencies.
+3. The gateway waits for idle admission and requires remote shells to close before changing builds. The phone reconnects at the same origin. Check the build and result in **Hosts**. Reload for the new web assets.
+4. A candidate must start the gateway and answer a Runtime status request before the supervisor saves the active build. A startup failure triggers one fallback. **Roll back** switches to the previous build. The initial target named **launcher** is the installation used to start the supervisor.
+
+Managed mode upgrades the gateway and the Runtime it launches. Your project, global CLI, separate installations and their active clients keep their own versions. A build rollback does not reverse database migrations or agent changes. Keep backups. The supervisor also runs in the foreground and needs a live host. A failure of both builds or the network still needs host access.
+
+## Review code and delivery
+
+**Code** shows the workspace's tracked changes, committed files and recent commits. Select a governed Run for its integration diff against the plan base. Files are read from the displayed Git commit. Symlinks, untracked files, binary blobs and files over 250,000 bytes are excluded from file browsing. The picker lists at most 5,000 paths. Large diffs are marked as partial. Treat repository data as sensitive.
+
+**Authorize publication once** grants the leader one ready publication for the displayed audit, repository, branches and commit. A leader still needs to publish it. The review panel checks the live PR, CI and unresolved thread count. Use the PR link to read and leave comments on GitHub. **Merge reviewed PR** checks the current Run, local delivery gate, default branch, independent GitHub approval, checks and unresolved discussions before requesting a squash merge at the displayed SHA. The same review rules as automatic follow-up apply. A missing CI result blocks merge. Existing automatic merge monitors keep ownership. If the result is uncertain, check GitHub before retrying.
+
+## Projects, shells and agents
+
+Use **Hosts → Add host** to bookmark another Fleet HTTPS origin in this browser. Each origin has its own storage and requires its own pairing. Host switching opens that origin directly. No credential travels with the link.
+
+For more projects on one machine, configure separate origins and ports in the existing `remote` object of `~/.coding-fleet/settings.json`. Set up private HTTPS routing to the corresponding loopback listeners. Pair each project with `fleet remote pair --origin https://docs.example.net --qr --allow chat,create,projects,code`. The example uses placeholder hosts and local executables.
+
+```json
+{
+  "remote": {
+    "projects": [
+      { "workspace": "/home/me/docs", "origin": "https://docs.example.net", "port": 8767 }
+    ],
+    "previews": ["https://preview.example.net"],
+    "agentCommands": [
+      { "tool": "codex", "action": "update", "label": "Codex CLI", "program": "/usr/local/bin/update-codex", "args": [] },
+      { "tool": "codex", "action": "switch", "label": "Work", "program": "/usr/local/bin/select-work-account", "args": [] }
+    ]
+  }
+}
+```
+
+- **Projects** lists worktrees and can create a new `mobile/NAME` branch from HEAD under the host's Remote worktree directory. Clean up with normal Git worktree tools. Browser previews use a sandboxed frame or open a separate tab on the phone. Use dedicated HTTPS origins reachable from the phone. Sites may block embedding.
+- **Terminal** starts a new PTY with full host user privileges. Grant it separately with `fleet remote pair --qr --allow terminal,projects` only if you trust this device with the entire OS account. This includes access to secrets, other projects and publication tools. Shell commands execute outside Fleet's governance. The line editor supports Enter, Tab, Ctrl C, arrows and Esc. One shell belongs to one device. Close it before switching worktrees. It expires after five minutes without client contact. Revocation and gateway shutdown close the shell. Detached subprocesses may survive.
+- **Agents** checks installed versions, native sign-in readiness, estimated host-wide token usage and the latest known rate limits where available. Account identity and native status output stay private. Sign in locally. Only configured actions appear. Use absolute paths to trusted, noninteractive tools under your control, with no credentials in arguments. The phone can choose a configured action but cannot supply its command. Refresh after completion. Verify account identity on the host when needed.
+
+## Activity and notifications
+
+Tap **Hosts → Enable notifications** on a supported secure browser and allow notifications. A service worker receives generic alerts about pending decisions and tasks leaving the running state. On iOS, use the Home Screen app. The gateway samples activity every ten seconds while subscriptions exist. Short transitions may be missed. Push is best effort and requires access to a supported Apple, Google or Mozilla push service. Notification payloads omit project titles, commands, prompts and replies. Keep the private push keys and subscriptions under the Remote directory protected.
+
 ## What the phone can see
 
 All saved Runs in the selected workspace are visible, including other worktrees sharing the Git common directory. Titles, ordinary decision text and chat may contain sensitive information. Only pair trusted browsers. Only devices with approval access see eligible pending commands. Raw logs, full tool payloads and native session metadata stay on the host.
 
-While visible, the page receives changed snapshots over SSE, sampled about every three seconds when idle and more frequently while the selected Leader is active. Live protocol Leaders and background Pi turns can show partial reply text before completion. Reconnecting restores the current preview, if available; the saved reply replaces it when the turn settles. The preview does not include private reasoning or raw tool output. Agent replies render as Markdown without executing HTML or loading embedded images, and the composer stays below the scrolling conversation. Run detail shows up to six recent tool outcomes per participant and the latest 40 user-facing messages and worker results. Scroll up or tap **Load earlier messages** to fetch another 40 without losing your place. For messages longer than 2,000 characters, tap **Show more** to read the full text saved by Fleet and **Show less** to collapse it. Returning from the background or restoring the phone's network fetches fresh state for the same view. `Offline` means any visible snapshot may be stale; `Live` means the page received a fresh snapshot. Viewing does not mark messages read or suppress local notifications. There is no background push or offline Run cache.
+While visible, the page receives changed snapshots over SSE, sampled about every three seconds when idle and more frequently while the selected Leader is active. Live protocol Leaders and background Pi turns can show partial reply text before completion. Reconnecting restores the current preview, if available; the saved reply replaces it when the turn settles. The preview does not include private reasoning or raw tool output. Agent replies render as Markdown without executing HTML or loading embedded images, and the composer stays below the scrolling conversation. Run detail shows up to six recent tool outcomes per participant and the latest 40 user-facing messages and worker results. Scroll up or tap **Load earlier messages** to fetch another 40 without losing your place. For messages longer than 2,000 characters, tap **Show more** to read the full text saved by Fleet and **Show less** to collapse it. Returning from the background or restoring the phone's network fetches fresh state for the same view. `Offline` means any visible snapshot may be stale; `Live` means the page received a fresh snapshot. Viewing does not mark messages read or suppress local notifications. The page keeps no offline Run cache. Optional Web Push works separately.
 
-To verify on a phone, open a Run, switch apps or turn on airplane mode, and advance the Run on the host. Return to the page or restore the network: the same Run should return to `Live` with the latest state. If a send was in flight, check its receipt rather than sending again. Reconnecting only refreshes the view; it does not resend chat, decisions, or approvals.
+To verify on a phone, open a Run, switch apps or turn on airplane mode, and advance the Run on the host. Return to the page or restore the network: the same Run should return to `Live` with the latest state. If a send was in flight, check its receipt rather than sending again. Only explicitly queued offline messages send on reconnect. Decisions and approvals require a live request.
 
 The design borrows Orca's [ticket exchange](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/src/main/runtime/rpc/server/pairing/pairing-ticket-exchange.ts), [device removal](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/src/main/runtime/rpc/server/pairing/paired-device-removal.ts), [mobile method allowlist](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/src/main/runtime/rpc/server/runtime-rpc-mobile-method-allowlist.ts) and [subscription recovery](https://github.com/stablyai/orca/blob/eac10d555a162fec3f5339f96e30cd9df568343d/mobile/src/transport/connection/stable-logical-rpc-client.ts) patterns. Fleet uses a single-use exchange, a fixed read projection and fresh snapshots on reconnect.

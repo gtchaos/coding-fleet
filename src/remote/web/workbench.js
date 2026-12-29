@@ -27,9 +27,34 @@ function projectCode(root) {
         link.href = 'https://github.com/' + target.repo + '/pull/' + pr.number + '/files'
         link.target = '_blank'
         link.rel = 'noopener noreferrer'
-        add(panel, 'p', [pr.state, pr.review, pr.ci, pr.head !== head ? 'Outdated' : ''].filter(Boolean).join(' · '))
+        const live = state.review ?? pr
+        add(
+          panel,
+          'p',
+          [live.state, live.review, 'CI ' + live.ci, live.head !== head ? 'Outdated' : ''].filter(Boolean).join(' · '),
+        )
+        if (state.review) {
+          const readiness = {
+            review: 'Awaiting independent review',
+            checks: 'Waiting for successful checks',
+            merge: 'Ready for merge',
+            repair: 'Changes needed',
+            conflict: 'Resolve conflicts',
+            unresolved: 'Outstanding feedback',
+            blocked: 'Merge blocked',
+            changed: 'Review the current PR on GitHub',
+          }
+          add(panel, 'p', readiness[live.readiness] + ' · ' + live.threads + ' unresolved threads')
+        } else add(panel, 'p', 'Saved status. Check GitHub for the current review.')
+        if (state.automatic) add(panel, 'p', 'Fleet is managing this PR.')
       }
-      if (data.allow.includes('publish') && state.audit === 'pass' && !state.truncated && pr?.state !== 'MERGED') {
+      if (
+        data.allow.includes('publish') &&
+        !state.automatic &&
+        state.audit === 'pass' &&
+        !state.truncated &&
+        (!pr || (state.review?.state === 'OPEN' && (state.review.readiness === 'merge' || pr.head !== head)))
+      ) {
         const merge = pr?.head === head
         const label = merge ? 'Merge reviewed PR #' + pr.number : 'Authorize publication once'
         const approve = button(panel, label, async () => {
@@ -168,11 +193,7 @@ let requestedTree = ''
 function terminalView(parent) {
   const tree = requestedTree
   requestedTree = ''
-  const info = add(
-    parent,
-    'p',
-    'Full host shell · 5 min idle timeout. Closing this page leaves this shell running until timeout.',
-  )
+  const info = add(parent, 'p', 'Full host shell · closes after 5 min without a connection.')
   const screen = add(parent, 'pre', '', 'source console')
   const input = add(parent, 'input', '', 'picker')
   input.placeholder = 'Shell input'
@@ -197,6 +218,11 @@ function terminalView(parent) {
       id = ''
       input.disabled = true
       controls.replaceChildren()
+      if (result.status === 'different') {
+        screen.textContent = 'Another shell is open in ' + result.label + '. Reconnect to close it before switching.'
+        button(controls, 'Reconnect to existing shell', () => go(4))
+        return
+      }
       screen.textContent =
         result.status === 'closed' ? 'Shell closed' : 'Check shell status. Input may have been received.'
       button(controls, 'Reconnect', () => run('read'))
@@ -226,7 +252,7 @@ function terminalView(parent) {
         'stop',
       )
     }
-    if (tree) info.textContent = 'One shell per device. Close an existing shell before opening another worktree.'
+    info.textContent = 'Shell started in ' + result.label + ' · closes after 5 min disconnected'
     id = result.id
     seq = result.seq
     input.disabled = false
@@ -324,3 +350,5 @@ function previews(parent) {
     })
   }
 }
+
+globalThis.fleetWorkbench = { terminalView, projectCode, hostDirectory, previews, agentCard }

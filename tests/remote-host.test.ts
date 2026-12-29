@@ -4,12 +4,35 @@ import net from 'node:net'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
-import { cli, repo } from './helpers.ts'
+import { cli, repo, root } from './helpers.ts'
 import type { Fields } from '../src/types.ts'
-import { attachRuntime } from '../src/runtime/rpc/client.ts'
+import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
 
 test('managed Remote restarts an idle Runtime once, preserves pairing and fences occupied clients', async (t) => {
   const r = repo(t)
+  const fs = await import('node:fs')
+  // Offline upstream. The candidate runs an actual independent copy of the gateway and Runtime.
+  const revision = 'a'.repeat(40)
+  const broken = 'b'.repeat(40)
+  const fixture = r.tmp + '/branch'
+  fs.writeFileSync(fixture, revision)
+  r.stub(
+    'git',
+    [
+      "const fs=require('node:fs'),arg=process.argv[2],head=fs.readFileSync(" +
+        JSON.stringify(fixture) +
+        ",'utf8'),root=" +
+        JSON.stringify(root),
+      "if(arg==='ls-remote')return console.log(head+'\\trefs/heads/main')",
+      "if(arg==='clone'){",
+      "fs.cpSync(root+'src','src',{recursive:true});fs.copyFileSync(root+'package.json','package.json');fs.symlinkSync(root+'node_modules','node_modules')",
+      "if(head.startsWith('b'))fs.writeFileSync('src/remote/managed-child.ts','process.exit(1)')",
+      'return}',
+      "if(arg==='rev-parse' && process.argv[3]==='HEAD')return console.log(head)",
+      "process.exit(require('child_process').spawnSync('/usr/bin/git',process.argv.slice(2),{stdio:'inherit'}).status)",
+    ].join('\n'),
+  )
+  r.stub('npm', 'process.exit(0)')
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const { port } = probe.address() as net.AddressInfo
@@ -68,6 +91,24 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   assert.equal(after.message, 'Runtime restarted')
   assert.notEqual(after.instance, before.instance)
   assert.equal((await post('maintenance', action)).status, 409)
+  const change = async (action: string, ready: (state: Fields) => boolean) => {
+    const { revision, instance } = await status()
+    assert.equal((await post('maintenance', { revision, instance, action, wait: true })).status, 200)
+    for (let i = 0; i < 150; i++) {
+      await delay(160)
+      const now = await status().catch(() => undefined)
+      if (now && !now.busy && ready(now)) return now
+    }
+    assert.fail('Did not finish ' + action + ' ' + JSON.stringify(await status()))
+  }
+  await change('check', (s) => s.latest === revision)
+  const installed = await change('update', (s) => s.current === revision)
+  assert.equal(installed.previous, 'launcher')
+  await change('rollback', (s) => s.current === 'launcher')
+  fs.writeFileSync(fixture, broken)
+  await change('check', (s) => s.latest === broken)
+  const recovered = await change('update', (s) => s.message?.includes('Restored'))
+  assert.equal(recovered.current, 'launcher')
   const exited = once(child, 'exit')
   assert.equal(r.invoke('remote', 'stop').status, 0)
   assert.equal((await exited)[0], 0)
@@ -124,6 +165,7 @@ test('mobile worktrees are generated on the host and PTY input is fenced by devi
   const { id } = await run('open', { tree: tree.id })
   const fields = { id, input: 'echo FLEET_$((17+23))\r', seq: 0 }
   await assert.rejects(run('input', fields, 'other'))
+  assert.equal((await run('input', { ...fields, tree: 'different' })).status, 'different')
   await run('input', fields)
   await assert.rejects(run('input', fields))
   let text = ''
@@ -158,7 +200,7 @@ test('agent commands are host-defined, single use and never expose raw account o
       label: 'stable',
       action: 'update',
       program: process.execPath,
-      args: ['-e', 'console.log("PRIVATE")'],
+      args: ['-e', 'setTimeout(()=>console.log("PRIVATE"),1200)'],
     },
   ])
   const state = await manager.list(ws)
@@ -169,6 +211,9 @@ test('agent commands are host-defined, single use and never expose raw account o
   await assert.rejects(manager.start(ws, a, () => false))
   assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
   await assert.rejects(manager.start(ws, a, () => true))
+  await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+  for (let i = 0; i < 100 && manager.busy(); i++) await delay(100)
+  assert.equal(manager.busy(), false)
   assert.throws(() => previewOrigins(['http://localhost:8080']))
   assert.throws(() => previewOrigins(['https://preview.example/?secret=1']))
   assert.deepEqual(previewOrigins(['https://preview.example']), ['https://preview.example'])

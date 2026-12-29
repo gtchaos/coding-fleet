@@ -7,6 +7,7 @@ import { runId } from '../store/db/runs/run-store.ts'
 import { binding } from '../store/db/runs/binding.ts'
 import { requireProject, workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
+import { reviewAction } from './follow-pr.ts'
 import { delivery, mergeReviewed } from './delivery.ts'
 
 const maxText = 250000
@@ -63,13 +64,18 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
   const runs = selectRuns(ws, undefined, true)
   const dir = runs.list.map(runs.runDir).find((d) => runId(d) === input.runId)
   need(dir, 'Unknown Run')
+  function admission() {
+    authorize()
+    const visible = selectRuns(ws, undefined, true)
+    need(visible.list.some((name) => visible.runDir(name) === dir) && runId(dir!) === input.runId, 'Unknown Run')
+  }
   return binding.run({ dir, id: input.runId }, () => {
     const s = read(dir)
     need(s.ref && workspace(s.root).home === ws.home, 'Unknown project')
     const head = commit(s.root, s.ref)
     if (action === 'repository' && input.kind === 'file') return repository(s.root, head, s.base, input)
     const audit = s.audits.at(-1)
-    let target
+    let target, review
     try {
       const client = github(s.root, s.ref)
       const pr = s.pr
@@ -82,6 +88,24 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
           audit: audit?.id ?? null,
           number: pr?.number ?? null,
         }
+        if (action === 'repository' && pr) {
+          const live = client.inspect(pr.number)
+          if (
+            live.number === pr.number &&
+            live.headRefName === client.branch &&
+            live.baseRefName === pr.base &&
+            live.isCrossRepository === false
+          ) {
+            review = {
+              state: live.state,
+              head: live.headRefOid,
+              ci: live.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? 'none',
+              review: live.reviewDecision ?? 'none',
+              threads: live.reviewThreads?.nodes?.filter((row: Fields) => !row.isResolved).length,
+              readiness: live.headRefOid === head && live.state === 'OPEN' ? reviewAction(live, head) : 'changed',
+            }
+          }
+        }
       }
     } catch {
       // Local Git browsing works even without GitHub.
@@ -92,6 +116,8 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
         ...repository(s.root, head, s.base, input),
         target,
         audit: audit?.state,
+        review,
+        automatic: !!s.follow || s.autoPublish === 'merge',
         pr: pr && { number: pr.number, head: pr.head, state: pr.state, ci: pr.ci, review: pr.review },
       }
     }
@@ -100,12 +126,19 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
       'Delivery changed',
     )
     if (action === 'merge') {
-      mergeReviewed(dir, target, authorize)
+      mergeReviewed(dir, target, admission)
       return { status: 'merged' }
     }
     need(action === 'publish', 'Unknown action')
-    const result = delivery(dir, 'allow', { base: target.base }, undefined, (grant) => {
-      authorize()
+    const result = delivery(dir, 'allow', { base: target.base }, undefined, (grant, current) => {
+      admission()
+      need(
+        !current.follow &&
+          current.autoPublish !== 'merge' &&
+          current.gated === target.audit &&
+          (current.pr?.number ?? null) === target.number,
+        'Target changed',
+      )
       need(
         grant.audit === target.audit &&
           grant.repo === target.repo &&

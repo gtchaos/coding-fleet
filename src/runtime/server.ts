@@ -36,6 +36,7 @@ export async function serve(idleMs = 60000) {
   setInterval(maintain, 60000).unref()
   const instance = randomUUID()
   let inFlight = 0
+  let agentMaintenance: Socket | undefined
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
@@ -87,13 +88,27 @@ export async function serve(idleMs = 60000) {
         id = parsed.id
         // Admit retirement only on the listener itself. No async gap between checking
         // ongoing requests (including disconnected writers) and closing admission.
+        const occupied = () =>
+          holding() || inFlight > 0 || [...clients].some((other) => other !== peer && !other.writableEnded)
         if (parsed.request.method === 'runtimeStatus' || parsed.request.method === 'restartIdle') {
-          const busy = holding() || clients.size > 1 || inFlight > 0
+          const busy = occupied()
           const retiring = parsed.request.method === 'restartIdle' && !busy && parsed.request.args.instance === instance
           peer.end(JSON.stringify({ id, result: { value: { instance, busy, retiring } } }) + '\n')
           if (retiring) stop()
           return
         }
+        if (parsed.request.method === 'agentMaintenance') {
+          if (agentMaintenance || occupied()) throw Error('Runtime busy')
+          agentMaintenance = peer
+          peer.once('close', () => {
+            agentMaintenance = undefined
+          })
+          peer.setTimeout(130000)
+          peer.write(JSON.stringify({ id, result: { value: true } }) + '\n')
+          return
+        }
+        if (agentMaintenance && !(parsed.request.method === 'inspect' && parsed.request.args.op === 'observe'))
+          throw Error('Agent maintenance in progress')
         const streaming = parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
         peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()

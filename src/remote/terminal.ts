@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { loadPty } from '../terminal/pty.ts'
@@ -9,14 +10,26 @@ import { trees } from './projects.ts'
 import type { Fields } from '../types.ts'
 
 // A separate, explicitly privileged shell. Never attach to a managed agent.
-export function shells(ws: ReturnType<typeof workspace>) {
+export function shells(
+  ws: ReturnType<typeof workspace>,
+  track?: (id: string, open: boolean) => void,
+  blocked = () => false,
+) {
   const sessions = new Map<
     string,
-    { id: string; seq: number; last: number; stop: () => void; screen: ReturnType<typeof terminalScreen> }
+    {
+      tree: string
+      label: string
+      id: string
+      seq: number
+      last: number
+      closing: boolean
+      stop: () => Promise<void>
+      screen: ReturnType<typeof terminalScreen>
+    }
   >()
   function stop(device: string) {
-    sessions.get(device)?.stop()
-    sessions.delete(device)
+    return sessions.get(device)?.stop()
   }
   return {
     stop,
@@ -27,8 +40,12 @@ export function shells(ws: ReturnType<typeof workspace>) {
       const { op, id, input, seq, tree } = a
       let session = sessions.get(device)
       if (op === 'open' && !session) {
-        const root = tree ? (await trees(ws)).find((row) => row.id === tree)?.root : ws.root
-        need(root && workspace(root).home === ws.home && authorized() && !sessions.has(device), 'Workspace changed')
+        const target = tree ? (await trees(ws)).find((row) => row.id === tree) : undefined
+        const root = tree ? target?.root : ws.root
+        need(
+          !blocked() && root && workspace(root).home === ws.home && authorized() && !sessions.has(device),
+          'Workspace changed',
+        )
         const child = loadPty().spawn(process.env.SHELL || '/bin/sh', [], {
           cwd: root,
           env: cleanEnv(),
@@ -38,6 +55,7 @@ export function shells(ws: ReturnType<typeof workspace>) {
         })
         const screen = terminalScreen(child, () => {})
         const token = randomUUID()
+        track?.(token, true)
         const timer = setInterval(() => {
           const live = sessions.get(device)
           if (live?.id !== token || !authorized() || Date.now() - live.last > 300000) {
@@ -45,26 +63,44 @@ export function shells(ws: ReturnType<typeof workspace>) {
             if (live?.id === token) stop(device)
           }
         }, 1500)
+        const exited = Promise.withResolvers<void>()
+        let force: NodeJS.Timeout | undefined
         child.onExit(() => {
+          clearTimeout(force)
+          exited.resolve()
+          track?.(token, false)
           clearInterval(timer)
           if (sessions.get(device)?.id === token) sessions.delete(device)
         })
         session = {
+          tree: tree || '',
+          label: target ? target.branch + ' · ' + target.name : basename(root),
           screen,
           id: token,
           seq: 0,
           last: Date.now(),
+          closing: false,
           stop() {
-            clearInterval(timer)
-            screen.stop()
+            if (!this.closing) {
+              this.closing = true
+              clearInterval(timer)
+              screen.stop()
+              force = setTimeout(() => child.kill('SIGKILL'), 1500)
+            }
+            return exited.promise
           },
         }
         sessions.set(device, session)
       }
+      if (session && tree && session.tree !== tree) return { status: 'different', label: session.label }
+      if (session?.closing) {
+        await session.stop()
+        return { status: 'closed' }
+      }
       if (!session && op === 'read') return { status: 'closed' }
       need(session && (op === 'open' || (op === 'read' && !id) || session.id === id), 'Terminal changed')
       if (op === 'close') {
-        stop(device)
+        await stop(device)
         return { status: 'closed' }
       }
       if (op === 'input') {
@@ -77,7 +113,7 @@ export function shells(ws: ReturnType<typeof workspace>) {
       } else need(op === 'read' || op === 'open', 'Unknown action')
       session.last = Date.now()
       const lines = session.screen.render(80, 26, false).map((line) => stripVTControlCharacters(line).trimEnd())
-      return { id: session.id, seq: session.seq, lines }
+      return { label: session.label, id: session.id, seq: session.seq, lines }
     },
   }
 }
