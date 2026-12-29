@@ -482,11 +482,13 @@ function terminalView(parent) {
       )
     }
     info.textContent = 'Shell started in ' + result.label + ' · closes after 5 min disconnected'
+    const pinned = id !== result.id || atBottom(screen)
     id = result.id
     seq = result.seq
     input.disabled = false
-    screen.textContent = result.lines.join('\n').trimEnd()
-    screen.scrollTop = screen.scrollHeight
+    const output = result.lines.join('\n').trimEnd()
+    if (screen.textContent !== output) screen.textContent = output
+    if (pinned) screen.scrollTop = screen.scrollHeight
     timer = setTimeout(() => run('read'), 850)
   }
   function send(key) {
