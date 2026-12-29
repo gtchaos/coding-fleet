@@ -6,7 +6,11 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { repo, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
+import { repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
+import { chatHost } from '../src/orchestration/chat.ts'
+import { claimSession } from '../src/orchestration/session.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { version } from '../src/paths.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { observe, route } from '../src/agents/agents.ts'
@@ -15,7 +19,7 @@ import { connectLeader } from '../src/orchestration/leader-host.ts'
 import { control } from '../src/orchestration/workers.ts'
 import { edit, read } from '../src/store/store.ts'
 import { DatabaseSync } from 'node:sqlite'
-import { databaseFile } from '../src/store/db/orchestration-connection.ts'
+import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
 import { updateActivity } from '../src/store/db/runs/activity.ts'
 import { view } from '../src/store/view.ts'
 
@@ -466,7 +470,13 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
 })
 
 // Holds each turn open until the test creates a file, like a leader that is still thinking.
-const slowCodex = (starts: string, go: string, ready = '', answer = '') => String.raw`
+const slowCodex = (
+  starts: string,
+  go: string,
+  ready = '',
+  answer = '',
+  { resumeOnly = false, session = sid, loseReply = false } = {},
+) => String.raw`
   const fs=require('fs'), rl=require('readline')
   if(process.argv[2]!=='app-server') process.exit(9)
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
@@ -481,11 +491,15 @@ const slowCodex = (starts: string, go: string, ready = '', answer = '') => Strin
       const timer=setInterval(()=>{if(fs.existsSync(ready)){clearInterval(timer);initialize()}},25)
       return
     }
-    if(msg.method==='thread/start'||msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+    if(msg.method==='thread/start'||msg.method==='thread/resume') {
+      if(${resumeOnly} && (msg.method!=='thread/resume'||msg.params.threadId!==${JSON.stringify(sid)})) process.exit(7)
+      return send({id:msg.id,result:{thread:{id:${JSON.stringify(session)}}}})
+    }
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
     fs.appendFileSync(${JSON.stringify(starts)}+'.inputs',JSON.stringify(msg.params.input)+'\n')
     fs.appendFileSync(${JSON.stringify(starts)}+'.prompts',JSON.stringify(msg.params.input[0].text)+'\n')
+    if(${loseReply}) process.exit(1)
     const id='turn-'+(++n)
     fs.appendFileSync(${JSON.stringify(starts)},process.pid+'\n')
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -501,6 +515,129 @@ const slowCodex = (starts: string, go: string, ready = '', answer = '') => Strin
       send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
     },50)
   })`
+test('a Run-free live chat streams privately, keeps its writer while idle and reconnects to the same session', async (t) => {
+  const r = testFolder(t)
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  transaction((db) => db.exec(conversationTables))
+  const starts = path.join(r.tmp, 'starts'),
+    go = path.join(r.tmp, 'go')
+  const answer = 'First ' + '蓝'.repeat(10000) + ' last'
+  r.stub(
+    'codex',
+    `if(process.env.FLEET_ROLE!==':chat'||!process.env.FLEET_TURN||process.env.FLEET_RUN) process.exit(7);` +
+      slowCodex(starts, go, '', answer),
+  )
+  const ws = workspace(r.cwd),
+    agent = route({ tool: 'codex' })
+  const a = chatHost(ws, 'owner', agent),
+    b = chatHost(ws, 'owner', agent)
+  const { conversation } = a.send({ request: 'first', body: 'Hello' })
+  try {
+    let visible = ''
+    const reply = a.turn(conversation, (text) => {
+      visible += text
+      throw Error('viewer disconnected')
+    })
+    await until(() => b.preview(conversation), 'preview')
+    assert.equal(b.preview(conversation), answer.slice(0, 2000))
+    assert.equal(visible, answer)
+    assert.equal(chatHost(ws, 'other', agent).preview(conversation), undefined)
+    assert.equal(await b.turn(conversation), undefined)
+    const pid = Number(fs.readFileSync(starts, 'utf8'))
+    fs.writeFileSync(go, '')
+    await reply
+    assert.equal(a.preview(conversation), undefined)
+    assert.equal(b.history(conversation)?.at(-1)?.body, answer)
+    assert.throws(() => claimSession(r.tmp, 'leader', agent, sid), /already controlled/)
+    const next = { conversation, request: 'second', body: 'Again' }
+    a.send(next)
+    assert.throws(() => chatHost(ws, 'owner', { ...agent, model: 'other' }).send(next), /route changed/)
+    await assert.rejects(b.turn(conversation), /already controlled/)
+    const logs = path.join(r.tmp, '.coding-fleet', 'chat-logs')
+    assert.deepEqual(fs.readdirSync(logs), [])
+    fs.rmSync(logs, { recursive: true })
+    fs.writeFileSync(logs, 'unavailable')
+    transaction((db) =>
+      db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_items WHEN NEW.kind='reply'
+      BEGIN SELECT RAISE(ABORT,'no space'); END`),
+    )
+    await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(await b.turn(conversation), undefined)
+    transaction((db) => db.exec('DROP TRIGGER full'))
+    await a.turn(conversation)
+    assert.equal(a.history(conversation)?.at(-1)?.body, answer)
+    assert.equal(fs.readFileSync(starts, 'utf8'), `${pid}\n${pid}\n`)
+    a.close(conversation)
+    await until(() => !running(pid), 'protocol child to exit')
+    b.send({ conversation, request: 'third', body: 'Continue' })
+    r.stub('codex', slowCodex(starts, go, '', answer, { resumeOnly: true }))
+    await b.turn(conversation)
+    assert.deepEqual(
+      fs
+        .readFileSync(starts + '.prompts', 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+      ['Hello', 'Again', 'Continue'],
+    )
+    assert.equal(b.history(conversation)?.length, 6)
+    assert.equal(
+      query((db) => db.prepare('SELECT count(*) AS n FROM runs').get()?.n),
+      0,
+    )
+  } finally {
+    a.close(conversation)
+    b.close(conversation)
+  }
+})
+
+test('a live chat never repeats an uncertain submission or silently continues on a replacement thread', async (t) => {
+  const r = testFolder(t)
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  transaction((db) => db.exec(conversationTables))
+  const starts = path.join(r.tmp, 'starts'),
+    go = path.join(r.tmp, 'go')
+  const stub = slowCodex(starts, go)
+  r.stub('codex', stub)
+  const ws = workspace(r.cwd),
+    agent = route({ tool: 'codex' })
+  const a = chatHost(ws, 'owner', agent)
+  const { conversation } = a.send({ request: 'first', body: 'One' })
+  try {
+    fs.writeFileSync(go, '')
+    await a.turn(conversation)
+    a.close(conversation)
+    await until(() => !running(Number(fs.readFileSync(starts, 'utf8'))), 'first protocol child to exit')
+    a.send({ conversation, request: 'second', body: 'Two' })
+    const wrong = starts + '.wrong'
+    r.stub(
+      'codex',
+      `require('fs').writeFileSync(${JSON.stringify(wrong)},String(process.pid));` +
+        slowCodex(starts, go, '', '', { session: '12345678-1234-1234-1234-123456789abd' }),
+    )
+    await assert.rejects(a.turn(conversation), /Unconfirmed chat session/)
+    await until(() => !running(Number(fs.readFileSync(wrong, 'utf8'))), 'mismatched child to exit')
+    assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n')
+    r.stub('codex', slowCodex(starts, go, '', '', { loseReply: true }))
+    await assert.rejects(a.turn(conversation), /reconciliation/)
+    const b = chatHost(ws, 'owner', agent)
+    assert.equal(b.work()[0]?.phase, 'uncertain')
+    assert.equal(await b.turn(conversation), undefined)
+    assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n"Two"\n')
+    assert.equal(b.history(conversation)?.length, 3)
+  } finally {
+    a.close(conversation)
+  }
+})
+
 const running = (pid: number) => {
   try {
     process.kill(pid, 0)

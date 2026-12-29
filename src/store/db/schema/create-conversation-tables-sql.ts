@@ -4,7 +4,13 @@ CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
   workspace TEXT NOT NULL,
   owner TEXT NOT NULL,
+  route TEXT,
+  native_scope TEXT,
+  session TEXT,
   paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+  CHECK((route IS NULL)=(native_scope IS NULL)),
+  CHECK(session IS NULL OR native_scope IS NOT NULL),
+  UNIQUE(native_scope,session),
   UNIQUE(id,owner)
 ) STRICT;
 CREATE INDEX conversations_by_owner ON conversations(workspace,owner);
@@ -43,7 +49,8 @@ CREATE TABLE conversation_attempts (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL,
   input_id TEXT NOT NULL,
-  phase TEXT NOT NULL CHECK(phase IN ('claimed','submitting','accepted','released','settled')),
+  phase TEXT NOT NULL CHECK(phase IN ('claimed','submitting','accepted','released','settled','uncertain','mismatch')),
+  tokens INTEGER CHECK(tokens>=0),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(conversation_id,id),
   FOREIGN KEY(conversation_id,input_id) REFERENCES conversation_items(conversation_id,id)

@@ -18,7 +18,7 @@ export class SessionBusy extends Error {
   }
 }
 
-function storage(tool: string) {
+export function sessionStorage(tool: string) {
   const home = fs.realpathSync(os.homedir())
   const root = adapters[tool as Tool]?.session?.storage?.(home) ?? home
   return fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root)
@@ -87,7 +87,7 @@ export function claimSession(
   { live = false, fresh = false } = {},
 ) {
   if (!id) return
-  const root = storage(agent.tool)
+  const root = sessionStorage(agent.tool)
   const home = path.join(os.homedir(), '.coding-fleet', 'writers')
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   const file = receipt(home, JSON.stringify([agent.tool, root, id]))

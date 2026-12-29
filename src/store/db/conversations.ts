@@ -29,10 +29,11 @@ export interface WorkOrigin {
 
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false) {
   const row = db
-    .prepare('SELECT paused FROM conversations WHERE id=? AND workspace=? AND owner=?')
+    .prepare('SELECT paused,route,native_scope,session FROM conversations WHERE id=? AND workspace=? AND owner=?')
     .get(id, scope, owner)
   need(row, 'Unknown conversation')
   if (start) need(!row.paused, 'Conversation paused')
+  return row
 }
 
 // Called inside the Run creation transaction. A work card is a reference, not
@@ -89,13 +90,25 @@ export function recordFollowUp(db: DatabaseSync, target: FollowUp, run: string, 
 
 // Internal, single-recipient text path. The host supplies the authenticated owner,
 // never the request. A new binding always gets a fresh Conversation ID.
-export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
+export function conversations(
+  ws: ReturnType<typeof workspace>,
+  owner: string,
+  native?: { route: string; storage: string },
+) {
   need(text(owner), 'Missing conversation owner')
+  const route = native?.route ?? null
+  const storage = native?.storage ?? null
   const identity = directory(ws.root)
   const scope = JSON.stringify([ws.root, identity, ws.home, ws.repository])
 
   function checkWorkspace() {
     need(directory(ws.root) === identity, 'Workspace changed')
+  }
+
+  function recipient(db: DatabaseSync, id: string, start = true) {
+    const row = access(db, scope, owner, id, start)
+    need(row.route === route && row.native_scope === storage, 'Conversation route changed')
+    return row.session === null ? undefined : String(row.session)
   }
 
   function origin(conversation: string, request: string, base: string): WorkOrigin {
@@ -141,7 +154,7 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
         .get(owner, request)
       if (prior) {
         const id = String(prior.conversation_id)
-        access(db, scope, owner, id)
+        recipient(db, id, false)
         need(
           prior.kind === kind && prior.body === body && (conversation === undefined || conversation === id),
           'Request changed',
@@ -150,8 +163,14 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
       }
       const id = conversation ?? generateId('conversation')
       if (conversation === undefined)
-        db.prepare('INSERT INTO conversations(id,workspace,owner) VALUES(?,?,?)').run(id, scope, owner)
-      else access(db, scope, owner, id, true)
+        db.prepare('INSERT INTO conversations(id,workspace,owner,route,native_scope) VALUES(?,?,?,?,?)').run(
+          id,
+          scope,
+          owner,
+          route,
+          storage,
+        )
+      else recipient(db, id)
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id)
         VALUES(?,?,?,?,?,?)`).run(input, id, kind, body, owner, request)
@@ -168,9 +187,10 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
         db
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${active}
-      WHERE c.workspace=? AND c.owner=? AND (a.id IS NOT NULL OR (c.paused=0 AND EXISTS
+      WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
+      AND (a.id IS NOT NULL OR (c.paused=0 AND EXISTS
         (SELECT 1 FROM conversation_items WHERE conversation_id=c.id AND ${queued})))`)
-          .all(scope, owner)
+          .all(scope, owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
             attempt: row.attempt === null ? null : String(row.attempt),
@@ -183,7 +203,7 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
   function claim(conversation: string) {
     checkWorkspace()
     return transaction((db) => {
-      access(db, scope, owner, conversation, true)
+      const session = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${active}`).get(conversation))
         return
       const item = db
@@ -198,12 +218,13 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
         item.id,
       )
       db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
-      return { conversation, attempt, input: String(item.id), body: String(item.body) }
+      return { conversation, attempt, input: String(item.id), body: String(item.body), session }
     })
   }
 
   function advance(db: DatabaseSync, { conversation, attempt }: Turn, from: string, to: string) {
-    access(db, scope, owner, conversation, to === 'submitting')
+    // Pause blocks new submission, not the settlement of a turn already in flight.
+    recipient(db, conversation, to === 'submitting')
     const result = db
       .prepare(
         `UPDATE conversation_attempts SET phase=? WHERE conversation_id=? AND id=? AND phase=? RETURNING input_id`,
@@ -223,10 +244,10 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
     })
   }
 
-  function settle(turn: Turn, body: string) {
+  function settle(turn: Turn, body: string, tokens?: number) {
     need(typeof body === 'string' && body.isWellFormed() && !body.includes('\0'), 'Invalid reply')
     return transaction((db) => {
-      access(db, scope, owner, turn.conversation)
+      recipient(db, turn.conversation, false)
       const previous = db
         .prepare(`SELECT id,body FROM conversation_items WHERE conversation_id=? AND attempt_id=? AND kind='reply'`)
         .get(turn.conversation, turn.attempt)
@@ -234,7 +255,11 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
         need(previous.body === body, 'Reply changed')
         return String(previous.id)
       }
-      advance(db, turn, 'accepted', 'settled')
+      // The live protocol confirms acceptance with its final result. Store both
+      // facts in this commit; no accepted-but-missing reply on a failed insert.
+      advance(db, turn, native ? 'submitting' : 'accepted', 'settled')
+      if (tokens !== undefined)
+        db.prepare('UPDATE conversation_attempts SET tokens=? WHERE id=?').run(tokens, turn.attempt)
       const reply = generateId('reply')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,attempt_id) VALUES(?,?,'reply',?,?)`).run(
         reply,
@@ -280,13 +305,26 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
     claim,
     release,
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
-    submitting(turn: Turn) {
+    submitting(turn: Turn, session?: string) {
       checkWorkspace()
       transaction((db) => {
         advance(db, turn, 'claimed', 'submitting')
+        if (native) {
+          need(text(session) && session.isWellFormed(), 'Missing session identity')
+          const saved = db
+            .prepare('UPDATE conversations SET session=? WHERE id=? AND (session IS NULL OR session=?)')
+            .run(session, turn.conversation, session)
+          need(saved.changes === 1, 'Conversation session changed')
+        }
+      })
+    },
+    hold(turn: Turn, reason: 'mismatch' | 'uncertain') {
+      transaction((db) => {
+        advance(db, turn, 'submitting', reason)
       })
     },
     accepted(turn: Turn) {
+      need(!native, 'Live acceptance requires a final result')
       transaction((db) => {
         advance(db, turn, 'submitting', 'accepted')
       })
