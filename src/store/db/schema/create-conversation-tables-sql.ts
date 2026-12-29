@@ -15,8 +15,10 @@ CREATE TABLE conversation_items (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work')),
-  run_id TEXT UNIQUE REFERENCES runs(id),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow')),
+  -- Deletion removes the destination, not the caller's spent request key.
+  message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
+  run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE SET NULL,
   body TEXT NOT NULL,
   caller TEXT,
   request_id TEXT,
@@ -29,11 +31,12 @@ CREATE TABLE conversation_items (
   CHECK((kind='reply')=(caller IS NULL)),
   CHECK((kind='reply')=(request_id IS NULL)),
   CHECK(kind!='reply' OR attempt_id IS NOT NULL),
-  CHECK((kind='work')=(run_id IS NOT NULL)),
-  CHECK(kind!='work' OR attempt_id IS NULL)
+  CHECK(kind='work' OR run_id IS NULL),
+  CHECK(kind='follow' OR message_id IS NULL),
+  CHECK(kind NOT IN ('work','follow') OR attempt_id IS NULL)
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
-CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind!='work';
+CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send');
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
 CREATE TABLE conversation_attempts (

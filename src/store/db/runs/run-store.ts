@@ -7,7 +7,7 @@ import { need } from '../../../governance/git.ts'
 import type { Fields, Run } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
-import { linkWork } from '../conversations.ts'
+import { checkFollowUp, linkWork, recordFollowUp } from '../conversations.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
@@ -60,10 +60,11 @@ export function snapshot(db: DatabaseSync, dir: string, mail: Projection, reques
   }
   if (row.launch_key !== null) state.startRequest = { key: row.launch_key, request: row.launch_request }
   const replay = request && findReceipt(db, row.id, request)
+  if (request?.follow) checkFollowUp(db, request.follow, row.id, replay)
   const filter = replay ? { id: replay } : mail === 'all' || mail === 'none' ? undefined : mail
   state.mail = mail === 'none' ? [] : loadMessages(db, row.id, filter)
   if (replay) need(state.mail.length === 1 && state.mail[0].key === request?.key, 'Receipt result unavailable')
-  return { id: String(row.id), state, revision: Number(row.revision), replay }
+  return { id: String(row.id), state, revision: Number(row.revision), replay, follow: request?.follow }
 }
 export function loadRun(dir: string, mail: Projection = 'all', request?: RequestIdentity) {
   const result = query((db) => snapshot(db, dir, mail, request))
@@ -100,5 +101,10 @@ export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeo
     }
     saveTasks(db, run, tasks, previous?.state.tasks ?? [])
     saveMessages(db, run, mail ?? [], previous?.state.mail ?? [])
+    if (previous?.follow) {
+      const next = mail[previous.state.mail.length]
+      need(next?.to === 'leader' && next.from === 'user' && next.kind === 'message' && next.key, 'Missing follow-up')
+      recordFollowUp(db, previous.follow, run, next.id)
+    }
   })
 }

@@ -4,10 +4,12 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import { repo, testFolder } from './helpers.ts'
-import { startWork } from '../src/orchestration/leader.ts'
+import { followWork, startWork } from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
-import { findRunById, read, selectRuns } from '../src/store/store.ts'
+import { edit, findRunById, read, selectRuns } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
+import { storage } from '../src/store/storage.ts'
+import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { query, transaction } from '../src/store/db/orchestration-connection.ts'
@@ -88,6 +90,93 @@ test('one discussion starts two independent Runs, and launch retry keeps the app
   await assert.rejects(startWork(r.cwd, 'owner', { ...request, request: 'new' }), /paused/)
   assert.deepEqual(await startWork(r.cwd, 'owner', request), { ...a, duplicate: true })
   assert.equal(selectRuns(ws).list.length, 2)
+})
+
+test('follow-up targets A after B starts; a retry cannot change Run, conversation, body or leader', async (t) => {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const a = await startWork(r.cwd, 'owner', request)
+  const b = await startWork(r.cwd, 'owner', { ...request, request: 'b', goal: 'Implement B' })
+  const runs = selectRuns(ws)
+  const dir = findRunById(runs, a.run)!
+  const draft = { conversation, run: a.run, request: 'follow', transferId: null, body: 'Only A\nnot B' }
+  const before = chat.history(conversation)
+  const follow = (changes = {}) => followWork(r.cwd, 'owner', { ...draft, ...changes })
+  const receipt = follow()
+  assert.deepEqual(follow(), receipt)
+  assert.throws(() => follow({ run: b.run }), /Request changed/)
+  assert.throws(() => follow({ body: 'altered' }), /different event/)
+  assert.throws(() => follow({ transferId: 'new' }), /Request changed/)
+  assert.throws(() => followWork(r.cwd, 'other', draft), /Unknown conversation/)
+  const other = chat.send({ ...first, request: 'other' })
+  assert.throws(() => follow({ conversation: other.conversation }), /Unknown work item/)
+  assert.throws(() => chat.send({ conversation, body: draft.body, request: draft.request }), /Request changed/)
+  assert.deepEqual(chat.history(conversation), before)
+  assert.equal(read(findRunById(runs, b.run)!).mail.length, 1)
+  const delivered = read(dir).mail
+  assert.equal(delivered.length, 2)
+  assert.equal(delivered[1].id, receipt.message)
+  assert.equal(delivered[1].body, draft.body)
+  edit(dir, (s) => {
+    s.leader.attempts.push({ id: 'latest', handoff: 'approved', state: 'passed' })
+  })
+  assert.throws(() => follow({ request: 'stale' }), /Leader changed/)
+  assert.deepEqual(follow(), receipt)
+  transaction((db) => db.prepare('UPDATE conversations SET paused=1 WHERE id=?').run(conversation))
+  assert.deepEqual(follow(), receipt)
+  assert.throws(() => follow({ request: 'paused', transferId: 'latest' }), /paused/)
+  assert.equal(read(dir).mail.length, 2)
+})
+
+test('archiving fences new follow-ups, deleting a Run retires the launch and follow-up keys but not the chat', async (t) => {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const { run } = await startWork(r.cwd, 'owner', request)
+  const dir = findRunById(selectRuns(ws), run)!
+  const send = (key: string) =>
+    followWork(r.cwd, 'owner', { conversation, run, request: key, transferId: null, body: 'fix' })
+  const receipt = send('fix')
+  const target = edit(dir, (s) => {
+    s.leader.state = 'idle'
+    for (const mail of s.mail) confirm(mail, 'leader')
+    return s.name
+  })
+  const signal = new AbortController().signal
+  await storage(ws, { action: 'archive', target }, signal)
+  assert.deepEqual(send('fix'), receipt)
+  assert.throws(() => send('another'), /archived/)
+  await storage(ws, { action: 'delete', target, confirm: true }, signal)
+  assert.throws(() => send('fix'), /Unknown work item/)
+  await assert.rejects(startWork(r.cwd, 'owner', request), /deleted/)
+  assert.throws(() => chat.send({ conversation, request: 'fix', body: 'new' }), /Request changed/)
+  assert.equal(chat.history(conversation)?.at(-1)?.run, null)
+  assert.equal(chat.send(first).conversation, conversation)
+  assert.deepEqual(
+    query((db) => db.prepare('PRAGMA foreign_key_check').all()),
+    [],
+  )
+})
+
+test('losing follow-up admission during the Run write leaves no message or receipt', async (t) => {
+  const { r, ws, request } = project(t)
+  const { run } = await startWork(r.cwd, 'owner', request)
+  const dir = findRunById(selectRuns(ws), run)!
+  const send = () =>
+    followWork(r.cwd, 'owner', {
+      conversation: request.conversation,
+      run,
+      request: 'follow',
+      transferId: null,
+      body: 'fix',
+    })
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER pause BEFORE INSERT ON messages BEGIN UPDATE conversations SET paused=1; END`),
+  )
+  assert.throws(send, /paused/)
+  assert.equal(read(dir).mail.length, 1)
+  transaction((db) => db.exec('DROP TRIGGER pause'))
+  const receipt = send()
+  assert.equal(read(dir).mail[1].id, receipt.message)
 })
 
 test('a failed work link rolls back the Run, objective, receipt and directory together', async (t) => {
