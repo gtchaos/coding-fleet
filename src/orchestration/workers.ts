@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { runChecks } from '../governance/audit.ts'
+import { requireSeparateSession, runChecks } from '../governance/audit.ts'
 import {
   git,
   gitResult,
@@ -146,6 +146,7 @@ export function bind(dir: string, name: string, a: Fields) {
       'Bind an assigned native reference',
     )
     need(a.brief === nativeBrief(s, t).id, 'Require the native worker receipt from fleet brief TASK')
+    requireSeparateSession(s, a.session, 'worker', true)
     if (t.state === 'claimed') {
       need(strikes(t) < attemptLimit(t), 'Task budget exhausted')
       delete t.attemptLimit
@@ -640,7 +641,11 @@ export async function finish(dir: string, name: string, a: Fields, background?: 
       attempt = selected(t, a)
     const retry = t.state === 'verification_failed' && t.type === 'verify'
     if (t.agent.tool === 'native') {
-      need((retry || t.state === 'native') && a.session === attempt.session, 'Require the bound host reference')
+      need(
+        (retry || t.state === 'native') && text(a.session) && a.session === attempt.session,
+        'Require the bound host reference',
+      )
+      requireSeparateSession(s, a.session, 'worker', true)
       need(
         attempt.brief === nativeBrief(s, t).id,
         'Refresh the native brief and bind the same session before finishing',

@@ -112,6 +112,21 @@ function verdict(reply: string): Fields {
     throw Error('The reviewer did not reply with the JSON it was asked for')
   }
 }
+// A host-supplied reference cannot turn the leader's session into a delegated
+// worker or an independent reviewer. Its ID may still be only in the live log.
+export function requireSeparateSession(s: Run, session: string, role: 'worker' | 'reviewer', native: boolean) {
+  for (const turn of s.leader?.attempts ?? []) {
+    const observed = { ...turn }
+    if (turn.state === 'running' && turn.log) observe(s.leader.agent.tool, observed)
+    need(
+      ![turn.session, turn.requested, observed.session].includes(session),
+      role === 'reviewer' ? 'Leader session cannot review' : 'Leader session cannot bind as a delegated worker',
+    )
+    if (native && turn.state === 'running')
+      need(observed.session && observed.evidence !== 'mismatch', 'Leader session unconfirmed')
+  }
+}
+
 function validate(s: Run, a: Audit, review: Fields | undefined) {
   const authors = s.tasks.flatMap((t) => t.attempts.map((r) => r.session)).filter(Boolean)
   need(
@@ -145,13 +160,7 @@ function validate(s: Run, a: Audit, review: Fields | undefined) {
     need(review.brief === nativeBrief(s).id, 'Require a matching native receipt from fleet brief review')
   } else if (tool !== 'pi' || attempt.session) need(identified(attempt), 'Reviewer session identity unconfirmed')
   if (attempt.session) need(!authors.includes(attempt.session), 'Developer session cannot review')
-  for (const r of s.leader?.attempts ?? []) {
-    const observed = { ...r }
-    if (r.state === 'running' && r.log) observe(s.leader.agent.tool, observed)
-    if (attempt.session)
-      need(![r.session, r.requested, observed.session].includes(attempt.session), 'Leader session cannot review')
-    if (tool === 'native' && r.state === 'running') need(observed.session, 'Leader session unconfirmed')
-  }
+  if (attempt.session) requireSeparateSession(s, attempt.session, 'reviewer', tool === 'native')
   need(
     ['reuse', 'dependencies', 'complexity'].every((k) => text(review.simplicity?.[k])),
     'Review must assess reuse, dependencies and complexity',

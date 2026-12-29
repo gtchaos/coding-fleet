@@ -493,6 +493,8 @@ test('managed host relays native briefs for work and independent SHA review', as
       " return text.split(' ').at(-1)",
       '}',
       "const brief=delegate(t.brief.prompt,'Worker')",
+      "const self=cp.spawnSync(process.execPath,[cli,'bind','api','--session',sid,'--brief',brief,'--json'],{encoding:'utf8'})",
+      "if(!self.status || !JSON.parse(self.stdout).message.includes('Leader session cannot bind'))process.exit(7)",
       "call('bind','api','--session','worker','--brief',brief)",
       "const resumed=call('brief','api')",
       "call('bind','api','--session','worker','--brief',delegate(resumed.prompt,'Worker'))",
