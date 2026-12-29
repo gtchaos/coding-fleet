@@ -39,7 +39,8 @@ import {
 } from './protocol.ts'
 import { optionalRun, lookupLaunch, locked, id, location, read, edit, save, task } from '../store/store.ts'
 import { workspace, workspaceHead, requireProject } from '../store/workspace.ts'
-import { conversations, type WorkOrigin } from '../store/db/conversations.ts'
+import { conversations, type WorkOrigin, type FollowUp } from '../store/db/conversations.ts'
+import { binding } from '../store/db/runs/binding.ts'
 import { runId } from '../store/db/runs/run-store.ts'
 import { progress } from '../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../store/rules.ts'
@@ -411,6 +412,31 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
   )
 }
 
+// An explicit follow-up goes to the linked leader, not to the conversation's
+// agent or whichever Run was opened last. A handoff invalidates a queued draft.
+export function followWork(
+  repo: string,
+  owner: string,
+  input: { conversation: string; run: string; request: string; transferId: string | null; body: string },
+) {
+  need(!caller().role, 'Only the owner can follow up')
+  const { conversation, run, request, transferId, body } = input
+  need(transferId === null || text(transferId), 'Missing leader target')
+  validateKey(request)
+  const ws = workspace(repo)
+  const { name, target } = conversations(ws, owner).follow(conversation, run, request)
+  const dir = path.join(ws.home, id(name))
+  const key =
+    'follow:' +
+    createHash('sha256')
+      .update(JSON.stringify([owner, request, transferId]))
+      .digest('hex')
+  return binding.run({ dir, id: run }, () => {
+    const message = send(dir, 'leader', body, { key, transferId, multiline: true }, target)
+    return { run, message: message.id }
+  })
+}
+
 export function send(
   dir: string,
   to: string,
@@ -428,6 +454,7 @@ export function send(
     images,
     ...metadata
   }: Fields = {},
+  follow?: FollowUp,
 ) {
   return editMessage(
     dir,
@@ -486,6 +513,7 @@ export function send(
       let attempt = asking ? caller().turn : undefined
       if (to === 'leader') {
         need(s.leader, 'No managed leader. Use the original host.')
+        if (follow) need(!s.leader.userStopped && !s.leader.gate && !attached(s.leader), 'Leader unavailable')
         if (transferId !== undefined)
           need(
             transferId === (s.leader.attempts.findLast((r: Attempt) => r.handoff)?.id ?? null),
@@ -535,6 +563,7 @@ export function send(
       )
     },
     replyId,
+    follow,
   )
 }
 

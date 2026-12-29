@@ -1,5 +1,6 @@
 import { taskRoot } from './project.ts'
 import { caller } from './caller.ts'
+import type { FollowUp } from '../store/db/conversations.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
@@ -75,9 +76,10 @@ export function editMessage(
   key: string | undefined,
   fn: (s: Run, prior?: Message) => Message,
   replyId?: string,
+  follow?: FollowUp,
 ) {
   if (key !== undefined) validateKey(key)
-  return edit(dir, fn, { from: caller().role || 'user', key, replyId })
+  return edit(dir, fn, { from: caller().role || 'user', key, replyId, follow })
 }
 
 export function duplicate(

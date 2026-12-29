@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Message } from '../../../types.ts'
+import type { FollowUp } from '../conversations.ts'
 import { query } from '../orchestration-connection.ts'
 import { need } from '../../../governance/git.ts'
 import { homeKey } from '../runs/home.ts'
@@ -29,6 +30,7 @@ export interface RequestIdentity {
   from: string
   key?: string
   replyId?: string
+  follow?: FollowUp
 }
 export function findReceipt(db: DatabaseSync, run: string, request: RequestIdentity) {
   if (request.key === undefined) return

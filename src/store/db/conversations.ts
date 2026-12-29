@@ -17,7 +17,7 @@ interface Turn {
 }
 
 const active = "phase NOT IN ('released','settled')"
-const queued = "attempt_id IS NULL AND kind!='work'"
+const queued = "attempt_id IS NULL AND kind IN ('first','send')"
 
 export interface WorkOrigin {
   scope: string
@@ -44,6 +44,49 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string) {
     VALUES(?,?,'work','',?,?,?)`).run(generateId('item'), conversation, owner, request, run)
 }
 
+export type FollowUp = Omit<WorkOrigin, 'base'> & { run: string }
+
+function linkedRun(db: DatabaseSync, target: FollowUp) {
+  const { scope, owner, conversation, run } = target
+  access(db, scope, owner, conversation)
+  const linked = db
+    .prepare(`SELECT r.name FROM runs r JOIN conversation_items i ON i.run_id=r.id
+    WHERE i.conversation_id=? AND i.run_id=? AND i.kind='work'`)
+    .get(conversation, run)
+  need(linked, 'Unknown work item')
+  return String(linked.name)
+}
+
+// The original instruction is owned by the Run mailbox. Keep only a pointer
+// for caller-wide idempotency. Never replay this instruction into chat.
+export function checkFollowUp(db: DatabaseSync, target: FollowUp, run: string, replay?: string) {
+  need(target.run === run, 'Work item changed')
+  linkedRun(db, target)
+  const { owner, scope, conversation, request } = target
+  const prior = db
+    .prepare(`SELECT conversation_id,message_id FROM conversation_items WHERE caller=? AND request_id=?`)
+    .get(owner, request)
+  if (prior || replay)
+    need(replay && prior?.conversation_id === conversation && prior.message_id === replay, 'Request changed')
+  else {
+    access(db, scope, owner, conversation, true)
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get())
+      need(!db.prepare('SELECT 1 FROM archived_runs WHERE run_id=?').get(run), 'Work item archived')
+  }
+}
+
+export function recordFollowUp(db: DatabaseSync, target: FollowUp, run: string, message: string) {
+  checkFollowUp(db, target, run)
+  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,message_id)
+    VALUES(?,?,'follow','',?,?,?)`).run(
+    generateId('follow'),
+    target.conversation,
+    target.owner,
+    target.request,
+    message,
+  )
+}
+
 // Internal, single-recipient text path. The host supplies the authenticated owner,
 // never the request. A new binding always gets a fresh Conversation ID.
 export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
@@ -62,14 +105,25 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
     const found = query((db) => {
       access(db, scope, owner, conversation)
       const prior = db
-        .prepare('SELECT conversation_id,kind FROM conversation_items WHERE caller=? AND request_id=?')
+        .prepare('SELECT conversation_id,kind,run_id FROM conversation_items WHERE caller=? AND request_id=?')
         .get(owner, request)
-      if (prior) need(prior.conversation_id === conversation && prior.kind === 'work', 'Request changed')
-      else access(db, scope, owner, conversation, true)
+      if (prior) {
+        need(prior.conversation_id === conversation && prior.kind === 'work', 'Request changed')
+        need(prior.run_id, 'Work item deleted')
+      } else access(db, scope, owner, conversation, true)
       return true
     })
     need(found, 'Unknown conversation')
     return { scope, owner, conversation, request, base }
+  }
+
+  function follow(conversation: string, run: string, request: string) {
+    checkWorkspace()
+    need(text(request) && request.isWellFormed(), 'Missing request ID')
+    const target = { scope, owner, conversation, run, request }
+    const name = query((db) => linkedRun(db, target))
+    need(name, 'Unknown work item')
+    return { target, name }
   }
 
   function send({ conversation, request, body }: Send) {
@@ -205,13 +259,13 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
               .get(conversation, before)?.sequence
       need(end, 'Unknown page cursor')
       return db
-        .prepare(`SELECT id,kind,body,run_id FROM conversation_items WHERE conversation_id=? AND sequence<?
+        .prepare(`SELECT id,kind,body,run_id FROM conversation_items WHERE conversation_id=? AND kind!='follow' AND sequence<?
         ORDER BY sequence DESC LIMIT ?`)
         .all(conversation, end, limit)
         .reverse()
         .map((row) =>
           row.kind === 'work'
-            ? { id: String(row.id), from: 'work', run: String(row.run_id) }
+            ? { id: String(row.id), from: 'work', run: row.run_id === null ? null : String(row.run_id) }
             : { id: String(row.id), from: row.kind === 'reply' ? 'agent' : 'user', body: String(row.body) },
         )
     })
@@ -220,6 +274,7 @@ export function conversations(ws: ReturnType<typeof workspace>, owner: string) {
   return {
     send,
     origin,
+    follow,
     history,
     work,
     claim,
