@@ -10,6 +10,7 @@ import net from 'node:net'
 import { once } from 'node:events'
 import { need } from '../governance/git.ts'
 import { acquire } from '../store/lock.ts'
+import { callRuntime } from '../runtime/rpc/client.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
 import { deviceDirectory, registry, scope } from './devices.ts'
@@ -139,6 +140,9 @@ export async function remote(action: string | undefined, id: string | undefined,
     const previews = previewOrigins(defaults.previews)
     need(!endpoints.some((e) => previews.includes(e.origin.origin)), 'Use separate origins for preview apps')
     const host = maintenance(ws, manager, shutdown, controller.signal, agents.busy)
+    // A candidate must not consume phone requests while its startup checks run.
+    let ready = !manager
+    const accessHost = { ...host, switching: () => !ready || host.switching() }
     const listeners = endpoints.map(({ origin, port, ws }) => {
       const devices = registry(dir, scope(ws, origin.origin))
       const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
@@ -147,7 +151,7 @@ export async function remote(action: string | undefined, id: string | undefined,
         origin: origin.origin,
         port,
         devices,
-        ...gateway(ws, origin, devices, host, projects, agents, previews),
+        ...gateway(ws, origin, devices, accessHost, projects, agents, previews),
       }
     })
     function invitation(
@@ -258,9 +262,15 @@ export async function remote(action: string | undefined, id: string | undefined,
       const closed = once(control, 'close')
       if (manager) {
         await host.status()
+        for (const target of new Set(endpoints.map((e) => e.ws))) {
+          const { value } = await callRuntime({ method: 'inspect', workspace: target, args: { op: 'observe' } })
+          // One unavailable Run must not prevent healthy projects connecting.
+          need(Array.isArray((value as Fields)?.runs), 'Cannot read managed workspace')
+        }
         process.send?.({ ready: true })
+        ready = true
       }
-      if (tail && process.stdout.isTTY) {
+      if (tail && process.stdout.isTTY && !manager?.relaunch) {
         console.log(invitation(listeners[0], access, true, imageProtocol()))
         if (listeners[1]) console.log('Also available at ' + listeners[1].origin)
       } else console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))

@@ -320,7 +320,8 @@ function agentCard(parent) {
         control.disabled = state.busy
       }
     }
-    if (!state.agents?.length) add(card, 'p', state.agents ? 'No agents installed' : 'Status unavailable')
+    if (!state.busy && !state.agents?.length)
+      add(card, 'p', state.agents ? 'No agents installed' : 'Status unavailable')
     button(card, 'Refresh', load)
     if (state.busy)
       setTimeout(() => {

@@ -69,6 +69,7 @@ export interface Installation {
   result?: string
 }
 export interface Manager extends Installation {
+  relaunch: boolean
   activate: (head: string) => void
 }
 
@@ -96,6 +97,7 @@ export async function supervise(args: Fields) {
     let proven: Installation = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { current: 'launcher' }
     let next = proven
     let recovering = false
+    let relaunch = false
     while (!stopped) {
       const entry =
         next.current === 'launcher'
@@ -124,7 +126,8 @@ export async function supervise(args: Fields) {
           }
           if (ready && (msg.activate === 'launcher' || build.test(msg.activate))) activation = msg.activate
         })
-        child.send({ args, installation: next })
+        child.send({ args, installation: next, relaunch })
+        relaunch = true
       })
         .catch(() => {
           stopChild()

@@ -36,43 +36,50 @@ export function agentManager(commands: AgentCommand[] = []) {
   })
   let result = ''
   let busy = false
+  let reading = 0
   let revision = randomUUID()
   return {
     busy: () => busy,
     async list(ws: Workspace) {
-      const usage = callRuntime({ method: 'usage', workspace: ws, args: { scope: 'global' } })
-        .then((r) => r.value as ReturnType<typeof workspaceUsage>)
-        .catch(() => undefined)
-      const agents = await Promise.all(
-        capabilities()
-          .filter((c) => c.installed)
-          .map(async ({ tool, vendor }) => {
-            const [version, auth] = await Promise.all([
-              cliVersion(ws.root, tool as Tool),
-              authStatus(ws.root, tool as Tool),
-            ])
-            const totals = await usage
-            const report = totals?.reports?.filter((r) => r.agent === tool).sort((a, b) => b.time - a.time)[0]
-            const tokens = totals?.samples.filter((r) => r.agent === tool).reduce((n, s) => n + s.tokens, 0)
-            return {
-              tool,
-              vendor,
-              auth,
-              version,
-              tokens,
-              report,
-              actions: choices.filter((c) => c.tool === tool).map(({ id, label, action }) => ({ id, label, action })),
-            }
-          }),
-      )
-      return { agents, busy, result, revision }
+      if (busy) return { agents: [], busy, result, revision }
+      reading++
+      try {
+        const usage = callRuntime({ method: 'usage', workspace: ws, args: { scope: 'global' } })
+          .then((r) => r.value as ReturnType<typeof workspaceUsage>)
+          .catch(() => undefined)
+        const agents = await Promise.all(
+          capabilities()
+            .filter((c) => c.installed)
+            .map(async ({ tool, vendor }) => {
+              const [version, auth] = await Promise.all([
+                cliVersion(ws.root, tool as Tool),
+                authStatus(ws.root, tool as Tool),
+              ])
+              const totals = await usage
+              const report = totals?.reports?.filter((r) => r.agent === tool).sort((a, b) => b.time - a.time)[0]
+              const tokens = totals?.samples.filter((r) => r.agent === tool).reduce((n, s) => n + s.tokens, 0)
+              return {
+                tool,
+                vendor,
+                auth,
+                version,
+                tokens,
+                report,
+                actions: choices.filter((c) => c.tool === tool).map(({ id, label, action }) => ({ id, label, action })),
+              }
+            }),
+        )
+        return { agents, busy, result, revision }
+      } finally {
+        reading--
+      }
     },
     async start(ws: Workspace, a: Fields, authorized: () => boolean) {
       const choice = choices.find((c) => c.id === a.id)
       need(choice && capabilities().some((c) => c.installed && c.tool === choice.tool), 'Unknown command')
-      need(!busy && revision === a.revision && authorized(), 'Stale request')
+      need(!busy && !reading && revision === a.revision && authorized(), 'Stale request')
       const release = await agentMaintenance(ws)
-      if (!authorized() || busy || revision !== a.revision) {
+      if (!authorized() || busy || reading || revision !== a.revision) {
         release()
         throw Error('Stale request')
       }

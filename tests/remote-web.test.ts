@@ -204,6 +204,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
     content,
     requests,
     network,
+    navigator,
     select,
     visibility,
     stream,
@@ -608,4 +609,33 @@ test('a second tab cannot send a withdrawn offline instruction and the draft sur
   await setImmediate()
   click(fresh.element('#content'), '＋ New chat')
   assert.equal(fresh.element('dialog').find((el) => el.tag === 'textarea')?.value, 'Keep this private')
+})
+
+test('going into the background while waiting for a draft lock preserves the offline request', async (t) => {
+  const page = remotePage(t)
+  const { dialog } = await draftChat(page, 'Later')
+  Object.assign(page.window, { confirm: () => true })
+  page.network(false)
+  await click(dialog, '')
+  let unlock!: () => void
+  const wait = new Promise<void>((resolve) => {
+    unlock = resolve
+  })
+  Object.assign(page.navigator, { locks: { request: (_key: string, fn: () => unknown) => wait.then(fn) } })
+  page.network(true)
+  page.stream(1)('Online', undefined, ['create'])
+  await setImmediate()
+  page.visibility(true)
+  unlock()
+  await setImmediate()
+  assert.equal(page.requests.length, 2)
+  assert.match([...page.storage.values()].join(''), /outbox/)
+  page.visibility(false)
+  page.stream(2)('Back', undefined, ['create'])
+  await setImmediate()
+  assert.equal(page.requests[3].url, '/actions/create')
+  page.requests[3].reply(Response.json({ status: 'queued', runId: 'demo' }))
+  await setImmediate()
+  assert.equal(page.requests.length, 4)
+  assert.doesNotMatch([...page.storage.values()].join(''), /Later/)
 })

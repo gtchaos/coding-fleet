@@ -11,6 +11,9 @@ import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
 test('managed Remote restarts an idle Runtime once, preserves pairing and fences occupied clients', async (t) => {
   const r = repo(t)
   const fs = await import('node:fs')
+  // A moved historical Run must not prevent startup or rollback for other Runs.
+  r.init()
+  fs.renameSync(r.cwd + '/.git/fleet-node/demo', r.tmp + '/moved')
   // Offline upstream. The candidate runs an actual independent copy of the gateway and Runtime.
   const revision = 'a'.repeat(40)
   const broken = 'b'.repeat(40)
@@ -210,6 +213,7 @@ test('agent commands are host-defined, single use and never expose raw account o
   const a = { id: state.agents[0].actions[0].id, revision: state.revision }
   await assert.rejects(manager.start(ws, a, () => false))
   assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
+  assert.deepEqual((await manager.list(ws)).agents, [])
   await assert.rejects(manager.start(ws, a, () => true))
   await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
   for (let i = 0; i < 100 && manager.busy(); i++) await delay(100)

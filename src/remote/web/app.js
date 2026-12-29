@@ -1055,11 +1055,19 @@ function scanInvitation() {
 window.addEventListener('hashchange', scanInvitation)
 if (!scanInvitation()) connect()
 
-async function hostCard(card) {
+async function hostCard(card, retries = 4) {
   const state = await request('status', {})
   if (!card.isConnected) return
   card.replaceChildren()
   if (!state.instance) {
+    // Restart can briefly retire the status socket. Retry only the read.
+    if (retries && (state.code === 409 || state.status === 'unknown')) {
+      add(card, 'p', 'Reconnecting to host…')
+      setTimeout(() => {
+        if (card.isConnected) hostCard(card, retries - 1)
+      }, 1200)
+      return
+    }
     add(card, 'p', 'Host unavailable')
     button(card, 'Retry', () => hostCard(card))
     return

@@ -69,22 +69,20 @@ function withDraftLock(id, fn) {
   return navigator.locks ? navigator.locks.request(draftKey(id), fn) : fn()
 }
 function claimDraft(id, draft, cancel) {
-  return withDraftLock(id, () => {
-    if (!draft.outbox || drafts.get(id) !== draft) return false
-    const updated = { ...draft, uncertain: !cancel }
-    delete updated.outbox
-    if (cancel) delete updated.requestId
-    drafts.set(id, updated)
-    if (!saveDraft(id)) {
-      drafts.set(id, draft)
-      return false
-    }
-    Object.assign(draft, updated)
-    delete draft.outbox
-    if (cancel) delete draft.requestId
+  if (!draft.outbox || drafts.get(id) !== draft) return false
+  const updated = { ...draft, uncertain: !cancel }
+  delete updated.outbox
+  if (cancel) delete updated.requestId
+  drafts.set(id, updated)
+  if (!saveDraft(id)) {
     drafts.set(id, draft)
-    return true
-  })
+    return false
+  }
+  Object.assign(draft, updated)
+  delete draft.outbox
+  if (cancel) delete draft.requestId
+  drafts.set(id, draft)
+  return true
 }
 function queued() {
   return [...drafts].filter(([, d]) => d.outbox).sort((a, b) => a[1].outbox.time - b[1].outbox.time)
@@ -98,13 +96,17 @@ async function drain(device) {
       if (!draft.outbox || drafts.get(id) !== draft) continue
       const [, run, action] = JSON.parse(id)
       const key = pendingKey(device, run)
-      const { body } = draft.outbox
-      if (!data.allow.includes(action) || sessionStorage.getItem(key)) continue
-      // Once the request may have reached the host, resolve via the receipt.
-      if (!(await claimDraft(id, draft, false))) continue
-      if (data?.device !== device) return
-      sessionStorage.setItem(key, draft.requestId)
-      let result = await request(action, body)
+      // A lock may arrive after the phone sleeps or another tab withdraws
+      // this message. Claim and start sending without yielding in between.
+      let result = await withDraftLock(id, () => {
+        if (data?.device !== device || !navigator.onLine || !data.allow.includes(action) || sessionStorage.getItem(key))
+          return
+        const body = draft.outbox?.body
+        if (!body || !claimDraft(id, draft, false)) return
+        sessionStorage.setItem(key, draft.requestId)
+        return request(action, body)
+      })
+      if (!result) continue
       if (data?.device !== device || drafts.get(id) !== draft) return
       if (result.status === 'unknown') {
         const check = await receipt(run, draft.requestId)
@@ -166,7 +168,7 @@ function outboxView() {
     add(item, 'p', draft.message.slice(0, 100))
     if (draft.outbox)
       button(item, 'Return to drafts', async () => {
-        if (await claimDraft(id, draft, true)) render()
+        if (await withDraftLock(id, () => claimDraft(id, draft, true))) render()
       })
     else button(item, 'Check delivery', () => checkDelivery(run, draft.requestId))
   }

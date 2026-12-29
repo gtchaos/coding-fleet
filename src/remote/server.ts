@@ -199,7 +199,7 @@ export function gateway(
         try {
           if (!active(device)) return deny(403)
           let agent =
-            action === 'create' && availableAgents().includes(input.agent)
+            action === 'create' && !agents.busy() && availableAgents().includes(input.agent)
               ? agentRoute({ tool: input.agent })
               : undefined
           if (agent) {
