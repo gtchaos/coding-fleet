@@ -3,7 +3,7 @@ import { caller } from './caller.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
-import type { CheckRecord, Fields, Run, Task, Message, Fleet } from '../types.ts'
+import type { CheckRecord, Fields, Attempt, Task, Message, Run } from '../types.ts'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../governance/git.ts'
@@ -11,11 +11,11 @@ import { edit, read, task } from '../store/store.ts'
 import { ownCommand, autoAllow, mobileCommand } from '../governance/approval.ts'
 import { exited, answering, stalled, stalledAudit, stopRequested } from '../agents/agents.ts'
 
-export function actor(s: Fleet) {
+export function actor(s: Run) {
   const { role: who, turn } = caller()
   if (!who) return 'user'
   const t = who === 'leader' ? s.leader : task(s, who)
-  const last = t?.runs.at(-1)
+  const last = t?.attempts.at(-1)
   need(t?.state === 'running' && !!turn && (last?.id === turn || last?.live === turn), 'Stale sender or inbox')
   return who
 }
@@ -27,7 +27,7 @@ export function progressNote(dir: string, note: string) {
     need(who !== 'user' && who !== 'leader', 'Only active workers can report progress')
     const t = task(s, who)
     need(!t.userStopped, 'Worker stopped')
-    t.runs.at(-1)!.note = note
+    t.attempts.at(-1)!.note = note
     return { task: who, note }
   })
 }
@@ -73,7 +73,7 @@ export function messageFields({ subject, priority, threadId, payload }: Fields) 
 export function editMessage(
   dir: string,
   key: string | undefined,
-  fn: (s: Fleet, prior?: Message) => Message,
+  fn: (s: Run, prior?: Message) => Message,
   replyId?: string,
 ) {
   if (key !== undefined) validateKey(key)
@@ -105,7 +105,7 @@ export const report = (value: string) => value.replace(/\r\n?/g, '\n').replace(/
 
 /** CLI messages stay one line. The chat composer and agent reports may span several. */
 export function post(
-  s: Fleet,
+  s: Run,
   from: string,
   to: string,
   body: string,
@@ -140,7 +140,7 @@ export function post(
 }
 
 /** A process that died without reporting leaves the leader one event, so the work does not wait for a person to notice. */
-export function noteStalled(s: Fleet) {
+export function noteStalled(s: Run) {
   for (const t of s.tasks.filter(stalled)) {
     const key = 'stalled:' + answering(t)!.id
     if (s.mail?.some((m) => m.key === key)) continue
@@ -186,9 +186,9 @@ export function noteStalled(s: Fleet) {
 export interface Background {
   started(receipt: Fields): void
   /** Runs in the transaction that records the outcome, so neither is saved without the other. */
-  settled(s: Fleet, record: CheckRecord, originatingTurn?: string): void
+  settled(s: Run, record: CheckRecord, originatingTurn?: string): void
 }
-export function reportChecks(s: Fleet, from: string, record: CheckRecord & { run?: Run; review?: Fields }) {
+export function reportChecks(s: Run, from: string, record: CheckRecord & { reviewAttempt?: Attempt; review?: Fields }) {
   const passed = record.state === 'pass',
     findings: string[] = record.review?.findings ?? []
   post(
@@ -205,7 +205,11 @@ export function reportChecks(s: Fleet, from: string, record: CheckRecord & { run
     ).slice(0, 4000),
     record.attempt,
     from === 'review' ? 'audit_done' : 'checks_done',
-    { outcome: passed ? 'succeeded' : 'failed', phase: passed ? 'passed' : 'failed', failure: record.run?.failure },
+    {
+      outcome: passed ? 'succeeded' : 'failed',
+      phase: passed ? 'passed' : 'failed',
+      failure: record.reviewAttempt?.failure,
+    },
     true,
   )
 }
@@ -293,15 +297,15 @@ export function promptBatch(messages: Message[], limit = Infinity) {
   return batch
 }
 
-const untaken = (s: Fleet) =>
+const untaken = (s: Run) =>
   (s.mail ?? []).filter((m) => m.to === 'leader' && !m.turn && !m.ack && m.status !== 'cancelled')
 /** What the leader's next turn takes. An event held back starts no turn, but goes along with one that something else starts. */
-export const waiting = (s: Fleet, now = Date.now()) => {
+export const waiting = (s: Run, now = Date.now()) => {
   const mail = untaken(s)
   return mail.some((m) => !m.notBefore || Date.parse(m.notBefore) <= now) ? mail.sort(byPriority) : []
 }
 /** How long until an event the leader holds back for falls due, if nothing else waits. */
-export function resting(s: Fleet, now = Date.now()) {
+export function resting(s: Run, now = Date.now()) {
   if (s.leader?.state !== 'idle' || waiting(s, now).length) return 0
   const times = untaken(s).map((m) => Date.parse(m.notBefore!))
   return times.length ? Math.max(1, Math.min(...times) - now) : 0
@@ -316,7 +320,7 @@ export function reserve(messages: Message[], turn: string) {
 
 /** Why a worker's turn cannot count as finished, if mail says so: an instruction still wants its receipt, or a message
  *  sent to this turn while it worked was never read. Resuming delivers both. */
-export function owedMail(s: Fleet, name: string, turn: string) {
+export function owedMail(s: Run, name: string, turn: string) {
   const open = (s.mail ?? []).filter((m) => m.to === name && !m.ack)
   if (open.some((m) => m.required)) return 'Unacknowledged instruction. Resume and reconcile before finishing.'
   // An answer that came after its question timed out counts as well.
@@ -324,26 +328,26 @@ export function owedMail(s: Fleet, name: string, turn: string) {
     return 'A message arrived that this turn never read. Resume to deliver it.'
 }
 
-export function settle(s: Fleet, run: Run) {
+export function settle(s: Run, attempt: Attempt) {
   // No settled turn still owns a live session, including after its controller died.
-  delete run.mark
-  delete run.live
+  delete attempt.mark
+  delete attempt.live
   // The ACP process is gone. Keep the request in history without fabricating a human answer.
   for (const t of [s.leader, ...s.tasks]) {
     if (!t?.gate) continue
     const q = s.mail.find((m) => m.id === t.gate)
-    if (q?.permission && q.attempt === run.id) {
+    if (q?.permission && q.attempt === attempt.id) {
       q.status = 'cancelled'
       delete t.gate
     }
   }
   for (const m of s.mail ?? [])
-    if (m.turn === run.id && !m.ack) m.status = run.state === 'passed' ? 'unconfirmed' : 'uncertain'
+    if (m.turn === attempt.id && !m.ack) m.status = attempt.state === 'passed' ? 'unconfirmed' : 'uncertain'
 }
 
 /** A turn may end without a word about something only the leader can settle, while someone still waits for it. Offer it
  *  once more. After that the silence is the answer. */
-export function offerAgain(s: Fleet, turn: string) {
+export function offerAgain(s: Run, turn: string) {
   for (const m of s.mail ?? []) {
     if (m.turn !== turn || m.ack || m.previousTurns?.length) continue
     const sender = s.tasks.find((t) => t.id === m.from)
@@ -379,9 +383,9 @@ export function readDelivery(dir: string, id: string) {
   need(message, 'Unknown or foreign message')
   if (who !== 'user') {
     const owner = who === 'leader' ? state.leader : task(state, who)
-    need(message.to === who && message.turn === owner.runs.at(-1)?.id, 'Unknown or foreign message')
+    need(message.to === who && message.turn === owner.attempts.at(-1)?.id, 'Unknown or foreign message')
   }
-  return agentMessages([message], who === 'leader' && !!state.leader.runs.at(-1)?.live)[0]
+  return agentMessages([message], who === 'leader' && !!state.leader.attempts.at(-1)?.live)[0]
 }
 
 export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: Fields = {}) {
@@ -403,12 +407,12 @@ export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: 
     queued: take,
     exclude: take ? ['decision_gate', 'decision_resolved'] : undefined,
   }
-  function select(s: Fleet) {
+  function select(s: Run) {
     const who = actor(s)
     need((who === 'user' && !take) || s.mail.every((m) => visible(m, who)), 'Foreign inbox')
     if (take) {
       // A live process token spans several turns. Settle mail on the active turn.
-      const turn = who === 'user' ? 'user' : (who === 'leader' ? s.leader : task(s, who)).runs.at(-1)?.id
+      const turn = who === 'user' ? 'user' : (who === 'leader' ? s.leader : task(s, who)).attempts.at(-1)?.id
       need(turn, 'Missing inbox owner')
       reserve(s.mail, turn)
     }
@@ -425,7 +429,7 @@ function validateIds(ids: string[]) {
     'Supply 1–1000 distinct message IDs',
   )
 }
-function authorizeReceipts(s: Fleet) {
+function authorizeReceipts(s: Run) {
   const who = actor(s)
   for (const m of s.mail) {
     need(visible(m, who), 'Unknown or foreign message')
@@ -474,7 +478,7 @@ export function openGate(
     }
     need(!t.rejected || (approval && who === 'user'), 'Only a human may reopen a rejection for approval')
     need(!t.gate && t.state !== 'done', 'Task completed or already waiting for input')
-    const m = post(s, who, 'user', body, t.state === 'claimed' ? undefined : t.runs.at(-1)?.id, 'decision_gate', {
+    const m = post(s, who, 'user', body, t.state === 'claimed' ? undefined : t.attempts.at(-1)?.id, 'decision_gate', {
       task: name,
       key,
       options,
@@ -533,7 +537,7 @@ export function resolveGate(
     }
     need(t.gate === id, 'Stale decision')
     if (q.permission) {
-      const last = t.runs.at(-1)
+      const last = t.attempts.at(-1)
       const remote = typeof source === 'object'
       need(
         t.state === 'running' &&
@@ -571,7 +575,7 @@ export function resolveGate(
 }
 
 export function failedDispatch(t: Task, error: string) {
-  delete t.runLimit
+  delete t.attemptLimit
   t.state = 'dispatch_failed'
   if (!t.dispatchFailures) t.separateStartFailures = true
   t.dispatchFailures = (t.dispatchFailures ?? 0) + 1
@@ -586,7 +590,7 @@ export function failedDispatch(t: Task, error: string) {
 }
 
 // A handoff transfers unread mail and outstanding obligations, never uncertain effects.
-export function transferMail(s: Fleet, t: Task) {
+export function transferMail(s: Run, t: Task) {
   for (const m of s.mail ?? []) {
     if (m.to !== t.id || m.ack || m.kind !== 'message' || (m.turn && !m.required)) continue
     if (m.turn) (m.previousTurns ??= []).push(m.turn)
@@ -596,12 +600,12 @@ export function transferMail(s: Fleet, t: Task) {
   }
 }
 
-export function guidance(s: Fleet, t: Task) {
+export function guidance(s: Run, t: Task) {
   const decisions = (s.mail ?? [])
     .filter((m) => m.to === t.id && m.kind === 'decision_resolved' && !m.permission)
     .map((m) => ({ question: m.question, answer: m.body }))
   const from = t.transfer?.from,
-    prior = t.transfer && t.runs.find((r) => r.id === from)
+    prior = t.transfer && t.attempts.find((r) => r.id === from)
   const previous = prior && { vendor: prior.agent?.vendor, failure: prior.failure, changed: prior.changed }
   // The developer prepares its checkout and tests its own work with the commands delivery will run on the final commit.
   const commands = { setup: s.setup && Object.keys(s.setup).length ? s.setup : undefined, checks: s.checks }
@@ -638,9 +642,9 @@ export async function permission(
     // Keep a count beside the attempt so history shows how much ran without a human answer.
     const current = edit(dir, (state) => {
       const t: Fields = name === 'leader' ? state.leader : task(state, name)
-      const run = t?.runs.at(-1)
-      if (run?.id !== attempt || t.state !== 'running' || t.userStopped) return false
-      run.autoApproved = (run.autoApproved ?? 0) + 1
+      const latest = t?.attempts.at(-1)
+      if (latest?.id !== attempt || t.state !== 'running' || t.userStopped) return false
+      latest.autoApproved = (latest.autoApproved ?? 0) + 1
       return true
     })
     return current ? own : undefined
@@ -710,7 +714,7 @@ export async function askPermission(
   if (signal.aborted) return
   const gate = edit(dir, (s) => {
     const t: Fields = name === 'leader' ? s.leader : task(s, name)
-    if (t?.state !== 'running' || t.runs.at(-1)?.id !== attempt || t.gate || t.userStopped) return
+    if (t?.state !== 'running' || t.attempts.at(-1)?.id !== attempt || t.gate || t.userStopped) return
     if (key)
       need(
         !s.mail?.some((m) => m.key === key && m.attempt === attempt && m.permission),

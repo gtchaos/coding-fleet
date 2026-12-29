@@ -10,7 +10,7 @@ import { deliverNotice } from '../../orchestration/notify.ts'
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
 import { vendorList } from '../../agents/agents.ts'
-import type { Fields, Run } from '../../types.ts'
+import type { Fields, Attempt } from '../../types.ts'
 import type { Operation } from '../rpc/protocol.ts'
 
 // A foreground client can disappear while the module loads. Check before starting
@@ -24,7 +24,7 @@ async function loadCommand<T>(loading: Promise<T>) {
 /** `accept` answers the caller while the operation goes on. The caller may then leave without ending it. */
 export async function perform(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, args: a, dir } = request
-  const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_NAME: fleet } = process.env
+  const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_RUN: run } = process.env
   if (cmd === 'remoteCode') {
     const { remoteCode } = await loadCommand(import('../../orchestration/remote-code.ts'))
     return remoteCode(a)
@@ -42,7 +42,7 @@ export async function perform(request: Operation, accept?: (receipt: Fields) => 
     need(role === 'leader', 'Worker cannot coordinate')
     need(!['start', 'wake', 'approve'].includes(cmd), 'Recursive leader disabled')
     need(!a.once && !a.permissions && !a.vendors && !a.publish, 'Only a user can set startup policy')
-    need(!fleet || (cmd === 'init' ? a.fleet === fleet : basename(dir) === fleet), 'Wrong fleet')
+    need(!run || (cmd === 'init' ? a.run === run : basename(dir) === run), 'Wrong Run')
   }
   if (role)
     return guardFirstWrite(
@@ -67,7 +67,7 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
   if (cmd === 'init') {
     need(name, 'Supply a plan file')
     const plan = json(name)
-    need(!a.fleet || a.fleet === plan.name, 'Fleet name mismatch')
+    need(!a.run || a.run === plan.name, 'Run name mismatch')
     need(a.publish !== 'merge', 'Use --publish merge when starting a managed Run')
     if (role && turn) actor(read(location(repo, plan.name).dir!))
     result = init(repo, plan, vendorList(a.vendors), { permissions: a.permissions, autoPublish: a.publish })
@@ -87,7 +87,7 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
           // The receipt arrives before checks or even preflight can fail. Credit the
           // original turn only once the audit passes, even if a later turn has begun.
           if (cmd === 'audit' && record.state === 'pass' && originatingTurn) {
-            const owner = s.leader?.runs.find((r: Run) => r.id === originatingTurn)
+            const owner = s.leader?.attempts.find((r: Attempt) => r.id === originatingTurn)
             if (owner) owner.progressed = true
           }
           reportChecks(s, cmd === 'audit' ? 'review' : name!, record)
@@ -114,7 +114,7 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
 /** Count a command that moved the work, for as long as the turn that ran it lasts. */
 function countWork(dir: string, turn: string) {
   edit(dir, (s) => {
-    const last = s.leader?.runs.at(-1)
+    const last = s.leader?.attempts.at(-1)
     if (s.leader?.state === 'running' && (last?.id === turn || last?.live === turn))
       s.leader.actions = (s.leader.actions ?? 0) + 1
   })
@@ -192,8 +192,8 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     case 'resume':
     case 'dispatch': {
       if (!a.dispatch) return launch(dir, name, a, cmd)
-      const { dispatchedRun } = await loadCommand(import('../../orchestration/dispatch.ts'))
-      return dispatchedRun(dir, name, a)
+      const { dispatchedAttempt } = await loadCommand(import('../../orchestration/dispatch.ts'))
+      return dispatchedAttempt(dir, name, a)
     }
     default:
       throw Error('Unknown Run operation')

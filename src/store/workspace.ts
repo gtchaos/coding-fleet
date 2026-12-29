@@ -1,4 +1,4 @@
-import type { Fleet } from '../types.ts'
+import type { Run } from '../types.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -80,12 +80,12 @@ export function requireProject(ws: ReturnType<typeof workspace>) {
 }
 
 // Folder history stays readable after git init. It cannot inherit a different base or delivery evidence.
-export function requireGitRun(s: Fleet) {
+export function requireGitRun(s: Run) {
   need(s.base, 'Folder mode. Start a new Run in a Git repository with a commit to use this action.')
   requireVersion(s.root)
 }
 
-export function requirePlan(s: Fleet) {
+export function requirePlan(s: Run) {
   requireGitRun(s)
   need(s.ref, 'Initialize a plan first')
 }

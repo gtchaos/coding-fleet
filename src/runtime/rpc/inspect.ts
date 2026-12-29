@@ -3,7 +3,7 @@ import { basename } from 'node:path'
 import { workspace } from '../../store/workspace.ts'
 import { callRuntime } from './client.ts'
 
-export function inspector(repo: string, fleet?: string) {
+export function inspector(repo: string, run?: string) {
   let ws: ReturnType<typeof workspace> | undefined
   return async function inspect<T = Fields>(
     op: string,
@@ -15,7 +15,7 @@ export function inspector(repo: string, fleet?: string) {
       {
         method: 'inspect',
         workspace: (ws ??= workspace(repo)),
-        fleet: options.dir ? basename(options.dir) : fleet,
+        run: options.dir ? basename(options.dir) : run,
         name,
         role: process.env.FLEET_ROLE,
         turn: process.env.FLEET_TURN,

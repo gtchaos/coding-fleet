@@ -34,8 +34,8 @@ export function composer(
   let choosePermissions = false
   function startNewRun(goal: string, agent: Route | undefined, fresh = false, images?: DraftImage[]) {
     const opts = fresh
-      ? { ...ui.options, fleet: undefined, publish: undefined, key: undefined }
-      : { ...ui.options, fleet: undefined }
+      ? { ...ui.options, run: undefined, publish: undefined, key: undefined }
+      : { ...ui.options, run: undefined }
     const draft = !ui.dir && !fresh ? ui.conversations.get(ui.chat) : undefined
     function start(permissions: 'ask' | 'auto', remember = false) {
       const selected = agent ?? choose(ui.repo, { ...opts, catalog: ui.catalog })

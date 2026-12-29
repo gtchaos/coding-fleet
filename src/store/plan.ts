@@ -60,7 +60,7 @@ export function planTasks(list: PlannedTask[]) {
       skills,
       agent: route(agent),
       state: 'pending',
-      runs: [],
+      attempts: [],
     })
   }
   return tasks
@@ -192,5 +192,5 @@ export function init(
     Object.assign(state, { permissions: policy.permissions ?? 'auto', autoPublish: policy.autoPublish })
     save(dir, state)
   }
-  return { fleet: name, base: sha, tasks: tasks.map((t) => t.id), ...(complex ? { next: 'fleet audit --design' } : {}) }
+  return { run: name, base: sha, tasks: tasks.map((t) => t.id), ...(complex ? { next: 'fleet audit --design' } : {}) }
 }

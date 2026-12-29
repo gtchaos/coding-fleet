@@ -11,7 +11,7 @@ export function loadTasks(db: DatabaseSync, run: string) {
     .prepare(`SELECT t.id,t.name,t.status,t.data,c.id AS claim,c.pid,c.started_at
     FROM tasks t LEFT JOIN task_claims c ON c.task_id=t.id WHERE run_id=? ORDER BY position`)
     .all(run) as Fields[]) {
-    const task: Task = { ...JSON.parse(row.data), id: row.name, state: row.status, after: [], runs: [] }
+    const task: Task = { ...JSON.parse(row.data), id: row.name, state: row.status, after: [], attempts: [] }
     if (row.claim) task.dispatch = { id: row.claim, pid: row.pid, startedAt: row.started_at }
     tasks.set(row.id, task)
   }
@@ -27,7 +27,7 @@ export function loadTasks(db: DatabaseSync, run: string) {
     .all(run) as Fields[])
     tasks
       .get(row.task_id)!
-      .runs.push({ ...JSON.parse(row.data), id: row.id, ...(row.status === null ? {} : { state: row.status }) })
+      .attempts.push({ ...JSON.parse(row.data), id: row.id, ...(row.status === null ? {} : { state: row.status }) })
   return [...tasks.values()]
 }
 
@@ -45,13 +45,13 @@ export function saveTasks(db: DatabaseSync, run: string, tasks: Task[], previous
       db.prepare('DELETE FROM task_dependencies WHERE task_id=?').run(ids.get(t.id))
   for (const t of previous)
     if (!names.has(t.id)) {
-      need(t.state === 'pending' && !t.runs.length, 'Cannot remove an assigned task')
+      need(t.state === 'pending' && !t.attempts.length, 'Cannot remove an assigned task')
       db.prepare('DELETE FROM tasks WHERE id=?').run(ids.get(t.id))
       ids.delete(t.id)
     }
   tasks.forEach((t, i) => {
     if (equal(t, previous[i])) return
-    const { id: name, state, after, runs, dispatch, ...data } = t
+    const { id: name, state, after, attempts, dispatch, ...data } = t
     const id = ids.get(name) ?? generateId('task')
     ids.set(name, id)
     db.prepare(`INSERT INTO tasks(id,run_id,name,position,status,data) VALUES(?,?,?,?,?,?)

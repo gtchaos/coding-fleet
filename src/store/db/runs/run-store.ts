@@ -4,7 +4,7 @@ import { checkBinding } from './binding.ts'
 import { directory, homeKey } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
-import type { Fields, Fleet } from '../../../types.ts'
+import type { Fields, Run } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
@@ -51,7 +51,7 @@ export function snapshot(db: DatabaseSync, dir: string, mail: Projection, reques
   need(row, 'Unknown Run')
   need(row.directory === directory(dir), 'Run directory changed')
   checkBinding(dir, row.id)
-  const state: Fleet = {
+  const state: Run = {
     ...JSON.parse(row.metadata),
     name: row.name,
     updated: row.updated_at,

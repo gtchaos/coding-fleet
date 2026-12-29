@@ -1,6 +1,6 @@
 # Developing Coding Fleet
 
-[Design](design.md) · [Contributor guide](../AGENTS.md) · [User guide](guide.md)
+[Design](design.md) · [Glossary](glossary.md) · [Contributor guide](../AGENTS.md) · [User guide](guide.md)
 
 Follow the [source setup](../README.md#development) first.
 

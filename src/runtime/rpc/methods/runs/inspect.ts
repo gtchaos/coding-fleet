@@ -1,5 +1,5 @@
 import { loadRun } from '../../../../store/db/runs/run-store.ts'
-import type { Fields, Fleet, Run } from '../../../../types.ts'
+import type { Fields, Run, Attempt } from '../../../../types.ts'
 import { need, text } from '../../../../governance/git.ts'
 import {
   activity,
@@ -22,41 +22,42 @@ import type { RuntimeRequest } from '../../protocol.ts'
 export async function locate(ws: ReturnType<typeof selectRuns>, options: Fields) {
   const { list, runDir } = ws
   const { cmd, resume } = options
-  let fleet = options.fleet
+  let run = options.run
   if (resume) {
-    fleet = !list.includes(resume) && /^[0-9a-f]{8}$/i.test(resume) ? 'run-' + resume.toLowerCase() : resume
-    need(list.includes(fleet), 'Unknown Run. Use fleet list to find a saved Run in this workspace.')
+    run = !list.includes(resume) && /^[0-9a-f]{8}$/i.test(resume) ? 'run-' + resume.toLowerCase() : resume
+    need(list.includes(run), 'Unknown Run. Use fleet list to find a saved Run in this workspace.')
   }
-  if (cmd === 'tui' && !fleet) {
+  if (cmd === 'tui' && !run) {
     if (options.chatFirst || !list.length) return ''
-    if (list.length > 1) fleet = (await listRuns(ws)).find((r) => r.state !== 'unavailable')?.fleet
+    if (list.length > 1) run = (await listRuns(ws)).find((r) => r.state !== 'unavailable')?.run
   }
   if (!list.length && ['audit', 'gate', 'pr', 'claim', 'dispatch', 'fork'].includes(cmd)) requireProject(ws)
   need(
-    fleet || list.length === 1,
+    run || list.length === 1,
     list.length
       ? 'Select ' + (cmd === 'tui' ? '--resume ID' : '--run NAME') + ' from ' + list.join(', ')
       : 'No runs here. Use fleet run GOAL.',
   )
-  const key = fleet ?? list[0]
+  const key = run ?? list[0]
   need(list.includes(key), 'Unknown fleet')
   return runDir(key)
 }
 
-export function participantDetails(s: Fleet, row: Fields) {
-  const runs: Run[] = (row.task === 'leader' ? s.leader : s.tasks.find((t) => t.id === row.task))?.runs ?? []
-  const run = runs.at(-1)
+export function participantDetails(s: Run, row: Fields) {
+  const attempts: Attempt[] =
+    (row.task === 'leader' ? s.leader : s.tasks.find((t) => t.id === row.task))?.attempts ?? []
+  const attempt = attempts.at(-1)
   return {
     usage: participantUsage(s, row),
     lines: liveActivity(s, row.task, 6),
-    current: run && row.state === 'running' ? activity(run) : { stats: recordedUsage(run), lines: [] },
-    tools: run && row.state === 'running' ? activity(run, true).lines : [],
+    current: attempt && row.state === 'running' ? activity(attempt) : { stats: recordedUsage(attempt), lines: [] },
+    tools: attempt && row.state === 'running' ? activity(attempt, true).lines : [],
   }
 }
 
 // Reuse the immutable state while polling a busy log. A cache miss reads
 // the saved Run, and a matching client revision never needs the mail again.
-const screens = new Map<string, { state: Fleet; version: string }>()
+const screens = new Map<string, { state: Run; version: string }>()
 export async function screen(dir: string, known?: string, gitPath?: string) {
   const { forkNames } = await import('../../../../terminal/host.ts')
   let saved = screens.get(dir)
@@ -80,20 +81,20 @@ export async function screen(dir: string, known?: string, gitPath?: string) {
     row.details = participantDetails(state, row)
   }
   if (version === known) return { version, positions, forks, next }
-  const history = [...(state.leader?.runs ?? []), ...state.tasks.flatMap((t) => t.runs)]
-    .filter((r: Run) => r.state !== 'running' && r.log)
-    .map((r: Run) => [r.id, record(r)] as const)
+  const history = [...(state.leader?.attempts ?? []), ...state.tasks.flatMap((t) => t.attempts)]
+    .filter((r: Attempt) => r.state !== 'running' && r.log)
+    .map((r: Attempt) => [r.id, record(r)] as const)
   return { version, positions, forks, next, state, history }
 }
 
 export async function inspect(
-  { workspace, args: a, name, fleet, role, turn }: RuntimeRequest,
+  { workspace, args: a, name, run, role, turn }: RuntimeRequest,
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
   const ws = selectRuns(
     workspace,
-    a.op === 'list' || a.resume ? undefined : fleet,
+    a.op === 'list' || a.resume ? undefined : run,
     ['list', 'observe', 'chatHistory'].includes(a.op),
   )
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
@@ -124,10 +125,10 @@ export async function inspect(
     need(!role, 'Only a user can list Runs')
     return listRuns(ws)
   }
-  const dir = await locate(ws, { ...a, fleet })
+  const dir = await locate(ws, { ...a, run })
   if (a.op === 'locate') return dir
   if (role) {
-    need(text(turn) && text(fleet), 'Missing active turn')
+    need(text(turn) && text(run), 'Missing active turn')
     if (role === 'review') {
       const audit = loadRun(dir, 'none').state.audits.at(-1)
       need(audit?.state === 'running' && audit.id === turn, 'Stale reviewer')
@@ -161,15 +162,15 @@ export async function inspect(
     }
     case 'progress': {
       const state = loadRun(dir, 'none').state
-      const run = state.leader?.runs.at(-1)
-      const steps = run && Number.isSafeInteger(a.offset) ? progressSteps(run) : []
-      const offset = run?.id === a.after && a.offset >= 0 && a.offset <= steps.length ? a.offset : 0
+      const turn = state.leader?.attempts.at(-1)
+      const steps = turn && Number.isSafeInteger(a.offset) ? progressSteps(turn) : []
+      const offset = turn?.id === a.after && a.offset >= 0 && a.offset <= steps.length ? a.offset : 0
       return {
         name: state.name,
         pr: state.pr,
         state: state.leader?.state,
         tool: state.leader?.agent.tool,
-        id: run?.id,
+        id: turn?.id,
         steps: steps.slice(offset),
         total: steps.length,
       }

@@ -89,7 +89,7 @@ test('codex app-server live session stays warm across two turns and streams toke
   const session = await openLiveSession(
     route({ tool: 'codex' }),
     r.cwd,
-    { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: 'live-tok', FLEET_NAME: 'demo' },
+    { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: 'live-tok', FLEET_RUN: 'demo' },
     { auto: true, token: 'live-tok' },
   )
   t.after(() => session.close())
@@ -165,7 +165,7 @@ test('claude stream-json live session stays warm across two turns and streams pa
   const session = await openLiveSession(
     route({ tool: 'claude' }),
     r.cwd,
-    { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: 'live-tok', FLEET_NAME: 'demo' },
+    { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: 'live-tok', FLEET_RUN: 'demo' },
     { auto: true, token: 'live-tok' },
   )
   t.after(() => session.close())
@@ -282,7 +282,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid!
   edit(dir, (s) => {
     s.leader.state = 'running'
-    s.leader.runs.push({
+    s.leader.attempts.push({
       id: 'stale-run',
       owner: deadPid,
       pid: deadPid,
@@ -306,7 +306,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   control(dir, 'leader', { attempt: 'stale-run' }, 'stop')
   assert.equal(read(dir).leader.state, 'blocked')
   assert.equal(read(dir).leader.userStopped, true)
-  assert.equal(read(dir).leader.runs.at(-1).evidence, 'confirmed')
+  assert.equal(read(dir).leader.attempts.at(-1).evidence, 'confirmed')
   assert.equal(leaderBlockReason(view(dir, 'leader').tasks[0]), undefined)
   assert.throws(() => send(dir, 'leader', 'blocked cli'), /Leader paused/)
 
@@ -322,7 +322,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
 
   // Even if an older persisted run had `evidence:'unverified'`, chatSendLeader + wake resumes the prior confirmed session.
   edit(dir, (s) => {
-    s.leader.runs.at(-1).evidence = 'unverified'
+    s.leader.attempts.at(-1).evidence = 'unverified'
   })
   const prevPath = process.env.PATH
   process.env.PATH = r.env.PATH
@@ -334,7 +334,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   assert.equal(read(dir).leader.userStopped, undefined)
   const woken = await wake(dir)
   assert.equal(woken.lastTurn, 'passed')
-  assert.equal(read(dir).leader.runs.at(-1).session, sid)
+  assert.equal(read(dir).leader.attempts.at(-1).session, sid)
 
   // 3. Stale leader can be continued directly from chat without manual `s -> y` first.
   const deadPid2 = spawnSync(process.execPath, ['-e', '']).pid!
@@ -342,7 +342,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   fs.writeFileSync(staleLog2, JSON.stringify({ type: 'session', sid }) + '\n')
   edit(dir, (s) => {
     s.leader.state = 'running'
-    s.leader.runs.push({
+    s.leader.attempts.push({
       id: 'stale-run-2',
       owner: deadPid2,
       pid: deadPid2,
@@ -361,29 +361,29 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   assert.equal(leaderBlockReason(view(dir, 'leader').tasks[0]), undefined)
   chatSendLeader(dir, 'recover directly')
   assert.equal(read(dir).leader.state, 'idle')
-  assert.equal(read(dir).leader.runs.at(-1).state, 'interrupted')
+  assert.equal(read(dir).leader.attempts.at(-1).state, 'interrupted')
 
   // 4. Hard blocks (login_required, quota_exhausted, mismatch) remain strictly read-only and refused.
   for (const [patch, pattern] of [
     [
       (s: any) => {
         s.leader.state = 'blocked'
-        s.leader.runs.at(-1).failure = 'login_required'
+        s.leader.attempts.at(-1).failure = 'login_required'
       },
       /Sign in locally/,
     ],
     [
       (s: any) => {
         s.leader.state = 'blocked'
-        s.leader.runs.at(-1).failure = 'quota_exhausted'
+        s.leader.attempts.at(-1).failure = 'quota_exhausted'
       },
       /Quota exhausted/,
     ],
     [
       (s: any) => {
         s.leader.state = 'blocked'
-        s.leader.runs.at(-1).failure = undefined
-        s.leader.runs.at(-1).evidence = 'mismatch'
+        s.leader.attempts.at(-1).failure = undefined
+        s.leader.attempts.at(-1).evidence = 'mismatch'
       },
       /Session conflict/,
     ],
@@ -462,7 +462,7 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
   const final = read(dir)
   assert.equal(final.leader.state, 'idle')
   assert.equal(final.leader.userStopped, undefined)
-  assert.equal(final.leader.runs.at(-1).session, sid)
+  assert.equal(final.leader.attempts.at(-1).session, sid)
 })
 
 // Holds each turn open until the test creates a file, like a leader that is still thinking.
@@ -856,7 +856,7 @@ test('local shell Tab, /ps and Ctrl+C leave a live leader turn and its mailbox a
   screen.type('\x04')
   assert.equal(await screen.exited, 0)
   const state = r.call('history')
-  assert.equal(state.leader.runs.length, 1)
+  assert.equal(state.leader.attempts.length, 1)
   assert.deepEqual(
     state.mail.filter((m: any) => m.from === 'user').map((m: any) => m.body),
     ['ordinary request'],
@@ -947,9 +947,9 @@ test('closing the dashboard leaves the leader working through its turn and the m
   first.type('\x04')
   assert.equal(await first.exited, 0)
   assert.match(first.raw(), /The leader keeps working/)
-  const name = r.call('list')[0].fleet,
+  const name = r.call('list')[0].run,
     dir = path.join(r.cwd, '.git/fleet-node', name)
-  const { owner, pid, id } = read(dir).leader.runs[0]
+  const { owner, pid, id } = read(dir).leader.attempts[0]
   assert.equal(read(dir).leader.state, 'running')
 
   // A new dashboard must not claim the running turn until the user resumes it.
@@ -959,7 +959,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const blank = await second.see('Ask a question')
   assert.doesNotMatch(blank, /build it|working on it|Working \(/)
   assert.equal(r.call('list').length, 1)
-  assert.equal(read(dir).leader.runs[0].owner, owner)
+  assert.equal(read(dir).leader.attempts[0].owner, owner)
   second.type('/resume\r')
   await second.see('Open a run')
   second.type('\r')
@@ -972,14 +972,14 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.doesNotMatch(busy, /no plan yet/)
   second.type('\x04')
   assert.equal(await second.exited, 0)
-  assert.deepEqual([read(dir).leader.state, read(dir).leader.runs.length], ['running', 1])
+  assert.deepEqual([read(dir).leader.state, read(dir).leader.attempts.length], ['running', 1])
 
   fs.writeFileSync(go, '')
-  await until(() => read(dir).leader.runs.length === 2 && read(dir).leader.state === 'idle')
+  await until(() => read(dir).leader.attempts.length === 2 && read(dir).leader.state === 'idle')
   const s = read(dir)
-  assert.equal(s.leader.runs[0].id, id)
+  assert.equal(s.leader.attempts[0].id, id)
   assert.deepEqual(
-    s.leader.runs.map((run: { state: string }) => run.state),
+    s.leader.attempts.map((run: { state: string }) => run.state),
     ['passed', 'passed'],
   )
   assert.deepEqual(
@@ -1025,7 +1025,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.match(done, /Nothing is running\. Your move\./)
   third.type('\x04')
   assert.equal(await third.exited, 0)
-  assert.equal(read(dir).leader.runs.length, 2)
+  assert.equal(read(dir).leader.attempts.length, 2)
   assert.equal(
     fs
       .readFileSync(starts + '.prompts', 'utf8')
@@ -1052,15 +1052,15 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   await s.see('working on it')
   s.type('\x04')
   await s.exited
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].fleet)
-  const { owner } = read(dir).leader.runs[0]
+  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const { owner } = read(dir).leader.attempts[0]
   r.call('stop', 'leader')
   await until(() => read(dir).leader.state === 'blocked' && !running(owner))
   const { leader } = read(dir)
   assert.equal(leader.userStopped, true)
-  assert.equal(leader.runs[0].state, 'interrupted')
+  assert.equal(leader.attempts[0].state, 'interrupted')
   r.call('wake')
-  assert.equal(read(dir).leader.runs.length, 1)
+  assert.equal(read(dir).leader.attempts.length, 1)
 })
 
 test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next message', {
@@ -1088,7 +1088,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   await s.see('esc to interrupt')
   s.type('!sleep 15\r')
   await s.see('Local · Running')
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].fleet)
+  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
   s.type('\x1b')
   // The conversation stays on screen with its editor. Nothing asks the person to act.
   const stopped = await s.see('Interrupted · send a message to continue')
@@ -1098,13 +1098,13 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   s.type('\x03')
   await s.see('Local · Interrupted')
   await until(() => read(dir).leader.state === 'blocked')
-  assert.deepEqual([read(dir).leader.userStopped, read(dir).leader.runs[0].state], [true, 'interrupted'])
+  assert.deepEqual([read(dir).leader.userStopped, read(dir).leader.attempts[0].state], [true, 'interrupted'])
   // Esc with nothing running does nothing, and the next message continues the same session.
   s.type('\x1b')
   await wait(200) // Typed at once, Esc and a letter would read as Alt and that letter.
   s.type('go on\r')
   await s.see('❯ go on')
-  await until(() => read(dir).leader.runs.length === 2 && read(dir).leader.state === 'running')
+  await until(() => read(dir).leader.attempts.length === 2 && read(dir).leader.state === 'running')
   await until(() => fs.readFileSync(starts, 'utf8').trim().split('\n').length === 2)
   s.type('half a thought')
   await s.see('half a thought')
@@ -1119,7 +1119,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   await s.see('Press Ctrl+C again to quit')
   s.type('\x03')
   assert.equal(await s.exited, 0)
-  assert.equal(read(dir).leader.runs[1].session, read(dir).leader.runs[0].session)
+  assert.equal(read(dir).leader.attempts[1].session, read(dir).leader.attempts[0].session)
 })
 
 test('attach observes the current turn and leaves its only writer running', {
@@ -1136,8 +1136,8 @@ test('attach observes the current turn and leaves its only writer running', {
   await s.see('Ask a question')
   s.type('build it\r')
   await s.see('working on it')
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].fleet)
-  const { owner, pid } = read(dir).leader.runs[0]
+  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const { owner, pid } = read(dir).leader.attempts[0]
   s.type('/attach\r')
   await s.see('Observing leader')
   const observer = openScreen('node "' + cli + '" attach', 110, 20, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
@@ -1148,7 +1148,7 @@ test('attach observes the current turn and leaves its only writer running', {
   await s.see('finished turn-1')
   assert.equal(await observer.exited, 0)
   const { leader } = read(dir)
-  assert.deepEqual([leader.runs[0].state, leader.attachment], ['passed', undefined])
+  assert.deepEqual([leader.attempts[0].state, leader.attachment], ['passed', undefined])
   assert.match(r.invoke('attach').stderr, /already controlled/)
   s.type('\x04')
   assert.equal(await s.exited, 0)
@@ -1477,11 +1477,11 @@ test('under --permissions ask a live leader waits for the decision a person reco
     )
     assert.equal(r.call('status', 'leader').tasks[0].state, 'input_required')
     // The limit covers the agent's work. A person may take longer than the whole turn.
-    assert.equal(read(dir).leader.runs.at(-1).state, 'running')
+    assert.equal(read(dir).leader.attempts.at(-1).state, 'running')
     r.call('gates', 'resolve', gate.id, '--message', choice)
     await exited
     const { leader, mail } = read(dir),
-      run = leader.runs.at(-1)
+      run = leader.attempts.at(-1)
     assert.deepEqual(
       [leader.state, leader.gate, run.state, run.answer],
       ['idle', undefined, 'passed', 'the person said ' + decision],
@@ -1521,7 +1521,7 @@ test('a session is handed over only while its leader is idle, and the answer nev
   )
   t.after(() => leader.detach())
   await until(() => read(dir).leader.state === 'running' && leader.stream.progress, 'the turn to start')
-  const { owner, pid } = read(dir).leader.runs.at(-1)
+  const { owner, pid } = read(dir).leader.attempts.at(-1)
   // The turn keeps its only writer. The caller hears so at once and goes on watching.
   const asked = Date.now()
   assert.equal(await leader.release(), false)
@@ -1529,7 +1529,7 @@ test('a session is handed over only while its leader is idle, and the answer nev
   assert.ok(leader.connected && running(owner) && running(pid))
   fs.writeFileSync(go, '')
   await until(() => read(dir).leader.state === 'idle', 'the turn to finish')
-  assert.equal(read(dir).leader.runs.at(-1).answer, 'finished turn-1')
+  assert.equal(read(dir).leader.attempts.at(-1).answer, 'finished turn-1')
   assert.equal(await leader.release(), true)
   assert.equal(leader.connected, false)
   await until(() => !running(owner) && !running(pid), 'the host and its agent to exit')
@@ -1568,7 +1568,7 @@ test('/new keeps the blank chat and draft when an earlier creation finishes late
       if (!name) return false
       try {
         const run = read(path.join(home, name)).leader
-        return run.runs.length === 1 && run.state === 'idle'
+        return run.attempts.length === 1 && run.state === 'idle'
       } catch {
         return false
       }

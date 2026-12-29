@@ -1,7 +1,7 @@
 import { callHost } from '../runtime/jobs/actions.ts'
 import type { FollowAction } from '../runtime/rpc/protocol.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Fields, Fleet } from '../types.ts'
+import type { Fields, Run } from '../types.ts'
 import { alive } from '../agents/agents.ts'
 import { gate, requireDetached } from '../governance/audit.ts'
 import { commit, need } from '../governance/git.ts'
@@ -49,20 +49,20 @@ export function reviewAction(p: Fields, head: string) {
 
 /** The first host can die between saving the PR and claiming the monitor. A replacement
  * still has to win the same exclusive claim as every other host. */
-export const unwatched = (s: Fleet) =>
+export const unwatched = (s: Run) =>
   s.autoPublish === 'merge' &&
   !!s.follow?.url &&
   s.pr?.url === s.follow.url &&
   !finished.includes(s.follow.phase) &&
   (!s.follow.pid || !alive(s.follow.pid, s.follow.startedAt))
 const finished = ['paused', 'merged', 'closed', 'exhausted', 'failed']
-function updateReview(s: Fleet, p: Fields) {
+function updateReview(s: Run, p: Fields) {
   const state = p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state
   const { ci } = checks(state ? [{ state }] : [])
   Object.assign(s.pr, { state: p.state, review: p.reviewDecision || 'none', ci, updated: new Date().toISOString() })
 }
 
-function current(s: Fleet) {
+function current(s: Run) {
   const f = s.follow
   need(s.autoPublish === 'merge' && f && s.pr?.url === f.url, 'No authorized PR to follow')
   return f

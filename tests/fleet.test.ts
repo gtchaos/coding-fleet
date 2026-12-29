@@ -180,7 +180,7 @@ test('CLI worker stop, resume, logs, diff, independent agy audit and exact gate'
   )
   assert.equal((await done)[0], 1)
   assert.equal(r.call('status').progress.nextAction, 'user_stopped')
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo' })
   assert.match(r.fail('resume', 'api').message, /Stopped by user/)
   assert.match(
     r.fail('handoff', 'api', '--agent', 'codex', '--effort', 'high', '--summary', 'retry').message,
@@ -303,13 +303,13 @@ test('controller loss keeps worker evidence and never relaunches on recover', (t
   const state = r.call('history')
   const current = state.tasks[0]
   current.state = 'running'
-  Object.assign(current.runs[0], { state: 'running', session: null, owner: 2147483600, pid: 2147483600 })
+  Object.assign(current.attempts[0], { state: 'running', session: null, owner: 2147483600, pid: 2147483600 })
   r.replaceState(state)
   const recovered = r.call('recover', 'api')
   assert.equal(recovered.session, result.session)
   assert.equal(recovered.state, 'interrupted')
   r.fail('recover', 'api')
-  assert.equal(r.call('history').tasks[0].runs.length, 1)
+  assert.equal(r.call('history').tasks[0].attempts.length, 1)
 })
 test('no fresh session on timeout without ID, no unapproved route', (t) => {
   const r = repo(t)
@@ -486,10 +486,10 @@ for (const mode of ['auto', 'ask'])
       r.invoke('dispatch', 'api', '--wait', '--json')
       r.invoke('dispatch', 'web', '--wait', '--json')
       const [api, web] = r.call('history').tasks
-      assert.equal(api.runs[0].argv.includes('bypassPermissions'), mode === 'auto')
-      assert.equal(api.runs[0].argv.includes('--permission-mode'), mode === 'auto')
+      assert.equal(api.attempts[0].argv.includes('bypassPermissions'), mode === 'auto')
+      assert.equal(api.attempts[0].argv.includes('--permission-mode'), mode === 'auto')
       assert.equal(
-        web.runs[0].argv[web.runs[0].argv.indexOf('--sandbox') + 1],
+        web.attempts[0].argv[web.attempts[0].argv.indexOf('--sandbox') + 1],
         mode === 'auto' ? 'danger-full-access' : 'workspace-write',
       )
     },
@@ -587,7 +587,7 @@ test('pinned commands prepare the audit checkout, run without Fleet identity and
     checks: {
       // Passes only in the checkout the setup prepared, and only as the project's own program.
       unit: node(
-        "require('fs').readFileSync('deps/ready');process.exit(['FLEET_ROLE','FLEET_TURN','FLEET_NAME'].some(k=>process.env[k])?1:0)",
+        "require('fs').readFileSync('deps/ready');process.exit(['FLEET_ROLE','FLEET_TURN','FLEET_RUN'].some(k=>process.env[k])?1:0)",
       ),
     },
   }

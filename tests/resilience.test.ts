@@ -6,7 +6,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { repo, sid, task, until } from './helpers.ts'
-import type { Fields, Fleet, Run } from '../src/types.ts'
+import type { Fields, Run, Attempt } from '../src/types.ts'
 import { stalled } from '../src/agents/agents.ts'
 import { classifyFailure } from '../src/agents/stream.ts'
 import { callers } from '../src/orchestration/caller.ts'
@@ -89,7 +89,7 @@ function managed(t: Parameters<typeof repo>[0], fields: Fields = {}) {
   r.init({ tasks: [{ ...task('api', codex), paths: ['api', 'README'] }], ...fields })
   process.env.PATH = r.env.PATH
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
-  const change = (fn: (s: Fleet) => void) => edit(dir, (s) => void fn(s))
+  const change = (fn: (s: Run) => void) => edit(dir, (s) => void fn(s))
   const go = () => fs.writeFileSync(path.join(r.tmp, 'go'), '')
   const turns = () =>
     fs.existsSync(path.join(r.tmp, 'turns')) ? fs.readFileSync(path.join(r.tmp, 'turns'), 'utf8').split('\n') : []
@@ -97,15 +97,15 @@ function managed(t: Parameters<typeof repo>[0], fields: Fields = {}) {
   return { ...r, dir, change, go, turns, heard, state: () => read(dir) }
 }
 /** Give the Run an idle leader that has not had a turn yet. */
-function lead(r: Repo & { change(fn: (s: Fleet) => void): void }, runs: Partial<Run>[] = []) {
+function lead(r: Repo & { change(fn: (s: Run) => void): void }, attempts: Partial<Attempt>[] = []) {
   r.change((s) => {
     const agent = { tool: 'codex', vendor: 'openai', provider: 'openai', binary: path.join(r.bin, 'codex') }
-    s.leader = { id: 'leader', state: 'idle', goal: 'g', timeout: 60, runs, agent } as Fleet['leader']
+    s.leader = { id: 'leader', state: 'idle', goal: 'g', timeout: 60, attempts: attempts, agent } as Run['leader']
   })
 }
-function work(s: Fleet, owner: number, id = 'w1') {
+function work(s: Run, owner: number, id = 'w1') {
   s.tasks[0].state = 'running'
-  s.tasks[0].runs.push({ id, owner, state: 'running', startedAt: at(), log: '/nowhere' } as Run)
+  s.tasks[0].attempts.push({ id, owner, state: 'running', startedAt: at(), log: '/nowhere' } as Attempt)
 }
 const wake = (r: { dir: string; env: NodeJS.ProcessEnv }) =>
   callRuntime({ method: 'job', dir: r.dir, job: { kind: 'wake' }, env: { ...r.env } })
@@ -122,10 +122,10 @@ test('a result outlives a busy Run and the Runtime that was taking it', { timeou
   process.kill(Number(owner.split('.')[0]), 'SIGKILL')
   release()
   await r.heard('RESULT-api')
-  const [run] = r.state().tasks[0].runs
-  assert.equal(run.state, 'passed')
+  const [attempt] = r.state().tasks[0].attempts
+  assert.equal(attempt.state, 'passed')
   // A host that never saw the reply asks again. It gets the same receipt and the wake, not a second event.
-  const again = finishWorker(r.dir, 'api', run.id, run.owner!, { state: 'failed' })
+  const again = finishWorker(r.dir, 'api', attempt.id, attempt.owner!, { state: 'failed' })
   assert.deepEqual([again.value.state, again.wake], ['passed', r.dir])
   assert.equal(r.state().mail.filter((m) => m.kind === 'worker_done').length, 1)
   // What the worker left running could still have written to its checkout.
@@ -170,7 +170,7 @@ test('a dead live leader without a session releases the Run for archiving', (t) 
   continueLostLeader(r.dir)
   const s = r.state()
   assert.equal(s.leader.state, 'blocked')
-  assert.equal(s.leader.runs[0].state, 'interrupted')
+  assert.equal(s.leader.attempts[0].state, 'interrupted')
   assert.equal(r.call('storage', 'archive', 'demo').action, 'archive')
 })
 
@@ -183,7 +183,7 @@ test('a wake continues a leader whose process is gone', async (t) => {
     post(s, 'api', 'leader', 'news', undefined, 'message')
   })
   await wake(r)
-  await until(r.state, 'the lost turn to be settled', (s) => s.leader.runs[0].state === 'interrupted')
+  await until(r.state, 'the lost turn to be settled', (s) => s.leader.attempts[0].state === 'interrupted')
   await r.heard('news')
 })
 
@@ -199,7 +199,7 @@ test('a live leader takes events while its dashboard asks for nothing', async (t
   )
   t.after(() => channel.detach())
   await r.heard('hello')
-  await until(r.state, 'the first turn to end', (s) => s.leader.runs.at(-1)?.state === 'passed')
+  await until(r.state, 'the first turn to end', (s) => s.leader.attempts.at(-1)?.state === 'passed')
   r.change((s) => void post(s, 'api', 'leader', 'progress in the background'))
   await r.heard('progress in the background')
 })
@@ -219,12 +219,12 @@ test('a live timeout schedules a retry of the same confirmed session', async (t)
     () => {},
   )
   t.after(() => channel.detach())
-  const paused = await until(r.state, 'a timed-out turn', (s) => s.leader.runs[0]?.state === 'timed_out')
+  const paused = await until(r.state, 'a timed-out turn', (s) => s.leader.attempts[0]?.state === 'timed_out')
   assert.ok(resting(paused) > 0)
   fs.unlinkSync(path.join(r.tmp, 'hang'))
-  const done = await until(r.state, 'a resumed live turn', (s) => s.leader.runs[1]?.state === 'passed')
-  assert.equal(done.leader.runs[1].requested, sid)
-  assert.equal(done.leader.runs[1].evidence, 'confirmed')
+  const done = await until(r.state, 'a resumed live turn', (s) => s.leader.attempts[1]?.state === 'passed')
+  assert.equal(done.leader.attempts[1].requested, sid)
+  assert.equal(done.leader.attempts[1].evidence, 'confirmed')
 })
 
 test('a person can stop a leader that waits out an outage', (t) => {
@@ -252,20 +252,20 @@ test('a person can stop a leader that waits out an outage', (t) => {
 test('a leader that ignores a waiting worker is told once more', (t) => {
   const r = managed(t)
   lead(r)
-  const turn = (fill: (s: Fleet) => void) => {
+  const turn = (fill: (s: Run) => void) => {
     const s = structuredClone(r.state())
     fill(s)
     const take = (id: string) => {
-      const run: Run = { id, state: 'running', startedAt: at() }
-      s.leader.runs.push(run)
+      const attempt: Attempt = { id, state: 'running', startedAt: at() }
+      s.leader.attempts.push(attempt)
       s.leader.state = 'running'
       reserve(waiting(s), id)
-      finishLeaderTurn(s, { ...run, state: 'passed' })
+      finishLeaderTurn(s, { ...attempt, state: 'passed' })
       return waiting(s).map((m) => m.kind)
     }
     return [take('one'), take('two')]
   }
-  const question = (s: Fleet) => void post(s, 'api', 'leader', 'A or B?', 'w1', 'question')
+  const question = (s: Run) => void post(s, 'api', 'leader', 'A or B?', 'w1', 'question')
   assert.deepEqual(
     turn((s) => {
       work(s, process.pid)
@@ -360,8 +360,8 @@ test('finish repeats after an interruption and never touches an unfinished merge
   const r = managed(t, { tasks })
   r.go()
   for (const name of ['api', 'web']) r.call('dispatch', name, '--wait')
-  const { worktree, runs } = r.history().tasks[0]
-  const run = runs.at(-1)
+  const { worktree, attempts } = r.history().tasks[0]
+  const run = attempts.at(-1)
   // Interrupt after the ref moves but before the index is refreshed.
   const sealed = r.git(worktree, 'commit-tree', run.tree, '-p', run.head, '-m', 'api')
   r.git(worktree, 'update-ref', 'HEAD', sealed, run.head)
@@ -387,8 +387,8 @@ test('finish repeats after an interruption and never touches an unfinished merge
 test('a task out of attempts holds up neither a slot nor independent work', (t) => {
   const r = managed(t, { limit: 1, tasks: [task('api', codex), task('web', codex)] })
   r.change((s) => {
-    const failed = (id: string) => ({ id, state: 'failed', startedAt: at() }) as Run
-    Object.assign(s.tasks[0], { state: 'failed', worktree: r.tmp, runs: ['a', 'b', 'c'].map(failed) })
+    const failed = (id: string) => ({ id, state: 'failed', startedAt: at() }) as Attempt
+    Object.assign(s.tasks[0], { state: 'failed', worktree: r.tmp, attempts: ['a', 'b', 'c'].map(failed) })
   })
   const s = r.state()
   assert.equal(slots(s), 1)
@@ -431,12 +431,12 @@ test('a retry must reclaim capacity even with a retained checkout and a user ove
   await until(() => r.state().tasks[1].state === 'passed', 'web finished')
   assert.equal(r.call('finish', 'web').integrated, true)
   assert.equal(r.call('dispatch', 'api', '--once', '--wait').state, 'passed')
-  assert.equal(r.state().tasks[0].runLimit, undefined)
+  assert.equal(r.state().tasks[0].attemptLimit, undefined)
 })
 
 test('failed starts and unsuccessful work have separate limits', () => {
-  const runs = [{ state: 'failed' }, { state: 'interrupted' }]
-  const task = { runs, state: 'dispatch_failed', dispatchFailures: 1 } as Fleet['tasks'][number]
+  const attempts = [{ state: 'failed' }, { state: 'interrupted' }]
+  const task = { attempts, state: 'dispatch_failed', dispatchFailures: 1 } as Run['tasks'][number]
   // Already paused under the previous combined limit.
   assert.equal(strikes(task), 3)
   failedDispatch(task, 'legacy retry failed')
@@ -447,5 +447,5 @@ test('failed starts and unsuccessful work have separate limits', () => {
   assert.equal(strikes(task), 2)
   failedDispatch(task, 'third start failed')
   assert.equal(strikes(task), 3)
-  assert.equal(strikes({ runs: [...runs, { state: 'failed' }], dispatchFailures: 1 }), 3)
+  assert.equal(strikes({ attempts: [...attempts, { state: 'failed' }], dispatchFailures: 1 }), 3)
 })

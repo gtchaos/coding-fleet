@@ -2,29 +2,29 @@ import { remoteTargets } from '../../../../orchestration/remote.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import type { selectRuns } from '../../../../store/store.ts'
 import { progressSteps, replyPreview } from '../../../../orchestration/logs.ts'
-import type { Run, Fleet, Message } from '../../../../types.ts'
+import type { Attempt, Run, Message } from '../../../../types.ts'
 import { clean, prose } from '../../../../tui/format.ts'
 
-function gates(state: Fleet) {
+function gates(state: Run) {
   return [state.leader, ...state.tasks].flatMap((owner) => (owner?.gate ? [owner.gate as string] : []))
 }
 
 // Never send a command, its arguments, raw output or a native session identifier.
-function participant(name: string, tool: string, state: string, run?: Run) {
-  const steps = run?.log ? progressSteps(run).filter((step) => step.tool) : []
+function participant(name: string, tool: string, state: string, attempt?: Attempt) {
+  const steps = attempt?.log ? progressSteps(attempt).filter((step) => step.tool) : []
   return { name, tool, state, actions: steps.length, recent: steps.slice(-6).map((step) => step.result ?? 'started') }
 }
 
-function queued(mail: Fleet['mail']) {
+function queued(mail: Run['mail']) {
   return mail
     .slice(-pageSize)
     .filter((m) => m.from === 'user' && m.status === 'queued')
     .map((m) => m.id)
 }
 
-function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
+function detail(state: Run, dir: string, id: string, allowTools: boolean) {
   const { leader, tasks, mail } = state
-  const turn: Run | undefined = leader?.runs.at(-1)
+  const turn: Attempt | undefined = leader?.attempts.at(-1)
   const preview = turn && replyPreview(turn)
   const active =
     leader?.state === 'running' || mail.some((m) => m.from === 'user' && m.to === 'leader' && m.status === 'queued')
@@ -41,13 +41,16 @@ function detail(state: Fleet, dir: string, id: string, allowTools: boolean) {
       ...(leader
         ? [
             {
-              ...participant('leader', leader.agent.tool, leader.state, leader.runs.at(-1)),
+              ...participant('leader', leader.agent.tool, leader.state, leader.attempts.at(-1)),
               ...remoteTargets('leader', leader),
             },
           ]
         : []),
-      ...tasks.map((t) => ({ ...participant(t.id, t.agent.tool, t.state, t.runs.at(-1)), ...remoteTargets(t.id, t) })),
-      ...(audit ? [participant('review', state.reviewer?.tool ?? 'native', audit.state, audit.run)] : []),
+      ...tasks.map((t) => ({
+        ...participant(t.id, t.agent.tool, t.state, t.attempts.at(-1)),
+        ...remoteTargets(t.id, t),
+      })),
+      ...(audit ? [participant('review', state.reviewer?.tool ?? 'native', audit.state, audit.reviewAttempt)] : []),
     ],
     approvals: gates(state).flatMap((id, index) => {
       const q = questions.find((m) => m.id === id)
@@ -177,7 +180,7 @@ export async function observe(
             ? 'running'
             : (s.leader?.state ?? (s.tasks.every((t) => t.state === 'done') ? 'done' : 'idle')),
         tool: s.leader?.agent?.tool,
-        finished: s.leader?.runs.at(-1)?.state === 'passed' || undefined,
+        finished: s.leader?.attempts.at(-1)?.state === 'passed' || undefined,
         needs: waiting.length,
         tools,
         onHost: protectedGates.length - tools,

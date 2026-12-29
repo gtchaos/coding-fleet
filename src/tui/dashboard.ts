@@ -171,7 +171,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       list,
       status.sidebarIndex(list),
       rows(),
-      ui.data.fleet,
+      ui.data.run,
       directory,
       ui.unread,
       (task) => (ui.dir ? rowDetail(ui.data.tasks.find((row) => row.task === task)!)?.lines.at(-1) : undefined),
@@ -350,9 +350,9 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     if (working)
       stdout.write(
         'The leader keeps working. Run fleet --resume ' +
-          ui.data.fleet +
+          ui.data.run +
           ' to return, or fleet stop leader -f ' +
-          ui.data.fleet +
+          ui.data.run +
           ' to stop it.\n',
       )
     const local = panes.standalone()
@@ -367,7 +367,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
           ' · ' +
           workers.join(', ') +
           ' · fleet --resume ' +
-          ui.data.fleet +
+          ui.data.run +
           ' then /ps to view or stop terminals.\n',
       )
     if (ui.data.pr) stdout.write(prLink(ui.data.pr) + '\n')

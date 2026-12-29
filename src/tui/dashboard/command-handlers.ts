@@ -74,7 +74,7 @@ export function commandHandlers(
     const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
     const jobs =
       chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
-    const resume = ui.catalog.names.some((name) => !ui.dir || name !== ui.data.fleet)
+    const resume = ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
       project: ui.dir ? !!ui.snapshot.project : hasMembers || !!ui.options.members,
       rename: !!ui.dir,
@@ -294,7 +294,7 @@ export function commandHandlers(
           items: [],
           hint: 'Enter save · Esc cancel',
           initial: clean(
-            ui.snapshot.title ?? ui.snapshot.leader?.goal ?? ui.snapshot.tasks[0]?.goal ?? ui.data.fleet,
+            ui.snapshot.title ?? ui.snapshot.leader?.goal ?? ui.snapshot.tasks[0]?.goal ?? ui.data.run,
           ).trim(),
           pick: save,
         })
@@ -381,7 +381,7 @@ export function commandHandlers(
       work.queue(async () => {
         const runs = await runtime.list()
         if (ticket !== ui.inputSequence) return
-        const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.fleet !== ui.data.fleet))
+        const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.run !== ui.data.run))
         if (!available.length) throw Error('No other runs in this repository')
         show({
           id: 'resume',
@@ -389,18 +389,18 @@ export function commandHandlers(
           search: 'Search runs',
           hint: '↑↓ choose · Enter open · Esc cancel',
           items: available.map((r) => ({
-            value: r.fleet,
-            label: clean(r.title ?? r.objective ?? r.fleet),
+            value: r.run,
+            label: clean(r.title ?? r.objective ?? r.run),
             description: [
               nextLabel(r.state),
               r.tasks ? r.done + '/' + r.tasks + ' done' : '',
-              r.fleet,
+              r.run,
               r.title && r.objective ? clean(r.objective) : '',
             ]
               .filter(Boolean)
               .join(' · '),
           })),
-          pick: (name) => work.queue(() => session.openRun(available.find((r) => r.fleet === name)!.dir)),
+          pick: (name) => work.queue(() => session.openRun(available.find((r) => r.run === name)!.dir)),
         })
         draw()
       })

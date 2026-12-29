@@ -65,7 +65,7 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     ? prepareLocalNotice(channel, { title: summary, body: row.url }, s)
     : prepareGroup(channel, aliases, summary + '\n' + row.url)
   const result = { url: row.url, request, channel }
-  const attempt = sender === 'leader' ? s.leader.runs.at(-1).id : undefined
+  const attempt = sender === 'leader' ? s.leader.attempts.at(-1).id : undefined
   if (sender === 'leader') {
     const preview = [channel, ...aliases.map((name) => '@' + name), row.url, summary].join(' · ')
     const answer = await askPermission(dir, 'leader', attempt, {
@@ -84,7 +84,7 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
   const receipt = beginDelivery(channel, 'PR #' + number + ' ' + request, () => {
     if (sender !== 'leader') return
     const latest = read(dir)
-    const active = latest.leader?.runs.at(-1)
+    const active = latest.leader?.attempts.at(-1)
     need(
       actor(latest) === 'leader' &&
         !latest.leader.userStopped &&

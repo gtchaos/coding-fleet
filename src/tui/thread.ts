@@ -1,4 +1,4 @@
-import type { Fields, Fleet, Message, Run } from '../types.ts'
+import type { Fields, Run, Message, Attempt } from '../types.ts'
 import { verification } from '../store/view.ts'
 import { deliveryReport, reportLines } from '../store/report.ts'
 import { busy, quiet } from '../store/rules.ts'
@@ -41,10 +41,10 @@ export function recap({ calls, ms }: { calls: string[]; ms?: number }, unfolded:
 export function transcript(
   mail: Message[],
   name: string,
-  runs: Run[] = [],
-  work: (run: Run) => string | { body: string; foldable: boolean } = () => '',
+  attempts: Attempt[] = [],
+  work: (attempt: Attempt) => string | { body: string; foldable: boolean } = () => '',
 ): Block[] {
-  const started = new Map(runs.map((r) => [r.id, r.startedAt]))
+  const started = new Map(attempts.map((r) => [r.id, r.startedAt]))
   // A message sent while the leader was busy is read in a later turn. It sorts by the start of that turn,
   // so each reply follows what it answers. One still waiting goes below the reply being written.
   const list = thread(mail, name).map((m, i) => {
@@ -73,23 +73,23 @@ export function transcript(
     },
   }))
   // What a turn did stands where the turn began: after the messages it read, before whatever came later.
-  for (const run of runs) {
-    const result = work(run),
+  for (const attempt of attempts) {
+    const result = work(attempt),
       body = typeof result === 'string' ? result : result.body
-    const foldableRun = typeof result !== 'string' && result.foldable ? run.id : undefined
-    const at = String(run.startedAt ?? '')
+    const foldableRun = typeof result !== 'string' && result.foldable ? attempt.id : undefined
+    const at = String(attempt.startedAt ?? '')
     if (!body) continue
     const next = blocks.findIndex((b) => b.block.late || b.at > at)
     blocks.splice(next < 0 ? blocks.length : next, 0, {
       at,
-      block: { id: 'work:' + run.id, head: '', body, quiet: true, foldableRun },
+      block: { id: 'work:' + attempt.id, head: '', body, quiet: true, foldableRun },
     })
   }
   return blocks.map((b) => b.block)
 }
 
 // Show only evidence for this attempt. An older verdict can be stale on a new HEAD.
-export function outcome(s: Fleet, name: string, head: string, compact = false): string[] {
+export function outcome(s: Run, name: string, head: string, compact = false): string[] {
   const audit = s.audits.at(-1)
   // The full view of a code review is the delivery report. A design review has no commit to deliver yet.
   if (name === 'review' && !compact && audit && !audit.plan && s.ref)
@@ -123,10 +123,10 @@ export function outcome(s: Fleet, name: string, head: string, compact = false): 
     }
     if (record.error) lines.push('Error · ' + record.error)
   }
-  const last = t?.runs.at(-1)
+  const last = t?.attempts.at(-1)
   const report =
     name === 'leader'
-      ? s.leader?.runs.at(-1)?.answer
+      ? s.leader?.attempts.at(-1)?.answer
       : t && last && !['claimed', 'dispatching', 'dispatch_failed', 'pending'].includes(t.state)
         ? s.mail?.findLast((m) => m.kind === 'worker_done' && m.from === name && m.attempt === last.id)?.body
         : undefined
@@ -158,7 +158,7 @@ const span = (ms: number) => {
   return d ? d + 'd ' + (h % 24) + 'h' : h ? h + 'h ' + (m % 60) + 'm' : m + 'm'
 }
 /** What happened since the Run was last on screen, as one block. Nothing after a short break or when nothing changed. */
-export function away(since: number | undefined, s: Fleet, now = Date.now()): Block | undefined {
+export function away(since: number | undefined, s: Run, now = Date.now()): Block | undefined {
   if (!since || now - since < 60000) return
   const fresh = (s.mail ?? []).filter((m) => m.from !== 'user' && Date.parse(m.at) > since)
   if (!fresh.length) return

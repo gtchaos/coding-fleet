@@ -1,4 +1,4 @@
-import type { Run, Fields, Task, Fleet, Message } from '../types.ts'
+import type { Attempt, Fields, Task, Run, Message } from '../types.ts'
 import { commit, need, pollCommit } from '../governance/git.ts'
 import { hasGithubOrigin, pollGithubOrigin } from '../integrations/github.ts'
 import { attached, observe, originalHost, recovery, stalled, stalledAudit } from '../agents/agents.ts'
@@ -10,7 +10,7 @@ import {
   blockers,
   turnLimit,
   idleTurns,
-  runLimit,
+  attemptLimit,
   strikes,
   slots,
   budgetExhausted,
@@ -30,30 +30,32 @@ const icons: Record<string, string> = {
 export function verification(t: Fields) {
   const v = t.verification
   if (!v || t.checking || !['done', 'verification_failed'].includes(t.state)) return
-  if (v.attempt && v.attempt !== t.runs.at(-1)?.id) return
+  if (v.attempt && v.attempt !== t.attempts.at(-1)?.id) return
   return v
 }
-function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'runs'> & Fields): Fields {
+function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'attempts'> & Fields): Fields {
   const { tool, vendor, model, effort } = t.agent
-  const last = t.runs.at(-1)
-  const run: Partial<Run> = { ...last }
-  if (t.state === 'running' && run.log) observe(tool, run)
-  const runs = last ? [...t.runs.slice(0, -1), run] : []
-  const counts = tokenCounts(runs)
+  const last = t.attempts.at(-1)
+  const attempt: Partial<Attempt> = { ...last }
+  if (t.state === 'running' && attempt.log) observe(tool, attempt)
+  const attempts = last ? [...t.attempts.slice(0, -1), attempt] : []
+  const counts = tokenCounts(attempts)
   const tokensByVendor: Record<string, number | null> = Object.create(null)
-  for (const attempt of runs) {
+  for (const attempt of attempts) {
     const key = attempt.agent?.vendor ?? 'unknown'
     if (Number.isSafeInteger(attempt.tokens)) tokensByVendor[key] = (tokensByVendor[key] ?? 0) + attempt.tokens!
     else tokensByVendor[key] ??= null
   }
-  const partial = counts.length < t.runs.length || ['running', 'native', 'claimed'].includes(t.state)
+  const partial = counts.length < t.attempts.length || ['running', 'native', 'claimed'].includes(t.state)
   const total = counts.reduce((n, x) => n + x, 0)
-  const current: Partial<Run> = ['pending', 'claimed', 'dispatching', 'dispatch_failed', 'superseded'].includes(t.state)
+  const current: Partial<Attempt> = ['pending', 'claimed', 'dispatching', 'dispatch_failed', 'superseded'].includes(
+    t.state,
+  )
     ? {}
-    : run
+    : attempt
   // Status never repairs state. It only says that nothing is running any more.
   const stale = stalled(t)
-  const limit = t.id === 'leader' ? turnLimit(t) : t.type ? runLimit(t) : undefined
+  const limit = t.id === 'leader' ? turnLimit(t) : t.type ? attemptLimit(t) : undefined
   const remaining =
     limit === undefined ? undefined : Math.max(0, limit - (t.id === 'leader' ? idleTurns(t) : strikes(t)))
   const exhausted = t.id === 'leader' ? remaining === 0 : budgetExhausted(t)
@@ -90,7 +92,7 @@ function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'runs'> & Fields): Fields {
     interactive: attached(t) || undefined,
     attempt: current.id,
     dispatchId: t.dispatch?.id,
-    attempts: t.runs.length,
+    attempts: t.attempts.length,
     worktree: t.worktree,
     paths: t.paths,
     after: t.after,
@@ -101,7 +103,7 @@ function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'runs'> & Fields): Fields {
   }
 }
 // Derive progress from persisted facts. Never schedule a model call here.
-export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base) {
+export function progress(s: Run, head = s.ref ? commit(s.root, s.ref) : s.base) {
   const stopped = [],
     exhausted = [],
     login = [],
@@ -117,7 +119,7 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
     else if (t.gate || t.rejected || (t.state !== 'done' && originalHost(s, t.agent))) input.push(t.id)
     else if (
       !['pending', 'claimed', 'dispatch_failed', 'dispatching'].includes(t.state) &&
-      t.runs.at(-1)?.failure === 'login_required'
+      t.attempts.at(-1)?.failure === 'login_required'
     )
       login.push(t.id)
     else if (t.state === 'done') {
@@ -133,8 +135,8 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
   if (needsDesign(s) && audit?.state !== 'running' && designExhausted(s)) exhausted.push('review')
   if (s.leader?.userStopped) stopped.push('leader')
   if (s.leader?.gate) input.push('leader')
-  if (s.leader?.runs.at(-1)?.failure === 'login_required') login.push('leader')
-  if (audit?.state === 'fail' && audit.run?.failure === 'login_required') login.push('review')
+  if (s.leader?.attempts.at(-1)?.failure === 'login_required') login.push('leader')
+  if (audit?.state === 'fail' && audit.reviewAttempt?.failure === 'login_required') login.push('review')
   const pr = s.pr
   const delivery =
     pr?.state === 'MERGED'
@@ -223,7 +225,7 @@ export function progress(s: Fleet, head = s.ref ? commit(s.root, s.ref) : s.base
   }
 }
 
-export function publicationHint(s: Fleet, head: string) {
+export function publicationHint(s: Run, head: string) {
   const audit = s.audits.at(-1)
   if (
     !s.leader ||
@@ -246,7 +248,7 @@ const asked = (q: Message) => q.body + (q.options?.length ? ' [' + q.options.joi
 
 /** Why a row needs a person, if it does. Status, the dashboard and scripts all read this one answer. */
 function attention(
-  s: Fleet,
+  s: Run,
   summary: ReturnType<typeof progress>,
   hint: string | undefined,
   t: Fields,
@@ -271,7 +273,7 @@ function attention(
   if (t.task === 'review' && summary.nextAction === 'approval_required') return 'Owner approval required'
 }
 
-function current(dir: string, s: Fleet) {
+function current(dir: string, s: Run) {
   // A controller records its result and then exits. A snapshot taken just before can look stale, so read once more.
   return [s.leader, ...s.tasks].some((t) => t && stalled(t)) ? read(dir) : s
 }
@@ -299,7 +301,7 @@ export async function pollView(
   }
 }
 
-function project(s: Fleet, head: string, hint: string | undefined, selected?: string) {
+function project(s: Run, head: string, hint: string | undefined, selected?: string) {
   const summary = progress(s, head)
   const rows = s.tasks.map((t) => {
     const item = row(t)
@@ -330,7 +332,7 @@ function project(s: Fleet, head: string, hint: string | undefined, selected?: st
   if (s.leader) {
     const item: Fields = {
       ...row(s.leader),
-      transferId: s.leader.runs.findLast((r: Run) => r.handoff)?.id,
+      transferId: s.leader.attempts.findLast((r: Attempt) => r.handoff)?.id,
       error: s.leader.error,
     }
     const q = s.leader.gate && s.mail.find((m) => m.id === s.leader.gate)
@@ -344,7 +346,7 @@ function project(s: Fleet, head: string, hint: string | undefined, selected?: st
       goal: 'Independent review',
       state: status,
       agent: s.reviewer,
-      runs: s.audits.flatMap((a) => (a.run ? [a.run] : [])),
+      attempts: s.audits.flatMap((a) => (a.reviewAttempt ? [a.reviewAttempt] : [])),
       commit: audit?.commit,
     })
     if (stalledAudit(s))
@@ -359,7 +361,7 @@ function project(s: Fleet, head: string, hint: string | undefined, selected?: st
   need(tasks.length, 'Unknown task')
   const pr = s.pr && { ...s.pr, stale: s.pr.head !== head, follow: s.follow }
   return {
-    fleet: s.name,
+    run: s.name,
     title: s.title,
     project: s.project && {
       root: s.root,
@@ -375,8 +377,8 @@ function project(s: Fleet, head: string, hint: string | undefined, selected?: st
   }
 }
 
-function tokenCounts(runs: Partial<Run>[]) {
-  return runs.map((r) => r.tokens).filter((n): n is number => Number.isSafeInteger(n))
+function tokenCounts(attempts: Partial<Attempt>[]) {
+  return attempts.map((r) => r.tokens).filter((n): n is number => Number.isSafeInteger(n))
 }
 
 // A local overview uses persisted evidence only. Do not tail every live log or query GitHub.
@@ -388,7 +390,7 @@ export function summaries({ list, runDir }: Pick<ReturnType<typeof location>, 'l
       if (gone(s)) s = optionalRun(runDir(name), { pending: true })
       if (!s)
         return {
-          fleet: name,
+          run: name,
           state: 'unavailable',
           updated: '',
           tokens: null,
@@ -399,9 +401,9 @@ export function summaries({ list, runDir }: Pick<ReturnType<typeof location>, 'l
           pr: undefined,
         }
       const runs = [
-        ...(s.leader?.runs ?? []),
-        ...s.tasks.flatMap((t) => t.runs),
-        ...s.audits.flatMap((a) => (a.run ? [a.run] : [])),
+        ...(s.leader?.attempts ?? []),
+        ...s.tasks.flatMap((t) => t.attempts),
+        ...s.audits.flatMap((a) => (a.reviewAttempt ? [a.reviewAttempt] : [])),
       ]
       const counts = tokenCounts(runs)
       let state = s.leader?.state
@@ -414,7 +416,7 @@ export function summaries({ list, runDir }: Pick<ReturnType<typeof location>, 'l
         }
       }
       return {
-        fleet: name,
+        run: name,
         title: s.title,
         objective: s.leader?.goal ?? s.tasks[0]?.goal,
         state,

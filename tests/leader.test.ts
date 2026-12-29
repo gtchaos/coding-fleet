@@ -1,4 +1,4 @@
-import type { Audit, Message, Run } from '../src/types.ts'
+import type { Audit, Message, Attempt } from '../src/types.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -36,17 +36,17 @@ test('live and background turns share progress accounting and preserve concurren
   r.init()
   for (const live of [undefined, 'session-token']) {
     const s = state(r)
-    s.leader = { id: 'leader', agent: { tool: 'codex' }, runs: [], actions: 2 }
+    s.leader = { id: 'leader', agent: { tool: 'codex' }, attempts: [], actions: 2 }
     const message = post(s, 'user', 'leader', 'check this')
-    const run: Run = { id: 'turn', state: 'running', live }
-    beginLeaderTurn(s, run, [message], 'rules')
+    const attempt: Attempt = { id: 'turn', state: 'running', live }
+    beginLeaderTurn(s, attempt, [message], 'rules')
     assert.equal(message.status, 'claimed')
     assert.equal(s.leader.state, 'running')
-    const result = { ...run, state: 'failed' as const, error: 'agent exited' }
+    const result = { ...attempt, state: 'failed' as const, error: 'agent exited' }
     s.leader.actions++
-    s.leader.runs[0].autoApproved = 1
+    s.leader.attempts[0].autoApproved = 1
     finishLeaderTurn(s, result)
-    const saved = s.leader.runs[0]
+    const saved = s.leader.attempts[0]
     assert.equal(saved.progressed, true)
     assert.equal(saved.autoApproved, 1)
     assert.equal(saved.mark, undefined)
@@ -61,7 +61,7 @@ test('a human decision wakes the leader once after the store lock is released', 
   r.init()
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   edit(dir, (s) => {
-    s.leader = { id: 'leader', runs: [], state: 'idle' }
+    s.leader = { id: 'leader', attempts: [], state: 'idle' }
   })
   const q = openGate(dir, 'api', 'Choose')
   let wakes = 0
@@ -96,7 +96,7 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
       "emit({type:'thread.started',thread_id:sid})",
       'const e=events()[0]',
       "if(e.kind==='objective'){",
-      "const plan={branch:'integration',base:'HEAD',name:process.env.FLEET_NAME,checks:{unit:['true']},tasks:[{id:'api',goal:'array',paths:['api'],agent:{tool:'claude'}}],reviewer:{tool:'codex'}}",
+      "const plan={branch:'integration',base:'HEAD',name:process.env.FLEET_RUN,checks:{unit:['true']},tasks:[{id:'api',goal:'array',paths:['api'],agent:{tool:'claude'}}],reviewer:{tool:'codex'}}",
       "fs.writeFileSync('.git/test-plan',JSON.stringify(plan))",
       "call('init','.git/test-plan');call('claim','api');call('dispatch','api');answer('dispatched')",
       '}else{',
@@ -113,20 +113,20 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
   const s = await until(
     () => state(r),
     'the reminder to be answered',
-    ({ leader }) => leader.runs.length === 4 && leader.state === 'idle',
+    ({ leader }) => leader.attempts.length === 4 && leader.state === 'idle',
   )
   assert.match(s.mail.at(-1).body, /Next step: inspect_required for api/)
   assert.equal(r.call('status', 'api', '--run', 'demo').tasks[0].note, 'Checking shape')
-  assert.equal(s.leader.runs.at(-1).evidence, 'confirmed')
+  assert.equal(s.leader.attempts.at(-1).evidence, 'confirmed')
   assert.equal(s.tasks[0].state, 'passed')
   assert.equal(s.mail.filter((m: Message) => m.reply).length, 1)
   assert.ok(r.call('inbox').some((m: Message) => m.to === 'user' && m.body === 'shape selected'))
   r.fail('reply', s.mail.find((m: Message) => m.kind === 'question').id, '--message', 'wrong')
   r.call('wake')
-  assert.equal(state(r).leader.runs.length, 4)
+  assert.equal(state(r).leader.attempts.length, 4)
   const follow = () => r.call('send', 'leader', '--message', 'check progress', '--key', 'progress')
   const first = follow()
-  await until(() => state(r).leader.runs.length === 5 && state(r).leader.state === 'idle')
+  await until(() => state(r).leader.attempts.length === 5 && state(r).leader.state === 'idle')
   assert.equal(follow().id, first.id)
   assert.equal(r.call('wake').turns, 5)
   assert.ok(state(r).mail.at(-1).body.includes('check progress'))
@@ -151,10 +151,10 @@ test('busy leader batches messages and stale sessions fail closed', async (t) =>
   r.call('send', 'leader', '--message', 'two')
   fs.writeFileSync(path.join(r.cwd, 'sent'), '1')
   assert.equal(await done, 1)
-  assert.equal(state(r).leader.runs.length, 2)
-  assert.equal(state(r).leader.runs[1].evidence, 'mismatch')
+  assert.equal(state(r).leader.attempts.length, 2)
+  assert.equal(state(r).leader.attempts[1].evidence, 'mismatch')
   r.call('wake')
-  assert.equal(state(r).leader.runs.length, 2)
+  assert.equal(state(r).leader.attempts.length, 2)
 })
 
 test('agent override and missing ID never trigger fallback or replay', (t) => {
@@ -166,7 +166,7 @@ test('agent override and missing ID never trigger fallback or replay', (t) => {
   r.fail('run', '开发登录功能', '--agent', 'gemini', '-f', 'demo')
   r.call('wake')
   assert.equal(state(r).leader.agent.tool, 'gemini')
-  assert.equal(state(r).leader.runs.length, 1)
+  assert.equal(state(r).leader.attempts.length, 1)
   assert.ok(!fs.existsSync(path.join(r.cwd, 'unexpected')))
 })
 
@@ -206,7 +206,7 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
     ['what is a queue?', 'question 2', 'question 3'],
   )
   const history = r.call('history')
-  assert.equal(history.leader.runs.length, 3)
+  assert.equal(history.leader.attempts.length, 3)
   assert.deepEqual(history.tasks, [])
   assert.deepEqual(history.audits, [])
   assert.equal(history.ref, undefined)
@@ -235,11 +235,11 @@ test('last successful direct tool wins and only eight turns nobody asked for may
   assert.equal(state(r).leader.agent.tool, 'claude')
   for (let i = 2; i <= 9; i++) {
     report(r, 'report ' + i)
-    await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
+    await until(() => state(r).leader.attempts.length === i && state(r).leader.state !== 'running')
   }
   assert.equal(state(r).leader.state, 'blocked')
   report(r, 'one more report')
-  assert.equal(state(r).leader.runs.length, 9)
+  assert.equal(state(r).leader.attempts.length, 9)
   const row = r.call('-f', 'demo', 'status', 'leader').tasks[0]
   assert.equal(row.remaining, 0)
   assert.match(row.attention, /Paused after 8 turns without progress/)
@@ -251,9 +251,9 @@ test('last successful direct tool wins and only eight turns nobody asked for may
   assert.equal(extended.turns, 10)
   r.fail(...args, '--once')
   r.call('-f', 'demo', 'wake')
-  const runs = state(r).leader.runs
-  assert.equal(runs.length, 10)
-  assert.equal(runs[9].session, runs[8].session)
+  const attempts = state(r).leader.attempts
+  assert.equal(attempts.length, 10)
+  assert.equal(attempts[9].session, attempts[8].session)
   assert.ok(!fs.existsSync(path.join(r.cwd, 'unexpected')))
 })
 
@@ -265,7 +265,8 @@ test('a conversation never runs out of turns and a message restarts a leader tha
     "emit({type:'result',session_id:process.argv[process.argv.indexOf(process.argv.includes('--resume')?'--resume':'--session-id')+1],is_error:false,result:'ack'})",
   )
   r.call('run', 'start', '--agent', 'claude', '-f', 'demo')
-  const settled = (n: number) => until(() => state(r).leader.runs.length === n && state(r).leader.state !== 'running')
+  const settled = (n: number) =>
+    until(() => state(r).leader.attempts.length === n && state(r).leader.state !== 'running')
   for (let i = 2; i <= 11; i++) {
     r.call('-f', 'demo', 'send', 'leader', '--message', 'question ' + i)
     await settled(i)
@@ -284,7 +285,7 @@ test('a conversation never runs out of turns and a message restarts a leader tha
   await settled(20)
   const leader = state(r).leader
   assert.equal(leader.state, 'idle')
-  assert.equal(leader.runs[19].asked, true)
+  assert.equal(leader.attempts[19].asked, true)
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
 })
 
@@ -310,7 +311,7 @@ test('worker mail is task-scoped and worker replies stay in private history', (t
   r.fail('send', 'review', '--message', 'approve')
   r.fail('send', 'api', '--message', 'after completion')
   r.fail('send', 'leader', '--message', 'no leader')
-  assert.equal(r.call('history').tasks[1].runs.length, 0)
+  assert.equal(r.call('history').tasks[1].attempts.length, 0)
 })
 
 test('doctor runs the local probe without a model and denies a blocked leader before bootstrap', (t) => {
@@ -349,7 +350,7 @@ test('doctor runs the local probe without a model and denies a blocked leader be
     "process.stdout.write('Git refs: write denied');process.exit(0)",
   )
   assert.equal(r.call('run', 'add feature', '--agent', 'codex', '-f', 'demo').lastTurn, 'passed')
-  const argv: string[] = state(r).leader.runs[0].argv
+  const argv: string[] = state(r).leader.attempts[0].argv
   assert.equal(argv[argv.indexOf('--sandbox') + 1], 'danger-full-access')
 })
 
@@ -359,7 +360,7 @@ test('codex runs pass FLEET_* via shell_environment_policy so subcommands keep t
     'codex',
     [
       'const args=process.argv.slice(2)',
-      "for (const k of ['FLEET_ROLE','FLEET_TURN','FLEET_NAME']) {",
+      "for (const k of ['FLEET_ROLE','FLEET_TURN','FLEET_RUN']) {",
       "  const want='shell_environment_policy.set.'+k+'='+JSON.stringify(process.env[k])",
       '  if(!args.includes(want)) process.exit(19)',
       '}',
@@ -416,7 +417,7 @@ test('user resumes a failed leader once without replaying the original event', (
   assert.equal(updated.mail[0].to, 'leader')
   assert.equal(updated.mail[0].body, 'do work')
   assert.equal(updated.mail[0].status, 'uncertain')
-  assert.equal(updated.leader.runs[1].evidence, 'confirmed')
+  assert.equal(updated.leader.attempts[1].evidence, 'confirmed')
   assert.equal(r.call('status', 'leader').tasks[0].session, sid)
   r.fail('resume', 'leader')
 })
@@ -426,7 +427,7 @@ test('extra mail waits for a pending audit at the turn limit', (t) => {
   r.init()
   const s = state(r)
   const run = { id: 'a', state: 'running' as const }
-  s.leader = { id: 'leader', runs: [{ ...run }], turnLimit: 1, state: 'running' }
+  s.leader = { id: 'leader', attempts: [{ ...run }], turnLimit: 1, state: 'running' }
   s.audits.push({ id: 'audit', state: 'running', owner: process.pid })
   finishLeaderTurn(s, { ...run, state: 'passed' })
   post(s, 'api', 'leader', 'more')
@@ -460,12 +461,12 @@ test('repeated failed audit receipts cannot extend the leader turn budget', asyn
   const s = await until(
     () => state(r),
     'turn budget',
-    (s) => s.leader.state === 'blocked' || s.leader.runs.length > 3,
+    (s) => s.leader.state === 'blocked' || s.leader.attempts.length > 3,
   )
   assert.equal(s.leader.error, 'Turn budget exhausted')
   assert.equal(s.audits.length, 2)
   assert.ok(s.audits.every((a: Audit) => a.state === 'fail' && a.error?.includes('Integrate every task')))
-  assert.ok(s.leader.runs.slice(1).every((r: Run) => !r.progressed))
+  assert.ok(s.leader.attempts.slice(1).every((r: Attempt) => !r.progressed))
 })
 
 test('managed host relays native briefs for work and independent SHA review', async (t) => {
@@ -508,12 +509,12 @@ test('managed host relays native briefs for work and independent SHA review', as
   )
   assert.equal(r.call('run', 'native workflow', '--agent', 'codex', '-f', 'demo').turns >= 1, true)
   const turns = await until(
-    () => state(r).leader.runs,
+    () => state(r).leader.attempts,
     'the leader to gate the audited commit',
-    (runs: Run[]) => runs.length === 2 && runs[1].state === 'passed',
+    (attempts: Attempt[]) => attempts.length === 2 && attempts[1].state === 'passed',
   )
   assert.deepEqual(
-    turns.map((run: Run) => run.answer),
+    turns.map((attempt: Attempt) => attempt.answer),
     ['running', 'pass'],
   )
 })
@@ -588,12 +589,12 @@ test('leader continues a quota-stopped agy draft with pinned DeepSeek via Pi, th
   const s = state(r),
     task = s.tasks[0]
   assert.equal(s.leader.state, 'idle', s.leader.error)
-  assert.equal(s.leader.runs.length, 4)
+  assert.equal(s.leader.attempts.length, 4)
   assert.equal(task.transfer.reason, 'quota_exhausted')
   assert.equal(fs.readFileSync(path.join(task.retained[0], 'api'), 'utf8'), 'partial')
   assert.equal(fs.readFileSync(path.join(r.cwd, 'api'), 'utf8'), 'partial complete')
   assert.deepEqual(
-    task.runs.map((x: Run) => x.agent?.vendor),
+    task.attempts.map((x: Attempt) => x.agent?.vendor),
     ['google', 'deepseek'],
   )
   assert.equal(r.call('status').progress.nextAction, 'ready')
@@ -652,9 +653,9 @@ test('explicit leader transfer keeps work and starts a new vendor session after 
   assert.equal(leader.reportedTokens, 100)
   assert.match(r.fail('bind', 'api', '--brief', 'old', '--session', 'wrong').message, /original host/)
   const s = state(r)
-  assert.equal(s.leader.runs.length, 2)
-  assert.notEqual(s.leader.runs[1].session, sid)
-  assert.equal(s.leader.runs[0].session, sid)
+  assert.equal(s.leader.attempts.length, 2)
+  assert.notEqual(s.leader.attempts[1].session, sid)
+  assert.equal(s.leader.attempts[0].session, sid)
   assert.equal(s.tasks[0].worktree, worktree)
   assert.equal(fs.readFileSync(path.join(worktree, 'api'), 'utf8'), 'draft')
   assert.equal(r.call('status', 'api').tasks[0].remaining, 3)
@@ -693,7 +694,7 @@ test('login expiry cannot be overridden by a leader transfer', (t) => {
   )
   r.fail('run', 'goal', '-f', 'demo', '--agent', 'codex')
   assert.match(r.fail('handoff', 'leader', '--agent', 'claude', '--reason', 'override').message, /Sign in/)
-  assert.equal(state(r).leader.runs.length, 1)
+  assert.equal(state(r).leader.attempts.length, 1)
 })
 
 test('model hints precede history and ambiguous routes never launch', (t) => {
@@ -730,7 +731,7 @@ test('first login rejection retries the unchanged objective once without a phant
   const r = repo(t)
   r.stub('codex', "console.log(JSON.stringify({type:'turn.failed',error:{code:'login_expired'}}))")
   r.fail('run', 'original objective', '-f', 'demo')
-  const attempt = state(r).leader.runs[0].id
+  const attempt = state(r).leader.attempts[0].id
   const objective = r.history().mail[0]
   r.call('wake')
   mock(
@@ -740,7 +741,7 @@ test('first login rejection retries the unchanged objective once without a phant
   )
   r.call('resume', 'leader', '--attempt', attempt)
   r.fail('resume', 'leader', '--attempt', attempt)
-  assert.equal(state(r).leader.runs.length, 2)
+  assert.equal(state(r).leader.attempts.length, 2)
 })
 
 for (const activity of ['edit', 'output'])
@@ -753,7 +754,7 @@ for (const activity of ['edit', 'output'])
     )
     r.fail('run', 'goal', '-f', 'demo')
     r.fail('resume', 'leader')
-    assert.equal(state(r).leader.runs.length, 1)
+    assert.equal(state(r).leader.attempts.length, 1)
   })
 
 for (const failure of ['login_expired', 'quota_exhausted', 'stop'])
@@ -762,7 +763,7 @@ for (const failure of ['login_expired', 'quota_exhausted', 'stop'])
     mock(r, 'codex', "emit({type:'thread.started',thread_id:sid})")
     r.call('run', 'goal', '-f', 'demo')
     const s = state(r),
-      run = s.leader.runs[0]
+      run = s.leader.attempts[0]
     s.leader.state = 'running'
     Object.assign(run, { state: 'running', owner: 99999999, pid: 99999999 })
     if (failure === 'stop') fs.writeFileSync(run.log + '.stop', '')
@@ -779,12 +780,12 @@ for (const failure of ['login_expired', 'quota_exhausted', 'stop'])
           : /fleet resume leader/,
     )
     assert.deepEqual(
-      state(r).leader.runs.map((x: Run) => x.id),
+      state(r).leader.attempts.map((x: Attempt) => x.id),
       [run.id],
     )
     r.fail('send', 'leader', '--message', 'follow up')
     r.call('wake')
-    assert.equal(state(r).leader.runs.length, 1)
+    assert.equal(state(r).leader.attempts.length, 1)
   })
 
 test('cross-host native work requires explicit reassignment and a fresh brief', (t) => {
@@ -845,7 +846,7 @@ test('recover keeps a managed fleet quiet until an explicit resume publishes com
   )
   fs.writeFileSync(path.join(worktree, 'api'), 'draft')
   worker.state = 'running'
-  worker.runs.push({ id: 'lost', state: 'running', agent: worker.agent, log, owner: 99999999, pid: 99999999 })
+  worker.attempts.push({ id: 'lost', state: 'running', agent: worker.agent, log, owner: 99999999, pid: 99999999 })
   r.replaceState(s)
   assert.match(r.fail('resume', 'api').message, /fleet recover api/)
   r.fail('recover', 'api', '--attempt', 'wrong')
@@ -856,12 +857,12 @@ test('recover keeps a managed fleet quiet until an explicit resume publishes com
   const after = state(r)
   assert.deepEqual(after.mail, s.mail)
   assert.deepEqual(after.leader, s.leader)
-  assert.equal(after.tasks[0].runs.length, 1)
-  assert.equal(after.tasks[0].runs[0].tokens, 42)
+  assert.equal(after.tasks[0].attempts.length, 1)
+  assert.equal(after.tasks[0].attempts[0].tokens, 42)
   assert.equal(fs.readFileSync(path.join(r.tmp, 'calls'), 'utf8'), 'Leader ')
   assert.equal(r.call('resume', 'api', '--attempt', 'lost').evidence, 'confirmed')
   // One turn for the result and one for the reminder that nobody finished it.
-  await until(() => state(r).leader.runs.length === 3 && state(r).leader.state === 'idle')
+  await until(() => state(r).leader.attempts.length === 3 && state(r).leader.state === 'idle')
   assert.equal(fs.readFileSync(path.join(r.tmp, 'calls'), 'utf8'), 'Leader Worker Leader Leader ')
   assert.equal(fs.readFileSync(path.join(worktree, 'api'), 'utf8'), 'draft done')
   assert.equal(state(r).mail.filter((m: Message) => m.kind === 'worker_done').length, 1)
@@ -877,19 +878,19 @@ test('a leader hears of a worker whose host died, with no dashboard open', async
     tasks: [{ id: 'api', goal: 'build', paths: ['api'], agent: { tool: 'claude' } }],
   })
   r.call('dispatch', 'api')
-  const run = await until(
-    () => state(r).tasks[0].runs.at(-1),
+  const attempt = await until(
+    () => state(r).tasks[0].attempts.at(-1),
     'the worker to start',
-    (last: Run | undefined) => last?.pid,
+    (last: Attempt | undefined) => last?.pid,
   )
-  for (const pid of [run!.owner!, -run!.pid!]) process.kill(pid, 'SIGKILL')
-  const { runs } = await until(
+  for (const pid of [attempt!.owner!, -attempt!.pid!]) process.kill(pid, 'SIGKILL')
+  const { attempts } = await until(
     () => state(r).leader,
     'the leader to be woken',
-    (leader) => leader.runs.length === 2 && leader.state === 'idle',
+    (leader) => leader.attempts.length === 2 && leader.state === 'idle',
   )
-  assert.match(runs[1].answer, /exited without reporting. Run fleet recover api/)
-  assert.equal(state(r).tasks[0].runs.length, 1)
+  assert.match(attempts[1].answer, /exited without reporting. Run fleet recover api/)
+  assert.equal(state(r).tasks[0].attempts.length, 1)
 })
 
 test('an outage pauses the leader and the same session continues, a few times at most', async (t) => {
@@ -906,7 +907,7 @@ test('an outage pauses the leader and the same session continues, a few times at
   assert.equal(r.call('run', 'implement api', '-f', 'demo').answer, 'resume')
   const s = state(r)
   assert.deepEqual(
-    s.leader.runs.map((run: Run) => [run.state, run.failure, run.session]),
+    s.leader.attempts.map((attempt: Attempt) => [attempt.state, attempt.failure, attempt.session]),
     [
       ['failed', 'unavailable', sid],
       ['passed', undefined, sid],
@@ -914,12 +915,12 @@ test('an outage pauses the leader and the same session continues, a few times at
   )
   assert.equal(s.leader.error, undefined)
   // The same rule for both transports: each try waits longer, and a person decides after the last.
-  s.leader.runs = []
+  s.leader.attempts = []
   s.mail = []
   const seconds = [10, 60, 300].map((expected) => {
-    const run: Run = { id: 'try-' + expected, state: 'running', session: sid, requested: sid, resuming: true }
-    beginLeaderTurn(s, run, waiting(s), 'rules')
-    finishLeaderTurn(s, { ...run, state: 'failed', evidence: 'confirmed', failure: 'unavailable', error: '503' })
+    const attempt: Attempt = { id: 'try-' + expected, state: 'running', session: sid, requested: sid, resuming: true }
+    beginLeaderTurn(s, attempt, waiting(s), 'rules')
+    finishLeaderTurn(s, { ...attempt, state: 'failed', evidence: 'confirmed', failure: 'unavailable', error: '503' })
     assert.equal(s.leader.state, 'idle')
     assert.deepEqual(waiting(s), [])
     const held = s.mail.at(-1)
@@ -930,7 +931,7 @@ test('an outage pauses the leader and the same session continues, a few times at
     return expected
   })
   assert.equal(seconds.length, 3)
-  const last: Run = { id: 'last', state: 'running', session: sid, requested: sid, resuming: true }
+  const last: Attempt = { id: 'last', state: 'running', session: sid, requested: sid, resuming: true }
   beginLeaderTurn(s, last, waiting(s), 'rules')
   finishLeaderTurn(s, { ...last, state: 'failed', evidence: 'confirmed', failure: 'unavailable', error: '503' })
   assert.equal(s.leader.state, 'blocked')
@@ -952,18 +953,18 @@ test('a background leader whose process died continues its session', async (t) =
   r.call('run', 'implement api', '-f', 'demo')
   r.call('send', 'leader', '--message', 'hang')
   const lost = await until(
-    () => state(r).leader.runs[1],
+    () => state(r).leader.attempts[1],
     'the second turn to start',
-    (run: Run | undefined) => run?.pid,
+    (attempt: Attempt | undefined) => attempt?.pid,
   )
   for (const pid of [lost!.owner!, -lost!.pid!]) process.kill(pid, 'SIGKILL')
-  const { runs } = await until(
+  const { attempts } = await until(
     () => state(r).leader,
     'the leader to continue',
-    (leader) => leader.runs.length === 3 && leader.state === 'idle',
+    (leader) => leader.attempts.length === 3 && leader.state === 'idle',
   )
-  assert.equal(runs[1].state, 'interrupted')
-  assert.deepEqual([runs[2].answer, runs[2].evidence], ['resume', 'confirmed'])
+  assert.equal(attempts[1].state, 'interrupted')
+  assert.deepEqual([attempts[2].answer, attempts[2].evidence], ['resume', 'confirmed'])
 })
 
 test('a leader hears of an audit whose host died and may audit again after recovery', async (t) => {
@@ -980,12 +981,12 @@ test('a leader hears of an audit whose host died and may audit again after recov
     (last) => last?.pid,
   )
   for (const pid of [audit.owner, -audit.pid]) process.kill(pid, 'SIGKILL')
-  const { runs } = await until(
+  const { attempts } = await until(
     () => state(r).leader,
     'the leader to be woken',
-    (leader) => leader.runs.length === 2 && leader.state === 'idle',
+    (leader) => leader.attempts.length === 2 && leader.state === 'idle',
   )
-  assert.match(runs[1].answer, /audit stopped without a result. Run fleet recover review/)
+  assert.match(attempts[1].answer, /audit stopped without a result. Run fleet recover review/)
   const status = r.call('status')
   assert.equal(status.progress.nextAction, 'inspect_required')
   assert.match(status.tasks.at(-1).attention, /fleet recover review/)
@@ -1048,7 +1049,7 @@ test('handoff login rejection permits one manual retry of the same unchanged bat
   r.stub('gemini', "console.log(JSON.stringify({type:'result',status:'error',error:{code:'login_expired'}}))")
   r.fail('run', 'goal', '-f', 'demo', '--agent', 'codex')
   r.fail('handoff', 'leader', '--agent', 'gemini', '--summary', 'keep draft')
-  const rejected = state(r).leader.runs[1]
+  const rejected = state(r).leader.attempts[1]
   assert.equal(rejected.authRejected, true)
   assert.equal(r.call('wake').turns, 2)
   fs.writeFileSync(path.join(r.cwd, 'change'), 'edit')
@@ -1063,7 +1064,7 @@ test('handoff login rejection permits one manual retry of the same unchanged bat
   )
   assert.equal(r.call('resume', 'leader', '--attempt', rejected.id).turns, 3)
   assert.equal(state(r).leader.agent.tool, 'gemini')
-  assert.equal(state(r).leader.runs[2].resuming, false)
+  assert.equal(state(r).leader.attempts[2].resuming, false)
   r.fail('resume', 'leader')
 })
 
@@ -1079,24 +1080,25 @@ test('a resumed leader session gets a short brief and a new session gets the ful
   // The send wakes the leader in the background, so wait for that turn instead of starting one.
   const second = (await until(() => {
     const l = state(r).leader
-    return l.runs.length === 2 && l.runs[1].state === 'passed' && l.runs[1]
+    return l.attempts.length === 2 && l.attempts[1].state === 'passed' && l.attempts[1]
   })) as { answer: string }
   const [a, b] = [first.answer, second.answer].map((x) => x.split(' '))
   assert.equal(a[0], 'full')
   assert.equal(b[0], 'short')
   assert.ok(Number(b[1]) < Number(a[1]) / 2, b[1] + ' vs ' + a[1])
-  const runs = state(r).leader.runs
-  assert.equal(runs[0].briefed, true)
-  assert.equal(runs[1].briefed, undefined)
+  const attempts = state(r).leader.attempts
+  assert.equal(attempts[0].briefed, true)
+  assert.equal(attempts[1].briefed, undefined)
   // An agent compacts a long session. Ten turns after the last full brief the rules go out again.
   // The process that ran the last turn may still be writing. Take the same lock, or this change can be lost.
   edit(path.join(r.cwd, '.git/fleet-node/demo'), (s) => {
-    for (let i = 0; i < 9; i++) s.leader!.runs.push({ ...s.leader!.runs[1], id: 'filler-' + i, progressed: true })
+    for (let i = 0; i < 9; i++)
+      s.leader!.attempts.push({ ...s.leader!.attempts[1], id: 'filler-' + i, progressed: true })
   })
   r.call('send', 'leader', '--message', 'Later step')
   const later = (await until(() => {
     const l = state(r).leader
-    return l.runs.length === 12 && l.runs[11].state === 'passed' && l.runs[11]
+    return l.attempts.length === 12 && l.attempts[11].state === 'passed' && l.attempts[11]
   })) as { answer: string; briefed?: boolean }
   assert.equal(later.answer.split(' ')[0], 'full')
   assert.equal(later.briefed, true)
@@ -1123,15 +1125,15 @@ test('a leader turn that moves the work clears the idle count', async (t) => {
   r.call('run', 'start', '--agent', 'claude', '-f', 'demo')
   const idle = async (i: number) => {
     report(r, 'report ' + i)
-    await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
+    await until(() => state(r).leader.attempts.length === i && state(r).leader.state !== 'running')
   }
   for (let i = 2; i <= 8; i++) await idle(i)
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 1)
   r.call('-f', 'demo', 'send', 'leader', '--message', 'plan now')
   // The plan leaves a ready task, so a reminder takes the first turn of the new count.
-  await until(() => state(r).leader.runs.length === 10 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.attempts.length === 10 && state(r).leader.state !== 'running')
   const l = state(r).leader
-  assert.equal(l.runs[8].progressed, true)
+  assert.equal(l.attempts[8].progressed, true)
   assert.equal(l.state, 'idle')
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
   await idle(11)
@@ -1170,9 +1172,9 @@ test('the leader hears of checks that died, and once more if it ignores them, wi
     }
   })
   r.call('-f', 'demo', 'wake')
-  await until(() => state(r).leader.runs.length === 4 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.attempts.length === 4 && state(r).leader.state !== 'running')
   r.call('-f', 'demo', 'wake')
-  assert.equal(state(r).leader.runs.length, 4)
+  assert.equal(state(r).leader.attempts.length, 4)
   assert.deepEqual(fs.readFileSync(path.join(r.cwd, 'seen'), 'utf8').trim().split('\n'), [
     'objective:user',
     'next_step:user',
@@ -1206,20 +1208,20 @@ test("leader worker instructions and a person's message both clear the idle coun
   r.call('run', 'start', '--agent', 'claude', '-f', 'demo')
   const turn = async (i: number, text: string) => {
     r.call('-f', 'demo', 'send', 'leader', '--message', text)
-    await until(() => state(r).leader.runs.length === i && state(r).leader.state !== 'running')
+    await until(() => state(r).leader.attempts.length === i && state(r).leader.state !== 'running')
   }
   // Turn two is the reminder that the plan leaves a ready task. The same state never brings another.
   report(r, 'report')
-  await until(() => state(r).leader.runs.length === 3 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.attempts.length === 3 && state(r).leader.state !== 'running')
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 6)
   await turn(4, 'chat only')
-  assert.deepEqual([state(r).leader.runs[3].progressed, state(r).leader.runs[3].asked], [false, true])
+  assert.deepEqual([state(r).leader.attempts[3].progressed, state(r).leader.attempts[3].asked], [false, true])
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
   report(r, 'report again')
-  await until(() => state(r).leader.runs.length === 5 && state(r).leader.state !== 'running')
+  await until(() => state(r).leader.attempts.length === 5 && state(r).leader.state !== 'running')
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 7)
   await turn(6, 'guide worker')
-  assert.equal(state(r).leader.runs[5].progressed, true)
+  assert.equal(state(r).leader.attempts[5].progressed, true)
   assert.equal(r.call('-f', 'demo', 'status', 'leader').tasks[0].remaining, 8)
 })
 
@@ -1275,9 +1277,9 @@ test('leader attach reserves the session and drains pending mail on return', asy
   assert.match(r.fail('attach').message, /already attached/)
   r.call('send', 'leader', '--message', 'next')
   r.call('wake')
-  assert.equal(state(r).leader.runs.length, 1)
+  assert.equal(state(r).leader.attempts.length, 1)
   fs.writeFileSync(path.join(r.cwd, 'sent'), '')
-  await until(() => state(r).leader.runs.length === 2 && state(r).leader.state === 'idle')
+  await until(() => state(r).leader.attempts.length === 2 && state(r).leader.state === 'idle')
   assert.equal(child.exitCode, 0)
   assert.equal(state(r).leader.attachment, undefined)
 })
@@ -1366,11 +1368,13 @@ test('discussion can become delegated work in the same confirmed leader session'
   r.call('send', 'leader', '--message', 'Start a team')
   await until(
     () =>
-      state(r).tasks[0]?.state === 'passed' && state(r).leader.runs.length === 3 && state(r).leader.state === 'idle',
+      state(r).tasks[0]?.state === 'passed' &&
+      state(r).leader.attempts.length === 3 &&
+      state(r).leader.state === 'idle',
   )
   const s = state(r)
-  assert.equal(s.leader.runs[1].session, sid)
-  assert.equal(s.tasks[0].runs.length, 1)
+  assert.equal(s.leader.attempts[1].session, sid)
+  assert.equal(s.tasks[0].attempts.length, 1)
   // The team is the one the leader planned. Fleet adds no tester of its own.
   assert.deepEqual(
     s.tasks.map((t: { id: string }) => t.id),
@@ -1397,7 +1401,7 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
     const agent = { tool: 'claude' }
     r.init({ name, tasks: [task('api', agent)], reviewer: agent })
     r.call('dispatch', 'api', '--wait', '-f', name)
-    await until(() => state(r, name).leader.runs.length === 2 && state(r, name).leader.state === 'idle')
+    await until(() => state(r, name).leader.attempts.length === 2 && state(r, name).leader.state === 'idle')
   }
   const s = openScreen(
     'node "' + cli + '" run first --permissions auto --agent claude -f demo --publish ready',
@@ -1420,9 +1424,9 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
   await dispatch(name)
   const sessions = new Set<string>()
   for (const run of [state(r), state(r, name)]) {
-    const [leader, followup] = run.leader.runs
+    const [leader, followup] = run.leader.attempts
     assert.equal(followup.session, leader.session)
-    for (const attempt of [leader, run.tasks[0].runs[0]]) {
+    for (const attempt of [leader, run.tasks[0].attempts[0]]) {
       assert.equal(attempt.state, 'passed')
       assert.ok(attempt.session && !attempt.resuming)
       sessions.add(attempt.session)
@@ -1481,14 +1485,14 @@ test('external Claude owners and uncertain session lists block worker resume wit
   )
   r.init({ tasks: [task('api', { tool: 'claude' })], reviewer: { tool: 'claude' } })
   r.fail('dispatch', 'api', '--wait')
-  const original = state(r).tasks[0].runs[0]
+  const original = state(r).tasks[0].attempts[0]
   fs.mkdirSync(path.join(r.tmp, '.claude', 'sessions'), { recursive: true })
   r.env.SESSIONS = JSON.stringify([{ sessionId: original.session, pid: process.pid, status: 'idle' }])
   assert.match(r.invoke('attach', 'api').stderr, /active outside Fleet/)
   assert.match(r.fail('resume', 'api').message, /active outside Fleet/)
   r.env.SESSIONS = 'unavailable'
   assert.match(r.fail('resume', 'api').message, /Cannot verify active/)
-  assert.deepEqual(state(r).tasks[0].runs, [original])
+  assert.deepEqual(state(r).tasks[0].attempts, [original])
   r.env.SESSIONS = '[]'
   const child = spawn(path.join(r.bin, 'claude'), ['--resume', original.session], {
     cwd: r.cwd,
@@ -1523,7 +1527,7 @@ test('Pi external resume blocks a second writer, but an explicit fork does not',
   `,
   )
   r.call('run', 'draft', '-f', 'demo', '--agent', 'pi', '--provider', 'minimax', '--model', 'test')
-  const id = state(r).leader.runs[0].session
+  const id = state(r).leader.attempts[0].session
   for (const flag of ['--session', '--fork']) {
     const child = spawn(path.join(r.bin, 'pi'), [flag, id], {
       cwd: r.cwd,

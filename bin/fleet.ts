@@ -48,8 +48,8 @@ async function main() {
   )
   need(a.publish !== 'merge' || cmd !== 'init', 'Use --publish merge when starting a managed Run')
   if (process.env.FLEET_ROLE) {
-    need(!a.fleet || a.fleet === process.env.FLEET_NAME, 'Wrong fleet')
-    a.fleet = process.env.FLEET_NAME
+    need(!a.run || a.run === process.env.FLEET_RUN, 'Wrong Run')
+    a.run = process.env.FLEET_RUN
     need(
       process.env.FLEET_ROLE === 'leader' ||
         ['ask', 'ack', 'gates', 'inbox', 'send', 'status', 'verify', 'diff'].includes(cmd),

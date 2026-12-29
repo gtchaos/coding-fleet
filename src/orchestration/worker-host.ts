@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { cleanEnv } from '../agents/stream.ts'
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { dispatchedRun } from './dispatch.ts'
+import { dispatchedAttempt } from './dispatch.ts'
 import { listen } from './notify.ts'
 import { locked, read } from '../store/store.ts'
 import { waitPatiently } from '../store/lock.ts'
@@ -27,7 +27,7 @@ async function start({ dir, runId, name, workspace, role, turn, ...args }: Field
       role,
       turn,
       workspace,
-      fleet: basename(dir),
+      run: basename(dir),
       name,
       args: { ...args, dir, pid: process.pid, dispatchId },
     })
@@ -45,7 +45,7 @@ async function start({ dir, runId, name, workspace, role, turn, ...args }: Field
   notify({ started: true, task: name, pid: process.pid, id: dispatchId })
   if (process.connected) process.disconnect()
   listen()
-  await dispatchedRun(dir, name, {
+  await dispatchedAttempt(dir, name, {
     timeout: args.timeout,
     dispatch: dispatchId,
     'verify-only': args['verify-only'],

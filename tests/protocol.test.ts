@@ -163,7 +163,7 @@ test('worker waits on human, resumes once and produces a typed, claimable result
   }
   assert.equal(gate.task, 'api')
   r.env.FLEET_ROLE = 'api'
-  r.env.FLEET_NAME = 'demo'
+  r.env.FLEET_RUN = 'demo'
   r.env.FLEET_TURN = gate.attempt
   r.fail('gates', 'resolve', gate.id, '--message', 'no')
   r.env.FLEET_TURN = 'stale'
@@ -189,7 +189,7 @@ test('failed turn keeps uncertainty and another wake cannot launch another model
   r.fail('run', 'build', '-f', 'demo')
   assert.equal(r.call('inbox')[0].status, 'uncertain')
   r.call('wake')
-  assert.equal(r.call('history').leader.runs.length, 1)
+  assert.equal(r.call('history').leader.attempts.length, 1)
 })
 
 test('worker timeout leaves human gate in place across CLI exits', (t) => {
@@ -336,7 +336,7 @@ test('a native CLI launch carries a pointer and only the current worker can read
   r.call('dispatch', 'api', '--wait')
   assert.equal(r.history().mail[0].ack.by, 'api')
   r.env.FLEET_ROLE = 'api'
-  r.env.FLEET_NAME = 'demo'
-  r.env.FLEET_TURN = r.history().tasks[0].runs[0].id
+  r.env.FLEET_RUN = 'demo'
+  r.env.FLEET_TURN = r.history().tasks[0].attempts[0].id
   assert.match(r.fail('inbox', '--id', note.id).message, /Stale/)
 })

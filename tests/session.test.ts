@@ -76,7 +76,7 @@ test('a live session that opens as another one takes no turn, and the leader wai
   t.after(() => child.kill('SIGKILL'))
   await once(child, 'exit')
   const { leader, mail } = read(dir),
-    run = leader.runs.at(-1)!
+    run = leader.attempts.at(-1)!
   assert.deepEqual(
     [leader.state, run.state, run.evidence, run.requested, run.session],
     ['blocked', 'failed', 'mismatch', sid, sid],
@@ -116,13 +116,13 @@ test('a Claude turn that answers under another session ID is not accepted', { ti
   )
   r.call('run', 'start goal', '--agent', 'claude', '-f', 'demo')
   const dir = path.join(r.cwd, '.git/fleet-node/demo'),
-    asked = read(dir).leader.runs[0].session
+    asked = read(dir).leader.attempts[0].session
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
   await once(child, 'exit')
   const { leader, mail } = read(dir),
-    run = leader.runs.at(-1)!
+    run = leader.attempts.at(-1)!
   assert.deepEqual(
     [leader.state, run.state, run.evidence, run.requested, run.session],
     ['blocked', 'failed', 'mismatch', asked, asked],
@@ -158,13 +158,13 @@ test('a live ACP session that loads as another one takes no turn either', { time
   )
   r.call('run', 'start goal', '--agent', 'agy', '--transport', 'acp', '--model', 'Gemini High', '-f', 'demo')
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
-  assert.equal(read(dir).leader.runs[0].session, 'first')
+  assert.equal(read(dir).leader.attempts[0].session, 'first')
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
   await once(child, 'exit')
   const { leader, mail } = read(dir),
-    run = leader.runs.at(-1)!
+    run = leader.attempts.at(-1)!
   assert.deepEqual(
     [leader.state, run.state, run.evidence, run.requested, run.session],
     ['blocked', 'failed', 'mismatch', 'first', 'first'],
@@ -283,8 +283,8 @@ test('a leader host that dies takes its agent with it, and the leader can then b
   chatSendLeader(dir, 'build it')
   const first = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => first.kill('SIGKILL'))
-  await until(() => read(dir).leader.state === 'running' && read(dir).leader.runs.at(-1)!.pid, 'the turn to start')
-  const { pid, id } = read(dir).leader.runs.at(-1)!
+  await until(() => read(dir).leader.state === 'running' && read(dir).leader.attempts.at(-1)!.pid, 'the turn to start')
+  const { pid, id } = read(dir).leader.attempts.at(-1)!
   t.after(() => {
     try {
       process.kill(-pid!, 'SIGKILL')
@@ -299,7 +299,7 @@ test('a leader host that dies takes its agent with it, and the leader can then b
   const stopped = r.call('stop', 'leader')
   assert.deepEqual([stopped.state, stopped.attempt], ['blocked', id])
   assert.match(stopped.next, /fleet resume leader/)
-  assert.deepEqual([read(dir).leader.runs.at(-1)!.state, read(dir).leader.userStopped], ['interrupted', true])
+  assert.deepEqual([read(dir).leader.attempts.at(-1)!.state, read(dir).leader.userStopped], ['interrupted', true])
   // The session is free again. A person who types continues it.
   chatSendLeader(dir, 'go on')
   const second = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
@@ -309,10 +309,10 @@ test('a leader host that dies takes its agent with it, and the leader can then b
   await once(second, 'exit')
   const { leader } = read(dir)
   assert.deepEqual(
-    [leader.state, leader.runs.at(-1)!.state, leader.runs.at(-1)!.answer],
+    [leader.state, leader.attempts.at(-1)!.state, leader.attempts.at(-1)!.answer],
     ['idle', 'passed', 'finished'],
   )
-  await until(() => !running(leader.runs.at(-1)!.pid!), 'the agent to end with its host')
+  await until(() => !running(leader.attempts.at(-1)!.pid!), 'the agent to end with its host')
   assert.deepEqual(writers(r), [])
 })
 
@@ -324,11 +324,11 @@ test('a turn ended to release its session stays ended when the agent goes', { ti
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
-  await until(() => read(dir).leader.state === 'running' && read(dir).leader.runs.at(-1)!.pid, 'the turn to start')
+  await until(() => read(dir).leader.state === 'running' && read(dir).leader.attempts.at(-1)!.pid, 'the turn to start')
   child.kill('SIGTERM')
   await once(child, 'exit')
   const { leader } = read(dir),
-    run = leader.runs.at(-1)!
+    run = leader.attempts.at(-1)!
   // The agent's exit arrives after the turn was settled. It is not a second ending.
   assert.deepEqual([leader.state, run.state, run.error], ['idle', 'interrupted', 'Interrupted to release the session'])
   await until(() => !running(run.pid!), 'the agent to end')
@@ -417,10 +417,10 @@ test('two Runs that resume one session at the same moment get one writer', { tim
   const loser = runs.find((run) => state(run.dir) === 'blocked')!,
     winner = runs.find((run) => run !== loser)!
   assert.match(String(read(loser.dir).leader.error), /already controlled by Fleet/)
-  assert.equal(read(loser.dir).leader.runs.length, 1)
+  assert.equal(read(loser.dir).leader.attempts.length, 1)
   fs.writeFileSync(go, '')
   await until(() => state(winner.dir) === 'idle', 'the turn to finish')
-  assert.equal(read(winner.dir).leader.runs.length, 2)
+  assert.equal(read(winner.dir).leader.attempts.length, 2)
   // One CLI ever resumed the session.
   assert.equal(fs.readFileSync(resumed, 'utf8').trim().split('\n').length, 1)
 })
@@ -461,17 +461,17 @@ test('a session claimed for a change that was never saved is free for the next t
     })
     return assert.rejects(act, /ENOSPC/)
   }
-  const worker = read(dir).tasks[0].runs.length
+  const worker = read(dir).tasks[0].attempts.length
   await unsaved(() => launch(dir, 'api', { timeout: 30 }, 'resume'))
-  assert.deepEqual([read(dir).tasks[0].runs.length, writers(r)], [worker, []])
+  assert.deepEqual([read(dir).tasks[0].attempts.length, writers(r)], [worker, []])
   await launch(dir, 'api', { timeout: 30 }, 'resume')
-  assert.equal(read(dir).tasks[0].runs.at(-1)!.session, read(dir).tasks[0].runs[0].session)
+  assert.equal(read(dir).tasks[0].attempts.at(-1)!.session, read(dir).tasks[0].attempts[0].session)
 
   chatSendLeader(lead, 'one more thing')
   await unsaved(() => wake(lead))
-  assert.deepEqual([read(lead).leader.runs.length, writers(r)], [1, []])
+  assert.deepEqual([read(lead).leader.attempts.length, writers(r)], [1, []])
   await wake(lead)
-  assert.deepEqual([read(lead).leader.state, read(lead).leader.runs.length], ['idle', 2])
+  assert.deepEqual([read(lead).leader.state, read(lead).leader.attempts.length], ['idle', 2])
 })
 
 test('a stop that was asked for is kept when the record of it was lost', { timeout: 60000 }, async (t) => {
@@ -491,7 +491,7 @@ test('a stop that was asked for is kept when the record of it was lost', { timeo
   const attempt = (name: string) =>
     read(dir)
       .tasks.find((task) => task.id === name)!
-      .runs.at(-1)
+      .attempts.at(-1)
   for (const name of ['api', 'web']) {
     r.call('claim', name)
     r.call('dispatch', name, '--timeout', '50')
@@ -537,7 +537,7 @@ test('asking twice to stop the same attempt is one request', (t) => {
     edit(dir, (s) => {
       const owner = name === 'leader' ? s.leader : s.tasks[0]
       owner.state = 'running'
-      owner.runs.push({
+      owner.attempts.push({
         id: name + '-run',
         agent: owner.agent,
         owner: process.pid,

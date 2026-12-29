@@ -1,6 +1,6 @@
 /** Reserve the assignment before returning a PID. Only the owning child can settle startup. */
 import { isDeepStrictEqual } from 'node:util'
-import type { Fields, Task, Fleet } from '../types.ts'
+import type { Fields, Task, Run } from '../types.ts'
 import { attachFiles, type DraftImage } from '../store/images.ts'
 import { alive } from '../agents/agents.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
@@ -40,7 +40,7 @@ export function dispatch(
         expected.id === name &&
           expected.state === t.state &&
           isDeepStrictEqual(expected.agent, t.agent) &&
-          expected.runs.at(-1)?.id === t.runs.at(-1)?.id &&
+          expected.attempts.at(-1)?.id === t.attempts.at(-1)?.id &&
           expected.transfer?.from === t.transfer?.from,
         'Task assignment changed. Reopen the conversation.',
       )
@@ -61,7 +61,7 @@ export function dispatch(
   })
 }
 
-export async function dispatchedRun(dir: string, name: string, a: Fields) {
+export async function dispatchedAttempt(dir: string, name: string, a: Fields) {
   try {
     return await launch(dir, name, a, 'dispatch')
   } catch (error) {
@@ -91,7 +91,7 @@ export function failStart(dir: string, name: string, attempt: string, pid: numbe
   })
 }
 
-function recordFailure(dir: string, s: Fleet, t: Task, id: string, pid: number, reason: string) {
+function recordFailure(dir: string, s: Run, t: Task, id: string, pid: number, reason: string) {
   const result = failedDispatch(t, reason)
   post(s, t.id, s.leader ? 'leader' : 'user', result.error, id, 'dispatch_failed', {
     dispatchOwner: pid,

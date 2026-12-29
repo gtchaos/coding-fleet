@@ -1,4 +1,4 @@
-import type { Fields, Run, Task, Fleet } from '../types.ts'
+import type { Fields, Attempt, Task, Run } from '../types.ts'
 import { git, ancestor } from '../governance/git.ts'
 import { task } from './store.ts'
 
@@ -21,7 +21,7 @@ function reachable(root: string, base: string, head: string) {
   }
   return reach.commits
 }
-export function integrated(state: Fleet, t: Task, head: string) {
+export function integrated(state: Run, t: Task, head: string) {
   if (t.state !== 'done' || !t.commit) return false
   // Everything a Run accepts descends from its pinned base, so the listing is exact. A name instead of a SHA is asked directly.
   return /^[0-9a-f]{40,64}$/.test(head)
@@ -30,17 +30,18 @@ export function integrated(state: Fleet, t: Task, head: string) {
 }
 // Post-publication feedback has its own budget. Re-audits and restarts never reset it.
 export const prRepairLimit = 3
-export const repairsLeft = (s: Fleet) =>
+export const repairsLeft = (s: Run) =>
   s.follow ? prRepairLimit + s.follow.startRepairs - (s.repairs ?? 0) : 2 - (s.repairs ?? 0)
-export const needsDesign = (s: Fleet) => !!s.design && !s.designApproval
-export const designExhausted = (s: Fleet) => s.audits.filter((a) => a.plan).length >= 2
-export const blockers = (s: Fleet, t: Task, head: string) => t.after.filter((k) => !integrated(s, task(s, k), head))
+export const needsDesign = (s: Run) => !!s.design && !s.designApproval
+export const designExhausted = (s: Run) => s.audits.filter((a) => a.plan).length >= 2
+export const blockers = (s: Run, t: Task, head: string) => t.after.filter((k) => !integrated(s, task(s, k), head))
 export const turnLimit = (leader: Fields): number => leader.turnLimit ?? 8
 // The leader's limit counts turns in a row that nobody asked for and that changed nothing. A person's message or
 // any change to the work clears it, so it bounds what the leader does by itself and never a conversation.
 export function idleTurns(leader: Fields): number {
   let n = 0
-  for (let i = leader.runs.length - 1; i >= 0 && !leader.runs[i].progressed && !leader.runs[i].asked; i--) n++
+  for (let i = leader.attempts.length - 1; i >= 0 && !leader.attempts[i].progressed && !leader.attempts[i].asked; i--)
+    n++
   return n
 }
 // Seconds before a leader takes up a turn that was cut off: the provider or its own process went away, or its time ran
@@ -48,8 +49,8 @@ export function idleTurns(leader: Fields): number {
 const outagePauses = [10, 60, 300]
 export function outagePause(leader: Fields): number | undefined {
   let n = 0
-  const cut = (run: Run) => run.failure === 'unavailable' || run.state === 'timed_out'
-  for (let i = leader.runs.length - 1; i >= 0 && cut(leader.runs[i]); i--) n++
+  const cut = (attempt: Attempt) => attempt.failure === 'unavailable' || attempt.state === 'timed_out'
+  for (let i = leader.attempts.length - 1; i >= 0 && cut(leader.attempts[i]); i--) n++
   return n ? outagePauses[n - 1] : undefined
 }
 // What a person sends the leader in their own words or as their own decision. The notes Fleet writes for a
@@ -68,16 +69,17 @@ export const leaderWork = (cmd: string, sub?: string, target?: string) =>
   (cmd === 'send' && target !== 'user') ||
   (cmd === 'gates' && sub === 'create') ||
   (cmd === 'pr' && sub === 'create')
-export const runLimit = (t: Fields) => t.runLimit ?? 3
+export const attemptLimit = (t: Fields) => t.attemptLimit ?? 3
 // Like Orca's Dispatch breaker, failed starts have their own streak. Fleet also bounds
 // attempts without a usable result. The first streak to hit the limit pauses this task.
 const struck = ['failed', 'timed_out', 'no_output', 'interrupted', 'inspection_required', 'modified', 'mismatch']
 export function strikes(t: Fields): number {
   let n = 0
-  for (let i = t.runs.length - 1; i >= 0 && struck.includes(t.runs[i].state); i--) if (!t.runs[i].userStopped) n++
+  for (let i = t.attempts.length - 1; i >= 0 && struck.includes(t.attempts[i].state); i--)
+    if (!t.attempts[i].userStopped) n++
   const starts = t.dispatchFailures ?? 0
   // Older Runs may already have reassigned this checkout's slot under the combined limit.
-  if (!t.separateStartFailures && t.state === 'dispatch_failed' && n + starts >= runLimit(t)) return n + starts
+  if (!t.separateStartFailures && t.state === 'dispatch_failed' && n + starts >= attemptLimit(t)) return n + starts
   return Math.max(n, starts)
 }
 export function independent(tasks: Task[], reviewer: { vendor: string }) {
@@ -90,14 +92,14 @@ export const inProgress = (state: unknown) => ['running', 'checking', 'queued', 
 /** Whether a task has work under way: an attempt, or the checks that follow one. */
 export const busy = (t: Fields) => !!t.checking || inProgress(t.state)
 /** Nothing is under way and nothing waits for the leader, so the next move is the user's. */
-export const quiet = (s: Fleet) =>
+export const quiet = (s: Run) =>
   s.leader?.state !== 'running' &&
   !s.tasks.some(busy) &&
   s.audits.at(-1)?.state !== 'running' &&
   !(s.mail ?? []).some((m) => m.to === 'leader' && m.status === 'queued' && !m.turn && !m.ack)
 /** A task out of attempts waits for a person. Its checkout stays, but it must not hold up independent work. */
-export const slots = (s: Fleet) =>
+export const slots = (s: Run) =>
   s.limit - s.tasks.filter((t) => t.worktree && t.state !== 'done' && !budgetExhausted(t)).length
 export function budgetExhausted(t: Fields) {
-  return !!t.type && strikes(t) >= runLimit(t) && [...struck, 'dispatch_failed'].includes(t.state)
+  return !!t.type && strikes(t) >= attemptLimit(t) && [...struck, 'dispatch_failed'].includes(t.state)
 }

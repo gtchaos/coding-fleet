@@ -42,7 +42,7 @@ test('a timed-out leader continues the same session, and one that failed waits f
   const r = repo(t)
   r.stub('claude', claude('fresh>0'))
   assert.equal(r.call('run', 'Plan it', '--agent', 'claude', '--timeout', '3', '-f', 'demo').lastTurn, 'passed')
-  const [cut, next] = r.history().leader.runs
+  const [cut, next] = r.history().leader.attempts
   assert.deepEqual([cut.state, next.state], ['timed_out', 'passed'])
   assert.match(cut.error, /timed out/)
   r.stub('claude', claude('false').replace('is_error:false', 'is_error:true'))
@@ -106,7 +106,7 @@ test('a run recorded before this boot is recoverable although its PID is in use'
   assert.match(r.fail('recover', 'api').message, /Confirm the controller/)
   assert.equal(r.call('status', 'api').tasks[0].state, 'running')
   const s = r.history()
-  s.tasks[0].runs[0].startedAt = '2000-01-01T00:00:00.000Z'
+  s.tasks[0].attempts[0].startedAt = '2000-01-01T00:00:00.000Z'
   r.replaceState(s)
   const row = r.call('status', 'api').tasks[0]
   assert.equal(row.state, 'stale')
@@ -146,7 +146,7 @@ test('an agent whose controller was killed keeps its time limit and can still be
     t.after(() => proc.kill('SIGKILL'))
     await until(() => fs.existsSync(path.join(worktree, name)), 'the worker to start')
     const run = await until(
-      () => r.call('history').tasks.find((x: { id: string }) => x.id === name).runs[0],
+      () => r.call('history').tasks.find((x: { id: string }) => x.id === name).attempts[0],
       'the worker PID',
       (x) => x.pid && x.guard,
     )
@@ -214,8 +214,8 @@ test('a run whose controller died before recording the child PID is recoverable'
   const s = r.history()
   const dead = spawnSync(process.execPath, ['-e', '']).pid
   Object.assign(s.tasks[0], { state: 'running' })
-  Object.assign(s.tasks[0].runs[0], { state: 'running', owner: dead, startedAt: new Date().toISOString() })
-  delete s.tasks[0].runs[0].pid
+  Object.assign(s.tasks[0].attempts[0], { state: 'running', owner: dead, startedAt: new Date().toISOString() })
+  delete s.tasks[0].attempts[0].pid
   r.replaceState(s)
   assert.equal(r.call('status', 'api').tasks[0].state, 'stale')
   assert.equal(r.call('recover', 'api').state, 'interrupted')

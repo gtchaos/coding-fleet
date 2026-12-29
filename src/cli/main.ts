@@ -18,7 +18,7 @@ function overview(rows: ReturnType<typeof summaries>) {
     'RUN               STATE                TASKS    TOKENS       PR       TITLE / OBJECTIVE',
     ...rows.map((r) =>
       [
-        fit(r.fleet, Math.max(17, r.fleet.length)),
+        fit(r.run, Math.max(17, r.run.length)),
         fit(r.state, 20),
         fit(r.done + '/' + r.tasks, 8),
         fit(r.tokens === null ? '?' : r.tokens + (r.partial ? '+' : ''), 12),
@@ -139,7 +139,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
     return output(await operate(cmd, '', a, name))
   }
   const { inspector } = await import('../runtime/rpc/inspect.ts')
-  const inspect = inspector(repo, a.fleet)
+  const inspect = inspector(repo, a.run)
   async function runLeader(dir: string, resume?: Fields) {
     const { operate } = await import('../runtime/jobs/client.ts')
     const live = !a.json && process.stderr.isTTY
@@ -201,7 +201,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
         : clean(result.state) + ' · next: ' + clean(result.progress.nextAction)
     console.log(
       outPaint(ok ? '✓ ' : '! ', ok ? 32 : 31) +
-        outPaint(result.fleet, 1) +
+        outPaint(result.run, 1) +
         ' · ' +
         summary +
         outPaint(' (turns: ' + result.turns + ', remaining: ' + result.remaining + ')', 2),
@@ -221,7 +221,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
     if (!duplicate) return runLeader(dir)
     const { data } = await inspect('status', undefined, { dir })
     return output({
-      fleet: data.fleet,
+      run: data.run,
       duplicate,
       state: (await inspect('progress', undefined, { dir })).state,
       progress: data.progress,
@@ -259,7 +259,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
     return console.log(reportMarkdown(report))
   }
   const dir =
-    cmd === 'tui' && chatFirst && !a.resume && !a.fleet
+    cmd === 'tui' && chatFirst && !a.resume && !a.run
       ? ''
       : await inspect<string>('locate', name, { cmd, chatFirst, resume: a.resume })
   if (!panel) {
@@ -323,7 +323,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
             method: 'control',
             role: process.env.FLEET_ROLE,
             turn: process.env.FLEET_TURN,
-            fleet: process.env.FLEET_NAME,
+            run: process.env.FLEET_RUN,
             dir,
             pid: process.pid,
             name,

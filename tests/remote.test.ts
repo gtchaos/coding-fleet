@@ -20,27 +20,27 @@ import { observe } from '../src/runtime/rpc/methods/runs/observe.ts'
 import { read as readRun, selectRuns as allRuns } from '../src/store/store.ts'
 import { agentMessages, openGate } from '../src/orchestration/protocol.ts'
 import { replyPreview } from '../src/orchestration/logs.ts'
-import type { Run } from '../src/types.ts'
+import type { Attempt } from '../src/types.ts'
 
 test('background Pi previews only current assistant text, not thinking or tool output', (t) => {
   const { tmp } = repo(t)
   const log = tmp + '/pi.jsonl'
-  const run = { log, state: 'running', agent: { tool: 'pi' } } as Run
+  const attempt = { log, state: 'running', agent: { tool: 'pi' } } as Attempt
   const event = (value: object) => fs.appendFileSync(log, JSON.stringify(value) + '\n')
   const delta = (type: string, text: string) =>
     event({ type: 'message_update', assistantMessageEvent: { type, delta: text } })
   delta('thinking_delta', 'private reasoning')
   delta('toolcall_delta', 'private arguments')
   event({ type: 'tool_execution_end', result: { content: [{ type: 'text', text: 'private output' }] } })
-  assert.equal(replyPreview(run), undefined)
+  assert.equal(replyPreview(attempt), undefined)
   delta('text_delta', 'Hello')
-  assert.equal(replyPreview(run), 'Hello')
+  assert.equal(replyPreview(attempt), 'Hello')
   delta('text_delta', ' there')
-  assert.equal(replyPreview(run), 'Hello there')
+  assert.equal(replyPreview(attempt), 'Hello there')
   event({ type: 'message_start', message: { role: 'assistant' } })
   delta('text_delta', 'Next')
-  assert.equal(replyPreview(run), 'Next')
-  assert.equal(replyPreview({ ...run, state: 'passed' }), undefined)
+  assert.equal(replyPreview(attempt), 'Next')
+  assert.equal(replyPreview({ ...attempt, state: 'passed' }), undefined)
 })
 
 test('remote invitations expire and credentials stay scoped to one workspace and origin', (t) => {
@@ -213,7 +213,7 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   fs.writeFileSync(log, '')
   const setup = r.history()
   setup.tasks[0].state = 'running'
-  setup.tasks[0].runs = [{ id: 'first', state: 'running', owner: process.pid, log }]
+  setup.tasks[0].attempts = [{ id: 'first', state: 'running', owner: process.pid, log }]
   r.replaceState(setup)
   const question = openGate(dir, 'decision', 'Choose', { option: ['A', 'B'] })
   const approval = openGate(dir, 'approval', 'Approve?', { approval: true })
@@ -341,7 +341,7 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   r.init()
   const ws = workspace(r.cwd)
   const dir = ws.home + '/demo'
-  const leader = { id: 'leader', goal: 'goal', agent: r.history().tasks[0].agent, state: 'idle', runs: [] }
+  const leader = { id: 'leader', goal: 'goal', agent: r.history().tasks[0].agent, state: 'idle', attempts: [] }
   r.replaceState({ leader })
   const origin = 'https://host'
   fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
@@ -410,7 +410,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const leader = await until(
     () => read(dir).leader,
     'remote wake',
-    (l) => l.runs.length > 0 && ['idle', 'blocked'].includes(l.state),
+    (l) => l.attempts.length > 0 && ['idle', 'blocked'].includes(l.state),
     40000,
   )
   assert.equal(leader.state, 'idle', leader.error)
@@ -616,7 +616,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const leader = await until(
     () => read(dir).leader,
     'mobile start',
-    (l) => l.runs.length > 0 && ['idle', 'blocked'].includes(l.state),
+    (l) => l.attempts.length > 0 && ['idle', 'blocked'].includes(l.state),
     30000,
   )
   assert.equal(leader.state, 'idle', leader.error)
@@ -651,7 +651,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   await until(
     () => read(child).leader,
     'joined agent',
-    (l) => l.runs.length > 0 && ['idle', 'blocked'].includes(l.state),
+    (l) => l.attempts.length > 0 && ['idle', 'blocked'].includes(l.state),
     30000,
   )
   assert.equal(read(child).remoteTeam, first.runId)
@@ -820,7 +820,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   assert.equal(fs.readFileSync(r.cwd + '/answers', 'utf8'), 'accept\ndecline\n')
   assert.equal(fs.readFileSync(r.cwd + '/stale', 'utf8'), 'decline\ndecline\n')
   assert.equal(read(dir).mail.filter((m) => m.answeredByDevice === devices.identify(phone)).length, 2)
-  assert.equal(read(dir).leader.runs.length, 1)
+  assert.equal(read(dir).leader.attempts.length, 1)
   const finished = await snapshot(other)
   assert.deepEqual(
     finished.current.messages.map((m: { body: string }) => m.body),
