@@ -17,7 +17,22 @@ interface Turn {
 }
 
 const active = "phase NOT IN ('released','settled')"
-const queued = "attempt_id IS NULL AND kind IN ('first','send')"
+// An obsolete question remains readable, but it must not trigger another
+// prompt. Recheck after opening the native session as well as at claim.
+const currentQuestion = `EXISTS (
+  SELECT 1 FROM deliveries d JOIN runs r ON r.id=d.run_id
+  WHERE d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
+  AND d.attempt=json_extract(r.metadata,'$.leader.attempts[#-1].id')
+  AND json_extract(r.metadata,'$.ref') IS NULL
+  AND json_extract(r.metadata,'$.leader.gate') IS NULL
+  AND NOT coalesce(json_extract(r.metadata,'$.leader.userStopped'),0)
+  AND json_extract(r.metadata,'$.leader.state') IN ('running','idle')
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE run_id=r.id)
+  AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
+const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question')
+  AND (i.kind!='question' OR ${currentQuestion})`
+const timeline = `SELECT i.id,i.kind,i.message_id,coalesce(i.run_id,m.run_id) AS run_id,coalesce(m.body,i.body) AS body
+  FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id`
 
 export interface WorkOrigin {
   scope: string
@@ -189,7 +204,7 @@ export function conversations(
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${active}
       WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
       AND (a.id IS NOT NULL OR (c.paused=0 AND EXISTS
-        (SELECT 1 FROM conversation_items WHERE conversation_id=c.id AND ${queued})))`)
+        (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})))`)
           .all(scope, owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
@@ -207,8 +222,8 @@ export function conversations(
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${active}`).get(conversation))
         return
       const item = db
-        .prepare(`SELECT id,body FROM conversation_items WHERE conversation_id=? AND ${queued}
-        ORDER BY sequence LIMIT 1`)
+        .prepare(`${timeline} WHERE i.conversation_id=? AND ${queued}
+        ORDER BY i.sequence LIMIT 1`)
         .get(conversation)
       if (!item) return
       const attempt = generateId('attempt')
@@ -218,7 +233,9 @@ export function conversations(
         item.id,
       )
       db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
-      return { conversation, attempt, input: String(item.id), body: String(item.body), session }
+      const source =
+        item.kind === 'question' ? { run: String(item.run_id), question: String(item.message_id) } : undefined
+      return { conversation, attempt, input: String(item.id), body: String(item.body), session, source }
     })
   }
 
@@ -284,14 +301,22 @@ export function conversations(
               .get(conversation, before)?.sequence
       need(end, 'Unknown page cursor')
       return db
-        .prepare(`SELECT id,kind,body,run_id FROM conversation_items WHERE conversation_id=? AND kind!='follow' AND sequence<?
-        ORDER BY sequence DESC LIMIT ?`)
+        .prepare(`${timeline} WHERE i.conversation_id=? AND i.kind!='follow' AND i.sequence<?
+        ORDER BY i.sequence DESC LIMIT ?`)
         .all(conversation, end, limit)
         .reverse()
         .map((row) =>
           row.kind === 'work'
             ? { id: String(row.id), from: 'work', run: row.run_id === null ? null : String(row.run_id) }
-            : { id: String(row.id), from: row.kind === 'reply' ? 'agent' : 'user', body: String(row.body) },
+            : row.kind === 'question'
+              ? {
+                  id: String(row.id),
+                  from: 'leader',
+                  run: row.run_id,
+                  question: row.message_id,
+                  body: String(row.body),
+                }
+              : { id: String(row.id), from: row.kind === 'reply' ? 'agent' : 'user', body: String(row.body) },
         )
     })
   }
@@ -308,7 +333,13 @@ export function conversations(
     submitting(turn: Turn, session?: string) {
       checkWorkspace()
       transaction((db) => {
-        advance(db, turn, 'claimed', 'submitting')
+        const input = advance(db, turn, 'claimed', 'submitting')
+        need(
+          !db
+            .prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND i.kind='question' AND NOT ${currentQuestion}`)
+            .get(input),
+          'Question removed or stale',
+        )
         if (native) {
           need(text(session) && session.isWellFormed(), 'Missing session identity')
           const saved = db

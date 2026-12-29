@@ -412,15 +412,40 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
   )
 }
 
+// Unlike a worker's blocking ask, a leader leaves a question and ends
+// its turn. Bind to the attempt, not the token of a warm process.
+export function askOwner(dir: string, body: string, key: string) {
+  validateKey(key)
+  return editMessage(dir, key, (s, receipt) => {
+    need(actor(s) === 'leader', 'Only a running leader can ask the owner')
+    const attempt = s.leader.attempts.at(-1)!.id
+    const prior = duplicate(receipt, 'leader', 'user', 'question', body)
+    if (prior) {
+      need(prior.attempt === attempt, 'Question belongs to an earlier attempt')
+      return prior
+    }
+    need(!s.ref && !s.tasks.length && !s.leader.gate && !s.leader.userStopped, 'Only before planning')
+    return post(s, 'leader', 'user', body, attempt, 'question', { key }, true)
+  })
+}
+
 // An explicit follow-up goes to the linked leader, not to the conversation's
 // agent or whichever Run was opened last. A handoff invalidates a queued draft.
 export function followWork(
   repo: string,
   owner: string,
-  input: { conversation: string; run: string; request: string; transferId: string | null; body: string },
+  input: {
+    conversation: string
+    run: string
+    request: string
+    transferId: string | null
+    body: string
+    question?: string
+  },
 ) {
   need(!caller().role, 'Only the owner can follow up')
-  const { conversation, run, request, transferId, body } = input
+  const { conversation, run, request, transferId, body, question } = input
+  if (question !== undefined) need(text(question), 'Invalid question ID')
   need(transferId === null || text(transferId), 'Missing leader target')
   validateKey(request)
   const ws = workspace(repo)
@@ -432,7 +457,7 @@ export function followWork(
       .update(JSON.stringify([owner, request, transferId]))
       .digest('hex')
   return binding.run({ dir, id: run }, () => {
-    const message = send(dir, 'leader', body, { key, transferId, multiline: true }, target)
+    const message = send(dir, 'leader', body, { key, transferId, multiline: true, replyId: question }, target)
     return { run, message: message.id }
   })
 }
@@ -500,6 +525,17 @@ export function send(
       }
       if (replyId) {
         const answer = s.mail.find((m) => m.reply === replyId)
+        if (from === 'user' && to === 'leader') {
+          need(follow, 'Answer this question from its conversation')
+          const question = s.mail.find((m) => m.id === replyId)
+          need(
+            question?.kind === 'question' && question.to === 'user' && question.from === 'leader' && !answer,
+            'Unknown or answered leader question',
+          )
+          const last = s.leader?.attempts.at(-1)
+          need(last && last.id === question.attempt && !s.ref && !s.tasks.length, 'Stale leader question')
+          need(!s.leader.gate && !s.leader.userStopped && !attached(s.leader), 'Leader unavailable')
+        }
         if (answer) {
           need(answer.from === from && answer.body === body, 'Question already answered')
           return { ...answer, duplicate: true }

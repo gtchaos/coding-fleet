@@ -1,5 +1,8 @@
+import { archivedTable } from './optional.ts'
+
 // Phase 0: installed only in isolated profiles, not by the deployed schema initializer.
 export const conversationTables = `
+${archivedTable};
 CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
   workspace TEXT NOT NULL,
@@ -21,7 +24,7 @@ CREATE TABLE conversation_items (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow')),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question')),
   -- Deletion removes the destination, not the caller's spent request key.
   message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
   run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE SET NULL,
@@ -34,15 +37,15 @@ CREATE TABLE conversation_items (
   UNIQUE(conversation_id,id),
   FOREIGN KEY(conversation_id,caller) REFERENCES conversations(id,owner),
   FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
-  CHECK((kind='reply')=(caller IS NULL)),
-  CHECK((kind='reply')=(request_id IS NULL)),
+  CHECK((kind IN ('reply','question'))=(caller IS NULL)),
+  CHECK((kind IN ('reply','question'))=(request_id IS NULL)),
   CHECK(kind!='reply' OR attempt_id IS NOT NULL),
   CHECK(kind='work' OR run_id IS NULL),
-  CHECK(kind='follow' OR message_id IS NULL),
+  CHECK(kind IN ('follow','question') OR message_id IS NULL),
   CHECK(kind NOT IN ('work','follow') OR attempt_id IS NULL)
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
-CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send');
+CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question');
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
 CREATE TABLE conversation_attempts (
