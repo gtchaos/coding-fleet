@@ -46,6 +46,7 @@ class Element extends EventTarget {
     this.children.unshift(child)
   }
   replaceChildren(...children: Element[]) {
+    if (this.tag === 'select') this.selected = undefined
     for (const child of this.children) child.parent = undefined
     this.children = []
     this.append(...children)
@@ -467,7 +468,10 @@ test('Team routing preserves drafts, rejects ambiguous mentions and keeps peer q
   assert.equal(field().value, '')
   type('@codex ')
   assert.equal(field().value, 'Codex draft')
-  type('@claude review this')
+  type('@cl')
+  click(dock, '@claude')
+  assert.equal(field().value, '')
+  type('review this')
   const sent = click(dock, '')
   const body = JSON.parse(requests[2].body!)
   assert.equal(body.runId, 'peer1')
@@ -939,6 +943,32 @@ test('going into the background while waiting for a draft lock preserves the off
   await setImmediate()
   assert.equal(page.requests.length, 4)
   assert.doesNotMatch([...page.storage.values()].join(''), /Later/)
+})
+
+test('A late model refresh cannot redirect a new chat or lose its text', async (t) => {
+  const { element, requests, stream } = remotePage(t)
+  const live = stream(0)
+  const update = async (agents: string[]) => {
+    live.chats([], undefined, agents)
+    await setImmediate()
+  }
+  await update(['codex', 'agy'])
+  const content = element('#content')
+  const field = content.querySelector('textarea')!
+  field.value = '@agy first'
+  field.oninput!()
+  await update(['codex'])
+  field.value += ' more'
+  field.oninput!()
+  await click(content, '')
+  assert.equal(requests.length, 1)
+  await update(['codex', 'agy'])
+  const sent = click(content, '')
+  const body = JSON.parse(requests[1].body!)
+  assert.equal(body.agent, 'agy')
+  assert.equal(body.message, 'first more')
+  requests[1].reply(Response.json({ status: 'queued', runId: 'new' }))
+  await sent
 })
 
 test('the first chat can start directly with the chosen agent and keeps its delivery receipt', async (t) => {

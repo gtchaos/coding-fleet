@@ -131,6 +131,83 @@ function openMember(id) {
   history.replaceState({ page: tab, run: id }, '')
   go(tab, id)
 }
+// A member opens that Run for earlier history and approvals. Only the
+// composer changes who receives a new message.
+const topic = document.querySelector('#topic')
+const roster = document.querySelector('#roster')
+function chatHeader(run, current) {
+  topic.hidden = !run
+  topic.textContent = ''
+  roster.replaceChildren()
+  roster.hidden = true
+  roster.onclick = null
+  if (!run) return
+  const runs = data.snapshot.runs
+  topic.textContent = runs.find((r) => r.id === run.team)?.title ?? run.title
+  const members = runs.filter((r) => r.id === run.id || current.peers?.some((peer) => peer.id === r.id))
+  if (members.length < 2) return
+  roster.hidden = false
+  for (const member of members.slice(0, 3)) {
+    const face = add(roster, 'span', '', 'face')
+    brand(face, member.tool)
+  }
+  if (members.length > 3) add(roster, 'span', '+' + (members.length - 3), 'face')
+  if (members.some((m) => m.needs)) add(roster, 'span', '', 'pending-dot')
+  roster.onclick = () => {
+    extras.replaceChildren()
+    const heading = add(extras, 'h2', 'Chat members')
+    heading.id = 'extras-title'
+    button(heading, 'Close', () => extras.close(), 'plain')
+    add(extras, 'p', 'Choose a member to see earlier messages, activity and decisions.')
+    for (const m of members) {
+      const row = button(
+        extras,
+        '',
+        () => {
+          extras.close()
+          if (m.id !== selected) openMember(m.id)
+        },
+        'tool-row',
+      )
+      avatar(row, m.tool)
+      const text = add(row, 'span', '')
+      add(text, 'strong', toolName(m.tool))
+      add(text, 'small', m.needs ? 'Needs you' : m.state)
+      icon(add(row, 'span', '', 'chevron'), m.id === selected ? 'review' : 'next')
+    }
+    extras.showModal()
+  }
+}
+function mentionMenu(editor, field, draft, inline) {
+  const menu = add(editor, 'div', '', 'mentions')
+  function refresh() {
+    menu.replaceChildren()
+    if (draft.requestId || draft.hasFiles || !/^@[a-z0-9-]*$/i.test(field.value)) return
+    const prefix = field.value.slice(1).toLowerCase()
+    const choices = inline
+      ? roomChoices().filter((c) => c.target && !c.ambiguous)
+      : (data.agents ?? []).map((tool) => ({ label: tool, tool }))
+    for (const item of choices) {
+      if (!item.label.toLowerCase().startsWith(prefix)) continue
+      const row = button(
+        menu,
+        '@' + item.label,
+        () => {
+          if (inline && !sameTarget(addressed(item.label)?.target, item.target)) return refresh()
+          field.value = '@' + item.label + ' '
+          field.oninput()
+          if (field.isConnected) field.focus()
+        },
+        'mention',
+      )
+      brand(row, item.tool)
+      if (item.label !== item.tool) add(row, 'small', toolName(item.tool))
+    }
+  }
+  menu.syncAgents = refresh
+  refresh()
+  return refresh
+}
 function fileTray(parent, draft, id, changed) {
   const tray = add(parent, 'div', '', 'file-tray')
   function draw() {
@@ -213,4 +290,4 @@ async function encodeFiles(files) {
   return result
 }
 
-globalThis.fleetTeam = { addressed, openExtras, fileTray, encodeFiles }
+globalThis.fleetTeam = { chatHeader, mentionMenu, addressed, openExtras, fileTray, encodeFiles }

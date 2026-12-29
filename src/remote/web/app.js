@@ -66,6 +66,7 @@ function pair(renew = false) {
   filter.hidden = true
 
   form.hidden = false
+  fleetTeam.chatHeader()
   project.textContent = 'Fleet Remote'
   status('Not paired')
 }
@@ -259,6 +260,7 @@ Array.from(nav.children).forEach((button, index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  fleetTeam.chatHeader()
   viewVersion++
   thread = undefined
   recipient = undefined
@@ -529,18 +531,6 @@ function conversation(run, current) {
     if (device === data.device && id === run.id && !current.approvals?.some((a) => a.gate === gate))
       pendingApprovals.delete(key)
   }
-  const room = data.snapshot.runs.find((r) => r.id === run.team)
-  add(content, 'h1', room?.title ?? run.title, 'chat-title')
-  if (current.peers?.length) {
-    const members = add(content, 'div', '', 'members')
-    for (const id of [run.id, ...current.peers.map((p) => p.id)]) {
-      const member = data.snapshot.runs.find((r) => r.id === id)
-      if (!member) continue
-      const link = button(members, '@' + member.tool + (member.needs ? ' · ' + member.needs : ''), () => openMember(id))
-      brand(link, member.tool)
-      link.setAttribute('aria-pressed', String(id === selected))
-    }
-  }
   if (run.code && data.allow.includes('code'))
     button(
       content,
@@ -582,14 +572,7 @@ function conversation(run, current) {
     }
   }
   for (const p of current.participants) {
-    if (
-      current.peers?.length &&
-      !team &&
-      !p.actions &&
-      p.state === 'idle' &&
-      !(p.attempt && data.allow.includes('stop'))
-    )
-      continue
+    if (p.tool && !team && !p.actions && p.state === 'idle' && !(p.attempt && data.allow.includes('stop'))) continue
     const row = add(group, 'div', '', 'agent')
     avatar(row, p.tool)
     const label = add(row, 'div', '')
@@ -679,6 +662,7 @@ function render() {
     content.replaceChildren()
   }
 
+  fleetTeam.chatHeader(selected && current ? runs.find((r) => r.id === selected) : undefined, current)
   project.textContent = tab === 3 ? 'Code' : workspace
   badge.hidden = !needs
   badge.textContent = String(needs)
@@ -715,7 +699,10 @@ function render() {
   back.hidden = !selected && tab < 3
   back.setAttribute('aria-label', tab >= 3 ? 'Back' : 'Back to list')
   if (!selected && tab === 3) return fleetWorkbench.projectCode(add(content, 'div', '', 'workbench repository'))
-  if (selected) syncDock(current)
+  if (selected) {
+    syncDock(current)
+    dock.querySelector('.mentions')?.syncAgents()
+  }
   if (selected) {
     conversation(
       runs.find((r) => r.id === selected),
@@ -1189,19 +1176,16 @@ function compose(action, target, gate, starter) {
       field = add(editor, chat ? 'textarea' : 'input', '')
       field.maxLength = 4000
       field.value = draft.message
-      field.placeholder = inline
-        ? 'Message @' + labelName + '…'
-        : create
-          ? 'Describe a task or ask a question'
-          : 'Your answer'
+      field.placeholder = inline ? 'Message or @mention…' : create ? 'Describe a task or ask a question' : 'Your answer'
     }
     field.setAttribute('aria-label', title)
+    const mentions = chat ? fleetTeam.mentionMenu(editor, field, draft, inline) : undefined
     field.oninput = (event) => {
       if (chat && !draft.requestId && !event?.isComposing) {
         const mention = /^@([a-z0-9-]+)\s+([\s\S]*)$/i.exec(field.value)
         if (mention) {
           const name = mention[1].toLowerCase()
-          if (picker && data.agents.includes(name)) {
+          if (picker && data.agents.includes(name) && !mention[2].startsWith('@')) {
             picker.value = name
             picker.onchange()
             field.value = mention[2]
@@ -1231,7 +1215,8 @@ function compose(action, target, gate, starter) {
         }
       }
       draft.message = field.value
-      if (picker) draft.agent = picker.value
+      if (picker?.value) draft.agent = picker.value
+      mentions?.()
       delete draft.refused
       if (chat) fleetInbox.saveDraft(id)
       if (chat) {
@@ -1266,15 +1251,26 @@ function compose(action, target, gate, starter) {
       const signature = agents.join(',')
       if (choices === signature) return
       const current = picker.value || draft.agent
+      const choicesChanged = choices !== undefined
       choices = signature
       picker.replaceChildren()
       for (const name of agents) add(picker, 'option', toolName(name)).value = name
-      if (current) picker.value = agents.includes(current) ? current : ''
+      if (current && !agents.includes(current)) {
+        // Losing catalog access must never send an existing draft to the first available tool.
+        draft.agent = current
+        const unavailable = add(picker, 'option', toolName(current) + ' · Unavailable')
+        unavailable.value = ''
+        unavailable.disabled = true
+        picker.value = ''
+      } else if (current) picker.value = current
+      editor.querySelector('.mentions')?.syncAgents()
       refreshBrand()
+      if (choicesChanged) sizeField()
     }
     picker.syncAgents()
     picker.onchange = () => {
       refreshBrand()
+      sizeField()
       draft.agent = picker.value
       fleetInbox.saveDraft(id)
     }
@@ -1315,7 +1311,11 @@ function compose(action, target, gate, starter) {
   function sizeField() {
     field.style.height = 'auto'
     field.style.height = field.scrollHeight + 'px'
-    submit.disabled = (!field.value.trim() && !draft.hasFiles) || !!draft.requestId
+    submit.disabled =
+      (!field.value.trim() && !draft.hasFiles) ||
+      !!draft.requestId ||
+      field.value.trimStart().startsWith('@') ||
+      (!!picker && !picker.value)
   }
   function retryButton() {
     if (draft.hasFiles && !localFiles.get(draft)?.length) return
@@ -1542,6 +1542,7 @@ document.addEventListener('visibilitychange', () => {
     content.replaceChildren()
     replyPreview = replyView = replyStatus = undefined
     data = undefined
+    fleetTeam.chatHeader()
     project.textContent = 'Fleet Remote'
     filter.hidden = true
     status('Paused')
