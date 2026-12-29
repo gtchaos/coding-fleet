@@ -627,7 +627,11 @@ export async function permission(
   const s = read(dir)
   // The user picks the policy at startup. Under ask, only a leader's own Fleet commands need no answer.
   const own =
-    s.permissions !== 'ask' ? autoAllow(request) : name === 'leader' ? ownCommand(request, s.name, s.root) : undefined
+    s.permissions !== 'ask'
+      ? autoAllow(request)
+      : name === 'leader'
+        ? ownCommand(request, s.name, s.project?.parent ?? s.root)
+        : undefined
   if (own) {
     // Keep a count beside the attempt so history shows how much ran without a human answer.
     const current = edit(dir, (state) => {

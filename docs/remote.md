@@ -128,7 +128,7 @@ fleet remote pair --qr --allow-all
 | maintain | Restart Runtime and manage builds. | Installation-wide. Managed mode enables main updates and rollback. |
 | code | Browse repository files and diffs. | Can reveal sensitive tracked content. |
 | publish | Authorize publication and merge a reviewed PR. | Requires code and current delivery evidence. |
-| projects | List configured projects, open previews and create worktrees. | Each project still needs its own pairing. New worktrees use a mobile/ branch in the current repository. |
+| projects | List configured projects, open previews and create worktrees. | Pair each workspace separately. In a folder this grant also allows selecting repositories for an isolated multi-repo task. |
 | terminal | Open a shell as the host user. | Unrestricted access. Excluded from --allow-all. |
 | agents | Check accounts and usage, run configured actions. | A host-configured account switch or CLI update can affect other projects using the same native CLI. Sign in on the host. |
 
@@ -178,6 +178,14 @@ Managed mode upgrades the gateway and the Runtime it launches. Your project, glo
 Like [Orca’s mobile PR menu](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/mobile/src/source-control/review/pull-request/actions/use-pr-tab-menu.ts), Fleet lets the phone open the original GitHub URL. Tap a link in an agent reply to follow it directly. With the **code** grant, a Run with a recorded pull request also shows **GitHub PR**, **Files changed** and **Checks** in the conversation and Code view. Start with **GitHub PR** for the best chance of opening GitHub Mobile. The phone decides which links open in the app. Other links open on the GitHub website. On iOS, [long-press the link and choose Open in GitHub](https://docs.github.com/en/get-started/using-github/github-mobile#managing-universal-links-for-github-mobile-on-ios) to restore app handling. Use your GitHub account there for review and comments. Opening a link never authorizes Fleet to publish or merge.
 
 **Authorize publication once** grants the leader one ready publication for the displayed audit, repository, branches and commit. A leader still needs to publish it. The review panel checks the live PR, CI and unresolved thread count. Use the PR link to read and leave comments on GitHub. **Merge reviewed PR** checks the current Run, local delivery gate, default branch, independent GitHub approval, checks and unresolved discussions before requesting a squash merge at the displayed SHA. The same review rules as automatic follow-up apply. A missing CI result blocks merge. Existing automatic merge monitors keep ownership. If the result is uncertain, check GitHub before retrying.
+
+## Multi-repo tasks from a phone
+
+To work on a front end and back end in one chat, start Remote in their shared [project folder](guide.md#multi-repo-projects) and pair that folder. For a new Tailscale gateway use `fleet remote serve --tailscale --allow chat,create,projects,code`. On an existing gateway use `fleet remote pair --qr --allow chat,create,projects,code` for the correct origin.
+
+- In **New chat** select the repositories for this task before sending the first message. An empty selection starts a regular chat in the parent folder. Grant access only to a parent whose contents you trust this device and its agent to access.
+- **Projects** allows listing direct clones and selecting them at creation. **Review repositories** uses both **Projects** and **Code**. Choose a repository to compare its worktree with the starting commit and browse files at the current commit. When GitHub reports a matching PR for that branch and head, use its review links for the published changes. Expand **Uncommitted changes** for local edits on top.
+- The project conversation cannot authorize publication or merge for any member. Each repository needs its own governed Run for Fleet delivery.
 
 ## Projects, shells and agents
 

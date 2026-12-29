@@ -110,6 +110,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
         agent,
         message,
         permissions,
+        members: a.members,
         remember: a.remember,
         defaultPermissions: a.defaultPermissions,
         timeout,

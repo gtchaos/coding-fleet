@@ -358,7 +358,21 @@ function project(s: Fleet, head: string, hint: string | undefined, selected?: st
   const tasks = rows.filter((r) => !selected || selected === r.task)
   need(tasks.length, 'Unknown task')
   const pr = s.pr && { ...s.pr, stale: s.pr.head !== head, follow: s.follow }
-  return { fleet: s.name, title: s.title, head, pr, progress: summary, slots: slots(s), audit: status, tasks }
+  return {
+    fleet: s.name,
+    title: s.title,
+    project: s.project && {
+      root: s.root,
+      branch: s.project.branch,
+      members: s.project.members.map((m) => m.name),
+    },
+    head,
+    pr,
+    progress: summary,
+    slots: slots(s),
+    audit: status,
+    tasks,
+  }
 }
 
 function tokenCounts(runs: Partial<Run>[]) {

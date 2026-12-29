@@ -1,20 +1,42 @@
 function projectCode(root) {
   const picker = add(root, 'select', '', 'picker')
   picker.setAttribute('aria-label', 'Compare changes')
-  add(picker, 'option', 'Workspace · uncommitted changes').value = ''
-  for (const run of data.snapshot.runs) add(picker, 'option', run.title).value = run.id
+  if (!data.folder) add(picker, 'option', 'Workspace · uncommitted changes').value = ''
+  const reviews = data.snapshot.runs.filter((r) => r.code)
+  for (const run of reviews) add(picker, 'option', run.title).value = run.id
+  if (picker.children.length === 1) {
+    picker.hidden = true
+    add(root, 'strong', picker.children[0].textContent)
+  }
   // Returning from GitHub can reload the page on mobile. Keep only the
   // selected Run in this history entry and refresh its review on return.
-  if (data.snapshot.runs.some((run) => run.id === history.state?.codeRun)) picker.value = history.state.codeRun
+  if (reviews.some((run) => run.id === history.state?.codeRun)) picker.value = history.state.codeRun
+  const repos = add(root, 'select', '', 'picker')
+  repos.hidden = true
+  repos.setAttribute('aria-label', 'Task repository')
   const panel = add(root, 'section', '', 'device')
   let seq = 0
   async function load() {
     const runId = picker.value
+    const previous = history.state?.codeRun === runId ? history.state.codeMember : undefined
+    repos.hidden = true
     history.replaceState({ codeRun: runId }, '')
     const pending = ++seq
     panel.replaceChildren()
     add(panel, 'p', 'Reading repository…')
-    const state = await request('repository', { kind: 'summary', runId, head: '', path: '' })
+    const summary = { kind: 'summary', runId, head: '', path: '' }
+    let state = await request('repository', summary)
+    const selection = {}
+    if (!panel.isConnected || pending !== seq) return
+    if (state.members?.length) {
+      repos.replaceChildren()
+      for (const name of state.members) add(repos, 'option', name).value = name
+      repos.hidden = state.members.length === 1
+      repos.value = state.members.includes(previous) ? previous : state.members[0]
+      selection.member = repos.value
+      history.replaceState({ codeRun: runId, codeMember: repos.value }, '')
+      state = await request('repository', { ...summary, ...selection })
+    }
     if (!panel.isConnected || pending !== seq) return
     panel.replaceChildren()
     button(panel, 'Refresh', load)
@@ -22,6 +44,14 @@ function projectCode(root) {
       add(panel, 'p', 'No Git plan available, or repository changed.')
       return
     }
+    if (state.branch)
+      add(
+        panel,
+        'p',
+        (repos.hidden ? selection.member + ' · ' : '') +
+          state.branch +
+          (state.pr ? '' : ' · from ' + state.base.slice(0, 8)),
+      )
     const { target, pr, head } = state
     add(panel, 'h2', head.slice(0, 12) + (state.audit ? ' · Audit ' + state.audit : ''))
     if (target) {
@@ -72,13 +102,16 @@ function projectCode(root) {
         })
       }
     }
-    const changes = pr && target ? add(panel, 'details', '') : panel
-    if (changes === panel) add(panel, 'h2', 'Changes')
-    else add(changes, 'summary', 'Local changes')
-    const diff = add(changes, 'pre', '', 'source')
-    for (const line of (state.diff || 'No changes').split('\n'))
-      add(diff, 'span', line + '\n', line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '')
-    if (state.truncated) add(panel, 'p', 'Partial diff. Review the complete change on the host.')
+    if (!pr || state.diff || state.untracked?.length) {
+      const changes = pr && target ? add(panel, 'details', '') : panel
+      if (changes === panel) add(panel, 'h2', 'Changes')
+      else add(changes, 'summary', state.branch ? 'Uncommitted changes' : 'Local changes')
+      const diff = add(changes, 'pre', '', 'source')
+      for (const line of (state.diff || 'No changes').split('\n'))
+        add(diff, 'span', line + '\n', line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '')
+      if (state.truncated) add(panel, 'p', 'Partial diff. Review the complete change on the host.')
+      if (state.untracked?.length) add(changes, 'pre', 'Untracked files\n' + state.untracked.join('\n'), 'source')
+    }
     const commits = add(panel, 'details', '')
     add(commits, 'summary', 'Recent commits')
     add(commits, 'pre', state.log, 'source')
@@ -95,7 +128,7 @@ function projectCode(root) {
       for (const path of matches.slice(0, 60))
         button(rows, path, async () => {
           const current = ++reading
-          const result = await request('repository', { kind: 'file', runId, head, path })
+          const result = await request('repository', { kind: 'file', runId, head, path, ...selection })
           if (current !== reading || pending !== seq || !panel.isConnected) return
           file.replaceChildren()
           add(file, 'h2', path)
@@ -114,6 +147,10 @@ function projectCode(root) {
     }
     filter.oninput = list
     list()
+  }
+  repos.onchange = () => {
+    history.replaceState({ codeRun: picker.value, codeMember: repos.value }, '')
+    load()
   }
   picker.onchange = load
   load()
@@ -168,13 +205,21 @@ function hostDirectory(parent) {
       notify('Enter an HTTPS origin without a path or pairing code.')
     }
   })
-  if (!data.allow.includes('projects')) return
+  if (data.noHead || !data.allow.includes('projects')) return
   const trees = add(parent, 'section', '', 'device')
   async function load(branch = '') {
     trees.replaceChildren()
     add(trees, 'strong', 'Worktrees')
     const result = await request('projects', { branch })
     if (!trees.isConnected) return
+    if (result.members) {
+      trees.replaceChildren()
+      add(trees, 'strong', 'Project repositories')
+      add(trees, 'p', result.members.join(' · ') || 'No Git repositories found')
+      if (result.members.length && data.allow.includes('create'))
+        add(trees, 'p', 'Choose repositories in New chat to create isolated worktrees.')
+      return
+    }
     if (!result.trees) add(trees, 'p', 'Could not read worktrees. Refresh before retrying.')
     for (const t of result.trees ?? []) {
       const row = add(trees, 'p', t.branch + ' · ' + t.head.slice(0, 8))

@@ -1,3 +1,4 @@
+import { projectMembers, selectMembers } from '../../orchestration/project.ts'
 import { sessionActions, type newFork } from '../../orchestration/attach.ts'
 import { type CommandName, slashCommands, type CommandHandlers, runCommand } from '../commands.ts'
 import { canDiff } from '../../orchestration/workers.ts'
@@ -23,6 +24,7 @@ import type { DashboardState } from './state.ts'
 import type { Board, Host, Panes, Runtime } from './host.ts'
 
 interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth'> {
+  folder: boolean
   runtime: Runtime
   panes: Panes
   board: Board
@@ -41,6 +43,7 @@ export function commandHandlers(
   ui: DashboardState,
   {
     runtime,
+    folder,
     panes,
     board,
     tools,
@@ -65,6 +68,7 @@ export function commandHandlers(
       return false
     }
   }
+  const hasMembers = folder && canSuggest(() => projectMembers(ui.repo).length > 0)
   function available() {
     const row = ui.row
     const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
@@ -72,10 +76,11 @@ export function commandHandlers(
       chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
     const resume = ui.catalog.names.some((name) => !ui.dir || name !== ui.data.fleet)
     const ready: Partial<Record<CommandName, boolean>> = {
+      project: ui.dir ? !!ui.snapshot.project : hasMembers || !!ui.options.members,
       rename: !!ui.dir,
       attach: !!session?.attach,
       fork: !!session?.fork,
-      diff: canDiff(ui.currentWorker()),
+      diff: !!ui.snapshot.project || canDiff(ui.currentWorker()),
       decide: decisions.list().length > 0,
       resume,
       ps: jobs,
@@ -175,6 +180,45 @@ export function commandHandlers(
   }
   /** What each chat command does here. The registry requires an entry for every command it declares. */
   const handlers: CommandHandlers = {
+    project(arg) {
+      const task = ui.snapshot.project
+      if (ui.dir) {
+        if (!task || arg) throw Error('Select repositories in a new chat with /project')
+        ui.notice = clean(task.members.map((m) => m.name).join(', ') + ' · ' + task.branch + ' · ' + ui.snapshot.root)
+        return
+      }
+      if (ui.opening !== undefined) throw Error('Wait for the first message')
+      if (arg === '-') delete ui.options.members
+      else if (arg) ui.options.members = selectMembers(ui.repo, arg).join(',')
+      else {
+        const names = projectMembers(ui.repo)
+        if (!names.length) throw Error('Open a non-Git parent folder containing Git repositories')
+        const chosen = new Set<string>(ui.options.members?.split(',') ?? [])
+        let revision = 0
+        function chooseRepos(current?: string) {
+          show({
+            id: 'project-' + revision++,
+            current,
+            title: 'Repositories for this task',
+            hint: 'Enter toggle · Apply to confirm · Esc cancel',
+            items: [
+              ...names.map((name) => ({ value: name, label: (chosen.has(name) ? '✓ ' : '○ ') + name })),
+              { value: '', label: 'Apply' },
+            ],
+            pick(value) {
+              if (value) {
+                if (chosen.has(value)) chosen.delete(value)
+                else chosen.add(value)
+                return chooseRepos(value)
+              }
+              handlers.project([...chosen].join(',') || '-')
+            },
+          })
+        }
+        return chooseRepos()
+      }
+      ui.notice = ui.options.members ? 'Task repositories · ' + ui.options.members : 'Folder chat'
+    },
     login(arg) {
       authPicker(
         ui.repo,
@@ -306,9 +350,23 @@ export function commandHandlers(
       }
     },
     quit: () => session.quit(),
-    diff() {
-      if (!canDiff(ui.currentWorker())) throw Error('Open a worker with an active worktree to view its changes')
-      board.output(true, ui.index)
+    diff(arg) {
+      const task = ui.snapshot.project
+      if (task && !arg && task.members.length === 1) arg = task.members[0].name
+      if (task && !arg) {
+        show({
+          id: 'project-diff',
+          title: 'Review repository changes',
+          hint: 'Enter view · Esc cancel',
+          items: task.members.map(({ name, base }) => ({ value: name, label: name, description: base.slice(0, 8) })),
+          pick: handlers.diff,
+        })
+        return
+      }
+      if (arg && !task?.members.some((m) => m.name === arg)) throw Error('Choose a repository in this task')
+      if (!task && !canDiff(ui.currentWorker()))
+        throw Error('Open a worker with an active worktree to view its changes')
+      board.output(true, ui.index, arg || undefined)
       ui.chat = ''
       refresh()
     },

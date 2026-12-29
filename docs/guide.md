@@ -45,6 +45,22 @@ Every adapter passes the offline suite against a stand-in CLI. Its tier says how
 
 Try a small task first whenever doctor suggests it: on an Experimental agent, or when your CLI is a different version from the one checked. An agent moves up a tier when the [live smoke test](development.md#optional-live-smoke-test) passes against its real CLI and the result is recorded in its adapter.
 
+## Multi-repo projects
+
+For one change spanning a front end and a back end, open `fleet` in their shared **non-Git parent folder**. For example, open `~/shop` with Git clones at `~/shop/web` and `~/shop/api`. Each repository needs a commit.
+
+1. In a blank chat, enter `/project`. Toggle the repositories and choose **Apply**, or enter `/project web,api` directly. Use `/project -` to clear the selection.
+2. Send one request, for example “Add pagination to the orders API and update the table to use it.” Fleet creates a task folder under `~/fleet-worktrees` with a separate Git worktree for each selected repository. Each starts at its own local HEAD on the same new `fleet/…` branch name. Uncommitted changes stay in the original directories.
+3. The same native agent works from the task folder. Use `!git -C web status`, `/diff api` or `/diff` to choose a repository. Each diff includes changes since the starting commit and lists untracked files. Use `/project` to see the task path and branch. Reopen the Run with `/resume` from the parent.
+
+For automation, run `fleet run "Add pagination" --members web,api --permissions ask` in the parent. Inspect the task directory with `fleet status -f RUN --json`. If you use a launch key, retry with the same members in the same order.
+
+**What gets included.** Fleet lists direct child directories with a real `.git` directory. Select up to 16 repositories with simple names containing letters, digits, dots, underscores and hyphens, starting with a letter or digit. Symlinks, nested scans, other linked worktrees and loose parent files are excluded. Without a selection, the usual folder chat runs directly in the parent. A working directory alone does not sandbox a native agent. Only use trusted repositories.
+
+**Review and delivery.** Each repository keeps its own commits and PR. A project chat has no shared audit or publication grant. For Fleet-governed delivery start a separate Git Run in each repository and review its exact commit. Keep task paths and branches intact while the conversation is in use. After finishing, save all changes in every repository before removing any worktree with Git. Fleet keeps task files when a dashboard closes.
+
+The shared folder and per-repository review follow [Orca’s task folders](https://github.com/stablyai/orca/blob/d2cd5e3a10c133e381974976598e84d557c89ee4/docs/site/content/docs/model/multi-repo-projects.mdx).
+
 ## Chat commands
 
 Type `/` to browse available actions. Pending decisions appear first. Use `/help` for the full list. Use **↑↓** to choose and **Enter** to confirm. In a shell, use the [CLI reference](#cli-reference).
@@ -52,6 +68,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | Conversation | What it does |
 | --- | --- |
 | `/new` or `/new Fix checkout retries` | Open a blank chat or start a new goal. `/clear` also starts fresh and keeps the previous Run available in `/resume`. |
+| `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/resume` | Search this repository’s saved Runs by title, goal or ID. |
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
@@ -65,7 +82,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 
 | Team and terminals | What it does |
 | --- | --- |
-| `/diff` | Inspect changes in the current worker’s worktree. Esc returns to that conversation. |
+| `/diff` | Inspect a worker’s worktree or choose a project repository. Use `/diff web` to open one directly. Esc returns to that conversation. |
 | `/decide` | Reopen a pending question. Use ↑↓ or a number to select an option, then Enter to submit. Esc defers it. |
 | `/storage` | Manage [backups, archived conversations and disk space](#storage-and-recovery). |
 | `/notify` | Set up [Run alerts](#notifications) and [PR requests](#existing-pr-requests), manage contacts and check notification history. |

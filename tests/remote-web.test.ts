@@ -9,7 +9,13 @@ import { lexer } from 'marked'
 class Element extends EventTarget {
   children: Element[] = []
   textContent = ''
-  value = ''
+  private selected?: string
+  get value(): string {
+    return this.selected ?? (this.tag === 'select' ? this.children[0]?.value : undefined) ?? ''
+  }
+  set value(value: string) {
+    this.selected = value
+  }
   hidden = true
   scrollTop = 0
   scrollHeight = 600
@@ -26,6 +32,7 @@ class Element extends EventTarget {
   constructor(tag = '') {
     super()
     this.tag = tag
+    if (tag === 'select') this.hidden = false
   }
   append(...children: Element[]) {
     for (const child of children) child.parent = this
@@ -81,7 +88,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
     return elements.get(key)!
   }
   Object.assign(element('form'), { querySelector: element })
-  element('nav').append(new Element(), new Element(), new Element())
+  element('nav').append(new Element(), new Element(), new Element(), new Element(), new Element())
   const styles = new Map<string, string>()
   const observers = new Map<Element, () => void>()
   const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
@@ -102,7 +109,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  const scripts = ['markdown.js', 'inbox.js', 'app.js'].map((name) =>
+  const scripts = ['markdown.js', 'inbox.js', 'workbench.js', 'app.js'].map((name) =>
     readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
   )
   runInNewContext(scripts.join('\n'), {
@@ -198,6 +205,22 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
+      folder: (review: boolean) => {
+        const runs = [
+          { id: 'chat', title: 'Plain chat', needs: 0, state: 'idle' },
+          { id: 'task', title: 'Two apps', needs: 0, state: 'idle', code: review },
+        ]
+        write(
+          'data: ' +
+            JSON.stringify({
+              workspace: 'shop',
+              device: 'phone',
+              folder: true,
+              allow: ['projects', 'code'],
+              snapshot: { runs },
+            }),
+        )
+      },
       page: (messages: object[], hasMore: boolean) => {
         const current = { id: 'demo', decisions: [], participants: [], messages, hasMore }
         const snapshot = { current, runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle' }] }
@@ -694,4 +717,43 @@ test('going into the background while waiting for a draft lock preserves the off
   await setImmediate()
   assert.equal(page.requests.length, 4)
   assert.doesNotMatch([...page.storage.values()].join(''), /Later/)
+})
+
+test('Code hides non-reviewable chats, redundant selectors and empty local patches for a published PR', async (t) => {
+  const { element, stream, requests, content } = remotePage(t)
+  const send = stream(0)
+  const code = element('nav').children[3]
+  send.folder(false)
+  await setImmediate()
+  assert.ok(code.hidden)
+  send.folder(true)
+  await setImmediate()
+  assert.ok(!code.hidden)
+  code.onclick!()
+  const panel = element('#content')
+  const picker = (name: string) => panel.find((e) => e.attributes.get('aria-label') === name)!
+  assert.ok(picker('Compare changes').hidden)
+  assert.doesNotMatch(content(), /Plain chat/)
+  const summary = requests.find((r) => r.url === '/actions/repository')!
+  assert.equal(JSON.parse(summary.body!).runId, 'task')
+  summary.reply(Response.json({ members: ['web'] }))
+  await setImmediate()
+  assert.ok(picker('Task repository').hidden)
+  const member = requests.find((r) => r.body?.includes('"member":"web"'))!
+  assert.equal(JSON.parse(member.body!).runId, 'task')
+  member.reply(
+    Response.json({
+      head: 'abcd1234',
+      branch: 'fleet/example',
+      diff: '',
+      files: ['file'],
+      total: 1,
+      log: 'fix',
+      target: { repo: 'Acme/Example', branch: 'fleet/example', base: 'main' },
+      pr: { number: 42, head: 'abcd1234', state: 'OPEN' },
+    }),
+  )
+  await setImmediate()
+  assert.match(content(), /GitHub PR #42/)
+  assert.doesNotMatch(content(), /Uncommitted changes|No changes|Authorize publication/)
 })

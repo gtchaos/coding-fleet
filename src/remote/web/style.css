@@ -736,7 +736,7 @@ section.device .action {
 .device a {
   color: var(--accent);
 }
-.picker {
+.picker:not([hidden]) {
   display: block;
   width: 100%;
   min-height: 44px;
@@ -820,4 +820,26 @@ nav button[hidden] {
 }
 .pr-links a:first-child {
   background: var(--lavender);
+}
+dialog fieldset.device {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 12px;
+  max-height: 28dvh;
+  overflow-y: auto;
+  min-width: 0;
+}
+dialog fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+dialog fieldset input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
 }

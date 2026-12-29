@@ -14,7 +14,8 @@ const specs = {
   agents: { description: 'Switch agent or open a new chat' },
   new: { description: 'Start a new objective', argumentHint: '[goal]', aliases: ['clear'] },
   attach: { description: 'Reconnect, observe or resume a session' },
-  diff: { description: 'View changes in this worker’s worktree' },
+  project: { description: 'Choose repositories for a task or show its worktrees', argumentHint: '[web,api | -]' },
+  diff: { description: 'View changes in a worker or project worktree', argumentHint: '[repository]' },
   decide: { description: 'Answer a decision you set aside' },
   resume: { description: 'Open another run in this repository' },
   notify: {

@@ -1,3 +1,4 @@
+import { taskRoot } from './project.ts'
 import { requireGitRun } from '../store/workspace.ts'
 import { loadPty } from '../terminal/pty.ts'
 import { randomUUID } from 'node:crypto'
@@ -38,7 +39,7 @@ function confirmed(owner: ReturnType<typeof participant>, target: string, s: Fle
       !['claimed', 'pending', 'dispatch_failed'].includes(owner.state),
     'Assignment changed. Wait for a confirmed session.',
   )
-  const cwd = target === 'leader' ? s.root : owner.worktree
+  const cwd = target === 'leader' ? taskRoot(s) : owner.worktree
   need(cwd && !owner.cleaned && existsSync(cwd), 'Session worktree unavailable')
   return { run, cwd, session: run.session }
 }

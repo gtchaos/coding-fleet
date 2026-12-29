@@ -311,6 +311,7 @@ export interface Audit extends CheckRecord {
   next?: string
 }
 export interface Fleet extends Fields {
+  project?: import('./orchestration/project.ts').ProjectTask
   name: string
   title?: string
   root: string

@@ -1,0 +1,243 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
+import { attachTarget } from '../src/orchestration/attach.ts'
+import { createTask, projectMembers, taskRoot } from '../src/orchestration/project.ts'
+import { registry, scope, deviceDirectory } from '../src/remote/devices.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { callRuntime } from '../src/runtime/rpc/client.ts'
+import { remoteCode } from '../src/orchestration/remote-code.ts'
+import { findRunById, selectRuns, read } from '../src/store/store.ts'
+import { valid, validHostFields, type Capability } from '../src/remote/access.ts'
+import type { Fields } from '../src/types.ts'
+
+function project(t: import('node:test').TestContext) {
+  const r = testFolder(t)
+  for (const name of ['web', 'api', 'other']) {
+    const dir = path.join(r.cwd, name)
+    fs.mkdirSync(dir)
+    r.git(dir, 'init', '-q', '-b', name === 'web' ? 'main' : 'develop')
+    fs.writeFileSync(path.join(dir, 'file'), name)
+    r.git(dir, 'add', '.')
+    r.git(dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', name)
+  }
+  return r
+}
+test('one native conversation edits two isolated repositories and keeps its launch receipt', (t) => {
+  const r = project(t)
+  fs.writeFileSync(r.cwd + '/web/file', 'original draft')
+  r.stub(
+    'codex',
+    `const fs=require('node:fs')
+ if(!process.env.FLEET_ROLE)process.exit(0)
+ for(const name of ['web','api'])fs.appendFileSync(name+'/file',' updated')
+ console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
+ console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Both changed'}}))
+ console.log(JSON.stringify({type:'turn.completed'}))`,
+  )
+  const args = ['run', 'change both', '--agent', 'codex', '-f', 'two', '--key', 'multi-test', '--members']
+  const run = r.call(...args, 'web,api')
+  assert.equal(run.answer, 'Both changed', JSON.stringify(run))
+  const { project: p } = r.call('status', '-f', 'two')
+  const saved = read(selectRuns(workspace(r.cwd)).runDir('two'))
+  assert.equal(saved.root, p.root)
+  assert.equal(saved.project?.parent, fs.realpathSync(r.cwd))
+  const priorPath = process.env.PATH
+  try {
+    process.env.PATH = r.env.PATH
+    assert.equal(attachTarget(saved, 'leader').cwd, p.root)
+  } finally {
+    process.env.PATH = priorPath
+  }
+  assert.deepEqual(p.members, ['web', 'api'])
+  assert.equal(fs.readFileSync(r.cwd + '/web/file', 'utf8'), 'original draft')
+  assert.equal(fs.readFileSync(r.cwd + '/api/file', 'utf8'), 'api')
+  assert.equal(fs.existsSync(p.root + '/other'), false)
+  for (const name of p.members) {
+    assert.equal(r.git(p.root + '/' + name, 'branch', '--show-current'), p.branch)
+    assert.equal(fs.readFileSync(p.root + '/' + name + '/file', 'utf8'), name + ' updated')
+  }
+  assert.match(r.call('diff', 'web', '-f', 'two'), /web updated/)
+  assert.doesNotMatch(r.call('diff', 'api', '-f', 'two'), /web updated/)
+  assert.equal(r.call(...args, 'web,api').duplicate, true)
+  assert.match(r.fail(...args, 'web').message, /different request/)
+  assert.equal(r.fail('gate', '-f', 'two').status, 'error')
+  assert.equal(fs.readdirSync(r.tmp + '/fleet-worktrees').length, 1)
+})
+test('task creation rejects invalid members and cleans up a partial checkout without discarding edits', async (t) => {
+  const r = project(t)
+  fs.symlinkSync(r.cwd + '/web', r.cwd + '/linked')
+  assert.deepEqual(projectMembers(r.cwd), ['api', 'other', 'web'])
+  for (const invalid of ['linked', '../api', 'web,web', 'web,unknown', '/api', 'web,'])
+    await assert.rejects(createTask(r.cwd, invalid, 'task', () => {}))
+  for (const dirty of [false, true]) {
+    let count = 0
+    await assert.rejects(
+      createTask(r.cwd, 'web,api', 'task', () => {
+        if (++count === 3) {
+          if (dirty) {
+            const home = r.tmp + '/fleet-worktrees'
+            fs.writeFileSync(home + '/' + fs.readdirSync(home)[0] + '/web/file', 'save me')
+          }
+          throw Error('Revoked')
+        }
+      }),
+      /Revoked/,
+    )
+    assert.equal(fs.readdirSync(r.tmp + '/fleet-worktrees').length, Number(dirty))
+    assert.equal(!!r.git(r.cwd + '/web', 'branch', '--list', 'fleet/*'), dirty)
+  }
+})
+test('phone creation and per-repo review bind the project, device, selected members and revision', async (t) => {
+  const r = project(t)
+  const ws = workspace(r.cwd)
+  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  const origin = 'https://example.test'
+  const devices = registry(deviceDirectory(), scope(ws, origin))
+  const grant = (...allow: Capability[]) => devices.identify(devices.exchange(devices.invite(allow))!)!
+  const device = grant('projects', 'chat', 'create', 'code', 'publish')
+  const input = { agent: 'codex', message: 'Update both', requestId: randomUUID(), members: 'api,web' }
+  assert.ok(valid('create', input))
+  assert.equal(valid('create', { ...input, path: '/' }), false)
+  const start = async (id: string, request = input) =>
+    (
+      await callRuntime({
+        method: 'remote.create',
+        workspace: ws,
+        args: { input: request, device: id, origin, agent: { tool: 'codex', vendor: 'openai' } },
+      })
+    ).value as Fields
+  await assert.rejects(start(grant('chat', 'create')), /revoked/)
+  const first = await start(device)
+  assert.equal((await start(device)).runId, first.runId)
+  await assert.rejects(start(device, { ...input, members: 'other' }), /different request/)
+  const runId = first.runId
+  const s = read(findRunById(selectRuns(ws), runId)!)
+  const root = taskRoot(s)
+  fs.writeFileSync(root + '/web/file', 'frontend change')
+  fs.writeFileSync(root + '/api/new', 'untracked')
+  const summary = { kind: 'summary', runId, head: '', path: '' }
+  const view = (a: Fields, id = device, action = 'repository') =>
+    remoteCode({ origin, device: id, ws, input: { ...summary, ...a }, action }) as Fields
+  assert.ok(validHostFields('repository', { ...summary, member: 'web' }))
+  assert.deepEqual(view({}).members, ['api', 'web'])
+  assert.throws(() => view({ member: 'other' }))
+  assert.throws(() => view({ member: 'api' }, grant('code')))
+  assert.throws(() => view({ member: 'api' }, device, 'merge'))
+  const web = view({ member: 'web' })
+  r.git(r.cwd + '/web', 'remote', 'add', 'origin', 'https://github.com/example/shop-web.git')
+  const row = {
+    number: 17,
+    headRefOid: web.head,
+    baseRefName: 'main',
+    headRefName: s.project!.branch,
+    isCrossRepository: false,
+    state: 'OPEN',
+    statusCheckRollup: [{ conclusion: 'SUCCESS' }],
+  }
+  const oldPath = process.env.PATH
+  try {
+    process.env.PATH = r.env.PATH
+    r.stub('gh', 'console.log(' + JSON.stringify(JSON.stringify([row])) + ')')
+    const verified = view({ member: 'web' })
+    assert.equal(verified.target.repo, 'example/shop-web')
+    assert.equal(verified.pr.number, 17)
+    assert.equal(view({ member: 'api' }).pr, undefined)
+    r.stub('gh', 'console.log(' + JSON.stringify(JSON.stringify([{ ...row, headRefOid: 'a'.repeat(40) }])) + ')')
+    assert.equal(view({ member: 'web' }).pr, undefined)
+  } finally {
+    process.env.PATH = oldPath
+  }
+  assert.match(web.diff, /frontend change/)
+  assert.deepEqual(view({ member: 'api' }).untracked, ['new'])
+  assert.throws(() => view({ kind: 'file', member: 'api', path: 'file', head: web.head }))
+  assert.equal(view({ kind: 'file', member: 'web', path: 'file', head: web.head }).body, 'web')
+  fs.renameSync(root + '/api', root + '/moved')
+  fs.symlinkSync(r.cwd + '/api', root + '/api')
+  assert.throws(() => taskRoot(s))
+  assert.throws(() => view({ member: 'api' }))
+})
+test('select repositories from a fresh chat and open the task folder in a local shell', {
+  skip: !typesKeys,
+}, async (t) => {
+  const r = project(t)
+  r.stub(
+    'codex',
+    String.raw`
+    const send=m=>console.log(JSON.stringify(m))
+    const fs=require('node:fs')
+    if(process.argv[2]!=='app-server')process.exit(2)
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {method,params,id}=JSON.parse(line)
+      if(method==='initialize')return send({id,result:{}})
+      if(method==='thread/start'){
+        if(params.cwd!==process.cwd() || !fs.existsSync('api/file') || !fs.existsSync('web/file'))process.exit(3)
+        return send({id,result:{thread:{id:'${sid}'}}})
+      }
+      if(method==='turn/start'){
+        fs.appendFileSync('calls','turn')
+        send({id,result:{turn:{id:'first',status:'inProgress'}}})
+        send({method:'turn/started',params:{threadId:'${sid}',turn:{id:'first',status:'inProgress'}}})
+        send({method:'item/agentMessage/delta',params:{turnId:'first',delta:'Both done'}})
+        send({method:'turn/completed',params:{turn:{id:'first',status:'completed'}}})
+      }
+    })`,
+  )
+  const screen = openScreen('node "' + cli + '" --agent codex --permissions ask', 120, 28, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+  })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask Fleet anything')
+  screen.type('/project\r')
+  await screen.see('Repositories for this task')
+  screen.type('\r')
+  await screen.see('✓ api')
+  screen.type('\x1b[B\x1b[B\r')
+  await screen.see('✓ web')
+  screen.type('\x1b[B\r')
+  await screen.see('api,web')
+  assert.equal(fs.existsSync(r.tmp + '/fleet-worktrees'), false)
+  screen.type('Update both\r')
+  await screen.see('Both done', 25000)
+  screen.type('!echo from-task > web/file && git -C api branch --show-current\r')
+  await screen.see(/fleet\/run-[a-z0-9-]+-[a-zA-Z0-9]+/)
+  screen.type('/diff web\r')
+  await screen.see('+from-task')
+  screen.type('\x1b')
+  await screen.see('Both done')
+  const scope = selectRuns(workspace(r.cwd))
+  const dir = scope.runDir(scope.list[0])
+  const task = read(dir)
+  r.git(task.root + '/web', 'switch', '-q', '--detach')
+  screen.type('One more change\r')
+  await until(() => read(dir).leader.state === 'blocked', 'reject changed task worktree', Boolean, 15000)
+  assert.equal(fs.readFileSync(task.root + '/calls', 'utf8'), 'turn')
+  assert.ok(read(dir).mail.some((m) => m.status === 'queued' && m.to === 'leader'))
+  screen.type('/quit\r')
+  assert.equal(await screen.exited, 0)
+})
+test('a failed second checkout leaves no branch and never redirects writes to the original repository', async (t) => {
+  const r = project(t)
+  const api = path.join(r.cwd, 'api')
+  fs.writeFileSync(api + '/.git/info/attributes', 'file filter=required\n')
+  r.git(api, 'config', 'filter.required.smudge', 'false')
+  r.git(api, 'config', 'filter.required.required', 'true')
+  await assert.rejects(createTask(r.cwd, 'web,api', 'task', () => {}))
+  for (const member of ['web', 'api']) assert.equal(r.git(r.cwd + '/' + member, 'branch', '--list', 'fleet/*'), '')
+  let step = 0
+  await assert.rejects(
+    createTask(r.cwd, 'web', 'task', () => {
+      if (++step !== 2) return
+      const home = r.tmp + '/fleet-worktrees'
+      const dir = home + '/' + fs.readdirSync(home).find((p) => fs.existsSync(home + '/' + p + '/web')) + '/web'
+      fs.renameSync(dir, dir + '-moved')
+      fs.symlinkSync(r.cwd + '/web', dir)
+    }),
+    /changed/,
+  )
+  assert.equal(r.git(r.cwd + '/web', 'branch', '--show-current'), 'main')
+})

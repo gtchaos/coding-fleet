@@ -1,3 +1,4 @@
+import { projectMembers } from '../orchestration/project.ts'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -26,6 +27,7 @@ export async function trees(ws: Workspace) {
   })
 }
 export async function projects(ws: Workspace, branch: string, authorized: () => boolean) {
+  if (!ws.repository && branch === '') return { members: projectMembers(ws.root), trees: [] }
   if (branch !== '') {
     requireProject(ws)
     need(typeof branch === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(branch), 'Invalid branch')

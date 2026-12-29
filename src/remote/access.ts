@@ -63,6 +63,8 @@ function exactFields(a: Record<string, unknown>, keys: readonly string[]) {
   )
 }
 export function validHostFields(name: string, a: Record<string, unknown>) {
+  if (name === 'repository' && a && Object.hasOwn(a, 'member'))
+    return text(a.member) && exactFields(a, [...hostMethods.repository.slice(1), 'member'])
   return Object.hasOwn(hostMethods, name) && exactFields(a, hostMethods[name].slice(1))
 }
 export type Action = keyof typeof methods
@@ -76,7 +78,9 @@ export function isAction(value: string): value is Action {
 }
 export function valid(action: Action, a: Record<string, unknown>) {
   const keys = methods[action].fields
-  if (!exactFields(a, keys)) return false
+  const multi = action === 'create' && a && Object.hasOwn(a, 'members')
+  if (multi && !text(a.members)) return false
+  if (!exactFields(a, multi ? [...keys, 'members'] : keys)) return false
   const launch = action === 'create' || action === 'created'
   if (!launch && (!text(a.runId) || !/^run_[a-f0-9]{24}$/.test(a.runId))) return false
   if (launch || action === 'chat' || action === 'receipt') {

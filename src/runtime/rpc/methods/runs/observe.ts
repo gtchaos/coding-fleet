@@ -113,6 +113,7 @@ export async function observe(
   signal: AbortSignal,
   allowTools = false,
   allowCode = false,
+  allowProjects = false,
 ) {
   const runs = []
   let current
@@ -132,8 +133,10 @@ export async function observe(
       const tools = allowTools
         ? protectedGates.filter((q) => q.permission && !q.approval && q.toolChoices && q.attempt).length
         : 0
+      const project = allowProjects && !ws.repository && !!s.project
       runs.push({
         id,
+        code: (allowCode && (project || (ws.repository && !!s.ref))) || undefined,
         title: clean(s.title || s.leader?.goal || s.tasks[0]?.goal || name).slice(0, 180),
         updated: s.updated,
         state:
@@ -151,6 +154,7 @@ export async function observe(
           const pr = allowCode && next.state.pr
           current = {
             id,
+            project: (allowCode && project) || undefined,
             pr: pr ? { repo: pr.repo, number: pr.number } : undefined,
             ...detail(next.state, dir, id, allowTools),
           }

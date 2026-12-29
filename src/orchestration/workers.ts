@@ -811,11 +811,20 @@ export function canDiff(t?: Task): t is Task & { worktree: string; base: string 
 
 export async function diff(dir: string, name: string) {
   const s = read(dir)
+  if (s.project) {
+    const member = s.project.members.find((member) => member.name === name)
+    need(member, 'Choose a repository from this task')
+    const { taskRoot } = await import('./project.ts')
+    return worktreeDiff(path.join(taskRoot(s), member.name), member.base)
+  }
   const t = task(s, name)
   need(canDiff(t), 'No active worktree')
-  const other = await gitOutput(t.worktree, ['ls-files', '--others', '--exclude-standard'])
+  return worktreeDiff(t.worktree, t.base)
+}
+async function worktreeDiff(root: string, base: string) {
+  const other = await gitOutput(root, ['ls-files', '--others', '--exclude-standard'])
   return (
-    (await gitOutput(t.worktree, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', t.base, '--'])) +
+    (await gitOutput(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, '--'])) +
     (other ? '\nUntracked files:\n' + other : '')
   )
 }

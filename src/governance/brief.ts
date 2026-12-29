@@ -23,7 +23,8 @@ export function instructions(role: string) {
 
 /** How an agent reaches this very CLI. A bare fleet on its PATH may be missing or another version. */
 export const cliPrefix = (s: Fleet) =>
-  'Use this CLI argv prefix (no shell interpolation): ' + JSON.stringify([process.execPath, cli, '-f', s.name])
+  'Use this CLI argv prefix (no shell interpolation): ' +
+  JSON.stringify([process.execPath, cli, '-f', s.name, ...(s.project ? ['--repo', s.project.parent] : [])])
 
 export function designInput(s: Fleet) {
   return {

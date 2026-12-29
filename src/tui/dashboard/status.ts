@@ -61,9 +61,15 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
     return footerLines(Math.max(1, width - 2), {
       row,
       notice: ui.notice,
-      directory,
+      directory: ui.snapshot.project ? ui.snapshot.root : directory,
       mode: footerMode(quiet),
-      ref: ui.snapshot.base === '' ? 'Folder mode' : (ui.snapshot.ref?.replace(/^refs\/heads\//, '') ?? branch),
+      ref:
+        ui.snapshot.project?.branch ??
+        (ui.options.members
+          ? 'Task · ' + ui.options.members
+          : ui.snapshot.base === ''
+            ? 'Folder mode'
+            : (ui.snapshot.ref?.replace(/^refs\/heads\//, '') ?? branch)),
       title: ui.dir ? clean(ui.snapshot.title ?? row.goal ?? '').trim() : '',
       small: rows() < 18,
       tokenStats: ui.tokenStats,

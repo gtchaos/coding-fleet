@@ -41,9 +41,16 @@ export async function workspaceRequest({ method, workspace: ws, args: a }: Runti
     update((settings) => {
       settings.chatPermissions = a.permissions
     })
-  const dir = createRun(
+  const dir = await createRun(
     ws.root,
-    { permissions: a.permissions, timeout, publish: a.publish, vendors: a.vendors, multiline: true },
+    {
+      members: a.members,
+      permissions: a.permissions,
+      timeout,
+      publish: a.publish,
+      vendors: a.vendors,
+      multiline: true,
+    },
     a.message,
     a.agent,
     undefined,

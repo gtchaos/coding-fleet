@@ -24,6 +24,7 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
     const devices = registry(deviceDirectory(), scope(req.workspace, origin))
     const permissions = devices.permissions(device)
     need(permissions.includes(methods[action].permission), 'Access revoked')
+    if (a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')
     return permissions.includes('approval')
   }
   const ws = selectRuns(req.workspace, undefined, true)
@@ -38,9 +39,9 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       const name = existsSync(ws.home) ? lookupLaunch(ws.home, key) : undefined
       return { value: name ? { status: 'queued', runId: runId(ws.runDir(name)) } : { status: 'unknown' } }
     }
-    const { dir, duplicate } = start(
+    const { dir, duplicate } = await start(
       ws.root,
-      { key, agent: a.agent, permissions: 'ask', timeout: 900, multiline: true },
+      { key, members: a.members, agent: a.agent, permissions: 'ask', timeout: 900, multiline: true },
       a.message,
       { agent: req.args.agent, home: ws.home, authorize },
     )

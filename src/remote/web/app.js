@@ -243,6 +243,7 @@ function go(index, id = '') {
   if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
   if (tab !== index) filter.value = ''
+  if (index === 3 && selected && data?.folder) history.replaceState({ codeRun: selected }, '')
   if (index !== 3 && history.state?.codeRun !== undefined) history.replaceState(null, '')
   tab = index
   selected = id
@@ -451,6 +452,8 @@ function conversation(run, current) {
       pendingApprovals.delete(key)
   }
   add(content, 'h1', run.title)
+  if (current.project && data.allow.includes('projects') && data.allow.includes('code'))
+    button(content, 'Review repositories', () => nav.children[3].click())
   if (current.pr && data.allow.includes('code')) globalThis.githubPull(content, current.pr)
   for (const [index, question] of current.decisions.entries()) {
     const ordinary = current.questions.find((q) => q.index === index)
@@ -546,8 +549,12 @@ function render() {
   const pendingMessages = [...drafts.values()].filter((d) => d.outbox || d.uncertain || d.refused).length
   const needs = runs.reduce((n, r) => n + r.needs, pendingMessages)
   form.hidden = true
-  if (tab === 3 && !data.allow.includes('code')) tab = 0
-  if (nav.children[3]) nav.children[3].hidden = !data.allow.includes('code')
+  const canReview = !data.noHead && data.allow.includes('code') && (!data.folder || runs.some((r) => r.code))
+  if ((tab === 3 && !canReview) || (tab === 4 && !data.allow.includes('terminal'))) {
+    tab = 0
+    content.replaceChildren()
+  }
+  if (nav.children[3]) nav.children[3].hidden = !canReview
   if (nav.children[4]) nav.children[4].hidden = !data.allow.includes('terminal')
 
   badge.hidden = !needs
@@ -828,6 +835,37 @@ function compose(action, target, gate) {
           : gate.body,
     )
   }
+  let repositories
+  if (create && data.folder && data.allow.includes('projects')) {
+    repositories = add(surface, 'fieldset', '', 'device')
+    repositories.disabled = !!draft.requestId
+    const chosen = new Set(draft.members ? draft.members.split(',') : [])
+    const title = add(repositories, 'legend', 'Loading repositories…')
+    request('projects', { branch: '' }).then((result) => {
+      if (!title.isConnected) return
+      if (result.members?.length === 0 && !chosen.size) {
+        repositories.remove()
+        return
+      }
+      title.textContent = result.members?.length
+        ? 'Task repositories · select for isolated worktrees'
+        : 'No repositories available'
+      for (const name of new Set([...(result.members ?? []), ...chosen])) {
+        const label = add(repositories, 'label', '')
+        const box = add(label, 'input', '')
+        box.type = 'checkbox'
+        box.checked = chosen.has(name)
+        add(label, 'span', result.members?.includes(name) ? name : name + ' (unavailable)')
+        box.onchange = () => {
+          if (box.checked) chosen.add(name)
+          else chosen.delete(name)
+          draft.members = [...chosen].join(',')
+          fleetInbox.saveDraft(id)
+        }
+      }
+      if (!result.members) add(repositories, 'p', 'Refresh to check repository access.')
+    })
+  }
   const editor = chat ? add(surface, 'div', '', 'composer') : surface
   let field
   if (!stop) {
@@ -911,6 +949,9 @@ function compose(action, target, gate) {
       }
       draft.agent = picker.value
     }
+    const launch = create
+      ? { agent: picker.value, ...(draft.members ? { members: draft.members } : {}) }
+      : { runId, ...target }
     const retrying = !!draft.requestId
     if (!navigator.onLine) {
       if (
@@ -921,7 +962,7 @@ function compose(action, target, gate) {
       ) {
         draft.requestId = crypto.randomUUID()
         const body = {
-          ...(create ? { agent: picker.value } : { runId, ...target }),
+          ...launch,
           message: field.value,
           requestId: draft.requestId,
         }
@@ -942,7 +983,7 @@ function compose(action, target, gate) {
       feedback.textContent = retrying ? 'Offline. Earlier delivery is still unconfirmed.' : 'Offline. Nothing was sent.'
       return
     }
-    const body = create ? { agent: picker.value } : { runId, ...target }
+    const body = launch
     if (!stop) body.message = field.value
     if (chat) {
       const pending = sessionStorage.getItem(key)
@@ -964,6 +1005,7 @@ function compose(action, target, gate) {
     submit.disabled = true
     if (field) field.disabled = true
     if (picker) picker.disabled = true
+    if (repositories) repositories.disabled = true
     feedback.textContent = 'Submitting…'
     let result = await request(action, body)
     // A refused retry cannot settle the first request.
@@ -977,6 +1019,7 @@ function compose(action, target, gate) {
     if (success && drafts.get(id) === draft) drafts.delete(id)
     if (result.status === 'refused') {
       delete draft.requestId
+      if (repositories) repositories.disabled = false
     }
     if (chat) fleetInbox.saveDraft(id)
     const composerOpen =
@@ -1020,7 +1063,9 @@ function compose(action, target, gate) {
         field.disabled = submit.disabled = false
         feedback.textContent = inline
           ? 'Message refused. Refresh and check access.'
-          : 'Could not start. Check access and the agent setup on the host.'
+          : draft.members
+            ? 'Could not start. Check repository selection, access and agent setup.'
+            : 'Could not start. Check access and the agent setup on the host.'
         return
       }
       feedback.textContent = 'Request refused. Refresh the run and check access.'
