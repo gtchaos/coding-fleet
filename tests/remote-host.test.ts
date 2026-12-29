@@ -72,3 +72,20 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   assert.equal(r.invoke('remote', 'stop').status, 0)
   assert.equal((await exited)[0], 0)
 })
+
+test('push subscriptions accept only supported HTTPS services', async () => {
+  const { subscription } = await import('../src/remote/push.ts')
+  const keys = { auth: 'a'.repeat(22), p256dh: 'b'.repeat(87) }
+  for (const endpoint of [
+    'https://127.0.0.1/',
+    'https://fcm.googleapis.com.evil.org',
+    'http://web.push.apple.com',
+    'https://fcm.googleapis.com:8443',
+  ]) {
+    assert.throws(() => subscription({ endpoint, keys }))
+  }
+  assert.equal(
+    subscription({ endpoint: 'https://web.push.apple.com/test', keys }).endpoint,
+    'https://web.push.apple.com/test',
+  )
+})

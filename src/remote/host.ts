@@ -1,15 +1,22 @@
+import type { notifications } from './push.ts'
 import type { Capability } from './access.ts'
 import type { maintenance } from './maintenance.ts'
 import type { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
 import { need } from '../governance/git.ts'
 
-const routes: Record<string, [Capability, ...string[]]> = {
+const routes: Record<string, [Capability | 'observe', ...string[]]> = {
+  pushKey: ['observe'],
+  push: ['observe', 'subscription'],
   status: ['maintain'],
   maintenance: ['maintain', 'action', 'revision', 'instance', 'wait'],
 }
 
-export function hostActions(ws: ReturnType<typeof workspace>, host?: ReturnType<typeof maintenance>) {
+export function hostActions(
+  ws: ReturnType<typeof workspace>,
+  push: ReturnType<typeof notifications>,
+  host?: ReturnType<typeof maintenance>,
+) {
   return {
     permission(name: string) {
       return Object.hasOwn(routes, name) ? routes[name][0] : undefined
@@ -26,6 +33,10 @@ export function hostActions(ws: ReturnType<typeof workspace>, host?: ReturnType<
         'Invalid request',
       )
       switch (name) {
+        case 'pushKey':
+          return push.key(device)
+        case 'push':
+          return push.set(device, a.subscription)
         case 'status':
           return host?.status()
         case 'maintenance':

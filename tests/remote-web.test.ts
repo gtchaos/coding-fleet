@@ -101,7 +101,7 @@ function remotePage(t: TestContext, hash = '') {
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  const scripts = ['markdown.js', 'app.js'].map((name) =>
+  const scripts = ['markdown.js', 'inbox.js', 'app.js'].map((name) =>
     readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
   )
   runInNewContext(scripts.join('\n'), {
@@ -117,7 +117,11 @@ function remotePage(t: TestContext, hash = '') {
         if (url === '/') location.hash = ''
       },
     },
-    localStorage: { getItem: () => 'paired-device', removeItem() {} },
+    localStorage: {
+      getItem: (k: string) => (k === 'fleet.device' ? 'paired-device' : (storage.get(k) ?? null)),
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem() {},
+    },
     location,
     marked: { lexer },
     navigator,
@@ -200,6 +204,8 @@ function remotePage(t: TestContext, hash = '') {
     stream,
     location,
     viewport,
+    window,
+    storage,
     styles,
     observers,
   }
@@ -554,4 +560,24 @@ test('Remote clears scanned codes from history and waits for confirmation before
   assert.equal(element('#code').value, code)
   assert.equal(requests.length, 1)
   assert.match(element('#error').textContent, /Previous access expired/)
+})
+
+test('offline send requires consent, persists and drains once after the paired stream returns', async (t) => {
+  const page = remotePage(t)
+  const { dialog } = await draftChat(page, 'Only once')
+  Object.assign(page.window, { confirm: () => true })
+  page.network(false)
+  await click(dialog, '')
+  assert.match(page.storage.get('fleet.drafts.phone')!, /Only once/)
+  page.network(true)
+  const send = page.stream(1)
+  send('Back', undefined, ['create'])
+  send('Another event', undefined, ['create'])
+  await setImmediate()
+  assert.equal(page.requests.length, 3)
+  assert.equal(page.requests[2].url, '/actions/create')
+  assert.equal(JSON.parse(page.requests[2].body!).message, 'Only once')
+  page.requests[2].reply(Response.json({ status: 'queued', runId: 'demo' }))
+  await setImmediate()
+  assert.equal(page.storage.get('fleet.drafts.phone'), '[]')
 })

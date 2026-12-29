@@ -10,6 +10,7 @@ import { isAction, methods, valid } from './access.ts'
 import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
+import { notifications } from './push.ts'
 import { hostActions } from './host.ts'
 import type { maintenance } from './maintenance.ts'
 import { scope, type registry } from './devices.ts'
@@ -22,6 +23,8 @@ function availableAgents() {
 }
 
 const assets = new Map([
+  ['/inbox.js', ['inbox.js', 'text/javascript']],
+  ['/push.js', ['push.js', 'text/javascript']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/markdown.js', ['markdown.js', 'text/javascript']],
@@ -37,7 +40,6 @@ export function gateway(
   devices: ReturnType<typeof registry>,
   host?: ReturnType<typeof maintenance>,
 ) {
-  const actions = hostActions(ws, host)
   const key = scope(ws, origin.origin)
   function active(device: string) {
     try {
@@ -46,6 +48,8 @@ export function gateway(
       return false
     }
   }
+  const push = notifications(ws, key, active)
+  const actions = hostActions(ws, push, host)
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
@@ -62,6 +66,7 @@ export function gateway(
     let previousPreview = ''
     while (!signal.aborted) {
       if (!active(id)) return res.end('event: expired\ndata: {}\n\n')
+      if (host?.switching()) return res.end()
       const { value } = await callRuntime(
         {
           method: 'inspect',
@@ -110,6 +115,7 @@ export function gateway(
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
     const deny = (status: number) => res.writeHead(status).end()
+    if (host?.switching()) return deny(503)
     const url = req.url ?? ''
     if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin))
       return deny(403)
@@ -147,7 +153,11 @@ export function gateway(
       if (!permission) return deny(404)
       const device = identify()
       if (!device) return deny(401)
-      if (req.headers.origin !== origin.origin || !devices.permissions(device).includes(permission)) return deny(403)
+      if (
+        req.headers.origin !== origin.origin ||
+        (permission !== 'observe' && !devices.permissions(device).includes(permission))
+      )
+        return deny(403)
       const size = Number(req.headers['content-length'])
       if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= 24576)) return deny(400)
       let body = ''
@@ -156,6 +166,7 @@ export function gateway(
         body += chunk
       })
       req.on('end', async () => {
+        if (host?.switching()) return deny(503)
         let input
         try {
           input = JSON.parse(body)
@@ -163,7 +174,8 @@ export function gateway(
           return deny(400)
         }
         if (!isAction(action)) {
-          const authorized = () => active(device) && devices.permissions(device).includes(permission)
+          const authorized = () =>
+            active(device) && (permission === 'observe' || devices.permissions(device).includes(permission))
           try {
             const result = await actions.execute(action, input, device, authorized)
             if (!authorized()) return deny(403)
@@ -189,6 +201,7 @@ export function gateway(
               agent = undefined
             }
           }
+          if (host?.switching()) return res.end()
           const { value } = await callRuntime({
             method: `remote.${action}`,
             runId: input.runId,
@@ -266,6 +279,7 @@ export function gateway(
     if (!id) return deny(401)
     void stream(res, id, route[1]).catch(() => res.destroy())
   })
+  server.once('close', push.close)
   server.maxConnections = 48
   server.setTimeout(30000)
   return {

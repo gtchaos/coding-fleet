@@ -15,7 +15,7 @@ window.addEventListener('storage', (event) => {
 let source,
   data,
   selected = '',
-  tab = 0,
+  tab = location.hash === '#activity' ? 1 : 0,
   retry,
   replyPreview,
   replyView,
@@ -35,6 +35,8 @@ function pair(renew = false) {
   recipient = undefined
   hideDock()
   sheet.close()
+  if (loadedDevice && !renew) localStorage.removeItem('fleet.drafts.' + loadedDevice)
+  loadedDevice = undefined
   drafts.clear()
   pendingApprovals.clear()
   notice.hidden = true
@@ -140,10 +142,12 @@ async function connect() {
         }
         if (!record.startsWith('data: ')) continue
         data = JSON.parse(record.slice(6))
+        loadDrafts(data.device)
         syncHistory(data.snapshot.current)
         replyPreview = data.preview
         status('Live')
         render()
+        void drain(data.device)
         if (hiddenOffset !== undefined) {
           main.scrollTop = hiddenOffset === null ? main.scrollHeight : hiddenOffset
           hiddenOffset = undefined
@@ -563,6 +567,7 @@ function render() {
     return
   }
   const heading = add(content, 'h1', ['Runs', 'Needs you', 'Hosts'][tab])
+  if (tab === 1) outboxView()
   const canCreate = tab === 0 && data.allow.includes('create')
   if (canCreate) {
     heading.className = 'run-heading'
@@ -576,6 +581,7 @@ function render() {
     const card = add(content, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
     add(card, 'p', 'Use a new code from your host to replace access for this browser.')
+    void pushControl(card)
     button(card, 'Update pairing', () => pair(true))
     add(card, 'p', 'To disconnect this browser, run this command on the host.')
     add(card, 'code', 'fleet remote revoke ' + device)
@@ -680,13 +686,14 @@ async function checkDelivery(runId, requestId) {
   if (
     view !== viewVersion ||
     data?.device !== device ||
-    selected !== runId ||
+    (selected !== runId && tab !== 1) ||
     sessionStorage.getItem(key) !== requestId
   )
     return
   if (result.status === 'queued') {
     sessionStorage.removeItem(key)
     for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
+    saveDrafts()
     if (!runId) return openCreated(result)
     notify('Delivery confirmed')
     render()
@@ -706,6 +713,7 @@ async function checkDelivery(runId, requestId) {
       () => {
         if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
         for (const [id, draft] of drafts) if (draft.requestId === requestId) drafts.delete(id)
+        saveDrafts()
         sheet.close()
         render()
       },
@@ -823,6 +831,7 @@ function compose(action, target, gate) {
     field.setAttribute('aria-label', title)
     field.oninput = () => {
       draft.message = field.value
+      if (chat) saveDrafts()
       if (chat) {
         sizeField()
         if (draft.uncertain) retryButton()
@@ -840,6 +849,7 @@ function compose(action, target, gate) {
     if (draft.agent) picker.value = draft.agent
     picker.onchange = () => {
       draft.agent = picker.value
+      saveDrafts()
     }
     picker.disabled = !!draft.requestId
   } else if (inline) {
@@ -852,7 +862,10 @@ function compose(action, target, gate) {
   feedback.setAttribute('role', 'status')
   if (chat) {
     sendIcon(submit)
-    if (draft.requestId) feedback.textContent = 'Check delivery before sending another message.'
+    if (draft.requestId)
+      feedback.textContent = draft.outbox
+        ? 'Queued offline. Manage in Activity.'
+        : 'Check delivery before sending another message.'
   }
   if (!inline) sheet.showModal()
   if (chat) {
@@ -875,8 +888,34 @@ function compose(action, target, gate) {
       feedback.textContent = 'Enter a message first.'
       return
     }
+    if (draft.outbox) return
     const retrying = !!draft.requestId
     if (!navigator.onLine) {
+      if (
+        chat &&
+        !retrying &&
+        !sessionStorage.getItem(key) &&
+        window.confirm?.('Queue this message on the phone and send it automatically on reconnect?')
+      ) {
+        draft.requestId = crypto.randomUUID()
+        const body = {
+          ...(create ? { agent: picker.value } : { runId, ...target }),
+          message: field.value,
+          requestId: draft.requestId,
+        }
+        draft.message = field.value
+        draft.outbox = { time: Date.now(), body }
+        if (!saveDrafts()) {
+          delete draft.outbox
+          delete draft.requestId
+          return
+        }
+        field.disabled = submit.disabled = true
+        feedback.textContent = 'Queued offline. Manage in Activity.'
+        if (create) sheet.close()
+        render()
+        return
+      }
       feedback.textContent = retrying ? 'Offline. Earlier delivery is still unconfirmed.' : 'Offline. Nothing was sent.'
       return
     }
@@ -891,6 +930,7 @@ function compose(action, target, gate) {
       draft.requestId ??= crypto.randomUUID()
       body.requestId = draft.requestId
       sessionStorage.setItem(key, draft.requestId)
+      saveDrafts()
     }
     draft.uncertain = false
     if (cancel) cancel.disabled = true
@@ -911,6 +951,7 @@ function compose(action, target, gate) {
     if (result.status === 'refused') {
       delete draft.requestId
     }
+    if (chat) saveDrafts()
     const composerOpen =
       !document.hidden && (inline || sheet.open) && submit.isConnected && selected === runId && data?.device === device
     // A late create receipt is the way back to the new Run when its composer is gone.
