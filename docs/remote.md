@@ -4,6 +4,14 @@
 
 Check saved Runs from a trusted phone browser. Pairing defaults to **Observe**. The host can also grant new conversations, messaging, ordinary decisions, one-time command approvals and stopping individual attempts. Separate grants enable [host maintenance](#maintain-a-host-from-the-phone), code review, publication, projects, shell access and agent controls. Governance overrides and session recovery stay on the host. Closing the page or stopping the gateway leaves the Runtime and agents alone.
 
+## Getting around on a phone
+
+Fleet keeps conversations, activity and occasional tools separate, following [Orca’s mobile navigation](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/mobile/src/home/tabs/home-tab-order.ts).
+
+- **Chats** opens first. With creation access and an installed agent, write your first message directly on an empty workspace. Later, tap **New chat** or search for a conversation. Its review links stay with the conversation.
+- **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
+- **More** contains **Hosts** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
+
 ## Pair a phone with Tailscale
 
 Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same tailnet. On the host, check that `tailscale status` works as the user who runs Fleet. Enable MagicDNS and HTTPS certificates for your tailnet. From your project directory in an interactive terminal, run:
@@ -97,7 +105,7 @@ Without `--origin`, pairing targets the primary listener. Invitations, devices a
 
 ## Manage access
 
-One gateway runs per local user profile. The commands below talk to the running gateway over a private Unix socket. The Hosts tab shows the current browser's ID.
+One gateway runs per local user profile. The commands below talk to the running gateway over a private Unix socket. **More → Hosts** shows the current browser's ID.
 
 ```sh
 fleet remote devices
@@ -109,7 +117,7 @@ Revocation closes live streams. Stopping the gateway invalidates outstanding cod
 
 ## Grant control to a trusted browser
 
-Run one pairing command on the host. Use a comma-separated subset of the grants below. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access on a trusted browser, choose **Hosts → Update pairing**. A valid new code replaces the old credential and grants in one write. Revoke lost devices from the host.
+Run one pairing command on the host. Use a comma-separated subset of the grants below. Unrecognized or repeated grants are rejected. Existing devices retain their original grants, including read-only devices from earlier builds. To change access on a trusted browser, choose **More → Hosts → Update pairing**. A valid new code replaces the old credential and grants in one write. Revoke lost devices from the host.
 
 ```sh
 fleet remote pair --allow decision
@@ -138,7 +146,7 @@ New chat lists installed CLI adapters that can launch without extra model or pro
 
 ### Review a tool request
 
-Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **Hosts → Update pairing** to replace an existing grant with a fresh code.
+Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **More → Hosts → Update pairing** to replace an existing grant with a fresh code.
 
 In an ask-mode conversation, a wake from an approval-enabled device prefers Fleet's live leader controller. It can receive native requests without an open TUI. Keep the host online. Open **Activity** and select a Run. Review the command, its requester and any agent-supplied reason. The reason is untrusted text. Approval can permit execution outside the sandbox. A choice applies once to that native prompt. Reload if the response is uncertain and check the current state before acting again. Closing the page cannot cancel a submitted choice.
 
@@ -148,7 +156,7 @@ The agent must supply a clear execution request, a complete single-line command 
 
 A queued message has a durable receipt. It does not promise the agent has read the message or completed the task. If a reply is lost, the phone asks for the receipt before offering a retry with the same request ID and target. The browser stores chat drafts and queued text in local storage scoped to the pairing. Clear site data before giving someone else this device. After a reload, use **Check delivery**. If the result is still unknown, check host history before clearing the warning. Clearing the warning cannot cancel an in-flight request. Only send a new message if you are sure the original is no longer outstanding.
 
-If the browser reports `Offline` before you send, choose whether to queue that message. Confirmed offline sends drain when the paired page reconnects. Before then, open **Activity** and choose **Return to drafts** to cancel one. Unsent drafts stay editable. If you switch away while Fleet Remote starts a chat, return to **Runs → Check delivery**. A confirmed receipt opens the original Run without sending the first message again.
+If the browser reports `Offline` before you send, choose whether to queue that message. Confirmed offline sends drain when the paired page reconnects. Before then, open **Activity** and choose **Return to drafts** to cancel one. Unsent drafts stay editable. If you switch away while Fleet Remote starts a chat, return to **Chats → Check delivery**. A confirmed receipt opens the original Run without sending the first message again.
 
 A decision uses the original gate ID. A stop uses the displayed attempt ID. Neither automatically retargets a later attempt. If the outcome is unclear, check current state before acting again.
 
@@ -164,16 +172,16 @@ fleet remote serve --managed --tailscale --allow chat,create,decision,approval,s
 
 Existing pairings keep their grants. Replace a pairing with `fleet remote pair --qr --allow chat,create,decision,approval,stop,maintain,code,publish,projects,agents` to enable these controls on a trusted device.
 
-1. Open **Hosts** to check the Runtime, open shells and running work. **Restart Runtime** works with or without managed mode. Active clients, attached dashboards and supervised work block retirement. A busy host offers to wait up to an hour. You can cancel a pending request.
+1. Open **More → Hosts** to check the Runtime, open shells and running work. **Restart Runtime** works with or without managed mode. Active clients, attached dashboards and supervised work block retirement. A busy host offers to wait up to an hour. You can cancel a pending request.
 2. In managed mode, tap **Check main**. Review the target commit before choosing **Install**. The supervisor uses the HTTPS origin of `gtchaos/coding-fleet`, Node 24+, Git and npm on the host. It clones the selected main revision into private storage, checks the SHA again, runs `npm ci --ignore-scripts` and typechecks the candidate. If main moves, check again. This channel trusts the upstream source and dependencies.
-3. The gateway waits for idle admission and requires remote shells to close before changing builds. The phone reconnects at the same origin. Check the build and result in **Hosts**. Reload for the new web assets.
+3. The gateway waits for idle admission and requires remote shells to close before changing builds. The phone reconnects at the same origin. Check the build and result in **More → Hosts**. Reload for the new web assets.
 4. A candidate must start the gateway and answer Runtime status and workspace snapshot requests before the supervisor saves the active build. A startup failure triggers one fallback. **Roll back** switches to the previous build. The initial target named **launcher** is the installation used to start the supervisor.
 
 Managed mode upgrades the gateway and the Runtime it launches. Your project, global CLI, separate installations and their active clients keep their own versions. A build rollback does not reverse database migrations or agent changes. Keep backups. The supervisor also runs in the foreground and needs a live host. A failure of both builds or the network still needs host access.
 
 ## Review code and delivery
 
-**Code** shows the workspace's tracked changes, committed files and recent commits. Select a governed Run for its integration diff against the plan base. Files are read from the displayed Git commit. Symlinks, untracked files, binary blobs and files over 250,000 bytes are excluded from file browsing. The picker lists at most 5,000 paths. Large diffs are marked as partial. Treat repository data as sensitive.
+**More → Code** shows the workspace's tracked changes, committed files and recent commits. Select a governed Run for its integration diff against the plan base. Open **Files** to browse folders or search by path. Back returns to the same list. Files are read from the displayed Git commit. The workspace shows a count of untracked files without their names. **Changes** appears only when there is something to review. Symlinks, untracked files, binary blobs and files over 250,000 bytes are excluded from file browsing. The picker lists at most 5,000 paths. Large diffs are marked as partial. Treat repository data as sensitive.
 
 Like [Orca’s mobile PR menu](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/mobile/src/source-control/review/pull-request/actions/use-pr-tab-menu.ts), Fleet lets the phone open the original GitHub URL. Tap a link in an agent reply to follow it directly. With the **code** grant, a Run with a recorded pull request also shows **GitHub PR**, **Files changed** and **Checks** in the conversation and Code view. Start with **GitHub PR** for the best chance of opening GitHub Mobile. The phone decides which links open in the app. Other links open on the GitHub website. On iOS, [long-press the link and choose Open in GitHub](https://docs.github.com/en/get-started/using-github/github-mobile#managing-universal-links-for-github-mobile-on-ios) to restore app handling. Use your GitHub account there for review and comments. Opening a link never authorizes Fleet to publish or merge.
 
@@ -184,12 +192,12 @@ Like [Orca’s mobile PR menu](https://github.com/stablyai/orca/blob/07f7dcd78eb
 To work on a front end and back end in one chat, start Remote in their shared [project folder](guide.md#multi-repo-projects) and pair that folder. For a new Tailscale gateway use `fleet remote serve --tailscale --allow chat,create,projects,code`. On an existing gateway use `fleet remote pair --qr --allow chat,create,projects,code` for the correct origin.
 
 - In **New chat** select the repositories for this task before sending the first message. An empty selection starts a regular chat in the parent folder. New chat drafts keep the selection on this device. If the gateway rolls back to a version without this draft format, reopen the draft after upgrading again. Grant access only to a parent whose contents you trust this device and its agent to access.
-- **Projects** allows listing direct clones and selecting them at creation. **Review repositories** uses both **Projects** and **Code**. Choose a repository to compare its worktree with the starting commit and browse files at the current commit. When GitHub reports a matching PR for that branch and head, use its review links for the published changes. Expand **Uncommitted changes** for local edits on top.
+- **Projects** allows listing direct clones and selecting them at creation. **Review repositories** uses both **Projects** and **Code**. Choose a repository to compare its worktree with the starting commit and browse files at the current commit. When GitHub reports a matching PR for that branch and head, use its review links for the published changes. Open **Changes** for local edits on top.
 - The project conversation cannot authorize publication or merge for any member. Each repository needs its own governed Run for Fleet delivery.
 
 ## Projects, shells and agents
 
-Use **Hosts → Add host** to bookmark another Fleet HTTPS origin in this browser. Each origin has its own storage and requires its own pairing. Host switching opens that origin directly. No credential travels with the link.
+Use **More → Hosts → Add host** to bookmark another Fleet HTTPS origin in this browser. Each origin has its own storage and requires its own pairing. Host switching opens that origin directly. No credential travels with the link.
 
 For more projects on one machine, configure separate origins and ports in the existing `remote` object of `~/.coding-fleet/settings.json`. Set up private HTTPS routing to the corresponding loopback listeners. Pair each project with `fleet remote pair --origin https://docs.example.net --qr --allow chat,create,projects,code`. The example uses placeholder hosts and local executables.
 
@@ -209,12 +217,12 @@ For more projects on one machine, configure separate origins and ports in the ex
 ```
 
 - **Projects** lists worktrees and can create a new `mobile/NAME` branch from HEAD under the host's Remote worktree directory. Clean up with normal Git worktree tools. Browser previews use a sandboxed frame or open a separate tab on the phone. Use dedicated HTTPS origins reachable from the phone. Sites may block embedding.
-- **Terminal** starts a new PTY with full host user privileges. Grant it separately with `fleet remote pair --qr --allow terminal,projects` only if you trust this device with the entire OS account. This includes access to secrets, other projects and publication tools. Shell commands execute outside Fleet's governance. The line editor supports Enter, Tab, Ctrl C, arrows and Esc. One shell belongs to one device. Close it before switching worktrees. It expires after five minutes without client contact. Revocation and gateway shutdown close the shell. Detached subprocesses may survive.
+- **More → Terminal** starts a new PTY with full host user privileges. Grant it separately with `fleet remote pair --qr --allow terminal,projects` only if you trust this device with the entire OS account. This includes access to secrets, other projects and publication tools. Shell commands execute outside Fleet's governance. The line editor supports Enter, Tab, Ctrl C, arrows and Esc. One shell belongs to one device. Close it before switching worktrees. It expires after five minutes without client contact. Revocation and gateway shutdown close the shell. Detached subprocesses may survive.
 - **Agents** checks installed versions, native sign-in readiness, estimated host-wide token usage and the latest known rate limits where available. Account identity and native status output stay private. Sign in locally. Only configured actions appear. The launcher and managed builds of this version share an account maintenance lock. Active Fleet work blocks changes and a switch or update blocks new work. Older installations and native CLIs started outside Fleet do not participate. Use absolute paths to trusted, noninteractive tools under your control, with no credentials in arguments. The phone can choose a configured action but cannot supply its command. Refresh after completion. Verify account identity on the host when needed.
 
 ## Activity and notifications
 
-Tap **Hosts → Enable notifications** on a supported secure browser and allow notifications. A service worker receives generic alerts about pending decisions and tasks leaving the running state. On iOS, use the Home Screen app. The gateway samples activity every ten seconds while subscriptions exist. Short transitions may be missed. Push is best effort and requires access to a supported Apple, Google or Mozilla push service. Notification payloads omit project titles, commands, prompts and replies. Keep the private push keys and subscriptions under the Remote directory protected.
+Tap **More → Hosts → Enable notifications** on a supported secure browser and allow notifications. A service worker receives generic alerts about pending decisions and tasks leaving the running state. On iOS, use the Home Screen app. The gateway samples activity every ten seconds while subscriptions exist. Short transitions may be missed. Push is best effort and requires access to a supported Apple, Google or Mozilla push service. Notification payloads omit project titles, commands, prompts and replies. Keep the private push keys and subscriptions under the Remote directory protected.
 
 ## What the phone can see
 

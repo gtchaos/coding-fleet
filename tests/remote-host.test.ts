@@ -127,8 +127,25 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
     'merge',
   ])
     assert.equal((await chat(route)).status, 403)
+  const review = await pair('--allow', 'code')
+  fs.writeFileSync(r.cwd + '/private-untracked-note', 'private content')
+  const state = await review('repository', { kind: 'summary', runId: '', head: '', path: '' })
+  assert.equal(state.status, 200)
+  const checkout = (await state.json()) as Fields
+  assert.equal(checkout.workspaceBranch, 'integration')
+  assert.equal(checkout.untrackedCount, 1)
+  assert.doesNotMatch(JSON.stringify(checkout), /private-untracked-note|private content/)
   const post = await pair('--allow', 'maintain,agents')
-  const status = async () => (await (await post('status')).json()) as Fields
+  const status = async (retries = 0): Promise<Fields> => {
+    const result = await post('status')
+    // As in the phone client, only retry the read while the Runtime socket changes hands.
+    if (result.status === 409 && retries > 0) {
+      await delay(160)
+      return status(retries - 1)
+    }
+    assert.equal(result.status, 200, 'Expected a host status snapshot')
+    return (await result.json()) as Fields
+  }
   const before = await status()
   assert.equal(before.current, 'launcher')
   const lease = await attachRuntime()
@@ -142,10 +159,10 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   assert.equal((await post('maintenance', action)).status, 409)
   assert.equal((await status()).instance, before.instance)
   lease.destroy()
-  let after = await status()
+  let after = await status(4)
   for (let i = 0; i < 50 && after.busy; i++) {
     await delay(160)
-    after = await status()
+    after = await status(4)
   }
   assert.equal(after.message, 'Runtime restarted')
   assert.notEqual(after.instance, before.instance)

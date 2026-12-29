@@ -55,6 +55,7 @@ class Element extends EventTarget {
     this.parent = undefined
   }
   querySelector(tag: string) {
+    if (tag.startsWith('.')) return this.find((child) => child.className.split(' ').includes(tag.slice(1))) ?? null
     return this.find((child) => child.tag === tag) ?? null
   }
   setAttribute(name: string, value: string) {
@@ -91,7 +92,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
     return elements.get(key)!
   }
   Object.assign(element('form'), { querySelector: element })
-  element('nav').append(new Element(), new Element(), new Element(), new Element(), new Element())
+  element('nav').append(new Element(), new Element(), new Element())
   const styles = new Map<string, string>()
   const observers = new Map<Element, () => void>()
   const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
@@ -115,6 +116,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   const scripts = ['markdown.js', 'inbox.js', 'workbench.js', 'app.js'].map((name) =>
     readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
   )
+  const entries: unknown[] = [null]
   runInNewContext(scripts.join('\n'), {
     AbortController,
     AbortSignal,
@@ -123,8 +125,18 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
     fetch: (url: string, { signal, body }: { signal: AbortSignal; body?: string }) =>
       new Promise<Response>((reply) => requests.push({ url, signal, body, reply })),
     history: {
-      pushState() {},
-      replaceState(_: unknown, _title: string, url?: string) {
+      get state() {
+        return entries.at(-1)
+      },
+      pushState(state: unknown) {
+        entries.push(state)
+      },
+      back() {
+        entries.pop()
+        window.dispatchEvent(Object.assign(new Event('popstate'), { state: entries.at(-1) }))
+      },
+      replaceState(state: unknown, _title: string, url?: string) {
+        entries[entries.length - 1] = state
         if (url === '/') location.hash = ''
       },
     },
@@ -208,10 +220,15 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
-      folder: (review: boolean, create = false) => {
+      chats: (runs: object[], allow: string[] = ['chat', 'create']) =>
+        write(
+          'data: ' +
+            JSON.stringify({ workspace: 'sample', device: 'phone', agents: ['codex'], allow, snapshot: { runs } }),
+        ),
+      folder: (review: boolean, create = false, id = 'task') => {
         const runs = [
           { id: 'chat', title: 'Plain chat', needs: 0, state: 'idle' },
-          { id: 'task', title: 'Two apps', needs: 0, state: 'idle', code: review },
+          { id, title: 'Two apps', needs: 0, state: 'idle', code: review },
         ]
         write(
           'data: ' +
@@ -290,7 +307,7 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   const old = stream(1)
   old('Original', 'demo')
   await setImmediate()
-  assert.match(content(), /Original/)
+  assert.equal(element('#project').textContent, 'Original')
 
   network(false)
   assert.equal(status(), 'Offline')
@@ -770,7 +787,9 @@ test('GitHub PR taps use ordinary HTTPS links in chat and in the saved Run', asy
   assert.equal(anchor(url)?.attributes.get('href'), url)
   const other = 'https://github.com/Acme/Example/pull/43'
   assert.equal(anchor(other)?.attributes.get('href'), other)
-  assert.match(root.text, /请查收。/)
+  // The mock joins elements with spaces. Inline text in a real paragraph has no such separators.
+  const paragraph = root.querySelector('article')!.querySelector('p')!
+  assert.match(paragraph.children.map((node) => node.text).join(''), /，请查收。/)
   assert.equal(anchor('Review')?.attributes.get('href'), url + '/files#diff-123')
   assert.equal(anchor('Other')?.attributes.get('target'), '_blank')
   assert.equal(anchor('GitHub PR #42'), undefined)
@@ -822,18 +841,113 @@ test('going into the background while waiting for a draft lock preserves the off
   assert.doesNotMatch([...page.storage.values()].join(''), /Later/)
 })
 
+test('the first chat can start directly with the chosen agent and keeps its delivery receipt', async (t) => {
+  const { element, requests, stream } = remotePage(t)
+  const send = stream(0)
+  send.chats([])
+  await setImmediate()
+  const first = element('#content')
+  const editor = first.querySelector('textarea')!
+  assert.ok(editor)
+  assert.equal(element('dialog').open, false)
+  editor.value = 'Check the frontend'
+  editor.oninput!()
+  const sent = click(first, '')
+  assert.equal(requests[1].url, '/actions/create')
+  const payload = JSON.parse(requests[1].body!)
+  assert.equal(payload.agent, 'codex')
+  assert.equal(payload.message, 'Check the frontend')
+  assert.ok(payload.requestId)
+  send.chats([{ id: 'first', title: 'Check the frontend', needs: 0, state: 'running' }])
+  await setImmediate()
+  assert.equal(first.querySelector('textarea'), editor)
+  requests[1].reply(Response.json({ status: 'queued', runId: 'first' }))
+  await sent
+  assert.equal(requests[2].url, '/events/first')
+})
+
+test('an uncertain first message can be retried with its original body and request ID', async (t) => {
+  const { element, requests, stream } = remotePage(t)
+  stream(0).chats([])
+  await setImmediate()
+  const first = element('#content')
+  const editor = first.querySelector('textarea')!
+  editor.value = 'Check the frontend'
+  editor.oninput!()
+  const sent = click(first, '')
+  requests[1].reply(new Response(null, { status: 503 }))
+  await setImmediate()
+  requests[2].reply(Response.json({ status: 'unknown' }))
+  await sent
+  const check = click(first, 'Check delivery')
+  requests[3].reply(Response.json({ status: 'unknown' }))
+  await check
+  const sheet = element('dialog')
+  click(sheet, 'Review and retry')
+  assert.equal(sheet.querySelector('textarea')!.value, editor.value)
+  const retry = click(sheet, 'Retry')
+  assert.equal(requests[4].url, '/actions/create')
+  assert.equal(requests[4].body, requests[1].body)
+  requests[4].reply(Response.json({ status: 'queued', runId: 'first' }))
+  await retry
+  assert.equal(requests[5].url, '/events/first')
+})
+
+test('backgrounding hides project and search text without losing the current filter', async (t) => {
+  const { element, stream, visibility } = remotePage(t)
+  stream(0)('Private repository')
+  await setImmediate()
+  element('#search').onclick!()
+  const filter = element('#filter')
+  filter.value = 'Demo'
+  filter.oninput!()
+  assert.equal(filter.hidden, false)
+  visibility(true)
+  assert.equal(filter.hidden, true)
+  assert.equal(element('#project').textContent, 'Fleet Remote')
+  visibility(false)
+  stream(1)('Private repository')
+  await setImmediate()
+  assert.equal(filter.value, 'Demo')
+  assert.equal(filter.hidden, false)
+  assert.equal(element('#project').textContent, 'Private repository')
+})
+
+test('Activity puts decisions and blocked chats before running and completed turns', async (t) => {
+  const { element, stream, content, requests } = remotePage(t)
+  const runs = ['idle', 'running', 'blocked', 'idle', 'idle'].map((state, i) => ({
+    state,
+    id: String(i),
+    title: ['Finished', 'Building', 'Paused', 'Question', 'Quiet'][i],
+    needs: i === 3 ? 1 : 0,
+    finished: i === 0,
+    agents: 1,
+  }))
+  stream(0).chats(runs)
+  await setImmediate()
+  assert.match(content(), /Chats.*Quiet/)
+  element('nav').children[1].onclick!()
+  assert.match(content(), /Needs you.*Paused.*Question.*In progress.*Building.*Recent.*Finished/)
+  assert.doesNotMatch(content(), /Quiet/)
+  assert.equal(element('nav').children[1].querySelector('span')!.textContent, '2')
+  element('#content').find((e) => e.tag === 'button' && e.text.includes('Question'))!.onclick!()
+  assert.equal(requests.at(-1)!.url, '/events/3')
+})
+
 test('Code hides non-reviewable chats, redundant selectors and empty local patches for a published PR', async (t) => {
   const { element, stream, requests, content } = remotePage(t)
   const send = stream(0)
-  const code = element('nav').children[3]
   send.folder(false)
   await setImmediate()
-  assert.ok(code.hidden)
-  send.folder(true)
-  await setImmediate()
-  assert.ok(!code.hidden)
-  code.onclick!()
+  element('nav').children[2].onclick!()
   const panel = element('#content')
+  assert.match(content(), /Hosts/)
+  assert.doesNotMatch(content(), /Code|Terminal/)
+  stream(1).folder(true)
+  await setImmediate()
+  const code = panel.find((e) => e.tag === 'button' && e.text.includes('Code'))
+  assert.ok(code)
+  code.onclick!()
   const picker = (name: string) => panel.find((e) => e.attributes.get('aria-label') === name)!
   assert.ok(picker('Compare changes').hidden)
   assert.doesNotMatch(content(), /Plain chat/)
@@ -859,4 +973,18 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   await setImmediate()
   assert.match(content(), /GitHub PR #42/)
   assert.doesNotMatch(content(), /Uncommitted changes|No changes|Authorize publication/)
+  const update = stream(requests.findLastIndex((r) => r.url === '/events'))
+  const reading = click(panel, 'file')
+  const file = requests.at(-1)!
+  assert.equal(element('#preview').open, true)
+  update.folder(true, false, 'another')
+  await setImmediate()
+  assert.equal(element('#preview').open, false)
+  file.reply(Response.json({ body: 'outdated file' }))
+  await reading
+  assert.doesNotMatch(element('#preview').text, /outdated file/)
+  assert.match(element('#notice').text, /no longer available/)
+  panel.find((e) => e.tag === 'button' && e.text.includes('Code'))!.onclick!()
+  const refreshed = requests.findLast((r) => r.url === '/actions/repository')!
+  assert.equal(JSON.parse(refreshed.body!).runId, 'another')
 })
