@@ -23,6 +23,7 @@ class Element extends EventTarget {
   parent?: Element
   open = false
   className = ''
+  dataset: Record<string, string> = {}
   attributes = new Map<string, string>()
   isConnected = true
   style = {}
@@ -59,6 +60,9 @@ class Element extends EventTarget {
   querySelector(tag: string) {
     if (tag.startsWith('.')) return this.find((child) => child.className.split(' ').includes(tag.slice(1))) ?? null
     return this.find((child) => child.tag === tag) ?? null
+  }
+  querySelectorAll(selector: string) {
+    return this.children.filter((child) => child.className === selector.slice(1))
   }
   setAttribute(name: string, value: string) {
     this.attributes.set(name, value)
@@ -202,7 +206,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       pr?: object,
     ) => {
       const snapshot = {
-        runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
+        runs: [{ id: run ?? 'demo', title: 'Demo', needs: 0, state: 'idle', agents: 1 }],
         current: run && {
           id: run,
           pr,
@@ -222,6 +226,8 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
+      close: () => output.close(),
+      heartbeat: () => write(': alive'),
       team: (busy = true, duplicate = false) => {
         const agents = ['codex', 'claude', 'agy']
         const runs = (duplicate ? ['codex', 'claude', 'claude'] : agents.slice(0, 2)).map((tool, i) => ({
@@ -277,10 +283,10 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
             }),
         )
       },
-      page: (messages: object[], hasMore: boolean) => {
-        const current = { id: 'demo', decisions: [], participants: [], messages, hasMore }
+      page: (messages: object[], hasMore: boolean, detail = {}, allow: string[] = []) => {
+        const current = { id: 'demo', decisions: [], participants: [], questions: [], messages, hasMore, ...detail }
         const snapshot = { current, runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle' }] }
-        write('data: ' + JSON.stringify({ snapshot, device: 'phone', allow: [] }))
+        write('data: ' + JSON.stringify({ snapshot, device: 'phone', allow }))
       },
       preview: (body: string) => write('event: reply\ndata: ' + JSON.stringify({ id: 'turn', body })),
     })
@@ -329,8 +335,8 @@ test('Remote follows keyboard panning and keeps only a bottom-pinned conversatio
   assert.ok(!styles.has('--remote-top'))
 })
 
-test('Remote resumes a visible Run when network returns and ignores the superseded stream', async (t) => {
-  const { element, status, content, requests, network, select, visibility, stream } = remotePage(t)
+test('Remote coalesces foreground events and ignores the superseded stream', async (t) => {
+  const { element, status, content, requests, network, select, visibility, stream, window } = remotePage(t)
   assert.deepEqual(
     requests.map((r) => r.url),
     ['/events'],
@@ -368,11 +374,312 @@ test('Remote resumes a visible Run when network returns and ignores the supersed
   network(true)
   assert.equal(status(), 'Paused')
   assert.equal(requests.length, 3)
+  network(false)
   visibility(false)
+  assert.equal(status(), 'Offline')
+  assert.equal(requests.length, 3)
+  network(true)
+  visibility(false)
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+  network(true)
+  assert.equal(requests.length, 4)
+  assert.equal(requests[3].signal.aborted, false)
   assert.equal(requests[3].url, '/events/demo')
   stream(3)('Back at the same Run', 'demo')
   await setImmediate()
   assert.equal(scroller.scrollTop, 120)
+})
+
+test('Remote backs off failed reads, resets on a snapshot and stops on expired access', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { requests, status, stream } = remotePage(t)
+  async function failure(code: number, min: number, max: number) {
+    const count = requests.length
+    requests.at(-1)!.reply(new Response(null, { status: code }))
+    await setImmediate()
+    assert.equal(status(), code === 429 ? 'Rate limited' : 'Unavailable')
+    t.mock.timers.tick(min - 1)
+    assert.equal(requests.length, count)
+    t.mock.timers.tick(max - min + 1)
+    assert.equal(requests.length, count + 1)
+  }
+  for (const delay of [200, 1000, 2000, 4000, 8000, 15000]) {
+    await failure(503, delay, Math.min(15000, delay * 1.25))
+  }
+  const live = stream(requests.length - 1)
+  live('Ready')
+  await setImmediate()
+  assert.equal(status(), 'Live')
+  live.close()
+  await setImmediate()
+  t.mock.timers.tick(250)
+  assert.equal(status(), 'Connecting')
+  await failure(429, 3000, 3750)
+  const count = requests.length
+  requests.at(-1)!.reply(new Response(null, { status: 401 }))
+  await setImmediate()
+  t.mock.timers.tick(60000)
+  assert.equal(status(), 'Not paired')
+  assert.equal(requests.length, count)
+  assert.ok(requests.every((r) => r.url === '/events'))
+})
+
+test('Heartbeats do not replace the first snapshot and hiding cancels scheduled retries', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { requests, status, stream, visibility } = remotePage(t)
+  const first = stream(0)
+  t.mock.timers.tick(10000)
+  first.heartbeat()
+  await setImmediate()
+  assert.equal(status(), 'Connecting')
+  t.mock.timers.tick(5000)
+  assert.ok(requests[0].signal.aborted)
+  first.close()
+  await setImmediate()
+  assert.equal(status(), 'Reconnecting')
+  visibility(true)
+  t.mock.timers.tick(60000)
+  assert.equal(requests.length, 1)
+  assert.equal(status(), 'Paused')
+})
+
+test('Remote anchors a visible message across background updates and counts only new replies', async (t) => {
+  const { select, stream, element, visibility } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const a = { id: 'a', from: 'leader', body: 'Reading' }
+  const b = { id: 'b', from: 'leader', body: 'Reply' }
+  stream(1).page([a], false)
+  await setImmediate()
+  const main = element('main')
+  const latest = element('#latest')
+  const row = element('#content').querySelector('article')!
+  main.scrollTop = 120
+  let y = 100
+  row.getBoundingClientRect = () => {
+    const top = y + (element('#content').querySelector('aside') ? 20 : 0) - main.scrollTop
+    return { top, bottom: top + 90 }
+  }
+  visibility(true)
+  assert.ok(latest.hidden)
+  main.scrollTop = 0
+  y += 90
+  visibility(false)
+  const live = stream(2)
+  live.page([a, b], false)
+  await setImmediate()
+  assert.equal(main.scrollTop, 210)
+  assert.equal(latest.hidden, false)
+  assert.match(latest.textContent, /1 new message$/)
+  live.page([a, b], false, { decisions: ['Review on host'] })
+  await setImmediate()
+  assert.equal(main.scrollTop, 230)
+  assert.match(latest.textContent, /1 new message$/)
+  live.page([a, b, { ...b, id: 'c' }], false)
+  await setImmediate()
+  assert.match(latest.textContent, /2 new messages/)
+  latest.onclick!()
+  assert.equal(main.scrollTop, main.scrollHeight)
+  assert.ok(latest.hidden)
+  main.scrollHeight += 20
+  live.page([a, b, { ...b, id: 'c' }, { ...b, id: 'd' }], false)
+  await setImmediate()
+  assert.equal(main.scrollTop, main.scrollHeight)
+  assert.ok(latest.hidden)
+})
+
+async function disconnectedReader(t: TestContext) {
+  const page = remotePage(t)
+  const { select, element, stream, visibility } = page
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const message = (id: string) => ({ id, from: 'leader', body: 'Reply ' + id })
+  stream(1).page([message('a')], false)
+  await setImmediate()
+  const main = element('main')
+  main.scrollTop = 100
+  const anchor = element('#content').querySelector('article')!
+  anchor.getBoundingClientRect = () => ({ top: -25, bottom: 60 })
+  visibility(true)
+  visibility(false)
+  const latest = stream(2)
+  latest.page([message('d')], true)
+  await setImmediate()
+  const earlier = async (id: string, hasMore = true) => {
+    page.requests.at(-1)!.reply(Response.json({ messages: [message(id)], hasMore }))
+    await setImmediate()
+  }
+  return { ...page, earlier, latest, main, message }
+}
+
+test('A fresh snapshot stays live while missing history is paged back to the reading anchor', async (t) => {
+  const { content, requests, earlier, main, latest, message, element } = await disconnectedReader(t)
+  assert.match(content(), /Reply d/)
+  assert.equal(requests[3].url, '/history/demo/before/d')
+  await earlier('c')
+  assert.equal(requests[4].url, '/history/demo/before/c')
+  latest.page([message('d'), message('e')], true)
+  await setImmediate()
+  await earlier('b')
+  assert.equal(requests[5].url, '/history/demo/before/b')
+  await earlier('a', false)
+  assert.match(content(), /Reply a.*Reply b.*Reply c.*Reply d.*Reply e/)
+  assert.equal(main.scrollTop, 125)
+  assert.match(element('#latest').textContent, /4 new messages/)
+  assert.equal(requests.length, 6)
+})
+
+test('A second network handover resumes the original history search without trusting the old request', async (t) => {
+  const { requests, network, stream, message, earlier, content, main } = await disconnectedReader(t)
+  const old = requests[3]
+  network(false)
+  network(true)
+  assert.ok(old.signal.aborted)
+  stream(4).page([message('d')], true)
+  await setImmediate()
+  assert.equal(requests[5].url, old.url)
+  old.reply(Response.json({ messages: [message('stale')], hasMore: false }))
+  await earlier('a', false)
+  assert.doesNotMatch(content(), /stale/)
+  assert.match(content(), /Reply a.*Reply d/)
+  assert.equal(main.scrollTop, 125)
+})
+
+test('History recovery is bounded and leaves manual paging available', async (t) => {
+  const { requests, earlier, element, content } = await disconnectedReader(t)
+  for (const id of ['c', 'b', 'older']) await earlier(id)
+  assert.equal(requests.length, 6)
+  const manual = click(element('#content'), 'Load earlier messages')
+  assert.equal(requests[6].url, '/history/demo/before/older')
+  await earlier('a', false)
+  await manual
+  assert.match(content(), /Reply a.*Reply older.*Reply b.*Reply c.*Reply d/)
+})
+
+test('History recovery honors a new reading position and discards late responses on navigation', async (t) => {
+  const { earlier, main, requests, element, select, stream, content } = await disconnectedReader(t)
+  main.scrollTop = 180
+  main.dispatchEvent(new Event('scroll'))
+  await earlier('a', true)
+  assert.equal(main.scrollTop, 180)
+  const pending = click(element('#content'), 'Load earlier messages')
+  const old = requests.at(-1)!
+  select('other')
+  assert.ok(old.signal.aborted)
+  stream(requests.length - 1)('New Run', 'other')
+  old.reply(Response.json({ messages: [{ id: 'unrelated', body: 'wrong Run' }] }))
+  await pending
+  await setImmediate()
+  assert.match(content(), /New Run/)
+  assert.doesNotMatch(content(), /wrong Run/)
+})
+
+test('A repeated history cursor stops recovery without duplicating or automatically retrying messages', async (t) => {
+  const { earlier, content, requests } = await disconnectedReader(t)
+  await earlier('d')
+  assert.match(content(), /Retry loading earlier messages/)
+  assert.equal(content().split('Reply d').length, 2)
+  assert.equal(requests.length, 4)
+})
+
+test('An empty chat follows its first reply and reading positions stay local to each Run', async (t) => {
+  const { select, stream, element } = remotePage(t)
+  const main = element('main')
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  live.page([], false)
+  await setImmediate()
+  live.page([{ id: 'a', from: 'leader', body: 'First' }], false)
+  await setImmediate()
+  assert.equal(main.scrollTop, main.scrollHeight)
+  const first = element('#content').querySelector('article')!
+  first.getBoundingClientRect = () => ({ top: -main.scrollTop, bottom: 150 - main.scrollTop })
+  main.scrollTop = 70
+  select('other')
+  stream(2)('Other chat', 'other')
+  await setImmediate()
+  assert.equal(main.scrollTop, main.scrollHeight)
+  select('demo')
+  stream(3).page([{ id: 'a', from: 'leader', body: 'First' }], false)
+  await setImmediate()
+  assert.equal(main.scrollTop, 70)
+})
+
+test('Review shortcut only reveals an authorized pending card and never submits a decision', async (t) => {
+  const { requests, select, element, stream, visibility, observers } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  const messages = [{ id: 'a', from: 'leader', body: 'Hello' }]
+  const tool = { index: 0, kind: 'tool', task: 'test', body: 'npm test', gate: 'gate', attempt: 'attempt' }
+  const prompt = { decisions: ['Approve?'], approvals: [tool] }
+  const review = element('#review-pending')
+  const main = element('main')
+  live.page(messages, false, prompt)
+  await setImmediate()
+  assert.ok(review.hidden)
+  assert.doesNotMatch(element('#content').text, /npm test/)
+  live.page(messages, false, prompt, ['approval'])
+  await setImmediate()
+  assert.ok(review.hidden)
+  const card = element('#content').querySelector('aside')!
+  let jumped = false
+  Object.assign(card, {
+    getBoundingClientRect: () => (jumped ? { top: 10, bottom: 70 } : { top: -150, bottom: -10 }),
+    scrollIntoView: () => {
+      jumped = true
+    },
+  })
+  main.dispatchEvent(new Event('scroll'))
+  assert.equal(review.hidden, false)
+  assert.equal(review.textContent, 'Review 1 approval')
+  review.onclick!()
+  assert.ok(jumped)
+  observers.get(main)!()
+  assert.ok(review.hidden)
+  jumped = false
+  main.dispatchEvent(new Event('scroll'))
+  live.page(messages, false)
+  await setImmediate()
+  assert.ok(review.hidden)
+  review.onclick!()
+  assert.equal(jumped, false)
+  visibility(true)
+  visibility(false)
+  assert.ok(requests.every((r) => r.url.startsWith('/events')))
+})
+
+test('Shell polling follows new output only while pinned to the bottom', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { requests, element, stream } = remotePage(t)
+  stream(0)('Run list', undefined, ['terminal'])
+  await setImmediate()
+  element('nav').children[2].onclick!()
+  const panel = element('#content')
+  panel.find((el) => el.tag === 'button' && el.text.includes('Terminal'))!.onclick!()
+  const screen = panel.querySelector('.console')!
+  async function output(line: string) {
+    const req = requests.findLast((r) => r.url === '/actions/terminal')!
+    assert.equal(JSON.parse(req.body!).op, 'read')
+    req.reply(Response.json({ id: 'shell', seq: 1, label: 'Test', lines: [line] }))
+    await setImmediate()
+    assert.equal(screen.textContent, line)
+  }
+  await output('Running')
+  assert.equal(screen.scrollTop, screen.scrollHeight)
+  screen.scrollTop = 64
+  t.mock.timers.tick(850)
+  await output('Testing')
+  assert.equal(screen.scrollTop, 64)
+  screen.scrollTop = screen.scrollHeight - screen.clientHeight
+  t.mock.timers.tick(850)
+  await output('Complete')
+  assert.equal(screen.scrollTop, screen.scrollHeight)
 })
 
 test('Remote merges earlier messages with live replies, expands once and ignores late pages after navigation', async (t) => {
@@ -480,6 +787,116 @@ test('Team routing preserves drafts, rejects ambiguous mentions and keeps peer q
   assert.equal(body.message, 'review this')
   requests[2].reply(Response.json({ status: 'queued', id: 'added' }))
   await sent
+})
+
+test('Worker activity opens the live team panel without changing the addressed draft or granting controls', async (t) => {
+  const { stream, element, select, requests } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  const leader = { name: 'leader', state: 'idle', tool: 'codex', expected: 'current' }
+  const worker = { name: 'api', state: 'running', tool: 'claude', expected: 'one', actions: 1, recent: ['started'] }
+  const panel = element('#content')
+  const show = async (state: string, allow: string[]) => {
+    live.page([], false, { participants: [leader, { ...worker, state }] }, allow)
+    await setImmediate()
+  }
+  await show('running', ['chat'])
+  const draft = element('#dock').querySelector('textarea')!
+  draft.value = 'For the leader'
+  draft.oninput!()
+  const row = panel.find((n) => n.className === 'agent' && n.text.includes('api'))!
+  let revealed = false
+  Object.assign(row, {
+    scrollIntoView: () => {
+      revealed = true
+    },
+  })
+  click(panel, '1 agent working · View activity ↑')
+  assert.ok(revealed)
+  assert.ok(panel.querySelector('details')!.open)
+  assert.equal(element('#dock').querySelector('textarea'), draft)
+  assert.equal(draft.value, 'For the leader')
+  await show('running', [])
+  assert.ok(panel.querySelector('details')!.open)
+  assert.doesNotMatch(panel.text, /Message|Stop/)
+  await show('done', [])
+  assert.doesNotMatch(panel.text, /View activity/)
+  assert.equal(requests.length, 2)
+})
+
+test('Hosts shows stream health and interruption type without saving diagnostics or exposing errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { stream, requests, element, network, storage } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  element('nav').children[2].onclick!()
+  const panel = element('#content')
+  panel.find((el) => el.tag === 'button' && el.text.includes('Hosts'))!.onclick!()
+  const live = stream(requests.length - 1)
+  live('Private project')
+  await setImmediate()
+  const details = () => panel.querySelector('.connection-info')!.text
+  assert.match(details(), /Live.*Last update.*First snapshot \d+ ms/)
+  network(false)
+  assert.match(details(), /Offline/)
+  network(true)
+  requests.at(-1)!.reply(new Response('private gateway error', { status: 429 }))
+  await setImmediate()
+  assert.match(details(), /Rate limited/)
+  t.mock.timers.tick(3750)
+  const recovered = stream(requests.length - 1)
+  recovered.heartbeat()
+  await setImmediate()
+  assert.match(details(), /Connecting/)
+  recovered('Private project')
+  await setImmediate()
+  assert.match(details(), /Live.*Last interruption: Rate limited/)
+  assert.doesNotMatch(details(), /private|paired-device|phone/i)
+  assert.equal(storage.size, 0)
+})
+
+test('Long drafts expand in place, survive live snapshots and cannot submit during IME composition', async (t) => {
+  const { element, stream, select, requests } = remotePage(t)
+  stream(0)('Run list')
+  await setImmediate()
+  select('demo')
+  const live = stream(1)
+  live('Ready', 'demo', ['chat'])
+  await setImmediate()
+  const dock = element('#dock')
+  const field = dock.querySelector('textarea')!
+  const expand = dock.querySelector('.expand')!
+  assert.ok(expand.hidden)
+  field.value = '请检查工作区\n'.repeat(40)
+  field.oninput!()
+  assert.equal(expand.hidden, false)
+  click(dock, 'Expand')
+  assert.equal(expand.attributes.get('aria-expanded'), 'true')
+  live('Updated', 'demo', ['chat'])
+  await setImmediate()
+  assert.equal(dock.querySelector('textarea'), field)
+  field.dispatchEvent(new Event('compositionstart'))
+  field.oninput!()
+  await click(dock, '')
+  assert.equal(requests.length, 2)
+  field.dispatchEvent(new Event('compositionend'))
+  field.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+  assert.equal(expand.attributes.get('aria-expanded'), 'false')
+  const text = field.value
+  const sent = click(dock, '')
+  assert.match(dock.text, /Sending…/)
+  assert.equal(JSON.parse(requests[2].body!).message, text)
+  requests[2].reply(new Response(null, { status: 503 }))
+  await setImmediate()
+  assert.match(dock.text, /Checking delivery…/)
+  assert.equal(requests[3].url, '/actions/receipt')
+  requests[3].reply(Response.json({ status: 'queued', id: 'ok' }))
+  await sent
+  assert.equal(field.value, '')
+  assert.ok(expand.hidden)
+  assert.equal(requests.filter((r) => r.url === '/actions/chat').length, 1)
 })
 
 test('Remote shows queue status only in the conversation until the reply starts', async (t) => {

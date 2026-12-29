@@ -85,11 +85,11 @@ test('one native conversation edits two isolated repositories and keeps its laun
     15000,
   )
   assert.match(blocked.leader.error, /worktrees changed/)
-  assert.equal(blocked.leader.runs.length, 1)
+  assert.equal(blocked.leader.attempts.length, 1)
   assert.ok(blocked.mail.some((m) => m.status === 'queued' && m.body === 'Continue'))
   fs.renameSync(p.root + '-moved', p.root)
   assert.equal(r.call('resume', 'leader', '-f', 'two').state, 'idle')
-  assert.equal(read(dir).leader.runs.length, 2)
+  assert.equal(read(dir).leader.attempts.length, 2)
   assert.equal(fs.readFileSync(r.cwd + '/api/file', 'utf8'), 'api')
 })
 test('task creation rejects invalid members and cleans up a partial checkout without discarding edits', async (t) => {

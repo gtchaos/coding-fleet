@@ -80,6 +80,8 @@ Prefer deleting duplicate logic and reusing existing modules before adding abstr
 
 Biome formats and lints `bin`, `src`, `scripts` and `tests`. Run `npm run format` on a change before committing it. `npm run lint` fails on unformatted code, and so does a release.
 
+Use the words of the [glossary](docs/glossary.md) for Runs, tasks, attempts and sessions, in names and in messages. Add a word there before giving a new concept a name.
+
 Leave layout to the formatter. Never align code by hand or switch the formatter off for a passage. Put the effort where a formatter cannot help. Name a value for what it holds and a function for what it answers. Give a function one job and a table one row per case. Comment the reason and the constraint, and let the code say what it does. Split an expression that needs a second read into named steps.
 
 ## Verification

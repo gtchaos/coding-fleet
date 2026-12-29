@@ -8,7 +8,7 @@ import type { MailboxMethod } from '../runtime/rpc/protocol.ts'
 export async function mailboxCommand(method: MailboxMethod, name: string | undefined, a: Fields, sub?: string) {
   const caller = {
     workspace: workspace(a.repo ?? '.'),
-    fleet: a.fleet,
+    run: a.run,
     role: process.env.FLEET_ROLE,
     turn: process.env.FLEET_TURN,
   }

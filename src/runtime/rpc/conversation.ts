@@ -5,7 +5,7 @@ import { cleanEnv } from '../../agents/stream.ts'
 import { startWorker } from '../jobs/client.ts'
 import type { changedRun } from '../../store/db/runs/activity.ts'
 import { basename } from 'node:path'
-import type { Fields, Fleet, Task, Route } from '../../types.ts'
+import type { Fields, Run, Task, Route } from '../../types.ts'
 import { workspace } from '../../store/workspace.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { summaries } from '../../store/view.ts'
@@ -30,9 +30,9 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     if (runId(dir) && runId(dir) !== id) throw Error('Run replaced. Reopen Fleet before continuing.')
     identities.set(dir, id)
   }
-  let cache: { dir: string; state: Fleet; version: string; positions: Map<string, string> } | undefined
+  let cache: { dir: string; state: Run; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
-  let frame: { dir: string; version: string; state: Fleet; forks: string[]; history: RowDetail['history'] } | undefined
+  let frame: { dir: string; version: string; state: Run; forks: string[]; history: RowDetail['history'] } | undefined
   function call(method: DashboardMethod, dir: string, args: Fields = {}, name?: string) {
     const wakeEnv =
       method === 'create' || method === 'decision' || (method === 'chat' && name === 'leader') ? cleanEnv() : undefined
@@ -41,7 +41,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       wakeEnv,
       runId: runId(dir),
       workspace: ws,
-      fleet: dir ? basename(dir) : undefined,
+      run: dir ? basename(dir) : undefined,
       name,
       args: { ...args, dir },
     })
@@ -88,7 +88,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       await call('markRead', dir, { id }, sender)
     },
     watch(dir: string) {
-      return watchRuntime({ method: 'watch', runId: runId(dir), workspace: ws, fleet: basename(dir), args: { dir } })
+      return watchRuntime({ method: 'watch', runId: runId(dir), workspace: ws, run: basename(dir), args: { dir } })
     },
     async catalog() {
       return (await call('catalog', '')).value as ReturnType<typeof runCatalog> & {
@@ -146,7 +146,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
           id: worker.id,
           state: worker.state,
           agent: worker.agent,
-          runs: worker.runs.slice(-1).map((r) => ({ id: r.id })),
+          attempts: worker.attempts.slice(-1).map((r) => ({ id: r.id })),
           transfer: { from: worker.transfer?.from },
         }
         await startWorker({ dir, runId: runId(dir), name, workspace: ws, assignment, timeout, message, images })

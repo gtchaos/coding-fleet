@@ -1,14 +1,14 @@
-import type { Fields, Fleet } from '../types.ts'
+import type { Fields, Run } from '../types.ts'
 import { inProgress } from '../store/rules.ts'
 import type { view } from '../store/view.ts'
 import { background } from '../runtime/jobs/client.ts'
 import { connectLeader, type LeaderConnection } from './leader-host.ts'
 
 interface Listener {
-  snapshot(dir: string): Promise<{ state: Fleet; next: ReturnType<typeof view> }>
+  snapshot(dir: string): Promise<{ state: Run; next: ReturnType<typeof view> }>
   onStream(): void
   onState(): void
-  onPoll(state: Fleet, next: ReturnType<typeof view>): void
+  onPoll(state: Run, next: ReturnType<typeof view>): void
   onError(error: unknown): void
   paused(): boolean
 }

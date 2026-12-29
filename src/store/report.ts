@@ -1,4 +1,4 @@
-import type { Fleet, Route, Run } from '../types.ts'
+import type { Run, Route, Attempt } from '../types.ts'
 import { commit } from '../governance/git.ts'
 import { progress } from './view.ts'
 
@@ -31,10 +31,10 @@ const outcomes: Record<string, string> = {
 const following = (next: string) => (next.startsWith('pr_') ? 'Published · follow-up ' + next.slice(3) : undefined)
 
 const short = (sha?: string) => sha?.slice(0, 8) ?? '?'
-const who = (agent?: Route, run?: Run) =>
-  agent && { tool: agent.tool, vendor: agent.vendor, model: run?.actual ?? agent.model }
+const who = (agent?: Route, attempt?: Attempt) =>
+  agent && { tool: agent.tool, vendor: agent.vendor, model: attempt?.actual ?? agent.model }
 
-export function deliveryReport(s: Fleet, head: string = commit(s.root, s.ref)) {
+export function deliveryReport(s: Run, head: string = commit(s.root, s.ref)) {
   // A design review covers a plan. Only an audit of commits is evidence for one.
   const audit = s.audits.findLast((a) => !a.plan)
   const current = audit?.commit === head
@@ -62,12 +62,12 @@ export function deliveryReport(s: Fleet, head: string = commit(s.root, s.ref)) {
       findings: audit.review.findings as string[],
       coverage: audit.review.coverage as string,
       simplicity: (audit.review.simplicity ?? {}) as Record<string, string>,
-      reviewer: who(audit.run?.agent, audit.run),
+      reviewer: who(audit.reviewAttempt?.agent, audit.reviewAttempt),
     },
     error: audit?.error,
     developers: s.tasks
       .filter((t) => t.state === 'done' && t.commit)
-      .map((t) => ({ task: t.id, ...who(t.agent, t.runs.at(-1)), commit: t.commit as string })),
+      .map((t) => ({ task: t.id, ...who(t.agent, t.attempts.at(-1)), commit: t.commit as string })),
     /** Why one vendor wrote and reviewed the change, when that is what happened. */
     singleVendorReason: s.cross ? undefined : (s.singleVendorReason as string | undefined),
     approval: audit?.protected ? (s.owner?.commit === head ? 'approved' : 'required') : undefined,

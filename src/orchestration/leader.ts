@@ -6,7 +6,7 @@ import { readInbox } from '../store/db/messages/message-inbox.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { attachFiles, type DraftAttachment, type DraftImage } from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
-import type { Run, Launched, Fields, Message, Fleet, Tool, Route } from '../types.ts'
+import type { Attempt, Launched, Fields, Leader, Message, Run, Tool, Route } from '../types.ts'
 import { instructions, cliPrefix } from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -73,8 +73,8 @@ export function runCatalog({ runDir, list }: ReturnType<typeof location>) {
       const s = optionalRun(runDir(n), 'none')
       if (s) names.push(n)
       if (!s?.leader) return []
-      const runs: Run[] = s.leader.runs
-      return runs.flatMap((r) =>
+      const attempts: Attempt[] = s.leader.attempts
+      return attempts.flatMap((r) =>
         r?.agent && (r.state === 'passed' || r.failure)
           ? [
               {
@@ -166,7 +166,7 @@ export async function start(
   const request = JSON.stringify([
     root,
     goal,
-    a.fleet,
+    a.run,
     a.agent ?? 'auto',
     a.provider,
     a.model,
@@ -241,7 +241,7 @@ export async function createRun(
   authorize: () => void = () => {},
 ) {
   need(!caller().role, 'Agents cannot recursively start leaders')
-  const name = id(a.fleet ?? 'run-' + randomUUID().slice(0, 8))
+  const name = id(a.run ?? 'run-' + randomUUID().slice(0, 8))
   const ws = location(repo, name)
   need(!expectedHome || ws.home === expectedHome, 'Workspace changed. Reopen Fleet before sending.')
   if (a.publish) requireProject(ws)
@@ -250,7 +250,7 @@ export async function createRun(
   need(dir, 'Missing fleet directory')
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
-  const leader = { id: 'leader', agent, goal, runs: [], state: 'queued', timeout: a.timeout }
+  const leader: Leader = { id: 'leader', agent, goal, attempts: [], state: 'queued', timeout: a.timeout }
   const state: Fields = {
     name,
     root,
@@ -265,7 +265,7 @@ export async function createRun(
     permissions: a.permissions ?? 'auto',
     autoPublish: a.publish,
   }
-  const first = post(state as Fleet, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
+  const first = post(state as Run, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   if (a.members === undefined) save(dir, state, first, images)
   else {
@@ -291,9 +291,9 @@ export async function createRun(
   return dir
 }
 
-function latestIdentifiedRun(c: Fields): Run | undefined {
-  for (let i = c.runs.length - 1; i >= 0; i--) {
-    const r = c.runs[i]
+function latestIdentifiedAttempt(c: Fields): Attempt | undefined {
+  for (let i = c.attempts.length - 1; i >= 0; i--) {
+    const r = c.attempts[i]
     if (r.agent && (r.agent.tool !== c.agent.tool || r.agent.vendor !== c.agent.vendor)) break
     if (identified(r)) return r
     if (r.handoff) break
@@ -341,10 +341,10 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
       need(!attached(c), 'Session already attached')
       if (transferId !== undefined)
         need(
-          transferId === (c.runs.findLast((r: Run) => r.handoff)?.id ?? null),
+          transferId === (c.attempts.findLast((r: Attempt) => r.handoff)?.id ?? null),
           'Leader changed. Reopen the conversation.',
         )
-      const last = c.runs.at(-1)
+      const last = c.attempts.at(-1)
       if (c.state === 'running' && last?.owner && exited(last)) {
         observe(c.agent.tool, last)
         last.state = 'interrupted'
@@ -447,7 +447,7 @@ export function send(
         need(s.leader, 'No managed leader. Use the original host.')
         if (transferId !== undefined)
           need(
-            transferId === (s.leader.runs.findLast((r: Run) => r.handoff)?.id ?? null),
+            transferId === (s.leader.attempts.findLast((r: Attempt) => r.handoff)?.id ?? null),
             'Leader changed. Reopen the conversation.',
           )
         need(
@@ -473,7 +473,7 @@ export function send(
             ].includes(t.state),
           'Task has no active inbox',
         )
-        attempt = ['claimed', 'dispatching', 'dispatch_failed'].includes(t.state) ? undefined : t.runs.at(-1)?.id
+        attempt = ['claimed', 'dispatching', 'dispatch_failed'].includes(t.state) ? undefined : t.attempts.at(-1)?.id
         need(expected === undefined || expected === (attempt ?? null), 'Task attempt changed')
       }
       if (asking) need(!['user', 'leader'].includes(from), 'Only workers can ask')
@@ -505,9 +505,9 @@ export function reply(dir: string, question: string, body: string) {
 }
 
 // Like Orca's short guide: a session that already holds the full brief gets only what changed.
-export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed = false) {
-  const live = !!s.leader.runs.at(-1)?.live
-  const events = promptEvents(batch, live || !!s.leader.runs.at(-1)?.acp, live || s.base === '')
+export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = false) {
+  const live = !!s.leader.attempts.at(-1)?.live
+  const events = promptEvents(batch, live || !!s.leader.attempts.at(-1)?.acp, live || s.base === '')
   const pointers = events.some((event) => 'read' in event)
   if (s.base === '') {
     return [
@@ -590,7 +590,7 @@ export function leaderPrompt(s: Fleet, batch: Message[], rules: string, briefed 
 }
 
 // Apply the budget to the current queue while holding the state lock.
-export function checkTurnBudget(s: Fleet, pending: Message[]) {
+export function checkTurnBudget(s: Run, pending: Message[]) {
   const leader = s.leader
   if (mayTurn(leader, pending)) return true
   // Defer every admission until the pending audit can credit its turn, even if unrelated mail arrives.
@@ -602,69 +602,73 @@ export function checkTurnBudget(s: Fleet, pending: Message[]) {
 
 // Both transports enter and leave a turn under the store lock. Session startup,
 // handoff and process recovery stay with the transport that owns the process.
-export function beginLeaderTurn(s: Fleet, run: Run, batch: Message[], rules: string) {
+export function beginLeaderTurn(s: Run, attempt: Attempt, batch: Message[], rules: string) {
   const leader = s.leader,
-    previous = leader.runs.at(-1)
-  reserve(batch, run.id)
-  run.asked = asked(batch) || undefined
+    previous = leader.attempts.at(-1)
+  reserve(batch, attempt.id)
+  attempt.asked = asked(batch) || undefined
   leader.state = 'running'
   delete leader.preflight
   delete leader.error
   delete leader.gate
   // Refresh the full brief after ten turns or a break in session continuity.
-  const continued = run.live ? previous?.state === 'passed' && previous.session === run.session : run.resuming
-  const taken = leader.runs.findLastIndex((r: Run) => r.briefed && r.state === 'passed' && r.session === run.session)
-  const briefed = !!continued && taken >= 0 && leader.runs.length - taken <= 10
-  run.briefed = !briefed || undefined
-  run.mark = leader.actions ?? 0
-  leader.runs.push(run)
+  const continued = attempt.live
+    ? previous?.state === 'passed' && previous.session === attempt.session
+    : attempt.resuming
+  const taken = leader.attempts.findLastIndex(
+    (r: Attempt) => r.briefed && r.state === 'passed' && r.session === attempt.session,
+  )
+  const briefed = !!continued && taken >= 0 && leader.attempts.length - taken <= 10
+  attempt.briefed = !briefed || undefined
+  attempt.mark = leader.actions ?? 0
+  leader.attempts.push(attempt)
   return leaderPrompt(s, batch, rules, briefed)
 }
 
-export function finishLeaderTurn(s: Fleet, run: Run) {
+export function finishLeaderTurn(s: Run, attempt: Attempt) {
   const leader = s.leader,
-    stored = leader?.runs.at(-1)
+    stored = leader?.attempts.at(-1)
   // An attempt ends once. Whoever released or recovered its session first has settled it, and a
   // live session's last word, arriving after that, changes nothing.
-  if (stored?.id !== run.id || stored.state !== 'running') {
-    if (run.live) return
+  if (stored?.id !== attempt.id || stored.state !== 'running') {
+    if (attempt.live) return
     throw Error('Leader changed')
   }
-  if (stopRequested(run)) leader.userStopped = true
-  if (run.live && leader.userStopped) {
-    run.state = 'interrupted'
-    run.success = false
-    run.error = 'user_stopped'
+  if (stopRequested(attempt)) leader.userStopped = true
+  if (attempt.live && leader.userStopped) {
+    attempt.state = 'interrupted'
+    attempt.success = false
+    attempt.error = 'user_stopped'
   }
-  if ((run.live || s.base === '') && run.state === 'passed') {
-    for (const m of s.mail ?? []) if (m.turn === run.id && !m.ack && autoReceipt(m)) confirm(m, 'leader')
+  if ((attempt.live || s.base === '') && attempt.state === 'passed') {
+    for (const m of s.mail ?? []) if (m.turn === attempt.id && !m.ack && autoReceipt(m)) confirm(m, 'leader')
   }
   // Successful work commands count even if the agent later fails in the same turn.
-  run.progressed = !!stored.progressed || (leader.actions ?? 0) > (run.mark ?? 0)
-  Object.assign(stored, run)
+  attempt.progressed = !!stored.progressed || (leader.actions ?? 0) > (attempt.mark ?? 0)
+  Object.assign(stored, attempt)
   settle(s, stored)
-  if (run.state === 'passed') offerAgain(s, run.id)
-  leader.state = run.state === 'passed' && !leader.userStopped ? 'idle' : 'blocked'
-  leader.error = run.error
-  if (run.state === 'passed') checkTurnBudget(s, waiting(s))
+  if (attempt.state === 'passed') offerAgain(s, attempt.id)
+  leader.state = attempt.state === 'passed' && !leader.userStopped ? 'idle' : 'blocked'
+  leader.error = attempt.error
+  if (attempt.state === 'passed') checkTurnBudget(s, waiting(s))
   resumeLater(s, stored)
-  if (run.answer && run.evidence !== 'mismatch')
-    post(s, 'leader', 'user', report(run.answer).trim().slice(0, 4000) || '(empty)', undefined, 'message', {}, true)
+  if (attempt.answer && attempt.evidence !== 'mismatch')
+    post(s, 'leader', 'user', report(attempt.answer).trim().slice(0, 4000) || '(empty)', undefined, 'message', {}, true)
 }
 
 /** An outage says nothing about the work, so it needs no decision from a person. The confirmed session continues after
  *  a pause, a few times in a row at most. The event is saved with the Run, so any later wake can take it up. */
-function resumeLater(s: Fleet, run: Run) {
+function resumeLater(s: Run, attempt: Attempt) {
   const pause = outagePause(s.leader)
-  if (s.leader.state !== 'blocked' || s.leader.userStopped || !pause || !recovery(run).canResume) return
+  if (s.leader.state !== 'blocked' || s.leader.userStopped || !pause || !recovery(attempt).canResume) return
   s.leader.state = 'idle'
-  s.leader.error = (run.error ?? 'Agent unavailable').slice(0, 300) + ' · Fleet continues in ' + pause + 's'
+  s.leader.error = (attempt.error ?? 'Agent unavailable').slice(0, 300) + ' · Fleet continues in ' + pause + 's'
   post(
     s,
     'user',
     'leader',
     'The last turn was cut off before it ended. Inspect history and the actual diff, then continue. Never repeat uncertain effects.',
-    run.id,
+    attempt.id,
     'resume',
     { notBefore: new Date(Date.now() + pause * 1000).toISOString() },
   )
@@ -675,24 +679,24 @@ export function continueLostLeader(dir: string) {
   return edit(dir, (s) => {
     const c = s.leader
     if (c?.state !== 'running' || !stalled(c)) return false
-    const run = c.runs.at(-1)!
-    observe(c.agent.tool, run)
-    loseTurn(s, run, 'The process running the leader exited')
+    const turn = c.attempts.at(-1)!
+    observe(c.agent.tool, turn)
+    loseTurn(s, turn, 'The process running the leader exited')
     return c.state === 'idle'
   })
 }
 
 /** End a turn whose process went away in the middle of it. */
-export function loseTurn(s: Fleet, run: Run, reason: string) {
+export function loseTurn(s: Run, attempt: Attempt, reason: string) {
   const c = s.leader
-  run.state = 'interrupted'
-  run.error = reason
-  run.failure ??= 'unavailable'
-  settle(s, run)
-  if (stopRequested(run)) c.userStopped = true
+  attempt.state = 'interrupted'
+  attempt.error = reason
+  attempt.failure ??= 'unavailable'
+  settle(s, attempt)
+  if (stopRequested(attempt)) c.userStopped = true
   c.state = 'blocked'
   c.error = reason
-  resumeLater(s, run)
+  resumeLater(s, attempt)
 }
 
 // Steps of the workflow that only the leader can take.
@@ -720,15 +724,15 @@ export function remindUnfinished(dir: string) {
     // A missing branch shows in status. It must not cost the turn that just ended.
   }
 }
-const mayRemind = (s: Fleet) => !!s.ref && s.leader.state === 'idle' && !s.leader.userStopped && quiet(s)
-function unfinished(s: Fleet) {
+const mayRemind = (s: Run) => !!s.ref && s.leader.state === 'idle' && !s.leader.userStopped && quiet(s)
+function unfinished(s: Run) {
   if (!mayRemind(s)) return
   const { nextAction, stopped, input, login, ready, inspect, integrate } = progress(s)
   if (stopped.length || input.length || login.length) return
   const publish = nextAction === 'ready' && !!s.autoPublish
   if (!publish && !leaderSteps.includes(nextAction)) return
   if (nextAction === 'repair_required' && repairsLeft(s) <= 0) return
-  const attempts = s.tasks.reduce((n, t) => n + t.runs.length + (t.checkCount ?? 0), 0)
+  const attempts = s.tasks.reduce((n, t) => n + t.attempts.length + (t.checkCount ?? 0), 0)
   const key = ['next', nextAction, commit(s.root, s.ref).slice(0, 12), attempts, s.audits.length].join(':')
   const tasks = [...ready, ...inspect, ...integrate].join(', ')
   return {
@@ -752,14 +756,14 @@ function cleanStart(root: string) {
 
 // Both a warm session and a background wake must leave due messages
 // unclaimed until every checkout is safe to use again.
-export function leaderTurnRoot(s: Fleet) {
+export function leaderTurnRoot(s: Run) {
   try {
     return taskRoot(s)
   } catch {
     const leader = s.leader
     leader.state = 'blocked'
     leader.error = 'Task worktrees changed. Restore the original checkouts before resuming.'
-    const last = leader.runs.at(-1)
+    const last = leader.attempts.at(-1)
     if (last?.state === 'passed') {
       leader.preflight = last.id
       leader.error += ' Run fleet resume leader.'
@@ -771,7 +775,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   if (resume) {
     const s = read(dir)
     need(!process.env.FLEET_ROLE && s.leader && !resume['verify-only'], 'Only a user can resume a managed leader')
-    resume = { ...resume, attempt: resume.attempt ?? s.leader.runs.at(-1)?.id }
+    resume = { ...resume, attempt: resume.attempt ?? s.leader.attempts.at(-1)?.id }
     if (!transfer) checkStart(taskRoot(s), s.leader.agent, s.permissions !== 'ask')
   }
   const result = () => {
@@ -779,14 +783,14 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       c = s.leader
     const summary = progress(s)
     return {
-      fleet: s.name,
+      run: s.name,
       state: c.state === 'idle' && summary.nextAction.endsWith('_required') ? summary.nextAction : c.state,
       progress: summary,
       error: c.error,
-      turns: c.runs.length,
+      turns: c.attempts.length,
       remaining: Math.max(0, turnLimit(c) - idleTurns(c)),
-      lastTurn: c.runs.at(-1)?.state,
-      answer: c.runs.at(-1)?.answer,
+      lastTurn: c.attempts.at(-1)?.state,
+      answer: c.attempts.at(-1)?.answer,
     }
   }
   let replacement = transfer && resume ? route({ ...resume, tool: resume.agent }) : undefined
@@ -805,7 +809,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         need(!resume, 'Session already attached')
         return
       }
-      const last = c.runs.at(-1)
+      const last = c.attempts.at(-1)
       let retryStart = false
       let retryHandoff: Message[] | undefined
       const retryWake = resume && !replacement && c.preflight === last?.id && last?.state === 'passed'
@@ -839,7 +843,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         } else {
           retryStart = !!(
             policy.rejectedBeforeStart &&
-            c.runs.length === 1 &&
+            c.attempts.length === 1 &&
             last.startDigest &&
             last.startDigest === cleanStart(s.root) &&
             !s.ref &&
@@ -894,8 +898,8 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
             ? undefined
             : resume || !last || resumable(last) || last.evidence === 'mismatch' || last.unexpectedModel
               ? last
-              : latestIdentifiedRun(c)
-        const run: Launched = {
+              : latestIdentifiedAttempt(c)
+        const attempt: Launched = {
           ...invocation(replacement ?? c.agent, prior, false, s.permissions !== 'ask', s.base === ''),
           id: randomUUID(),
           owner: process.pid,
@@ -903,8 +907,8 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
           state: 'running',
           log: path.join(dir, randomUUID() + '.log'),
         }
-        if (s.base && (!last || replacement)) run.startDigest = cleanStart(s.root)
-        writer = claim('leader', run.agent!, run.session, { fresh: !run.resuming })
+        if (s.base && (!last || replacement)) attempt.startDigest = cleanStart(s.root)
+        writer = claim('leader', attempt.agent!, attempt.session, { fresh: !attempt.resuming })
         delete c.userStopped
         const batch = retryHandoff ?? promptBatch(pending, resume && !retryWake ? 7 : 8)
         if (retryHandoff) {
@@ -932,7 +936,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               },
             ),
           )
-          run.handoff = batch[0].id
+          attempt.handoff = batch[0].id
           c.agent = replacement
           delete s.publication
         } else if (resume && !retryWake)
@@ -946,7 +950,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               'resume',
             ),
           )
-        return { run, c, s, cwd, writer, input: beginLeaderTurn(s, run, batch, rules) }
+        return { attempt, c, s, cwd, writer, input: beginLeaderTurn(s, attempt, batch, rules) }
       } catch (e) {
         // No turn starts, so nothing holds the session.
         writer?.release()
@@ -955,7 +959,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         if (e instanceof SessionBusy && e.local) return
         c.state = 'blocked'
         c.error = e.message
-        if (last?.state === 'passed' && c.runs.at(-1) === last && identified(last)) {
+        if (last?.state === 'passed' && c.attempts.at(-1) === last && identified(last)) {
           c.preflight = last.id
           c.error += '. Restore the original CLI and run fleet resume leader.'
         }
@@ -967,47 +971,47 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       await delay(Math.min(rest, 1000))
       continue
     }
-    const { s, c, run, input } = turn
+    const { s, c, attempt, input } = turn
     try {
       Object.assign(
-        run,
+        attempt,
         await execute(
-          [...run.argv, input],
+          [...attempt.argv, input],
           turn.cwd,
-          run.log,
+          attempt.log,
           c.timeout,
           (pid, guard) => {
             turn.writer?.track(pid)
             edit(dir, (state) => {
-              Object.assign(state.leader.runs.at(-1), { pid, guard })
+              Object.assign(state.leader.attempts.at(-1), { pid, guard })
             })
           },
-          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: run.id, FLEET_NAME: s.name },
-          run.acp,
-          (request, signal, pause) => permission(dir, 'leader', run.id, request, signal, pause),
+          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: attempt.id, FLEET_RUN: s.name },
+          attempt.acp,
+          (request, signal, pause) => permission(dir, 'leader', attempt.id, request, signal, pause),
         ),
       )
-      const answer = observe(c.agent.tool, run)
-      const { pause } = recovery(run)
+      const answer = observe(c.agent.tool, attempt)
+      const { pause } = recovery(attempt)
       need(
         pause !== 'login_required',
         'Sign in locally, then run fleet resume leader if the session or initial rejection is confirmed',
       )
       need(pause !== 'quota_exhausted', 'Quota exhausted. Hand off the leader to another authorized vendor.')
       need(
-        run.state === 'passed' && run.success !== false && identified(run),
-        run.error ||
-          (run.state === 'timed_out' ? 'Leader turn timed out' : 'Leader failed or session identity unconfirmed'),
+        attempt.state === 'passed' && attempt.success !== false && identified(attempt),
+        attempt.error ||
+          (attempt.state === 'timed_out' ? 'Leader turn timed out' : 'Leader failed or session identity unconfirmed'),
       )
-      if (typeof answer === 'string') run.answer = answer.slice(-8000)
+      if (typeof answer === 'string') attempt.answer = answer.slice(-8000)
     } catch (e) {
       if (!(e instanceof Error)) throw e
-      if (!['timed_out', 'interrupted'].includes(run.state ?? '')) run.state = 'failed'
-      run.error = e.message
+      if (!['timed_out', 'interrupted'].includes(attempt.state ?? '')) attempt.state = 'failed'
+      attempt.error = e.message
     } finally {
       turn.writer?.release()
     }
-    await callHost({ method: 'finishLeader', dir, pid: process.pid, run: leaderResult(run) })
+    await callHost({ method: 'finishLeader', dir, pid: process.pid, attempt: leaderResult(attempt) })
     remindUnfinished(dir)
     replacement = undefined
     resume = undefined

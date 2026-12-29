@@ -25,7 +25,7 @@ function admit(dir: string, job: BackgroundJob) {
     case 'resume': {
       need(text(job.name) && job.name !== 'review' && text(job.attempt), 'Missing resume target')
       const target = job.name === 'leader' ? s.leader : task(s, job.name)
-      need(target && target.runs.at(-1)?.id === job.attempt, 'Attempt changed. Refresh first')
+      need(target && target.attempts.at(-1)?.id === job.attempt, 'Attempt changed. Refresh first')
       need(
         !target.checking && !target.dispatch && target.state !== 'running',
         'Wait for the active turn to finish or recover it first',

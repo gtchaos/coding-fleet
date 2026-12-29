@@ -18,7 +18,7 @@ import { away } from '../src/tui/thread.ts'
 function run(t: Parameters<typeof repo>[0]) {
   const r = repo(t)
   r.init({ tasks: [task('api'), task('web')] })
-  return { r, dir: path.join(r.cwd, '.git/fleet-node', r.call('list')[0].fleet) }
+  return { r, dir: path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run) }
 }
 
 test('a notification is sent when the run waits for the user, and never while a dashboard is open', async (t) => {
@@ -77,7 +77,7 @@ test('a blocked leader is news once, and a user stop is not', (t) => {
   s.leader = {
     id: 'leader',
     state: 'idle',
-    runs: [],
+    attempts: [],
     agent: { tool: 'codex', provider: 'openai', vendor: 'openai' },
   } as any
   const before = structuredClone(s)

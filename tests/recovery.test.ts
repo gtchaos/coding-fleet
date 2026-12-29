@@ -81,7 +81,7 @@ test('login pause survives a modified verification checkout', (t) => {
   const r = setup(t, draft + failure('session expired'), { type: 'verify' })
   assert.equal(r.fail('dispatch', 'api', '--wait').state, 'modified')
   assert.deepEqual(r.call('status').progress.login, ['api'])
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo' })
   assert.match(r.fail(...switchArgs, '--reason', 'switch').message, /human/)
 })
 test('login retry without an ID keeps the previously verified target only', (t) => {
@@ -151,7 +151,7 @@ test('structured numeric code does not hide expired login', (t) => {
   r.init({ tasks: [task('api', codex)] })
   r.call('claim', 'api')
   assert.equal(r.fail('dispatch', 'api', '--wait').failure, 'login_required')
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo' })
   assert.match(r.fail('resume', 'api').message, /sign in/)
 })
 
@@ -165,7 +165,7 @@ for (const action of ['resume', 'handoff'])
     assert.equal(state.progress.nextAction, 'budget_exhausted')
     const args = action === 'resume' ? ['resume', 'api'] : switchArgs
     assert.match(r.fail(...args).message, /budget/)
-    Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo' })
+    Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo' })
     assert.match(r.fail(...args, '--once').message, /user/)
     delete r.env.FLEET_ROLE
     if (action === 'resume') {
@@ -184,7 +184,7 @@ test('worker auth rejection requires manual retry on identical work', (t) => {
   r.init({ tasks: [task('api', codex)] })
   const w = r.call('claim', 'api')
   r.fail('dispatch', 'api', '--wait')
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_NAME: 'demo' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo' })
   r.fail('resume', 'api')
   delete r.env.FLEET_ROLE
   r.stub(
@@ -204,7 +204,7 @@ test('recovered quota failure retains handoff evidence and never resumes', (t) =
   const state = r.call('history'),
     worker = state.tasks[0]
   worker.state = 'running'
-  Object.assign(worker.runs[0], { state: 'running', owner: 99999999, pid: 99999999, failure: undefined })
+  Object.assign(worker.attempts[0], { state: 'running', owner: 99999999, pid: 99999999, failure: undefined })
   r.replaceState(state)
   const recovered = r.call('recover', 'api')
   assert.equal(recovered.failure, 'quota_exhausted')

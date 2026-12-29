@@ -1,6 +1,6 @@
 import type { RemoteMethod } from '../../remote/access.ts'
 import type { DraftImage } from '../../store/images.ts'
-import type { Fields, Run } from '../../types.ts'
+import type { Fields, Attempt } from '../../types.ts'
 import type { workspace } from '../../store/workspace.ts'
 export const methods = ['inbox', 'ack', 'send', 'reply', 'ask', 'gates'] as const
 export type MailboxMethod = (typeof methods)[number]
@@ -31,7 +31,7 @@ export interface RuntimeRequest {
   runId?: string
   method: MailboxMethod | DashboardMethod | 'answer'
   workspace: ReturnType<typeof workspace>
-  fleet?: string
+  run?: string
   role?: string
   turn?: string
   name?: string
@@ -111,7 +111,7 @@ export type HostRequest = { runId?: string } & (
       method: 'control'
       role?: string
       turn?: string
-      fleet?: string
+      run?: string
       dir: string
       pid: number
       name: string
@@ -120,7 +120,7 @@ export type HostRequest = { runId?: string } & (
       command: 'stop' | 'recover'
     }
   | { method: 'job'; dir: string; env: NodeJS.ProcessEnv; job: BackgroundJob }
-  | { method: 'finishLeader'; dir: string; pid: number; run: Run }
+  | { method: 'finishLeader'; dir: string; pid: number; attempt: Attempt }
   | {
       method: 'finishWorker'
       dir: string
@@ -134,7 +134,7 @@ export type HostRequest = { runId?: string } & (
 
 // Both endpoints project the receipt. Launch arguments, environment and
 // session ownership always come from the reservation, never from the result.
-export function leaderResult(run: Run) {
+export function leaderResult(attempt: Attempt) {
   const {
     id,
     live,
@@ -152,7 +152,7 @@ export function leaderResult(run: Run) {
     actualEffort,
     unexpectedModel,
     authRejected,
-  } = run
+  } = attempt
   return {
     id,
     live,

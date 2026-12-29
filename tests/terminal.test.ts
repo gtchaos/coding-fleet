@@ -52,7 +52,7 @@ test('real terminal renders, navigates and restores cursor without launching wor
   assert.deepEqual(r.call('gates'), [])
   // Leave the shell as it was: visible cursor, main screen, bracketed paste off.
   for (const mode of ['?25h', '?1049l', '?2004l']) assert.ok(s.raw().includes('\x1b[' + mode), mode)
-  assert.equal(r.call('history').tasks[1].runs.length, 0)
+  assert.equal(r.call('history').tasks[1].attempts.length, 0)
 })
 
 test('the board stays interactive during Git polling and remembers detail scroll per task', {
@@ -159,13 +159,13 @@ test('read-only CLI lists fleets, requires explicit selection and escapes termin
   assert.deepEqual(
     r
       .call('list')
-      .map((row: { fleet: string }) => row.fleet)
+      .map((row: { run: string }) => row.run)
       .sort(),
     ['demo', 'second'],
   )
-  assert.equal(r.call('status', '--run', 'second').fleet, 'second')
+  assert.equal(r.call('status', '--run', 'second').run, 'second')
   r.fail('status')
-  assert.equal(r.call('status', '-f', 'demo').fleet, 'demo')
+  assert.equal(r.call('status', '-f', 'demo').run, 'demo')
   assert.equal(r.invoke('status', '--watch').status, 2)
   assert.equal(r.invoke('status', '-f', 'demo').status, 0)
   const usage = r.invoke('--help').stdout
@@ -244,7 +244,7 @@ test('worker chat switches drafts, returns to the roster and receives two replie
   }
   assert.equal(await screen.exited, 0)
   const s = r.call('history')
-  assert.equal(s.tasks[0].runs.length, 1)
+  assert.equal(s.tasks[0].attempts.length, 1)
   assert.deepEqual(
     s.mail.filter((m: { from: string }) => m.from === 'user').map((m: { body: string }) => m.body),
     ['first', 'second'],
@@ -361,7 +361,7 @@ test('browsing agents previews each conversation, and whoever is opened gets wha
   s.type('q')
   assert.equal(await s.exited, 0)
   const state = r.call('history')
-  assert.equal(state.tasks[0].runs.length, 1)
+  assert.equal(state.tasks[0].attempts.length, 1)
   assert.deepEqual(
     state.mail.filter((m: { from: string }) => m.from === 'user').map((m: { body: string }) => m.body),
     ['补充指令', 'second'],
@@ -464,7 +464,7 @@ test('chat leaves leader questions untouched and restores the reading position',
     agent: { tool: 'codex', vendor: 'openai' },
     state: 'idle',
     goal: 'Coordinate',
-    runs: [],
+    attempts: [],
   }
   state.mail = Array.from({ length: 20 }, (_, i) => ({
     id: 'note' + i,
@@ -483,7 +483,7 @@ test('chat leaves leader questions untouched and restores the reading position',
     from: 'api',
     to: 'leader',
     body: 'Which schema?',
-    attempt: state.tasks[0].runs.at(-1).id,
+    attempt: state.tasks[0].attempts.at(-1).id,
   })
   r.replaceState(state)
   assert.ok(unreadMail(state.mail, new Map(changedRun(dir).positions)).has('api'))
@@ -633,7 +633,7 @@ test('a pending decision is answered in the conversation, by choice or in words'
     agent: { tool: 'codex', vendor: 'openai' },
     state: 'idle',
     goal: 'Coordinate',
-    runs: [],
+    attempts: [],
   }
   r.replaceState(state)
   const s = openScreen('node "' + cli + '" --resume demo', 100, 24, {
@@ -784,13 +784,13 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!, /● run-|answer recorded/)
   const runs = r.call('list')
   assert.equal(runs.length, 2)
-  const name = runs.find((run: { fleet: string }) => run.fleet !== 'saved').fleet
+  const name = runs.find((run: { run: string }) => run.run !== 'saved').run
   assert.match(name, /^run-[a-f0-9]{8}$/)
   const next = r.call('history', '-f', name)
-  assert.equal(next.leader.runs.length, 1)
+  assert.equal(next.leader.attempts.length, 1)
   const { tool, model, effort } = next.leader.agent
   assert.deepEqual([tool, model, effort], ['codex', 'custom-model', 'medium'])
-  assert.notEqual(next.leader.runs[0].session, prior.leader.runs[0].session)
+  assert.notEqual(next.leader.attempts[0].session, prior.leader.attempts[0].session)
   assert.equal(next.permissions, 'ask')
   assert.ok(!next.autoPublish)
   assert.deepEqual(
@@ -815,8 +815,8 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   await restored.see('answer recorded')
   restored.type('\x04')
   assert.equal(await restored.exited, 0)
-  const third = r.call('list').find((r: { fleet: string }) => r.fleet !== name && r.fleet !== 'saved')
-  assert.equal(r.call('history', '-f', third.fleet).permissions, 'ask')
+  const third = r.call('list').find((r: { run: string }) => r.run !== name && r.run !== 'saved')
+  assert.equal(r.call('history', '-f', third.run).permissions, 'ask')
   assert.deepEqual(r.call('history', '-f', name), next)
   assert.deepEqual(r.call('history', '-f', 'saved'), prior)
 })
@@ -879,8 +879,8 @@ test('first chat preserves notification settings and a startup override leaves t
   await second.see('received once')
   second.type('\x04')
   assert.equal(await second.exited, 0)
-  const next = r.call('list').find((run: { fleet: string }) => run.fleet !== initial.name)
-  assert.equal(r.call('history', '-f', next.fleet).permissions, 'ask')
+  const next = r.call('list').find((run: { run: string }) => run.run !== initial.name)
+  assert.equal(r.call('history', '-f', next.run).permissions, 'ask')
   assert.deepEqual(settings(), { notify, chatPermissions: 'auto' })
   const third = open()
   await third.see('Ask Fleet anything')
@@ -910,7 +910,7 @@ test('--resume rejects an unknown ID instead of opening the only run or starting
   await s.see('Unknown Run')
   assert.equal(await s.exited, 2)
   assert.deepEqual(
-    r.call('list').map((row: { fleet: string }) => row.fleet),
+    r.call('list').map((row: { run: string }) => row.run),
     ['run-233d95c3'],
   )
 })
@@ -972,7 +972,8 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting never reprints r
   // The editor puts the cursor at the start of a recalled message. Ctrl+E moves to its end.
   s.type('\x05 again\r')
   const leader = () => r.history('one').leader
-  while (leader().runs.length < 2 || leader().state !== 'idle') await new Promise((resolve) => setTimeout(resolve, 50))
+  while (leader().attempts.length < 2 || leader().state !== 'idle')
+    await new Promise((resolve) => setTimeout(resolve, 50))
   s.type('\x04')
   assert.equal(await s.exited, 0)
   assert.doesNotMatch(s.raw().split('\x1b[?1049l').at(-1)!, /● one|report for this run|The leader keeps working/)
@@ -1042,7 +1043,7 @@ test('liveActivity extracts sanitized progress steps from active logs without le
       leader: {
         id: 'leader',
         agent: { tool: 'codex', provider: 'openai', vendor: 'openai' },
-        runs: [{ id: 'r1', log }],
+        attempts: [{ id: 'r1', log }],
       },
     } as any,
     'leader',
@@ -1069,7 +1070,7 @@ test('a Claude tool call is listed once with what it works on', async (t) => {
     ].join('\n'),
   )
   const lines = liveActivity(
-    { leader: { runs: [{ id: 'r1', log, agent: { tool: 'claude' } }] }, tasks: [], audits: [] } as any,
+    { leader: { attempts: [{ id: 'r1', log, agent: { tool: 'claude' } }] }, tasks: [], audits: [] } as any,
     'leader',
     8,
   )
@@ -1150,7 +1151,7 @@ test('a finished turn leaves what it did where it began, folded until asked for'
   ]
   // Each record follows the messages its turn read and precedes the reply. A turn nobody wrote to still shows its
   // work, one that did nothing shows nothing, and a message still waiting stays last.
-  const blocks = transcript(all, 'leader', runs, (run) => (run.id === 'r3' ? '' : 'did ' + run.id))
+  const blocks = transcript(all, 'leader', runs, (attempt) => (attempt.id === 'r3' ? '' : 'did ' + attempt.id))
   assert.deepEqual(
     blocks.map((b) => b.id),
     ['q1', 'work:r1', 'a1', 'q2', 'work:r2', 'a2', 'work:r4', 'q3'],
@@ -1199,7 +1200,7 @@ test('a finished turn leaves what it did where it began, folded until asked for'
   assert.deepEqual(record(run).calls, ['$ git status', '$ npm test'])
   fs.appendFileSync(log, started('git diff').slice(30))
   assert.deepEqual(record(run).calls, ['$ git status', '$ npm test', '$ git diff'])
-  assert.deepEqual(liveActivity({ leader: { runs: [run] }, tasks: [], audits: [] } as any, 'leader', 2), [
+  assert.deepEqual(liveActivity({ leader: { attempts: [run] }, tasks: [], audits: [] } as any, 'leader', 2), [
     '$ npm test',
     '$ git diff',
   ])
@@ -1579,7 +1580,7 @@ for (const width of [60, 120])
       await s.see('enter open · → back')
       s.type('\x1b')
       await s.see('❯ 草稿')
-      assert.equal(r.call('history').tasks[0].runs.length, 1)
+      assert.equal(r.call('history').tasks[0].attempts.length, 1)
     }
     // Ctrl+D leaves only an empty draft alone.
     s.type('\x04')
@@ -1827,7 +1828,7 @@ test('/usage shows only native account windows, context and usage for each parti
       usage: { input_tokens: 400, output_tokens: 500 },
     },
   ])
-  const snapshot = { leader: { runs: [leader] }, tasks: [{ id: 'api', runs: [worker] }], audits: [] } as any
+  const snapshot = { leader: { attempts: [leader] }, tasks: [{ id: 'api', attempts: [worker] }], audits: [] } as any
   const participants: Record<string, any>[] = [
     { task: 'leader', tool: 'codex', attempt: leader.id, tokens: '15 (partial)' },
     { task: 'api', tool: 'claude', attempt: worker.id, tokens: '900' },
@@ -1835,19 +1836,19 @@ test('/usage shows only native account windows, context and usage for each parti
   ]
   const piMessage = { type: 'message_end', message: { role: 'assistant', usage: { input: 12345, output: 10 } } }
   const pi = log('pi', [piMessage, piMessage])
-  snapshot.tasks.push({ id: 'docs', runs: [pi] })
+  snapshot.tasks.push({ id: 'docs', attempts: [pi] })
   assert.match(render([{ task: 'docs', tool: 'pi', attempt: pi.id }]), /Last call  12,355 tokens · 12,345 in · 10 out/)
   const update = (modelContextWindow?: number) => ({
     method: 'thread/tokenUsage/updated',
     params: { tokenUsage: { last: { totalTokens: 125 }, modelContextWindow } },
   })
   const changed = log('changed', [update(1000), update()])
-  snapshot.tasks.push({ id: 'changed', runs: [changed] })
+  snapshot.tasks.push({ id: 'changed', attempts: [changed] })
   assert.match(
     render([{ task: 'changed', tool: 'codex', attempt: changed.id }]),
     /Last call  125 tokens\n  Context  \?/,
   )
-  snapshot.tasks.push({ id: 'overage', runs: [overage] })
+  snapshot.tasks.push({ id: 'overage', attempts: [overage] })
   const reported = render([{ task: 'overage', tool: 'codex', attempt: overage.id }])
   assert.match(reported, /Extra 5h limit +█+  105% used · 0% left · resets in 1d 1h 1m/)
   assert.doesNotMatch(reported, /90% left|88% left/)
@@ -1980,7 +1981,7 @@ test('local shell streams into chat, recalls commands and never sends them to th
   s.type('\x04')
   assert.equal(await s.exited, 0)
   const state = r.call('history')
-  assert.equal(state.leader.runs.length, 1)
+  assert.equal(state.leader.attempts.length, 1)
   assert.doesNotMatch(JSON.stringify(state), /local\.txt|LOCAL_OUTPUT|!printf failure/)
 })
 
@@ -2489,9 +2490,9 @@ test('leading @ routes only to the chosen task and dispatches an eligible assign
       ['web', 'email a@b.com'],
     ],
   )
-  assert.equal(state.tasks[1].runs.length, 1)
+  assert.equal(state.tasks[1].attempts.length, 1)
   assert.match(fs.readFileSync(path.join(state.tasks[1].worktree, 'api'), 'utf8'), /检查连接池/)
-  assert.equal(state.tasks[2].runs.length, 0)
+  assert.equal(state.tasks[2].attempts.length, 0)
 })
 
 function dispatchedClaudeWorker(t: Parameters<typeof repo>[0]) {
@@ -2510,7 +2511,7 @@ function dispatchedClaudeWorker(t: Parameters<typeof repo>[0]) {
     process.stdin.setRawMode(true)
     const out=s=>process.stdout.write(s)
     if (process.argv.includes('--fork-session')) {
-      if (process.argv.length!==5 || process.env.FLEET_NAME || process.env.FLEET_TURN) process.exit(1)
+      if (process.argv.length!==5 || process.env.FLEET_RUN || process.env.FLEET_TURN) process.exit(1)
       fs.writeFileSync('fork-only',process.argv[3])
       out('Independent '+process.pid+'\r\n')
     } else out('\x1b[2J\x1b[H\x1b[?2004h\x1b[32mClaude 中文\x1b[0m '+process.pid+' '+process.argv[3]+'\r\n')
@@ -2535,7 +2536,7 @@ test('a Claude worker keeps its exclusive PTY across quit, reconnect and abrupt 
   timeout: 50000,
 }, async (t) => {
   const r = dispatchedClaudeWorker(t)
-  const attempt = r.call('history').tasks[1].runs[0]
+  const attempt = r.call('history').tasks[1].attempts[0]
   const s = openScreen('node "' + cli + '" tui', 132, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
   t.after(() => s.child.kill())
   await s.see('q quit')
@@ -2608,7 +2609,7 @@ test('a Claude worker keeps its exclusive PTY across quit, reconnect and abrupt 
   const worker = r.call('history').tasks[1]
   assert.equal(worker.attachment, undefined)
   assert.equal(worker.state, 'inspection_required')
-  assert.equal(worker.runs.length, 1)
+  assert.equal(worker.attempts.length, 1)
   third.type('\x04')
   assert.equal(await third.exited, 0)
 })
@@ -2661,7 +2662,7 @@ test('a detached worker belongs to its Run and releases unchanged after confirme
   const after = r.call('history').tasks[1]
   assert.equal(after.attachment, undefined)
   assert.equal(after.state, before.state)
-  assert.deepEqual(after.runs, before.runs)
+  assert.deepEqual(after.attempts, before.attempts)
   s.type('\x04')
   assert.equal(await s.exited, 0)
 })
@@ -2919,7 +2920,7 @@ test('@tool with a message uses the named managed leader once and continues the 
   assert.equal(await s.exited, 0)
   const state = r.call('history')
   assert.equal(state.leader.agent.tool, 'codex')
-  assert.equal(state.leader.runs.length, 2)
+  assert.equal(state.leader.attempts.length, 2)
   assert.deepEqual(
     state.mail.filter((m: any) => m.from === 'user').map((m: any) => m.body),
     ['检查代码', '再检查'],
@@ -2962,7 +2963,7 @@ test('fork a Claude worker at committed HEAD and rejoin only from the original R
   const pid = (await s.see(/Independent \d+/)).match(/Independent \d+/)![0]
   const parent = path.join(before.workspace, '.forks'),
     dest = path.join(parent, fs.readdirSync(parent)[0])
-  assert.equal(fs.readFileSync(path.join(dest, 'fork-only'), 'utf8'), worker.runs.at(-1).session)
+  assert.equal(fs.readFileSync(path.join(dest, 'fork-only'), 'utf8'), worker.attempts.at(-1).session)
   assert.match(r.git(dest, 'branch', '--show-current'), /^fleet-fork\/demo\/api-/)
   assert.equal(r.git(dest, 'rev-parse', 'HEAD'), r.git(worker.worktree, 'rev-parse', 'HEAD'))
   assert.equal(fs.existsSync(path.join(dest, 'api')), false)
@@ -3113,7 +3114,7 @@ test('the rename tip disappears after naming a busy thread without interrupting 
     agent,
     state: 'running',
     goal: 'fix retries',
-    runs: [
+    attempts: [
       { id: 'first', state: 'passed', agent },
       {
         id: 'second',
@@ -3306,7 +3307,7 @@ for (const owner of ['leader', 'api'])
     await s.see(owner + ' returned')
     s.type('\r')
     await s.see('confirmed resume')
-    if (owner === 'api') assert.equal(r.call('history').tasks[1].runs.length, 0)
+    if (owner === 'api') assert.equal(r.call('history').tasks[1].attempts.length, 0)
     assert.equal(r.call('status', owner).tasks[0].attempts, 2)
     s.type('\x04')
     assert.equal(await s.exited, 0)
@@ -3462,7 +3463,7 @@ test('/usage opens global statistics from an empty folder without creating a Run
     name: 'saved',
     tasks: [],
     audits: [],
-    leader: { agent, runs: [{ id: 'turn', agent, tokens: 123, startedAt: new Date().toISOString() }] },
+    leader: { agent, attempts: [{ id: 'turn', agent, tokens: 123, startedAt: new Date().toISOString() }] },
   })
   const sessions = path.join(r.tmp, '.codex', 'sessions')
   fs.mkdirSync(sessions, { recursive: true })

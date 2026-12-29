@@ -8,7 +8,7 @@ import {
   type Input,
   type Component,
 } from '@earendil-works/pi-tui'
-import type { Fields, Fleet } from '../types.ts'
+import type { Fields, Run } from '../types.ts'
 import { rowDetail } from '../runtime/rpc/conversation.ts'
 import { panel, tint } from './chat.ts'
 import { commandHelp } from './commands.ts'
@@ -27,7 +27,7 @@ export interface View extends Fields {
 interface BoardState {
   dir: string
   data: View
-  snapshot: Fleet
+  snapshot: Run
   index: number
   unread: ReadonlyMap<string, string>
   notice: string
@@ -98,7 +98,7 @@ export function teamBoard(
       : []
   const teamHelp = ['Team', ...teamKeys(cmd === 'tui')]
   function titleLines(data: View, w: number, rows: number, spacious: boolean) {
-    const title = 'CODING FLEET  /  ' + data.fleet
+    const title = 'CODING FLEET  /  ' + data.run
     const lines = [paint(fit(title + '   ' + nextLabel(data.progress.nextAction), w), 'strong')]
     if (spacious) {
       const pending = data.tasks.filter(attention)

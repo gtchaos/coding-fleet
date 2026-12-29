@@ -702,6 +702,32 @@ dialog textarea {
   flex: none;
   border-radius: 22px;
 }
+.chat-jumps {
+  display: flex;
+  justify-content: center;
+  align-items: end;
+  gap: 8px;
+  flex: none;
+  height: 0;
+  position: relative;
+  pointer-events: none;
+}
+.chat-jumps button {
+  pointer-events: auto;
+  margin-bottom: 8px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 2px 8px #0001;
+}
+#review-pending {
+  color: var(--amber);
+  background: var(--sand);
+}
 #dock {
   flex: none;
   width: 100%;
@@ -768,6 +794,18 @@ body:has(#dock:not([hidden])) #notice {
   align-items: center;
   gap: 8px;
 }
+.composer.expanded textarea {
+  min-height: clamp(120px, calc(var(--remote-height, 100dvh) - 210px), 60dvh);
+  max-height: none;
+}
+.composer-bar .expand {
+  color: var(--accent);
+  background: transparent;
+  font-size: 13px;
+}
+.composer-bar:has(.expand:not([hidden])) {
+  flex-wrap: wrap;
+}
 .composer-bar .recipient,
 .composer-bar .add-options,
 .choose-recipient {
@@ -809,6 +847,7 @@ body:has(#dock:not([hidden])) #notice {
   padding: 0 10px;
 }
 .composer-bar .primary {
+  order: 1;
   margin-left: auto;
   min-width: 44px;
   display: grid;
@@ -968,7 +1007,7 @@ nav button[hidden] {
   text-wrap: balance;
   font-size: clamp(24px, 6vw, 32px);
 }
-.starter .composer textarea {
+.starter .composer:not(.expanded) textarea {
   min-height: 96px;
 }
 .starter p {

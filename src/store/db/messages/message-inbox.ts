@@ -1,4 +1,4 @@
-import type { Fleet, Message } from '../../../types.ts'
+import type { Run, Message } from '../../../types.ts'
 import { need } from '../../../governance/git.ts'
 import { locked } from '../../store.ts'
 import { loadRun, snapshot } from '../runs/run-store.ts'
@@ -14,8 +14,8 @@ export function readInbox(dir: string, filter: MailFilter) {
 export function exchangeDeliveries(
   dir: string,
   ids: string[],
-  authorize: (s: Fleet) => string,
-  take?: { filter: MailFilter; select: (s: Fleet) => Message[] },
+  authorize: (s: Run) => string,
+  take?: { filter: MailFilter; select: (s: Run) => Message[] },
 ) {
   return locked(dir, () =>
     transaction((db) => {

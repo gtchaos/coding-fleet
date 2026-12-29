@@ -88,7 +88,7 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shu
     shutdown.throwIfAborted()
     return hostRequest(req, signal)
   }
-  const { method, workspace, role, turn, fleet } = req
+  const { method, workspace, role, turn, run } = req
   if (!isMailboxMethod(method) && method !== 'answer') {
     need(
       (role === undefined && !turn) || (method === 'dispatch' && role === 'leader'),
@@ -105,13 +105,13 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shu
       return workspaceRequest(req, signal)
     }
   }
-  need(role === undefined || (text(role) && text(turn) && text(fleet)), 'Invalid Fleet caller')
-  const { list, runDir } = selectRuns(workspace, fleet)
+  need(role === undefined || (text(role) && text(turn) && text(run)), 'Invalid Fleet caller')
+  const { list, runDir } = selectRuns(workspace, run)
   need(
-    fleet || list.length === 1,
+    run || list.length === 1,
     list.length ? 'Select --run NAME from ' + list.join(', ') : 'No runs here. Use fleet run GOAL.',
   )
-  const selected = fleet ?? list[0]
+  const selected = run ?? list[0]
   need(list.includes(selected), 'Unknown fleet')
   const dir = runDir(selected)
   if (method === 'answer') {

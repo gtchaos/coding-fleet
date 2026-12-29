@@ -5,7 +5,7 @@ import { finishLeaderTurn } from '../../../orchestration/leader.ts'
 import { edit } from '../../../store/store.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { dispatchWorker } from './worker/dispatch.ts'
-import type { Run } from '../../../types.ts'
+import type { Attempt } from '../../../types.ts'
 import { leaderResult, type HostRequest, type RuntimeResult } from '../protocol.ts'
 import { captureNotice } from './messaging/mailbox.ts'
 
@@ -40,14 +40,20 @@ export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResul
     () =>
       captureNotice(() => {
         const value = edit(dir, (s) => {
-          const current = s.leader?.runs.at(-1)
+          const current = s.leader?.attempts.at(-1)
           // A repeated report, after a reply was lost. The turn has ended once.
-          const settled = s.leader?.runs.find((r: Run) => r.id === req.run.id)
-          if (settled?.owner === pid && settled.state !== 'running') return !req.run.live
-          if (req.run.live && (current?.id !== req.run.id || current.state !== 'running')) return false
-          need(current?.id === req.run.id && current.owner === pid && current.live === req.run.live, 'Leader changed')
-          need(['passed', 'failed', 'timed_out', 'interrupted'].includes(req.run.state ?? ''), 'Invalid leader outcome')
-          finishLeaderTurn(s, { ...current, ...leaderResult(req.run) })
+          const settled = s.leader?.attempts.find((r: Attempt) => r.id === req.attempt.id)
+          if (settled?.owner === pid && settled.state !== 'running') return !req.attempt.live
+          if (req.attempt.live && (current?.id !== req.attempt.id || current.state !== 'running')) return false
+          need(
+            current?.id === req.attempt.id && current.owner === pid && current.live === req.attempt.live,
+            'Leader changed',
+          )
+          need(
+            ['passed', 'failed', 'timed_out', 'interrupted'].includes(req.attempt.state ?? ''),
+            'Invalid leader outcome',
+          )
+          finishLeaderTurn(s, { ...current, ...leaderResult(req.attempt) })
           return true
         })
         return { value }

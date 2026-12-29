@@ -1,5 +1,5 @@
 import { requirePlan } from '../store/workspace.ts'
-import type { Fields, Fleet } from '../types.ts'
+import type { Fields, Run } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
 import { commit, git, need, text } from '../governance/git.ts'
@@ -21,7 +21,7 @@ export function sameMonitor(current: Monitor, expected: Monitor) {
   return current.pid === expected.pid && current.startedAt === expected.startedAt
 }
 
-function checkMonitor(s: Fleet, monitor?: Monitor) {
+function checkMonitor(s: Run, monitor?: Monitor) {
   if (monitor)
     need(
       s.autoPublish === 'merge' && s.follow?.phase === 'repairing' && sameMonitor(s.follow, monitor),
@@ -36,7 +36,7 @@ function authorize(
   grant: Fields,
   allow: boolean,
   monitor?: Monitor,
-  confirm?: (grant: Fields, state: Fleet) => void,
+  confirm?: (grant: Fields, state: Run) => void,
 ): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     checkMonitor(s, monitor)
@@ -101,7 +101,7 @@ export function delivery(
   action: string,
   a: Fields,
   monitor?: Monitor,
-  confirm?: (grant: Fields, state: Fleet) => void,
+  confirm?: (grant: Fields, state: Run) => void,
 ) {
   const s = read(dir),
     allow = action === 'allow',

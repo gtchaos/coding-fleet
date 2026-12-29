@@ -209,7 +209,7 @@ export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers
   need(
     !leader?.gate &&
       leader?.state !== 'running' &&
-      !leader?.runs?.at(-1)?.live &&
+      !leader?.attempts?.at(-1)?.live &&
       state.audits?.at(-1)?.state !== 'running',
     'Finish active work and decisions first',
   )

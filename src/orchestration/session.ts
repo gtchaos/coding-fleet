@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { adapters } from '../agents/adapters.ts'
-import type { Fleet, Route, Tool } from '../types.ts'
+import type { Run, Route, Tool } from '../types.ts'
 import { alive, discover, nativeSession } from '../agents/agents.ts'
 import { need } from '../governance/git.ts'
 import { edit, locked, receipt } from '../store/store.ts'
@@ -136,7 +136,7 @@ type Claim = (
 ) => ReturnType<typeof claimSession>
 /** Change a Run's state together with the sessions that change takes. A session claimed for a change
  *  that was never saved is released, so the next try finds it free. */
-export function claiming<T>(dir: string, change: (s: Fleet, claim: Claim) => T) {
+export function claiming<T>(dir: string, change: (s: Run, claim: Claim) => T) {
   const held: NonNullable<ReturnType<typeof claimSession>>[] = []
   try {
     return edit(dir, (s) =>

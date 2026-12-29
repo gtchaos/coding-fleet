@@ -1,4 +1,4 @@
-import type { Adapter, Fleet, Phase, Fields, Route, Tool, AcpOptions, Run, Supervision } from '../types.ts'
+import type { Adapter, Run, AttemptState, Fields, Route, Tool, AcpOptions, Attempt, Supervision } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -82,7 +82,7 @@ export function route(input: Fields): Route {
   return { tool, provider: id, vendor, model, effort, binary, transport }
 }
 
-export function originalHost(s: Fleet, agent: Route) {
+export function originalHost(s: Run, agent: Route) {
   return agent.tool === 'native' && s.leader && agent.vendor !== s.leader.agent?.vendor ? agent.vendor : undefined
 }
 
@@ -102,28 +102,31 @@ export function alive(pid: number | undefined, at?: string) {
 }
 // A controller that died before it recorded the child's PID leaves nothing to wait for.
 // Requiring that PID would keep the attempt running until the next reboot.
-export function exited(run: Supervision) {
-  return rebooted(run.startedAt) || (!alive(run.owner, run.startedAt) && (!run.pid || !alive(-run.pid, run.startedAt)))
+export function exited(record: Supervision) {
+  return (
+    rebooted(record.startedAt) ||
+    (!alive(record.owner, record.startedAt) && (!record.pid || !alive(-record.pid, record.startedAt)))
+  )
 }
 
 /** Whether some process still keeps an attempt's time limit and reads its stop marker:
  *  its controller, or the guard once the controller is gone. */
-export function supervised(run: Supervision) {
+export function supervised(record: Supervision) {
   return (
-    alive(run.owner, run.startedAt) ||
-    (!!run.guard && !!run.pid && alive(run.guard, run.startedAt) && alive(-run.pid, run.startedAt))
+    alive(record.owner, record.startedAt) ||
+    (!!record.guard && !!record.pid && alive(record.guard, record.startedAt) && alive(-record.pid, record.startedAt))
   )
 }
 
 /** Whether someone asked to stop an attempt. The marker is left before the Run records the stop,
  *  so it is the request even when that record was never written. */
-export const stopRequested = (run: Partial<Run>) => !!run.log && fs.existsSync(run.log + '.stop')
+export const stopRequested = (attempt: Partial<Attempt>) => !!attempt.log && fs.existsSync(attempt.log + '.stop')
 
 /** The process that answers for what a task is doing now: its checks while they run, otherwise its attempt in progress. */
-export const answering = (t: Fields): Partial<Run> | undefined =>
+export const answering = (t: Fields): Partial<Attempt> | undefined =>
   t.checking ??
   (t.state === 'running'
-    ? t.runs.at(-1)
+    ? t.attempts.at(-1)
     : t.dispatch && { id: t.dispatch.id, owner: t.dispatch.pid, startedAt: t.dispatch.startedAt })
 /** Whether that process is gone without having reported. */
 export function stalled(t: Fields) {
@@ -131,58 +134,58 @@ export function stalled(t: Fields) {
   return !!at?.owner && exited(at)
 }
 /** The review in progress, if the process that ran it is gone without having reported. */
-export function stalledAudit(s: Fleet) {
+export function stalledAudit(s: Run) {
   const audit = s.audits.at(-1)
   return audit?.state === 'running' && audit.owner && exited(audit) ? audit : undefined
 }
 /** Whether any work of a Run stopped without a word to its leader. */
-export const stranded = (s: Fleet) => s.tasks.some(stalled) || !!stalledAudit(s)
+export const stranded = (s: Run) => s.tasks.some(stalled) || !!stalledAudit(s)
 
-export function identified(run: Partial<Run> | undefined) {
+export function identified(attempt: Partial<Attempt> | undefined) {
   return (
-    !!run?.session &&
-    (run.resuming
-      ? run.evidence === 'confirmed' && run.requested === run.session
-      : run.evidence === 'observed' && (!run.requested || run.requested === run.session))
+    !!attempt?.session &&
+    (attempt.resuming
+      ? attempt.evidence === 'confirmed' && attempt.requested === attempt.session
+      : attempt.evidence === 'observed' && (!attempt.requested || attempt.requested === attempt.session))
   )
 }
 
 /** Record the session an agent names for an attempt. Any other than the one asked for is a conflict, and stays one. */
-export function witness(run: Partial<Run>, sid: string) {
-  if (run.evidence === 'mismatch' || (run.requested && sid !== run.requested)) run.evidence = 'mismatch'
+export function witness(attempt: Partial<Attempt>, sid: string) {
+  if (attempt.evidence === 'mismatch' || (attempt.requested && sid !== attempt.requested)) attempt.evidence = 'mismatch'
   else {
-    run.session = sid
-    run.evidence = run.resuming ? 'confirmed' : 'observed'
+    attempt.session = sid
+    attempt.evidence = attempt.resuming ? 'confirmed' : 'observed'
   }
-  return run.evidence !== 'mismatch'
+  return attempt.evidence !== 'mismatch'
 }
 
 // A resume refused by an expired login or an outage may retain the prior target, never proof of completion.
-export function resumable(run: Partial<Run> | undefined) {
+export function resumable(attempt: Partial<Attempt> | undefined) {
   return (
-    identified(run) ||
+    identified(attempt) ||
     !!(
-      run?.resuming &&
-      (run.failure === 'login_required' || run.failure === 'unavailable') &&
-      run.evidence === 'unverified' &&
-      run.requested &&
-      run.session === run.requested
+      attempt?.resuming &&
+      (attempt.failure === 'login_required' || attempt.failure === 'unavailable') &&
+      attempt.evidence === 'unverified' &&
+      attempt.requested &&
+      attempt.session === attempt.requested
     )
   )
 }
 
 // Recovery decisions apply equally to live exits, crash receipts and status.
-export function recovery(run: Partial<Run>, stopped = false) {
-  const conflict = run.evidence === 'mismatch' || !!run.unexpectedModel
-  const canResume = !conflict && run.failure !== 'quota_exhausted' && resumable(run)
-  const pause = stopped ? 'user_stopped' : conflict ? 'inspection_required' : run.failure
+export function recovery(attempt: Partial<Attempt>, stopped = false) {
+  const conflict = attempt.evidence === 'mismatch' || !!attempt.unexpectedModel
+  const canResume = !conflict && attempt.failure !== 'quota_exhausted' && resumable(attempt)
+  const pause = stopped ? 'user_stopped' : conflict ? 'inspection_required' : attempt.failure
   const rejectedBeforeStart =
     pause === 'login_required' &&
-    run.state === 'failed' &&
-    run.authRejected === true &&
-    !run.session &&
-    !run.requested &&
-    !run.resuming
+    attempt.state === 'failed' &&
+    attempt.authRejected === true &&
+    !attempt.session &&
+    !attempt.requested &&
+    !attempt.resuming
   return { pause, canResume, rejectedBeforeStart }
 }
 
@@ -212,7 +215,7 @@ export function capabilities(found = discover()) {
   }))
 }
 
-export function invocation(agent: Route, previous?: Partial<Run>, review = false, auto = false, folder = false) {
+export function invocation(agent: Route, previous?: Partial<Attempt>, review = false, auto = false, folder = false) {
   const { tool, binary, transport } = agent,
     adapter = adapters[tool as Tool]
   need(binary && discover()[tool] === binary, 'CLI unavailable or changed')
@@ -224,7 +227,7 @@ export function invocation(agent: Route, previous?: Partial<Run>, review = false
       ? [binary, ...adapter.acp!]
       : adapter.launch!({ ...agent, binary, folder }, old, session, review, auto)
   const acp = transport === 'acp' ? { old, model: agent.model, effort: agent.effort, env: adapter.env } : undefined
-  const evidence: Run['evidence'] = session ? 'requested' : 'unknown'
+  const evidence: Attempt['evidence'] = session ? 'requested' : 'unknown'
   return { agent, argv, transport, acp, session, requested: session, resuming: !!old, evidence }
 }
 
@@ -281,50 +284,50 @@ const derived = [
   'incomplete',
   'success',
 ] as const
-const observed = new Map<string, { key: string; answer: string; fields: Partial<Run> }>()
-export function observe(tool: string, run: Partial<Run>) {
-  if (!run.log || !fs.existsSync(run.log)) {
-    run.success = false
-    run.incomplete = true
+const observed = new Map<string, { key: string; answer: string; fields: Partial<Attempt> }>()
+export function observe(tool: string, attempt: Partial<Attempt>) {
+  if (!attempt.log || !fs.existsSync(attempt.log)) {
+    attempt.success = false
+    attempt.incomplete = true
     return ''
   }
-  const { size, mtimeMs } = fs.statSync(run.log)
+  const { size, mtimeMs } = fs.statSync(attempt.log)
   const key = JSON.stringify([
     tool,
     size,
     mtimeMs,
-    run.transport,
-    run.agent?.provider,
-    run.agent?.model,
-    run.resuming,
-    run.requested,
-    derived.map((k) => run[k] ?? null),
+    attempt.transport,
+    attempt.agent?.provider,
+    attempt.agent?.model,
+    attempt.resuming,
+    attempt.requested,
+    derived.map((k) => attempt[k] ?? null),
   ])
-  const hit = observed.get(run.log)
+  const hit = observed.get(attempt.log)
   if (hit?.key === key) {
-    Object.assign(run, hit.fields)
+    Object.assign(attempt, hit.fields)
     return hit.answer
   }
-  const answer = parse(tool, run)
-  observed.delete(run.log)
-  observed.set(run.log, {
+  const answer = parse(tool, attempt)
+  observed.delete(attempt.log)
+  observed.set(attempt.log, {
     key,
     answer,
-    fields: Object.fromEntries(derived.filter((k) => k in run).map((k) => [k, run[k]])),
+    fields: Object.fromEntries(derived.filter((k) => k in attempt).map((k) => [k, attempt[k]])),
   })
   if (observed.size > 64) observed.delete(observed.keys().next().value!)
   return answer
 }
-function parse(tool: string, run: Partial<Run>) {
+function parse(tool: string, attempt: Partial<Attempt>) {
   const seen = new Set<string>()
-  const acp = run.transport === 'acp',
+  const acp = attempt.transport === 'acp',
     adapter = adapters[tool as Tool]
   let total,
     answer = '',
     success: boolean | undefined,
     failed = false
   const lines = fs
-    .readFileSync(run.log!, 'utf8')
+    .readFileSync(attempt.log!, 'utf8')
     .split('\n')
     .filter((line) => line.trim())
   for (const line of lines) {
@@ -342,32 +345,33 @@ function parse(tool: string, run: Partial<Run>) {
       ok = warned ? false : event.ok
     if (warned) {
       event.error = warned
-      run.error ??= String((warned as Fields).message).slice(0, 500)
+      attempt.error ??= String((warned as Fields).message).slice(0, 500)
     }
     if (event.answer !== undefined) answer = event.answer
     if (event.delta) answer += event.delta
     if (actual) {
-      run.actual = actual
-      if (tool === 'pi' && actual !== run.agent?.provider + '/' + run.agent?.model) run.unexpectedModel ??= actual
+      attempt.actual = actual
+      if (tool === 'pi' && actual !== attempt.agent?.provider + '/' + attempt.agent?.model)
+        attempt.unexpectedModel ??= actual
       if (ok === undefined) success = undefined
     }
     if (ok === false) {
       failed = true
       const failure = accessFailure(event.error)
-      if (failure && run.failure !== 'login_required') run.failure = failure
+      if (failure && attempt.failure !== 'login_required') attempt.failure = failure
       if (
         failure === 'login_required' &&
         lines.length === 1 &&
         !sid &&
         !usage &&
         !answer &&
-        !run.resuming &&
-        !run.requested &&
+        !attempt.resuming &&
+        !attempt.requested &&
         !acp &&
         typeof event.error?.code === 'string' &&
         /^(login_expired|unauthenticated|authentication_error|invalid_grant)$/i.test(event.error.code)
       )
-        run.authRejected = true
+        attempt.authRejected = true
     }
     if (ok !== undefined) success = ok
     if (typeof sid === 'string' && (acp ? /^[^\s\x00-\x1f]{1,256}$/ : (adapter.session?.idPattern ?? uuid)).test(sid))
@@ -375,16 +379,16 @@ function parse(tool: string, run: Partial<Run>) {
     const count = extractTokens(usage)
     if (count !== undefined) total = (total ?? 0) + count
   }
-  run.tokens = total
-  if (seen.size > 1) run.evidence = 'mismatch'
-  else if (seen.size) witness(run, [...seen][0])
-  else if (run.resuming) run.evidence = 'unverified'
-  if (tool === 'pi' && (!run.actual || run.unexpectedModel)) {
+  attempt.tokens = total
+  if (seen.size > 1) attempt.evidence = 'mismatch'
+  else if (seen.size) witness(attempt, [...seen][0])
+  else if (attempt.resuming) attempt.evidence = 'unverified'
+  if (tool === 'pi' && (!attempt.actual || attempt.unexpectedModel)) {
     failed = true
-    run.error = 'Unconfirmed Pi route: ' + (run.unexpectedModel ?? 'unverified')
+    attempt.error = 'Unconfirmed Pi route: ' + (attempt.unexpectedModel ?? 'unverified')
   }
-  run.incomplete = (acp || !!adapter.terminal) && !failed && success === undefined
-  if (failed || run.incomplete || success !== undefined) run.success = !failed && success === true
+  attempt.incomplete = (acp || !!adapter.terminal) && !failed && success === undefined
+  if (failed || attempt.incomplete || success !== undefined) attempt.success = !failed && success === true
   return answer
 }
 
@@ -404,10 +408,10 @@ export async function execute(
     child: ReturnType<typeof spawn> | undefined,
     timer: NodeJS.Timeout | undefined,
     watch,
-    reason: Phase | undefined,
+    reason: AttemptState | undefined,
     shutdown,
     keeper: ReturnType<typeof guard> | undefined
-  function stop(why: Phase) {
+  function stop(why: AttemptState) {
     if (reason || !child?.pid) return
     reason = why
     try {
@@ -448,7 +452,7 @@ export async function execute(
       stdio: acp ? ['pipe', 'pipe', err] : ['ignore', out, err],
     })
     child = spawned
-    const done = new Promise<{ code: number | null; state: Phase }>((resolve, reject) => {
+    const done = new Promise<{ code: number | null; state: AttemptState }>((resolve, reject) => {
       spawned.once('error', reject)
       spawned.once('exit', (code) => resolve({ code, state: reason ?? (code === 0 ? 'passed' : 'failed') }))
     })
@@ -494,7 +498,7 @@ export async function execute(
         shutdown = setTimeout(() => stop(error ? 'failed' : 'passed'), 500)
       }
       const result = await done
-      const state: Phase = reason ?? (error ? 'failed' : result.state)
+      const state: AttemptState = reason ?? (error ? 'failed' : result.state)
       return { code: state === 'passed' ? 0 : 1, state, error }
     }
     return await done

@@ -18,17 +18,47 @@ let source,
   selected = '',
   tab = location.hash === '#activity' ? 1 : 0,
   retry,
+  handover,
+  failures = 0,
   replyPreview,
   replyView,
   replyStatus
+// Page-local diagnostics. Do not retain URLs, request bodies or raw errors.
+let connection = {}
+function showConnection() {
+  if (tab !== 5 || selected) return
+  const line = content.querySelector('.connection-info')
+  if (!line) return
+  const details = [statusLabel.textContent]
+  if (connection.frame) details.push('Last update ' + connection.frame.toLocaleTimeString())
+  if (connection.latency !== undefined) details.push('First snapshot ' + connection.latency + ' ms')
+  if (connection.issue) details.push('Last interruption: ' + connection.issue)
+  line.textContent = details.join(' · ')
+}
 function status(text) {
   statusLabel.textContent = text
   statusLabel.classList.toggle('live', text === 'Live')
+  if (['Offline', 'Rate limited', 'Unavailable', 'Reconnecting'].includes(text))
+    connection.issue =
+      (text === 'Reconnecting' ? 'Stream interrupted' : text) + ' at ' + new Date().toLocaleTimeString()
+  showConnection()
 }
 function disconnect() {
   clearTimeout(retry)
+  clearTimeout(handover)
+  handover = undefined
   source?.abort()
   source = undefined
+}
+// A single foreground transition can fire visibilitychange, pageshow and online.
+// Connect on the first signal. Navigation and offline events cancel the guard.
+function resume() {
+  if (handover || document.hidden || !form.hidden || !credential) return
+  if (!navigator.onLine) return status('Offline')
+  connect()
+  handover = setTimeout(() => {
+    handover = undefined
+  }, 150)
 }
 function pair(renew = false) {
   fleetWorkbench.closePreview()
@@ -42,6 +72,10 @@ function pair(renew = false) {
   sheet.close()
   fleetInbox.forgetDrafts(!renew)
   pendingApprovals.clear()
+  positions.clear()
+  connection = {}
+  reviewPending.hidden = latest.hidden = true
+  failures = 0
   notice.hidden = true
   if (!renew) {
     if (credential === localStorage.getItem('fleet.device')) localStorage.removeItem('fleet.device')
@@ -113,8 +147,11 @@ async function connect() {
   if (!navigator.onLine) return status('Offline')
   status('Connecting')
   const active = new AbortController()
+  const started = Date.now()
   source = active
   let timeout
+  let live = false
+  let code
   const refresh = () => {
     clearTimeout(timeout)
     timeout = setTimeout(() => active.abort(), 15000)
@@ -128,20 +165,26 @@ async function connect() {
     })
     if (source !== active) return
     if (response.status === 401) return pair()
+    code = response.status
     if (!response.ok) throw Error()
-    if (tab === 5 && !selected) content.replaceChildren()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''
     while (source === active) {
       const { done, value } = await reader.read()
       if (source !== active || done) break
-      refresh()
+      // Heartbeats alone must not keep a connection without a snapshot alive.
+      if (live) refresh()
       buffer += value
       const records = buffer.split('\n\n')
       buffer = records.pop()
+      if (live && records.length) {
+        connection.frame = new Date()
+        showConnection()
+      }
       for (const record of records) {
         if (record.startsWith('event: expired')) return pair()
         if (record.startsWith('event: reply\ndata: ')) {
+          if (!live) continue
           replyPreview = JSON.parse(record.slice('event: reply\ndata: '.length))
           showReplyPreview()
           continue
@@ -151,11 +194,19 @@ async function connect() {
         fleetInbox.loadDrafts(data.device)
         syncHistory(data.snapshot.current)
         replyPreview = data.preview
+        if (!live) {
+          if (tab === 5 && !selected) content.replaceChildren()
+          refresh()
+          connection.frame = new Date()
+          connection.latency = Math.max(0, connection.frame.getTime() - started)
+        }
+        live = true
+        failures = 0
         status('Live')
         render()
         void fleetInbox.drain(data.device)
         if (hiddenOffset !== undefined) {
-          main.scrollTop = hiddenOffset === null ? main.scrollHeight : hiddenOffset
+          main.scrollTop = hiddenOffset
           hiddenOffset = undefined
         }
       }
@@ -165,8 +216,10 @@ async function connect() {
     clearTimeout(timeout)
     active.abort()
     if (source === active) {
-      status('Reconnecting')
-      retry = setTimeout(connect, 3000)
+      status(code === 429 ? 'Rate limited' : code >= 500 ? 'Unavailable' : 'Reconnecting')
+      const delay = [200, 1000, 2000, 4000, 8000][failures++] ?? 15000
+      const minimum = code === 429 ? 3000 : 0
+      retry = setTimeout(connect, Math.min(15000, Math.max(minimum, delay) * (1 + Math.random() / 4)))
     }
   }
 }
@@ -260,6 +313,8 @@ Array.from(nav.children).forEach((button, index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  rememberPosition()
+  reviewPending.hidden = latest.hidden = true
   fleetTeam.chatHeader()
   viewVersion++
   thread = undefined
@@ -343,6 +398,7 @@ function approvalCard(card, runId, tool) {
   function update() {
     const status = pendingApprovals.get(key)
     deny.disabled = allow.disabled = !!status
+    card.className = status ? '' : 'reviewable'
     feedback.textContent = status ?? ''
   }
   update()
@@ -350,6 +406,7 @@ function approvalCard(card, runId, tool) {
     if (pendingApprovals.has(key) || selected !== runId || data?.device !== device || !card.isConnected) return
     pendingApprovals.set(key, 'Submitting…')
     update()
+    refreshApprovals()
     const result = await request('approval', { runId, gate, attempt, choice })
     if (result.status === 'recorded') pendingApprovals.set(key, choice === 'allow_once' ? 'Allowed once' : 'Denied')
     else
@@ -381,16 +438,20 @@ function syncHistory(current) {
   const first = current.messages[0]?.id
   const overlap = first && thread?.id === current.id ? thread.messages.findIndex((m) => m.id === first) : -1
   if (overlap >= 0) {
+    // A replacement stream must not wait for the old page request to settle.
+    if (thread.search?.aborted) thread.control = thread.search = undefined
     thread.messages.splice(overlap, Infinity, ...current.messages)
     return
   }
-  thread = { id: current.id, messages: [...current.messages], more: current.hasMore, rows: new Map() }
+  const showTeam = thread?.id === current.id && thread.showTeam
+  thread = { id: current.id, messages: [...current.messages], more: current.hasMore, rows: new Map(), showTeam }
 }
-async function historyPage(mode, id, run = selected) {
+async function historyPage(mode, id, run = selected, stream) {
+  const timeout = AbortSignal.timeout(15000)
   const response = await fetch('/history/' + run + '/' + mode + '/' + id, {
     headers: { Authorization: 'Bearer ' + credential },
     redirect: 'error',
-    signal: AbortSignal.timeout(15000),
+    signal: stream ? AbortSignal.any([stream, timeout]) : timeout,
   })
   if (!response.ok) throw Error()
   return response.json()
@@ -466,15 +527,22 @@ function showHistory(current, run) {
   if (!timeline.length) add(content, 'p', 'No recent messages.')
   if (thread.more) {
     if (thread.control) content.append(thread.control)
-    else thread.control = button(content, 'Load earlier messages', loadEarlier, 'history-link earlier')
+    else thread.control = button(content, 'Load earlier messages', () => loadEarlier(), 'history-link earlier')
   }
+  thread.keys = []
   for (const m of timeline) {
     const key = m.agent ? m.agent + ':' + m.id : m.id
+    if (m.id) thread.keys.push(key)
     let row = thread.rows.get(key)
     if (row) content.append(row)
     else {
       row = savedMessage(m)
-      if (m.id) thread.rows.set(key, row)
+      if (m.id) {
+        row.dataset.message = key
+        // Room peers have their own filtered histories. Never page them through this Run.
+        if (!m.run) row.dataset.cursor = m.id
+        thread.rows.set(key, row)
+      }
     }
     if (m.from !== 'user') continue
     const label = row.querySelector('.queued-label')
@@ -482,38 +550,135 @@ function showHistory(current, run) {
     else if (!label) queuedLabel(row)
   }
 }
-async function loadEarlier() {
+async function loadEarlier(position) {
   const current = thread
   const control = current.control
   if (control.disabled) return
   control.disabled = true
   control.textContent = 'Loading…'
-  const first = current.messages[0].id
-  try {
-    const page = await historyPage('before', first)
-    if (current !== thread) return
-    if (document.hidden) {
-      control.textContent = 'Load earlier messages'
-      control.disabled = false
-      return
-    }
-    const anchor =
-      current.rows.get(first) ?? current.rows.get(data.snapshot.runs.find((r) => r.id === selected)?.tool + ':' + first)
-    const top = anchor.getBoundingClientRect().top
-    current.messages.unshift(...page.messages)
-    current.failed = false
-    current.more = page.hasMore
-    current.control = undefined
-    render()
-    main.scrollTop += anchor.getBoundingClientRect().top - top
-  } catch {
-    control.disabled = false
-    control.textContent = 'Retry loading earlier messages'
-    current.failed = true
+  const stream = source?.signal
+  const start = main.scrollTop
+  if (position) {
+    position.pendingAt = start
+    current.search = stream
   }
+  const older = []
+  const seen = new Set(current.messages.map((m) => m.id))
+  try {
+    // Show the fresh snapshot first. Only search a few pages for a displaced reader.
+    let more = true
+    const limit = position ? 3 : 1
+    for (let i = 0; i < limit && more; i++) {
+      const first = older[0] ?? current.messages[0]
+      const page = await historyPage('before', first.id, current.id, stream)
+      if (current !== thread || document.hidden || stream?.aborted) return
+      if (!page.messages.length) throw Error()
+      for (const message of page.messages) {
+        if (!message.id || seen.has(message.id)) throw Error()
+        seen.add(message.id)
+      }
+      older.unshift(...page.messages)
+      more = page.hasMore
+      if (main.scrollTop !== start || seen.has(position?.cursor)) break
+    }
+    current.messages.unshift(...older)
+    current.failed = false
+    current.more = more
+    current.control = undefined
+    const restore = position && main.scrollTop === start && seen.has(position.cursor)
+    if (position) delete position.pendingAt
+    render(restore ? { position } : undefined)
+  } catch {
+    if (!stream?.aborted) {
+      if (position) delete position.pendingAt
+      current.failed = true
+    }
+  } finally {
+    control.disabled = false
+    control.textContent = current.failed ? 'Retry loading earlier messages' : 'Load earlier messages'
+  }
+}
+// Keep only a reading position per Run, in memory for this pairing.
+const positions = new Map()
+const reviewPending = document.querySelector('#review-pending')
+const latest = document.querySelector('#latest')
+function rememberPosition() {
+  if (!selected || !content.querySelector('article')) return
+  // A temporary fallback row should not displace the original anchor on a second handover.
+  if (positions.get(selected)?.pendingAt === main.scrollTop) return
+  const position = { pinned: atBottom(), offset: main.scrollTop, through: positions.get(selected)?.through }
+  positions.set(selected, position)
+  if (position.pinned) return
+  const edge = main.getBoundingClientRect()
+  for (const row of content.children) {
+    if (!row.dataset.message) continue
+    const rect = row.getBoundingClientRect()
+    if (rect.top >= edge.bottom) break
+    if (rect.bottom <= edge.top) continue
+    position.key = row.dataset.message
+    position.cursor = row.dataset.cursor
+    position.top = rect.top - edge.top
+    break
+  }
+}
+function restorePosition(current) {
+  const position = positions.get(selected)
+  if (!current) {
+    reviewPending.hidden = latest.hidden = true
+    return
+  }
+  if (position?.offset === undefined) {
+    main.scrollTop = current.decisions.length ? 0 : main.scrollHeight
+    positions.set(selected, { through: thread.keys.at(-1) })
+  } else if (position.pinned) main.scrollTop = main.scrollHeight
+  else {
+    const row = thread.rows.get(position.key)
+    if (row?.isConnected)
+      main.scrollTop += row.getBoundingClientRect().top - main.getBoundingClientRect().top - position.top
+    else {
+      main.scrollTop = position.offset
+      if (position.cursor && thread.more && !thread.search && !thread.control.disabled) {
+        void loadEarlier(position)
+      }
+    }
+  }
+  const index = thread.keys.lastIndexOf(position?.through)
+  const count = index < 0 ? 0 : thread.keys.length - index - 1
+  latest.textContent = count ? '↓ ' + count + (count === 1 ? ' new message' : ' new messages') : '↓ Latest'
+  refreshApprovals()
+}
+function refreshApprovals() {
+  const cards = content.querySelectorAll('.reviewable')
+  thread.review = cards[0]
+  reviewPending.textContent = 'Review ' + cards.length + (cards.length === 1 ? ' approval' : ' approvals')
+  updateJumps()
+}
+function updateJumps() {
+  if (!selected || !data || !thread?.keys) return
+  const pinned = atBottom()
+  latest.hidden = pinned || !content.querySelector('article')
+  if (pinned && !thread.control?.disabled && positions.get(selected).through !== thread.keys.at(-1)) {
+    positions.get(selected).through = thread.keys.at(-1)
+    latest.textContent = '↓ Latest'
+  }
+  const first = thread.review?.getBoundingClientRect()
+  const edge = first && main.getBoundingClientRect()
+  reviewPending.hidden = !first || (first.bottom > edge.top && first.top < edge.bottom)
+}
+function reveal(card) {
+  if (!card) return
+  card.tabIndex = -1
+  card.focus({ preventScroll: true })
+  card.scrollIntoView({ block: 'start' })
+}
+reviewPending.onclick = () => reveal(content.querySelector('.reviewable'))
+latest.onclick = () => {
+  main.scrollTop = main.scrollHeight
+  updateJumps()
 }
 let lastScroll = 0
 main.addEventListener('scroll', () => {
+  updateJumps()
   const up = main.scrollTop < lastScroll
   lastScroll = main.scrollTop
   if (!up || !data || !thread?.more || thread.failed || thread.control.disabled) return
@@ -563,6 +728,7 @@ function conversation(run, current) {
   }
   const team = current.participants.length > 1
   const group = add(content, team ? 'details' : 'div', '', 'agents')
+  const working = []
   if (team) {
     add(group, 'summary', current.participants.length + ' agents')
     group.open = !!thread?.showTeam
@@ -574,6 +740,7 @@ function conversation(run, current) {
   for (const p of current.participants) {
     if (p.tool && !team && !p.actions && p.state === 'idle' && !(p.attempt && data.allow.includes('stop'))) continue
     const row = add(group, 'div', '', 'agent')
+    if (p.state === 'running') working.push({ row, name: p.name })
     avatar(row, p.tool)
     const label = add(row, 'div', '')
     add(label, 'strong', team ? p.name : toolName(p.tool))
@@ -597,8 +764,21 @@ function conversation(run, current) {
   const pending = sessionStorage.getItem(pendingKey(data.device, pendingRun))
   if (pending && pending !== sendingChat) button(heading, 'Check delivery', () => checkDelivery(pendingRun, pending))
   showHistory(current, run)
+  if (team && working.length) {
+    const label = working.length === 1 ? '1 agent working' : working.length + ' agents working'
+    button(
+      content,
+      label + ' · View activity ↑',
+      () => {
+        group.open = thread.showTeam = true
+        reveal((working.find((item) => item.name !== 'leader') ?? working[0]).row)
+      },
+      'history-link',
+    )
+    return
+  }
   if (current.active && !needsAttention(run) && !current.decisions.length) {
-    const running = current.participants.some((p) => p.name === 'leader' && p.state === 'running')
+    const running = working.length > 0
     if (!running && current.queued?.length) return
     replyStatus = add(content, 'p', running ? 'Agent working…' : 'Message queued…', 'reply-status')
     replyStatus.setAttribute('role', 'status')
@@ -612,8 +792,8 @@ function messageRow(label, at, mine = false, tool) {
   add(meta, 'time', stamp(at))
   return { row, block }
 }
-function atBottom(height = main.clientHeight) {
-  return main.scrollHeight - height - main.scrollTop < 32
+function atBottom(view = main, height = view.clientHeight) {
+  return view.scrollHeight - height - view.scrollTop < 32
 }
 function showReplyPreview() {
   if (!selected || replyView?.id !== replyPreview?.id) {
@@ -635,10 +815,10 @@ function showReplyPreview() {
 function needsAttention(run) {
   return run.needs || ['blocked', 'failed', 'interrupted', 'timed_out'].includes(run.state)
 }
-function render() {
+function render({ position } = {}) {
   if (!data) return
-  const offset = main.scrollTop
-  const pinned = selected && content.querySelector('article') && atBottom()
+  if (position) positions.set(selected, position)
+  else rememberPosition()
   const opening = selected && !content.querySelector('article') && !!data.snapshot.current
   const { workspace, device, snapshot } = data
   const { runs, current, unavailable } = snapshot
@@ -712,7 +892,7 @@ function render() {
     // The list was taller than the chat. Its height cannot tell us whether
     // this conversation was pinned before the composer appeared.
     if (opening) previousHeight = main.clientHeight
-    main.scrollTop = opening && current?.decisions.length ? 0 : pinned || opening ? main.scrollHeight : offset
+    restorePosition(current)
     return
   }
   if (starter) {
@@ -757,6 +937,10 @@ function render() {
   }
   if (tab === 5) {
     const home = add(content, 'div', '', 'workbench')
+    const connectionCard = add(home, 'section', '', 'device')
+    add(connectionCard, 'strong', 'Connection')
+    add(connectionCard, 'p', '', 'connection-info')
+    showConnection()
     if (data.allow.includes('maintain')) hostCard(add(home, 'section', 'Loading host…', 'device'))
     fleetWorkbench.hostDirectory(home)
     fleetWorkbench.previews(home)
@@ -953,7 +1137,7 @@ async function checkDelivery(runId, requestId) {
     if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
     fleetInbox.clearSent(requestId)
     if (!runId) return openCreated(result)
-    notify('Delivery confirmed')
+    notify('Queued on host')
     render()
   } else if (!sheet.open) {
     sheet.replaceChildren()
@@ -1068,8 +1252,10 @@ if (viewport) {
 // Keep the latest reply visible as the keyboard or multiline editor grows.
 let previousHeight = main.clientHeight
 new ResizeObserver(() => {
-  if (!dock.hidden && main.clientHeight < previousHeight && atBottom(previousHeight)) main.scrollTop = main.scrollHeight
+  if (!dock.hidden && main.clientHeight < previousHeight && atBottom(main, previousHeight))
+    main.scrollTop = main.scrollHeight
   previousHeight = main.clientHeight
+  updateJumps()
 }).observe(main)
 
 function sendIcon(submit) {
@@ -1167,6 +1353,7 @@ function compose(action, target, gate, starter) {
   const labelName = choice?.label
   const tray = chat && (data.uploads || draft.hasFiles) ? fleetTeam.fileTray(editor, draft, id, sizeField) : undefined
   let field
+  let composing = false
   if (!stop) {
     if (gate?.options.length) {
       field = add(editor, 'select', '')
@@ -1180,8 +1367,18 @@ function compose(action, target, gate, starter) {
     }
     field.setAttribute('aria-label', title)
     const mentions = chat ? fleetTeam.mentionMenu(editor, field, draft, inline) : undefined
+    if (chat) {
+      field.addEventListener('compositionstart', () => {
+        composing = true
+        submit.disabled = true
+      })
+      field.addEventListener('compositionend', () => {
+        composing = false
+        sizeField()
+      })
+    }
     field.oninput = (event) => {
-      if (chat && !draft.requestId && !event?.isComposing) {
+      if (chat && !draft.requestId && !composing && !event?.isComposing) {
         const mention = /^@([a-z0-9-]+)\s+([\s\S]*)$/i.exec(field.value)
         if (mention) {
           const name = mention[1].toLowerCase()
@@ -1282,7 +1479,26 @@ function compose(action, target, gate, starter) {
   const submit = button(actions, stop ? 'Stop attempt' : chat ? '' : 'Answer', submitAction, stop ? 'stop' : 'primary')
   const feedback = add(surface, 'p', '', 'feedback')
   feedback.setAttribute('role', 'status')
+  let expand,
+    expanded = false
   if (chat) {
+    // Keep the same field, selection, attachments and addressed draft when expanding.
+    expand = button(
+      actions,
+      'Expand',
+      () => {
+        expanded = !expanded
+        sizeField()
+        field.focus({ preventScroll: true })
+      },
+      'expand',
+    )
+    field.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !expanded || event.isComposing || composing) return
+      event.preventDefault()
+      expanded = false
+      sizeField()
+    })
     sendIcon(submit)
     if (draft.requestId && !(draft.hasFiles && !localFiles.get(draft)?.length))
       feedback.textContent = draft.outbox
@@ -1303,9 +1519,15 @@ function compose(action, target, gate, starter) {
   if (chat) sizeField()
   if (!inline && !starter && field && !field.disabled) field.focus()
   function sizeField() {
+    if (!field.value) expanded = false
+    editor.classList.toggle('expanded', expanded)
     field.style.height = 'auto'
-    field.style.height = field.scrollHeight + 'px'
+    if (!expanded) field.style.height = field.scrollHeight + 'px'
+    expand.hidden = !expanded && (!field.value || field.scrollHeight <= field.clientHeight + 1)
+    expand.textContent = expanded ? 'Collapse' : 'Expand'
+    expand.setAttribute('aria-expanded', String(expanded))
     submit.disabled =
+      composing ||
       (!field.value.trim() && !draft.hasFiles) ||
       !!draft.requestId ||
       field.value.trimStart().startsWith('@') ||
@@ -1319,6 +1541,7 @@ function compose(action, target, gate, starter) {
     submit.disabled = false
   }
   async function submitAction() {
+    if (composing) return
     if (chat && !draft.requestId && field.value.trimStart().startsWith('@')) {
       feedback.textContent = 'Choose one recipient with + before sending. Attach files after choosing.'
       return
@@ -1402,7 +1625,7 @@ function compose(action, target, gate, starter) {
     submit.disabled = true
     if (chat) {
       field.readOnly = true
-      feedback.textContent = ''
+      feedback.textContent = 'Sending…'
       sendIcon(submit)
       submit.setAttribute('aria-label', 'Sending message')
       submit.setAttribute('aria-busy', 'true')
@@ -1428,6 +1651,7 @@ function compose(action, target, gate, starter) {
     // A refused retry cannot settle the first request.
     if (retrying && result.status === 'refused') result = { status: 'unknown' }
     if (chat && result.status === 'unknown') {
+      feedback.textContent = 'Checking delivery…'
       const saved = await receipt(runId, body.requestId)
       if (saved.status === 'queued') result = saved
     }
@@ -1527,13 +1751,15 @@ function compose(action, target, gate, starter) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     viewVersion++
+    rememberPosition()
+    reviewPending.hidden = latest.hidden = true
+    if (data && !selected) hiddenOffset = main.scrollTop
     if (fleetWorkbench.closePreview() && history.state?.reading) history.back()
     sheet.close()
     extras.close()
     extras.replaceChildren()
     disconnect()
     hideDock()
-    if (data) hiddenOffset = selected && atBottom() ? null : main.scrollTop
     content.replaceChildren()
     replyPreview = replyView = replyStatus = undefined
     data = undefined
@@ -1541,19 +1767,17 @@ document.addEventListener('visibilitychange', () => {
     project.textContent = 'Fleet Remote'
     filter.hidden = true
     status('Paused')
-  } else if (form.hidden) connect()
+  } else resume()
 })
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && form.hidden) connect()
+  if (event.persisted) resume()
 })
 window.addEventListener('offline', () => {
   if (document.hidden || !form.hidden || !credential) return
   disconnect()
   status('Offline')
 })
-window.addEventListener('online', () => {
-  if (!document.hidden && form.hidden && credential) connect()
-})
+window.addEventListener('online', resume)
 // Require a tap before exchanging or replacing a credential, even on a scanned link.
 function scanInvitation() {
   if (location.protocol !== 'https:' || !location.hash.startsWith('#pair=')) return false

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Fields, Fleet, Run } from '../types.ts'
+import type { Fields, Run, Attempt } from '../types.ts'
 import { query } from './db/orchestration-connection.ts'
 import { loadTasks } from './db/tasks/task-store.ts'
 import type { nativeUsage, NativeReport } from './native-usage.ts'
@@ -113,13 +113,13 @@ export function workspaceUsage(
         }
         if (!local && !global) skipped++
       }
-      let state: Fleet
+      let state: Run
       try {
         state = { ...JSON.parse(row.metadata), tasks: loadTasks(db, row.id) }
         if (
           !Array.isArray(state.audits) ||
           state.audits.some((a) => !a?.id) ||
-          (state.leader && !Array.isArray(state.leader.runs))
+          (state.leader && !Array.isArray(state.leader.attempts))
         )
           throw Error('Invalid Run')
       } catch {
@@ -129,7 +129,7 @@ export function workspaceUsage(
       const project = local ? current : root(typeof state.root === 'string' ? state.root : '')
       const name = home && ws.repository && home !== ws.home ? row.name + ' · folder' : row.name
       const run = global ? row.name + ' · ' + row.id.slice(-8) : name
-      function attempt(role: string, r: Run, fallback?: string) {
+      function attempt(role: string, r: Attempt, fallback?: string) {
         if (!r || r.evidence === 'mismatch') {
           if (global || local) skipped++
           return
@@ -144,9 +144,10 @@ export function workspaceUsage(
         const model = r.actual || (r.agent?.model ? '~' + r.agent.model : agent + ' · ?')
         add(owner, agent, r.agent?.provider ?? '?', model, Date.parse(r.startedAt ?? fallback ?? ''), r.tokens)
       }
-      for (const r of state.leader?.runs ?? []) attempt('Leader', r)
-      for (const t of state.tasks) for (const r of t.runs) attempt(t.type === 'verify' ? 'Verifier' : 'Developer', r)
-      for (const a of state.audits) if (a.run) attempt('Review', a.run, a.startedAt)
+      for (const r of state.leader?.attempts ?? []) attempt('Leader', r)
+      for (const t of state.tasks)
+        for (const r of t.attempts) attempt(t.type === 'verify' ? 'Verifier' : 'Developer', r)
+      for (const a of state.audits) if (a.reviewAttempt) attempt('Review', a.reviewAttempt, a.startedAt)
     }
   })
   for (const c of native.calls) {

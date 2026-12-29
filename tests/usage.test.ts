@@ -18,7 +18,7 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
   const date = (day: number) => new Date(2026, 2, day, 0, 5).toISOString()
   const agent = { tool: 'codex', model: 'default' }
   const attempt = { agent, actual: 'gpt', startedAt: date(10), tokens: 300 }
-  const state = { updated: date(10), tasks: [], audits: [], leader: { agent, runs: [attempt] } }
+  const state = { updated: date(10), tasks: [], audits: [], leader: { agent, attempts: [attempt] } }
   function save(name: string, fields: object) {
     const dir = path.join(tmp, name)
     saveRun(dir, { ...state, name, ...fields })
@@ -30,7 +30,7 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
         state: 'pending',
         after: [],
         type: 'implement',
-        runs: [
+        attempts: [
           { id: 'a', ...attempt, startedAt: date(8), tokens: 0 },
           { id: 'b', ...attempt, actual: '\x1b[2Jmalicious', tokens: 100 },
           { id: 'c', ...attempt, evidence: 'mismatch' },
@@ -38,12 +38,12 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
         ],
       },
     ],
-    audits: [{ id: 'review', startedAt: date(9), run: { agent: { tool: 'native' }, tokens: 50 } }],
+    audits: [{ id: 'review', startedAt: date(9), reviewAttempt: { agent: { tool: 'native' }, tokens: 50 } }],
   })
   save('beta', {
     leader: {
       agent,
-      runs: [
+      attempts: [
         { agent, startedAt: date(3), tokens: 700 },
         { agent, startedAt: date(4), tokens: 60 },
       ],
@@ -145,7 +145,7 @@ test('project and global history isolate same-named Runs, refresh changed attemp
       root: home.root,
       tasks: [],
       audits: [],
-      leader: { agent, runs: [{ agent, startedAt, tokens, id: 'turn' }] },
+      leader: { agent, attempts: [{ agent, startedAt, tokens, id: 'turn' }] },
     })
     return dir
   }
@@ -175,9 +175,9 @@ test('project and global history isolate same-named Runs, refresh changed attemp
   page.handle('s')
   assert.match(page.render(100)!, /Project · 365d · 120/)
   edit(dir, (s) => {
-    const first = s.leader.runs[0]
+    const first = s.leader.attempts[0]
     first.tokens = 130
-    s.leader.runs.push({ ...first, id: 'retry', tokens: 5 })
+    s.leader.attempts.push({ ...first, id: 'retry', tokens: 5 })
   })
   const fresh = await client.usage()
   assert.deepEqual(
@@ -191,7 +191,7 @@ test('project and global history isolate same-named Runs, refresh changed attemp
     0,
   )
   edit(dir, (s) => {
-    s.leader.runs[0].evidence = 'mismatch'
+    s.leader.attempts[0].evidence = 'mismatch'
   })
   assert.deepEqual(
     workspaceUsage(ws).samples.map((r) => r.tokens),
@@ -245,7 +245,7 @@ test('linked worktrees share one project while same-named folder and Git Runs st
       name,
       tasks: [],
       audits: [],
-      leader: { agent, runs: [{ agent, tokens: 10, startedAt }] },
+      leader: { agent, attempts: [{ agent, tokens: 10, startedAt }] },
     })
   }
   add(worktree.home, worktree.root, 'branch')
@@ -339,7 +339,7 @@ test('native history counts responses once across Fleet, archive copies, partial
     name: 'demo',
     tasks: [],
     audits: [],
-    leader: { agent, runs: [{ agent, id: 'a', session: 'one', tokens: 500, startedAt: timestamp }] },
+    leader: { agent, attempts: [{ agent, id: 'a', session: 'one', tokens: 500, startedAt: timestamp }] },
   })
   const total = async () => (await client.usage()).samples.reduce((n, r) => n + r.tokens, 0)
   assert.equal(await total(), 30)
@@ -347,7 +347,7 @@ test('native history counts responses once across Fleet, archive copies, partial
   assert.deepEqual(first.samples.map((s) => s.role).sort(), ['External', 'Leader'])
   assert.ok(first.samples.every((s) => s.model === 'actual'))
   edit(path.join(ws.home, 'demo'), (s) => {
-    s.leader.runs[0].agent = { tool: 'native', provider: 'openai', vendor: 'openai' }
+    s.leader.attempts[0].agent = { tool: 'native', provider: 'openai', vendor: 'openai' }
   })
   assert.equal(await total(), 30)
   const cache = path.join(tmp, '.coding-fleet', 'usage-v1.json')

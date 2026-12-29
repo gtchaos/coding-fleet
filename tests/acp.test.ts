@@ -355,7 +355,7 @@ for (const action of ['answer', 'stop'])
       r.call('stop', 'leader')
       await done
       assert.deepEqual(r.call('gates'), [])
-      assert.equal(r.call('history').leader.runs.length, 1)
+      assert.equal(r.call('history').leader.attempts.length, 1)
       return
     }
     r.call('gates', 'resolve', gates[0].id, '--message', 'Reject')
@@ -365,7 +365,7 @@ for (const action of ['answer', 'stop'])
     assert.equal(result.answer, 'picked no')
     await wait(1500)
     const history = r.call('history')
-    assert.equal(history.leader.runs.length, 1)
+    assert.equal(history.leader.attempts.length, 1)
     assert.equal(history.leader.gate, undefined)
     assert.equal(r.call('gates').length, 0)
   })
@@ -396,7 +396,7 @@ test('a leader request to run its own Fleet command is allowed once without a de
   const result = r.call('run', 'Plan it', '--agent', 'kimi', '--run', 'demo', '--permissions', 'ask')
   assert.equal(result.answer, 'picked yes')
   const history = r.call('history')
-  assert.equal(history.leader.runs[0].autoApproved, 1)
+  assert.equal(history.leader.attempts[0].autoApproved, 1)
   assert.equal(
     history.mail.some((m: { kind: string }) => m.kind === 'decision_gate'),
     false,
@@ -495,7 +495,7 @@ test('a permission request whose controller was killed shows stale and cannot be
     (rows) => rows.length,
   )
   assert.equal(gates.length, 1)
-  const run = r.call('history').tasks[0].runs[0]
+  const run = r.call('history').tasks[0].attempts[0]
   proc.kill('SIGKILL')
   await done
   try {
@@ -622,7 +622,7 @@ test('the automatic policy allows a worker request once and keeps Fleet-in-a-she
   )
   assert.match(gates[0].body, /env -u FLEET_ROLE fleet approve/)
   const t0 = r.call('history').tasks[0]
-  assert.equal(t0.runs[0].autoApproved, 1)
+  assert.equal(t0.attempts[0].autoApproved, 1)
   assert.equal(fs.readFileSync(path.join(t0.worktree, 'api'), 'utf8'), 'yes')
   r.call('gates', 'resolve', gates[0].id, '--message', 'Reject')
   await done

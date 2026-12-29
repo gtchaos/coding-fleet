@@ -1,6 +1,6 @@
 import { stdout } from 'node:process'
 import { HStack } from '@earendil-works/pi-tui'
-import type { Fleet, Fields } from '../types.ts'
+import type { Run, Fields } from '../types.ts'
 import { nativeSession } from '../agents/agents.ts'
 import { connectTerminal, existingTerminal } from '../terminal/host.ts'
 import { panel, type Parts } from './chat.ts'
@@ -17,7 +17,7 @@ interface Workspace {
   root: string
   tools: () => string[]
   forks: () => string[]
-  state: () => { dir: string; snapshot: Fleet; tasks: Fields[]; index: number; chat: string }
+  state: () => { dir: string; snapshot: Run; tasks: Fields[]; index: number; chat: string }
   size: () => [number, number]
   notify: (message: unknown) => void
   refresh: () => void

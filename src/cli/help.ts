@@ -352,7 +352,6 @@ export function parseCommand(tty: boolean) {
     )
   }
   if (cmd === 'ack') a.messageIds = positionals.slice(1)
-  a.fleet = a.run
   a.tool = a.agent
   return {
     a,

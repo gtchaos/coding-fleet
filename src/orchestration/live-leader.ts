@@ -1,4 +1,4 @@
-import type { Fields, Fleet, Launched } from '../types.ts'
+import type { Fields, Run, Launched } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -27,7 +27,7 @@ import { waiting, resting, noteStalled, permission, promptBatch } from './protoc
 
 export interface LiveStreamState {
   streaming: boolean
-  runId?: string
+  turnId?: string
   progress?: string
   phase: string
   startedAt: number
@@ -63,8 +63,8 @@ export function createLiveLeader(
     fallback = false,
     closed = false,
     sessionKey = '',
-    activeRunId = '',
-    lastRun: string | undefined
+    activeTurnId = '',
+    lastTurn: string | undefined
   let loop: Promise<void> | undefined
   const lifecycle = new AbortController()
   const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
@@ -84,7 +84,7 @@ export function createLiveLeader(
   }
   const setStreaming = (active: boolean, phase = '') => {
     stream.streaming = active
-    stream.runId = active ? activeRunId : ''
+    stream.turnId = active ? activeTurnId : ''
     stream.progress = ''
     stream.phase = phase
     stream.startedAt = active ? Date.now() : 0
@@ -111,8 +111,8 @@ export function createLiveLeader(
   }
 
   function latestSession(c: Fields): string | undefined {
-    for (let i = c.runs.length - 1; i >= 0; i--) {
-      const r = c.runs[i]
+    for (let i = c.attempts.length - 1; i >= 0; i--) {
+      const r = c.attempts[i]
       if (r.agent && (r.agent.tool !== c.agent.tool || r.agent.vendor !== c.agent.vendor)) break
       if (identified(r)) return r.session ?? undefined
       if (r.handoff) break
@@ -136,7 +136,7 @@ export function createLiveLeader(
       old ?? 'new',
     ])
     // A turn that ran elsewhere is missing from this process's copy of the conversation.
-    if (session && c.runs.at(-1)?.id !== lastRun) dropSession()
+    if (session && c.attempts.at(-1)?.id !== lastTurn) dropSession()
     if (session && !session.closed && (!sessionKey || sessionKey === key || session.sessionId === old)) return session
     if (session) dropSession()
     if (opening) return opening
@@ -156,7 +156,7 @@ export function createLiveLeader(
         opened = await openLiveSession(
           c.agent,
           taskRoot(snap),
-          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: token, FLEET_NAME: snap.name },
+          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: token, FLEET_RUN: snap.name },
           { old, auto: snap.permissions !== 'ask', token, signal: lifecycle.signal },
         )
         if (closed) {
@@ -178,7 +178,7 @@ export function createLiveLeader(
         if (opened.pid) writer?.track(opened.pid)
         session = opened
         sessionKey = key
-        lastRun = c.runs.at(-1)?.id
+        lastTurn = c.attempts.at(-1)?.id
         return opened
       } catch (e) {
         opened?.close()
@@ -236,7 +236,7 @@ export function createLiveLeader(
         if (closed) return
         const rules = instructions('Leader')
         // Take the waiting events for one turn of the session that was opened, or of the one that was refused.
-        const claim = (s: Fleet, opened?: LiveSession) => {
+        const claim = (s: Run, opened?: LiveSession) => {
           const leader = s.leader
           if (!leader || leader.state === 'running' || leader.state === 'blocked' || attached(leader)) return
           const due = waiting(s)
@@ -244,9 +244,9 @@ export function createLiveLeader(
           if (!leaderTurnRoot(s)) return
           const batch = promptBatch(due, 8)
           const old = latestSession(leader)
-          if (opened && leader.runs.at(-1)?.id !== lastRun) return
+          if (opened && leader.attempts.at(-1)?.id !== lastTurn) return
           const sid = old ?? opened?.sessionId ?? null
-          const run: Launched = {
+          const attempt: Launched = {
             id: randomUUID(),
             live: opened?.token ?? randomUUID(),
             owner: process.pid,
@@ -262,7 +262,12 @@ export function createLiveLeader(
             state: 'running',
             log: path.join(dir, randomUUID() + '.log'),
           }
-          return { run, batch, timeout: (leader.timeout ?? 900) * 1000, input: beginLeaderTurn(s, run, batch, rules) }
+          return {
+            attempt,
+            batch,
+            timeout: (leader.timeout ?? 900) * 1000,
+            input: beginLeaderTurn(s, attempt, batch, rules),
+          }
         }
         if (!live) {
           setStreaming(false)
@@ -272,7 +277,7 @@ export function createLiveLeader(
             // No other process may take it instead: the conflict is the CLI's, whoever asks.
             const named = conflict
             edit(dir, (s) => {
-              const refused = claim(s)?.run
+              const refused = claim(s)?.attempt
               if (!refused) return
               fs.writeFileSync(refused.log, JSON.stringify({ type: 'session', sid: named }) + '\n', {
                 flag: 'wx',
@@ -295,23 +300,23 @@ export function createLiveLeader(
           onState()
           return
         }
-        const { run, batch, timeout, input } = claimed
-        activeRunId = lastRun = run.id
+        const { attempt, batch, timeout, input } = claimed
+        activeTurnId = lastTurn = attempt.id
         setStreaming(true, 'thinking')
         stream.text = ''
         stream.tools = []
         onState()
-        const fd = fs.openSync(run.log, 'wx', 0o600)
+        const fd = fs.openSync(attempt.log, 'wx', 0o600)
         const writeLog = (ev: Fields) => {
           try {
             fs.writeSync(fd, JSON.stringify(ev) + '\n')
           } catch {}
         }
-        if (run.session) writeLog({ type: 'session', sid: run.session })
+        if (attempt.session) writeLog({ type: 'session', sid: attempt.session })
         // `fleet stop leader` leaves this marker. It has to work with no dashboard open.
         let stopping = 0
         const stopTimer = setInterval(() => {
-          if (!stopping && !fs.existsSync(run.log + '.stop')) return
+          if (!stopping && !fs.existsSync(attempt.log + '.stop')) return
           stopping ||= Date.now()
           if (Date.now() - stopping < 5000) live.interrupt()
           else if (live.pid)
@@ -325,10 +330,10 @@ export function createLiveLeader(
             input,
             {
               onSession(sid) {
-                if (sid !== run.session) writeLog({ type: 'session', sid })
+                if (sid !== attempt.session) writeLog({ type: 'session', sid })
                 // An agent that answers as another session ends the turn. What it goes on to say is not this turn's.
-                if (!witness(run, sid)) {
-                  run.error = sessionConflict(sid)
+                if (!witness(attempt, sid)) {
+                  attempt.error = sessionConflict(sid)
                   live.close()
                 }
               },
@@ -364,7 +369,7 @@ export function createLiveLeader(
               },
               // The same policy and the same decision as a background turn. Only the way to reach the agent differs.
               permit: (request, withdrawn) =>
-                permission(dir, 'leader', run.id, request, AbortSignal.any([withdrawn, lifecycle.signal]), () => {
+                permission(dir, 'leader', attempt.id, request, AbortSignal.any([withdrawn, lifecycle.signal]), () => {
                   stream.phase = 'waiting for your decision'
                   onState()
                 }),
@@ -376,22 +381,23 @@ export function createLiveLeader(
           result = { ok: false, answer: '', error: String(error) }
         } finally {
           clearInterval(stopTimer)
-          activeRunId = ''
+          activeTurnId = ''
           try {
             fs.closeSync(fd)
           } catch {}
         }
-        if (result.session && !witness(run, result.session)) run.error ??= sessionConflict(result.session)
-        if (run.evidence === 'mismatch') result = { ok: false, answer: '', tokens: result.tokens, error: run.error }
-        run.state = result.ok ? 'passed' : result.timedOut ? 'timed_out' : 'failed'
-        run.success = result.ok
-        if (result.tokens !== undefined) run.tokens = result.tokens
-        if (result.failure) run.failure = result.failure
-        if (result.error) run.error = result.error
-        if (result.answer) run.answer = result.answer.slice(-8000)
-        if (run.evidence === 'mismatch') live.close()
+        if (result.session && !witness(attempt, result.session)) attempt.error ??= sessionConflict(result.session)
+        if (attempt.evidence === 'mismatch')
+          result = { ok: false, answer: '', tokens: result.tokens, error: attempt.error }
+        attempt.state = result.ok ? 'passed' : result.timedOut ? 'timed_out' : 'failed'
+        attempt.success = result.ok
+        if (result.tokens !== undefined) attempt.tokens = result.tokens
+        if (result.failure) attempt.failure = result.failure
+        if (result.error) attempt.error = result.error
+        if (result.answer) attempt.answer = result.answer.slice(-8000)
+        if (attempt.evidence === 'mismatch') live.close()
         if (!result.ok && live.closed) dropSession()
-        await callHost({ method: 'finishLeader', dir, pid: process.pid, run: leaderResult(run) })
+        await callHost({ method: 'finishLeader', dir, pid: process.pid, attempt: leaderResult(attempt) })
         remindUnfinished(dir)
         setStreaming(false)
         stream.text = ''
@@ -438,12 +444,12 @@ export function createLiveLeader(
       if (writer) process.once('exit', writer.release)
       writer = undefined
       dropSession()
-      if (activeRunId) {
-        const id = activeRunId
-        activeRunId = ''
+      if (activeTurnId) {
+        const id = activeTurnId
+        activeTurnId = ''
         try {
           edit(dir, (s) => {
-            const last = s.leader?.runs.at(-1)
+            const last = s.leader?.attempts.at(-1)
             if (!last || last.id !== id || last.state !== 'running') return
             loseTurn(s, last, 'Interrupted to release the session')
           })

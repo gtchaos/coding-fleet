@@ -1,4 +1,4 @@
-import type { Task, Claimed, Done, Fleet, Checks } from '../types.ts'
+import type { Task, Claimed, Done, Run, Checks } from '../types.ts'
 import { promisify } from 'node:util'
 import { execFile, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -345,7 +345,7 @@ export function snapshot(unchecked: Task) {
   }
 }
 
-export function safeWorkspace(s: Fleet) {
+export function safeWorkspace(s: Run) {
   fs.mkdirSync(s.workspace, { recursive: true, mode: 0o700 })
   need(fs.realpathSync(s.workspace) === s.workspace, 'Unsafe worktree parent')
 }

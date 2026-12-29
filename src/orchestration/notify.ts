@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import type { Fleet, Message } from '../types.ts'
+import type { Run, Message } from '../types.ts'
 import { need } from '../governance/git.ts'
 import { onChange } from '../store/store.ts'
 import { quiet } from '../store/rules.ts'
@@ -11,10 +11,10 @@ import { channels, type Notice } from './channels.ts'
 
 // Tells a person who is not looking at a Run what happened to it. Two tables, each open to new entries:
 // events here say what is worth telling, channels.ts says how it is delivered. The user's settings pick from both.
-type Event = (before: Fleet, after: Fleet) => Notice | undefined
+type Event = (before: Run, after: Run) => Notice | undefined
 
-const added = (before: Fleet, after: Fleet): Message[] => (after.mail ?? []).slice(before.mail?.length ?? 0)
-const toUser = (before: Fleet, after: Fleet) => added(before, after).filter((m) => m.to === 'user')
+const added = (before: Run, after: Run): Message[] => (after.mail ?? []).slice(before.mail?.length ?? 0)
+const toUser = (before: Run, after: Run) => added(before, after).filter((m) => m.to === 'user')
 /** Most urgent first. One change to a Run yields at most one notification: the first event that applies. */
 export const events: Record<string, Event> = {
   decision(before, after) {
@@ -59,7 +59,7 @@ export const events: Record<string, Event> = {
     }
   },
 }
-export function news(before: Fleet, after: Fleet, chosen = Object.keys(events)) {
+export function news(before: Run, after: Run, chosen = Object.keys(events)) {
   for (const [name, event] of Object.entries(events)) {
     const notice = chosen.includes(name) ? event(before, after) : undefined
     if (notice) return { ...notice, event: name }
@@ -113,7 +113,7 @@ function start(notice: Notice, run: string, repo: string, wait: boolean, destina
   })
 }
 // For a local PR reminder only the user's saved command is eligible. No script comes from the leader.
-export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
+export function prepareLocalNotice(channel: string, notice: Notice, s: Run) {
   const saved = channel === 'command' ? savedChannel(channel) : undefined
   const target = saved?.enabled ? saved.target : ''
   need(
@@ -146,7 +146,7 @@ export function prepareLocalNotice(channel: string, notice: Notice, s: Fleet) {
 }
 
 /** Deliver the news of one committed change. A failure to notify never reaches the writer. */
-export function announce(dir: string, before: Fleet, after: Fleet) {
+export function announce(dir: string, before: Run, after: Run) {
   const found = news(before, after, alertEvents())
   if (!found || watched(dir)) return
   deliverNotice(found, after.name, after.root)
