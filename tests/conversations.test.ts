@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import { repo, testFolder } from './helpers.ts'
-import { askOwner, followWork, startWork } from '../src/orchestration/leader.ts'
+import { askOwner, followWork, startWork, reply } from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { edit, findRunById, read, selectRuns } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
@@ -197,7 +197,38 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
     s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
   })
   const question = callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which API?', 'ask')).id
+  assert.throws(() => reply(dir, question, 'v2'), /from its conversation/)
   const input = chat.claim(conversation)!
+  for (const flag of ['gate', 'userStopped']) {
+    edit(dir, (s) => {
+      s.leader[flag] = true
+    })
+    assert.throws(() => chat.submitting(input), /stale/)
+    edit(dir, (s) => {
+      delete s.leader[flag]
+    })
+  }
+  edit(dir, (s) => {
+    s.tasks.push({
+      id: 'api',
+      type: 'implement',
+      agent: s.leader.agent,
+      goal: 'Implement API',
+      paths: ['api'],
+      contracts: [],
+      state: 'pending',
+      attempts: [],
+      after: [],
+    })
+  })
+  assert.throws(() => chat.submitting(input), /stale/)
+  chat.release(input)
+  assert.deepEqual(chat.work(), [])
+  assert.equal(chat.claim(conversation), undefined)
+  edit(dir, (s) => {
+    s.tasks = []
+  })
+  const reclaim = chat.claim(conversation)!
   const target = edit(dir, (s) => {
     s.leader.state = 'idle'
     s.leader.attempts.at(-1).state = 'passed'
@@ -209,15 +240,15 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
     () => followWork(r.cwd, 'owner', { conversation, run, question, request: 'stale', transferId: null, body: 'v2' }),
     /Stale leader question/,
   )
-  assert.throws(() => chat.submitting(input), /stale/)
+  assert.throws(() => chat.submitting(reclaim), /stale/)
   edit(dir, (s) => {
     delete s.leader.attempts.at(-1).live
   })
   const signal = new AbortController().signal
   await storage(ws, { action: 'archive', target }, signal)
   await storage(ws, { action: 'delete', target, confirm: true }, signal)
-  assert.throws(() => chat.submitting(input), /Question removed/)
-  chat.release(input)
+  assert.throws(() => chat.submitting(reclaim), /Question removed/)
+  chat.release(reclaim)
   assert.deepEqual(chat.work(), [])
   assert.equal(chat.history(conversation)?.at(-1)?.body, '')
 })

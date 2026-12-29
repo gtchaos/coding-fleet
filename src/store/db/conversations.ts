@@ -24,6 +24,10 @@ const currentQuestion = `EXISTS (
   WHERE d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
   AND d.attempt=json_extract(r.metadata,'$.leader.attempts[#-1].id')
   AND json_extract(r.metadata,'$.ref') IS NULL
+  AND json_extract(r.metadata,'$.leader.gate') IS NULL
+  AND NOT coalesce(json_extract(r.metadata,'$.leader.userStopped'),0)
+  AND json_extract(r.metadata,'$.leader.state') IN ('running','idle')
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE run_id=r.id)
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question')
   AND (i.kind!='question' OR ${currentQuestion})`

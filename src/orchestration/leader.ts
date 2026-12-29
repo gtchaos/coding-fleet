@@ -526,6 +526,7 @@ export function send(
       if (replyId) {
         const answer = s.mail.find((m) => m.reply === replyId)
         if (from === 'user' && to === 'leader') {
+          need(follow, 'Answer this question from its conversation')
           const question = s.mail.find((m) => m.id === replyId)
           need(
             question?.kind === 'question' && question.to === 'user' && question.from === 'leader' && !answer,
