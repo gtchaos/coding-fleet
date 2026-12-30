@@ -39,6 +39,7 @@ export type ConversationArgs =
   | ({
       op: 'saveAutomation'
       workBase?: string
+      publication?: import('../../types.ts').WorkPublication
       resultChat?: string
       instruction: string
       destination: AutomationDestination

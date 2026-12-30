@@ -25,13 +25,13 @@ The installer links the [Fleet skill](skills/fleet/SKILL.md) into each installed
 
 The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). **Upgrading from v0.5.0 or earlier?** Finish active Runs first. Fleet now uses SQLite and does not import old JSON Runs.
 
-**Permissions.** Agents can run commands, edit files and use paid quota. Fleet asks you to choose **Ask me** or **Auto** before sending your first chat message. Use trusted code and agents. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
+**Permissions.** Agents can run commands, edit files and use paid quota. Fleet asks you to choose **Ask me** or **Auto** before sending your first chat message. Use trusted code and agents. [Automated work](docs/guide.md#automate-work) starts independent Runs in Auto mode after you save the objective and choose to run or schedule it. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
 
 ### Install with npm
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
 
-**Development branch:** Schema v12 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
+**Development branch:** Schema v13 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz

@@ -8,7 +8,7 @@ import { planRef, commit, need } from '../governance/git.ts'
 import { checks, github, GithubUnreachable } from '../integrations/github.ts'
 import { edit, read } from '../store/store.ts'
 import { mayTurn, prRepairLimit, quiet, repairsLeft } from '../store/rules.ts'
-import { delivery, sameMonitor } from './delivery.ts'
+import { delivery, sameMonitor, checkRulePublication } from './delivery.ts'
 import { background } from '../runtime/jobs/client.ts'
 import { post } from './protocol.ts'
 
@@ -39,7 +39,11 @@ export function reviewAction(p: Fields, head: string) {
     ![null, 'APPROVED'].includes(p.reviewDecision) ||
     !p.author?.login ||
     !reviews.some(
-      (r) => r.state === 'APPROVED' && r.commit?.oid === head && r.author?.login && r.author.login !== p.author.login,
+      (r) =>
+        r.state === 'APPROVED' &&
+        r.commit?.oid === head &&
+        r.author?.login &&
+        r.author.login.toLowerCase() !== p.author.login.toLowerCase(),
     )
   )
     return 'review'
@@ -166,6 +170,7 @@ export function pollPR(dir: string, startedAt?: string) {
   const s = read(dir),
     f = current(s)
   if (finished.includes(f.phase) || (f.pid && f.pid !== process.pid) || (startedAt && f.startedAt !== startedAt)) return
+  checkRulePublication(s)
   if (f.phase === 'repairing' && !quiet(s)) return
   const client = github(s.root, planRef(s))
   const p = inspect(client, f)
@@ -189,6 +194,18 @@ export function pollPR(dir: string, startedAt?: string) {
       !s.leader.userStopped
     )
       delivery(dir, 'create', {}, { pid: f.pid, startedAt: f.startedAt })
+    return
+  }
+  // Publication of the owner's objective does not grant outside authors
+  // permission to start new work through review text or check logs.
+  if (action === 'repair' && s.startRequest?.automation) {
+    edit(dir, (state) => {
+      const now = current(state)
+      if (now.head !== f.head || now.phase !== f.phase || !sameMonitor(now, f)) return
+      updateReview(state, p)
+      now.phase = 'paused'
+      now.error = 'Review PR feedback before starting another task.'
+    })
     return
   }
   if (action === 'repair' && (f.rounds.length >= prRepairLimit || repairsLeft(s) <= 0))
@@ -215,6 +232,7 @@ export function pollPR(dir: string, startedAt?: string) {
       return
   }
   const claimed = edit(dir, (state) => {
+    checkRulePublication(state, f.repo)
     const now = current(state)
     if (now.head !== f.head || !sameMonitor(now, f) || now.phase !== f.phase || !quiet(state)) return false
     need(

@@ -103,7 +103,22 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
   const binding = directory(dir)
   transaction((db) => {
     if (previous) {
-      // Revocation may race the first wake after the host read its snapshot.
+      // A rule can be revoked without advancing the Run revision. Check
+      // authority inside the same transaction that claims the external action.
+      if (
+        previous.state.startRequest?.automation &&
+        state.follow?.phase === 'merging' &&
+        previous.state.follow?.phase !== 'merging'
+      ) {
+        const rule = workAutomation(db, run)
+        need(
+          rule?.active &&
+            rule.publication?.mode === 'merge' &&
+            rule.publication.repo === state.follow.repo &&
+            state.autoPublish === 'merge',
+          'Automation merge authorization changed',
+        )
+      }
       if (
         previous.state.startRequest?.automation &&
         !previous.state.leader?.attempts.length &&

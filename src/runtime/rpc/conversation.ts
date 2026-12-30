@@ -1,6 +1,7 @@
 import { encodeImages } from './protocol.ts'
 import type { DraftImage } from '../../store/images.ts'
 import { randomUUID } from 'node:crypto'
+import { publicationRepo } from '../../integrations/github.ts'
 import { cleanEnv } from '../../agents/stream.ts'
 import { need } from '../../governance/git.ts'
 import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
@@ -8,7 +9,7 @@ import type { AutomationDestination, conversations, ConversationOptions } from '
 import { checkStart, checkSandbox } from '../../agents/doctor.ts'
 import { validateSchedule, type Schedule } from '../../store/db/automation-schedules.ts'
 import { workspace, workspaceHead } from '../../store/workspace.ts'
-import type { Fields, Route } from '../../types.ts'
+import type { Fields, Route, WorkPublication } from '../../types.ts'
 import { UncertainDelivery, callRuntime } from './client.ts'
 import type { ConversationArgs } from './arguments.ts'
 import type { TurnEnd } from '../../orchestration/conversation-host.ts'
@@ -100,10 +101,12 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
       destination: AutomationDestination,
       resultChat?: string,
       workBase?: string,
+      publication?: WorkPublication,
     ) {
       return (await call({
         op: 'saveAutomation',
         workBase,
+        publication,
         resultChat,
         conversation,
         instruction,
@@ -111,6 +114,9 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
         vendors,
         storage: await storage(conversation),
       })) as string
+    },
+    publication(mode: WorkPublication['mode']) {
+      return { mode, repo: publicationRepo(ws.root) }
     },
     workBase() {
       return workspaceHead(ws)

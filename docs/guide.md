@@ -37,17 +37,28 @@ The picker shows the latest status. Choose **Revoke rule** to cancel waiting tur
 
 ### Automate work
 
-In a Workers chat, enter `/automation Fix the parser and test malformed inputs` and choose **Start work**. Review the objective and Git commit once. Save the rule, then use **Run once** or set a timer. Each occurrence starts an independent Run with a fresh leader. The leader receives the objective without chat history. In **Auto**, the agent can run commands, edit files and delegate as your OS user without asking about each tool. Use trusted objectives and repositories. The ordinary review, audit and gate still apply. This choice grants no automatic publication.
+In a Workers chat, enter `/automation Fix the parser and test malformed inputs` and choose **Start work**. Review the objective and Git commit once. Save the rule, then use **Run once** or set a timer. Each occurrence starts an independent Run with a fresh leader. The leader receives the objective without chat history. In **Auto**, the agent can run commands, edit files and delegate as your OS user without asking about each tool. Use trusted objectives and repositories. The ordinary review, audit and gate still apply. Automatic publication is off by default.
 
-**Start work** tracks the Run here. **Start work in a new chat** gives each Run a separate Workers chat and returns a passive gate result to the original chat. Use `/work` in the execution chat to inspect progress and handle decisions. The card contains the objective, checked commit and check count. It cannot start a turn. A changed Git HEAD blocks new work until you save a rule for the new commit. Revoking a rule prevents new starts and result deliveries. A Run that already started has its own stop controls.
+**Start work** tracks the Run here. **Start work in a new chat** gives each Run a separate Workers chat and returns a passive gate result to the original chat. Use `/work` in the execution chat to inspect progress and handle decisions. The card contains the objective, checked commit and check count. It cannot start a turn. A changed Git HEAD blocks new work until you save a rule for the new commit. Revoking a rule prevents new starts, further result deliveries and new uses of its automatic publication grant. A Run that already started has its own stop controls. An external action already accepted may still finish.
+
+To grant publication when you save the rule, include `--publish` before the goal. For example, enter `/automation --publish ready Fix the parser and test malformed inputs`. The review shows the GitHub repository and publication mode. The fetch and push URLs must identify the same repository. Fleet targets its default branch.
+
+| Mode | What Fleet may do after the gate passes |
+| --- | --- |
+| No flag | Keep the work local unless you separately authorize publication. |
+| `draft` | Publish a draft PR. |
+| `ready` | Publish a PR for review. |
+| `merge` | Publish a ready PR and monitor it for an automatic squash merge. |
+
+Automatic merge requires a confirmed PR creation receipt, independent approval of the current head and successful checks. If the receipt is missing, inspect GitHub before acting. Fleet will not take over a matching PR. For a rule-created Run, failed checks or requested changes pause the monitor for review. External feedback cannot start a new coding task. A result card reports the gate outcome. Check the PR for publication and merge status.
 
 ### Scheduled automation
 
-Save a read-only or work rule in a Workers chat first. Enter `/schedule 60`, pick the rule and review **Enable timer** to run it hourly. The interval can be 1–10,080 minutes. The first occurrence is due one interval after confirmation. **Cancel** is selected first. Each scheduled turn can incur model charges.
+Save a read-only or work rule in a Workers chat first. Enter `/schedule 60`, pick the rule and review **Enable timer** to run it hourly. The interval can be 1–10,080 minutes. The first occurrence is due one interval after confirmation. **Cancel** is selected first. Each scheduled occurrence can incur model charges.
 
 The local Runtime stays available after you close Fleet. In the original chat, open `/automation` to see the next due time, latest outcome and last admission. **Pause timer** prevents further scheduled turns while leaving manual runs and already queued turns available. **Revoke rule** also cancels waiting turns. To change an interval or check, revoke the rule and save a replacement.
 
-If the Runtime exits or the machine restarts, the timer shows **Offline here**. Another Fleet installation may still be running the timer. **Pause timer** stops further scheduling across installations. Choose **Resume timer** to reconnect using the current environment. Fleet recovers committed work, records missed intervals as skipped and resumes on the original cadence. It never runs a backlog of missed checks.
+If the Runtime exits or the machine restarts, the timer shows **Offline here**. Another Fleet installation may still be running the timer. **Pause timer** stops further scheduling across installations. Choose **Resume timer** to reconnect using the current environment. Reopening the source or execution chat recovers an admitted Run that never received its first wake. Resuming a timer recovers committed work, records missed intervals as skipped and resumes on the original cadence. It never runs a backlog of missed checks.
 
 An optional check can prevent an unnecessary model call. For example, to run only when the tracked working tree has no unstaged changes, enter
 
@@ -55,7 +66,7 @@ An optional check can prevent an unnecessary model call. For example, to run onl
 /schedule 60 {"clean":["git","diff","--quiet"]}
 ```
 
-Review the exact command and Git commit. Use one named array of arguments. Fleet runs the command directly in the project as your OS user, without a Fleet identity, with a 30-second timeout. **The command can modify files and access your environment.** Choose a trusted program and keep credentials out of the arguments and output. Only exit code 0 admits the scheduled turn. A failure or timeout records a skip. A changed commit blocks the checked turn. The check pins HEAD, while files in the working tree can still change. **Run once** skips this check.
+Review the exact command and Git commit. Use one named array of arguments. Fleet runs the command directly in the project as your OS user, without a Fleet identity, with a 30-second timeout. **The command can modify files and access your environment.** Choose a trusted program and keep credentials out of the arguments and output. Only exit code 0 admits the scheduled action. A failure or timeout records a skip. A changed commit blocks the checked turn. The check pins HEAD, while files in the working tree can still change. **Run once** skips this check.
 
 The prompt never includes command output. Fleet retains the latest private stdout and stderr previews per rule under `~/.coding-fleet/automation-logs/`, up to 64 KiB each. Wait for running checks to finish before restoring a snapshot.
 
@@ -115,7 +126,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
 | `/schedule minutes [check JSON]` | Set a recurring timer for a saved Workers rule. |
-| `/automation [instruction]` | Save a read-only rule or start work in an independent Run. Review, run once or revoke a rule. |
+| `/automation [--publish MODE] [instruction]` | Save a read-only rule or start work in an independent Run. Review, run once or revoke a rule. |
 | `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
 | `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
 | `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |

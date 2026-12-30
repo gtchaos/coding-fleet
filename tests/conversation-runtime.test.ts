@@ -14,7 +14,7 @@ import path from 'node:path'
 import { testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
 import { conversationBinding, conversationHost, TurnStopped } from '../src/orchestration/conversation.ts'
-import { tick } from '../src/orchestration/automation.ts'
+import { tick, launchWork } from '../src/orchestration/automation.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { conversationClient } from '../src/runtime/rpc/conversation.ts'
 import { sessionChannel } from '../src/runtime/rpc/session.ts'
@@ -1478,6 +1478,36 @@ test('Workers pins a restricted chat across mode changes and only a structured r
   assert.deepEqual((await client.linked(conversation)).runs, [])
 })
 
+test('reopening the source chat recovers a committed Run which lost its first wake', async (t) => {
+  const { client, ws, claude, saved, flags } = await workersRuntime(t)
+  const { conversation } = await client.send('Hello', {
+    agent: claude,
+    options: { permissions: 'ask', workMode: 'workers' },
+  })
+  await until(() => saved.history(conversation)?.length === 2, 'opening reply')
+  const base = client.workBase()
+  await client.saveAutomation(conversation, 'Implement', 'new', conversation, base)
+  const store = conversations(ws, 'owner', conversationBinding(claude))
+  const rule = store.automations(conversation)[0]
+  const receipt = await launchWork(store, ws, 'owner', conversation, rule, 'lost')
+  const open = async () => {
+    const viewer = await client.watch(conversation, () => {})
+    viewer.detach()
+  }
+  await open()
+  await open()
+  await until(() => store.linked(receipt.conversation).runs?.[0]?.state === 'idle', 'exact Run to wake', Boolean, 15000)
+  assert.equal(store.queuedRuns(conversation).length, 0)
+  assert.equal(store.linked(receipt.conversation).runs?.length, 1)
+  assert.equal(
+    fs
+      .readFileSync(flags + '.leaders', 'utf8')
+      .trim()
+      .split('\n').length,
+    1,
+  )
+})
+
 test('manual and scheduled work use independent auto leaders without waking the chat', async (t) => {
   const { client, claude, saved, flags, turns, ws } = await workersRuntime(t)
   const { conversation } = await client.send('Hello', {
@@ -1883,6 +1913,19 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   await screen.see('Run started')
   await screen.see('Fix the parser')
   await until(() => saved.linked(target).runs?.at(0)?.state === 'idle', 'autonomous Run')
+  r.git(r.cwd, 'remote', 'add', 'origin', 'https://github.com/acme/example.git')
+  screen.type('/automation --publish ready Test and publish\r')
+  await screen.see('Start work and publish · ready')
+  screen.type('\r')
+  await screen.see('Publish · acme/example · ready')
+  screen.type('2\r')
+  await screen.see('Rule saved')
+  const publication = (await client.automations(target))[0]
+  assert.equal(publication.instruction, 'Test and publish')
+  assert.deepEqual(publication.work?.publication, { repo: 'acme/example', mode: 'ready' })
+  r.git(r.cwd, 'remote', 'set-url', 'origin', 'https://github.com/acme/another.git')
+  await assert.rejects(client.runAutomation(target, publication.id), /repository changed/)
+  assert.equal(saved.linked(target).runs?.length, 1)
 })
 
 test('the dashboard confirms a linked goal and stays on the original chat', {

@@ -1,11 +1,11 @@
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
 import { checkResultTarget, deliverReports, recordReport, reportAllowed } from './automation-reports.ts'
-import { schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
+import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
 import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
 import { imageType, type DraftImage } from '../images.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Run } from '../../types.ts'
+import type { Run, WorkPublication } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { folderHome, type workspace } from '../workspace.ts'
@@ -24,11 +24,13 @@ export type AutomationDestination = 'current' | 'new'
 
 export interface WorkRule {
   base: string
+  publication?: WorkPublication
   vendors?: string
 }
 
 export interface WorkTrigger {
   id: string
+  publication?: WorkPublication
   route: string
   storage: string
   tick?: { generation: string; slot: number }
@@ -263,7 +265,8 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, stat
         rule.work_base === origin.base &&
         rule.instruction === state.leader?.goal &&
         state.permissions === 'auto' &&
-        !state.autoPublish &&
+        state.autoPublish === automation.publication?.mode &&
+        rule.work_publication === (JSON.stringify(automation.publication) ?? null) &&
         (rule.work_vendors ?? '') === (state.vendors ?? []).join(','),
       'Work rule changed',
     )
@@ -287,10 +290,21 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, stat
   }
 }
 
-// The conversation a Run reports to, if it was started from one.
+function workPublication(value: unknown): WorkPublication | undefined {
+  if (value === null) return
+  const target = typeof value === 'string' ? JSON.parse(value) : value
+  need(
+    target &&
+      ['draft', 'ready', 'merge'].includes(target.mode) &&
+      typeof target.repo === 'string' &&
+      /^[\w.-]+\/[\w.-]+$/.test(target.repo),
+    'Invalid publication policy',
+  )
+  return { mode: target.mode, repo: target.repo }
+}
 export function workAutomation(db: DatabaseSync, run: string) {
   const rule = db
-    .prepare(`SELECT rule.id, (rule.revoked=0 AND origin.paused=0 AND execution.paused=0
+    .prepare(`SELECT rule.id,rule.work_publication, (rule.revoked=0 AND origin.paused=0 AND execution.paused=0
    AND execution.owner=origin.owner AND execution.workspace=origin.workspace
    AND execution.route=origin.route AND execution.native_scope=origin.native_scope
    AND origin.work_mode='workers' AND execution.work_mode='workers'
@@ -299,9 +313,12 @@ export function workAutomation(db: DatabaseSync, run: string) {
  JOIN conversations origin ON origin.id=rule.conversation_id JOIN conversations execution ON execution.id=i.conversation_id
  WHERE i.run_id=? AND i.kind='work'`)
     .get(run)
-  return rule ? { id: String(rule.id), active: !!rule.active } : undefined
+  return rule
+    ? { id: String(rule.id), active: !!rule.active, publication: workPublication(rule.work_publication) }
+    : undefined
 }
 
+// The conversation a Run reports to, if it was started from one.
 export function linkedConversation(db: DatabaseSync, run: string) {
   const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
   return card ? String(card.conversation_id) : undefined
@@ -602,7 +619,7 @@ export function conversations(
       query((db) => {
         automationTarget(db, conversation, false)
         return db
-          .prepare(`SELECT a.id,a.instruction,a.destination,a.result_chat,a.work_base,a.work_vendors,
+          .prepare(`SELECT a.id,a.instruction,a.destination,a.result_chat,a.work_base,a.work_vendors,a.work_publication,
  (SELECT count(*) FROM automation_reports p JOIN conversation_items src ON src.id=p.source_id
  WHERE p.automation_id=a.id AND p.item_id IS NULL AND (src.kind='reply' OR EXISTS(SELECT 1 FROM conversation_results WHERE item_id=p.source_id))) AS pending,i.id AS input,i.conversation_id,CASE WHEN i.kind='work' THEN coalesce(json_extract(r.metadata,'$.leader.state'),'removed') ELSE t.phase END AS phase FROM automations a
         LEFT JOIN conversation_items i ON i.sequence=(SELECT max(sequence) FROM conversation_items WHERE automation_id=a.id)
@@ -618,6 +635,7 @@ export function conversations(
               ? {
                   work: {
                     base: String(row.work_base),
+                    publication: workPublication(row.work_publication),
                     vendors: row.work_vendors ? String(row.work_vendors) : undefined,
                   },
                 }
@@ -645,6 +663,8 @@ export function conversations(
     resultChat?: string,
     work?: WorkRule,
   ) {
+    const publication =
+      work?.publication === undefined ? null : (JSON.stringify(workPublication(work.publication)) ?? null)
     if (work !== undefined)
       need(work && typeof work.base === 'string' && /^[a-f0-9]{40,64}$/.test(work.base), 'Invalid work base')
     need(destination === 'current' || destination === 'new', 'Invalid automation destination')
@@ -660,14 +680,31 @@ export function conversations(
       }
       const prior = db
         .prepare(
-          'SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND result_chat IS ? AND work_base IS ? AND work_vendors IS ? AND revoked=0',
+          'SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND result_chat IS ? AND work_base IS ? AND work_vendors IS ? AND work_publication IS ? AND revoked=0',
         )
-        .get(conversation, destination, instruction, resultChat ?? null, work?.base ?? null, work?.vendors ?? null)
+        .get(
+          conversation,
+          destination,
+          instruction,
+          resultChat ?? null,
+          work?.base ?? null,
+          work?.vendors ?? null,
+          publication,
+        )
       if (prior) return String(prior.id)
       const id = generateId('automation')
       db.prepare(
-        'INSERT INTO automations(id,conversation_id,instruction,destination,result_chat,work_base,work_vendors) VALUES(?,?,?,?,?,?,?)',
-      ).run(id, conversation, instruction, destination, resultChat ?? null, work?.base ?? null, work?.vendors ?? null)
+        'INSERT INTO automations(id,conversation_id,instruction,destination,result_chat,work_base,work_vendors,work_publication) VALUES(?,?,?,?,?,?,?,?)',
+      ).run(
+        id,
+        conversation,
+        instruction,
+        destination,
+        resultChat ?? null,
+        work?.base ?? null,
+        work?.vendors ?? null,
+        publication,
+      )
       checkResultTarget(db, id)
       return id
     })
@@ -1114,6 +1151,16 @@ export function conversations(
     send,
     automations,
     saveAutomation,
+    queuedRuns(conversation: string) {
+      checkWorkspace()
+      return (
+        query((db) => {
+          const row = chatAccess(db, conversation)
+          if (row.paused || row.work_mode !== 'workers') return []
+          return queuedRuns(db, { conversation }).filter(({ run }) => workAutomation(db, run)?.active)
+        }) ?? []
+      )
+    },
     workReceipt(conversation: string, id: string, request: string) {
       return query((db) => {
         automationTarget(db, conversation, false)

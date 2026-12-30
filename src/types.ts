@@ -397,6 +397,11 @@ export interface PullRequestFollowUp extends Omit<Publication, 'draft'> {
 }
 
 /** The origin links the new Run to the conversation in the launch transaction. */
+export interface WorkPublication {
+  mode: NonNullable<Run['autoPublish']>
+  repo: string
+}
+
 export type StartRequest = { key: string; request: string; origin?: import('./store/db/conversations.ts').WorkOrigin }
 
 /** A pinned plan supplies the checkout, authorized routes and evidence requirements together. */
@@ -421,7 +426,10 @@ export interface Run extends Partial<RunPlan> {
   root: string
   base: string
   updated: string
-  startRequest?: Omit<StartRequest, 'origin'> & { linked?: true; automation?: { id: string; active: boolean } }
+  startRequest?: Omit<StartRequest, 'origin'> & {
+    linked?: true
+    automation?: { id: string; active: boolean; publication?: WorkPublication }
+  }
   project?: import('./orchestration/project.ts').ProjectTask
   remoteTeam?: string
 

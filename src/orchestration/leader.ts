@@ -11,6 +11,7 @@ import { instructions, cliPrefix } from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { publicationRepo } from '../integrations/github.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { leaderResult } from '../runtime/rpc/completion.ts'
@@ -196,6 +197,7 @@ export async function startWork(
       vendors: host?.vendors,
       key,
       permissions: host?.automation ? 'auto' : 'ask',
+      publish: host?.automation?.publication?.mode,
       multiline: true,
     },
     goal,
@@ -956,8 +958,11 @@ export function leaderTurnRoot(s: Run) {
 // Claiming can wait for a writer. Recheck Git after commit and before
 // handing the first objective to either a live or background agent.
 export function verifyWorkStart(s: Run) {
-  if (s.startRequest?.automation && s.leader?.attempts.length === 1)
+  const rule = s.startRequest?.automation
+  if (rule && s.leader?.attempts.length === 1) {
     need(commit(s.root, 'HEAD') === s.base, 'Automation stopped before launch. Project commit changed.')
+    if (rule.publication) need(publicationRepo(s.root) === rule.publication.repo, 'Publication repository changed')
+  }
 }
 
 export async function wake(dir: string, resume?: Fields, transfer = false) {

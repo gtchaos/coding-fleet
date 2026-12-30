@@ -17,7 +17,7 @@ const specs = {
   mode: { description: 'Choose who edits in new chats', argumentHint: '[self | workers]' },
   automation: {
     description: 'Automate a reply or start work in a new Run',
-    argumentHint: '[instruction]',
+    argumentHint: '[--publish draft|ready|merge] [instruction]',
     unrecalled: true,
   },
   schedule: {
