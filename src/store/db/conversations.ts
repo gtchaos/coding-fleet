@@ -85,6 +85,7 @@ function access(db: DatabaseSync, scope: string, owner: string, id: string, star
 export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string) {
   const { scope, owner, conversation, request } = origin
   access(db, scope, owner, conversation, true)
+  need(!spent(db, owner, request), 'Request changed')
   db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id)
     VALUES(?,?,'work','',?,?,?)`).run(generateId('item'), conversation, owner, request, run)
 }

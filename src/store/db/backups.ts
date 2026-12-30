@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { need } from '../../governance/git.ts'
 import { databaseFile, query, checkVersion, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
+import { generateId } from './generated-id.ts'
 import { acquire } from '../lock.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { alive } from '../../agents/agents.ts'
@@ -360,6 +361,13 @@ export async function restore(id: string, signal: AbortSignal) {
       rememberRemoved(db)
       db.exec(`INSERT OR IGNORE INTO retired_chat_requests
         SELECT caller,request_id FROM main.conversation_items WHERE request_id IS NOT NULL`)
+      // An input that already had its turn must not run again from an older queue.
+      const hadTurn = table(db, 'conversation_items', 'saved')
+        ? db
+            .prepare(`SELECT s.id,s.conversation_id FROM saved.conversation_items s
+              JOIN main.conversation_items m ON m.id=s.id WHERE s.attempt_id IS NULL AND m.attempt_id IS NOT NULL`)
+            .all()
+        : []
       for (const name of names.slice().reverse()) if (!merge.has(name)) db.exec('DELETE FROM main.' + name)
       for (const name of names) {
         if (!table(db, name, 'saved') || name === 'run_viewers') continue
@@ -377,6 +385,18 @@ export async function restore(id: string, signal: AbortSignal) {
             AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name='conversation_items');
           UPDATE main.sqlite_sequence SET seq=max(seq,coalesce((SELECT seq FROM saved.sqlite_sequence
             WHERE name='conversation_items'),0)) WHERE name='conversation_items'`)
+      for (const input of hadTurn) {
+        const attempt = generateId('attempt')
+        db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
+          VALUES(?,?,?,?,?,'abandoned')`).run(
+          attempt,
+          input.conversation_id,
+          input.id,
+          process.pid,
+          new Date().toISOString(),
+        )
+        db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, input.id)
+      }
       need(!db.prepare('PRAGMA main.foreign_key_check').get(), 'Invalid restored references')
       db.exec(`DELETE FROM deleted_launches WHERE (home,launch_key) IN (SELECT home,launch_key FROM runs WHERE launch_key IS NOT NULL);
         DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts);

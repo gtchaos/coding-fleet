@@ -82,7 +82,7 @@ test('only explicitly reading an incoming item advances the owner across restart
   )
 })
 
-test('restore returns conversations to the snapshot, paused, and never frees a later request key or sequence', async (t) => {
+test('restore returns conversations to the snapshot, paused, and nothing sent or answered since then happens twice', async (t) => {
   const { ws } = setup(t)
   const native = { route: 'test', storage: 'test' }
   const chat = conversations(ws, 'owner', native)
@@ -93,15 +93,25 @@ test('restore returns conversations to the snapshot, paused, and never frees a l
   const answer = 'first' + '蓝'.repeat(9000) + 'last'
   const reply = chat.settle(input, answer)
   chat.markRead(conversation, reply)
-  const pending = { request: 'pending', conversation, body: 'Do not replay' }
+  const pending = { request: 'pending', conversation, body: 'Answer once' }
   const queued = chat.send(pending)
+  const quiet = chat.send({ request: 'quiet', body: 'Never claimed' })
+  const sequence = (seq: number) =>
+    transaction((db) => db.prepare("UPDATE sqlite_sequence SET seq=? WHERE name='conversation_items'").run(seq))
+  sequence(1000)
   const saved = await snapshot('manual')
   assert.ok(saved && !saved.historyOnly)
+
   const later = { request: 'later', conversation, body: 'Sent after the snapshot' }
   const extra = chat.send(later)
   const fresh = { request: 'fresh', body: 'Started after the snapshot' }
   const started = chat.send(fresh)
-  transaction((db) => db.exec("UPDATE sqlite_sequence SET seq=1000 WHERE name='conversation_items'"))
+  const second = chat.claim(conversation)!
+  assert.equal(second.input, queued.input)
+  chat.submitting(second, 'original-session')
+  chat.settle(second, 'Answered after the snapshot')
+  // A recreated profile starts counting again. The snapshot's count still holds.
+  sequence(0)
   const signal = new AbortController().signal
   const { restored: id, safety } = await restore(saved.id, signal)
   assert.equal(id, saved.id)
@@ -121,30 +131,43 @@ test('restore returns conversations to the snapshot, paused, and never frees a l
   assert.throws(() => restored.send(fresh), /removed by a restore/)
   assert.throws(() => restored.send({ ...later, body: 'Other text' }), /removed by a restore/)
   // The native session may hold later turns. Nothing runs until the owner resumes.
-  assert.equal(
-    query((db) => db.prepare('SELECT session FROM conversations').get()?.session),
-    null,
+  assert.deepEqual(
+    query((db) => db.prepare('SELECT DISTINCT paused,session FROM conversations').all())?.map((row) => ({ ...row })),
+    [{ paused: 1, session: null }],
   )
   assert.deepEqual(restored.work(), [])
   assert.throws(() => restored.claim(conversation), /paused/)
   assert.throws(() => restored.send({ request: 'new', conversation, body: 'New' }), /paused/)
   assert.throws(() => conversations(ws, 'other', native).resume(conversation), /Unknown conversation/)
   restored.resume(conversation)
-  const turn = restored.claim(conversation)!
-  assert.equal(turn.input, queued.input)
-  restored.release(turn)
+  // The input answered after the snapshot had its turn. Only the owner can send it again.
+  assert.equal(restored.claim(conversation), undefined)
+  assert.equal(restored.history(conversation)?.at(-1)?.phase, 'abandoned')
   const next = restored.send({ request: 'new', conversation, body: 'New' })
   assert.equal(
     query((db) => db.prepare('SELECT sequence FROM conversation_items WHERE id=?').get(next.input)?.sequence),
     1001,
   )
+  restored.release(restored.claim(conversation)!)
+  // Resuming one conversation leaves the others paused. An input that never ran still does.
+  assert.throws(() => restored.claim(quiet.conversation), /paused/)
+  restored.resume(quiet.conversation)
+  const untouched = restored.claim(quiet.conversation)!
+  assert.equal(untouched.input, quiet.input)
+  restored.release(untouched)
 
   // The state before the restore is a snapshot like any other.
   await restore(safety, signal)
   assert.deepEqual(chat.send(later), extra)
   assert.deepEqual(chat.send(fresh), started)
-  assert.equal(chat.history(conversation)?.length, 4)
+  assert.equal(chat.history(conversation)?.length, 5)
   assert.throws(() => chat.send({ request: 'new', conversation, body: 'New' }), /removed by a restore/)
+  // A key removed by one restore stays removed through the next.
+  await restore(saved.id, signal)
+  assert.throws(() => chat.send({ request: 'new', conversation, body: 'New' }), /removed by a restore/)
+  assert.throws(() => chat.send(later), /removed by a restore/)
+  chat.resume(conversation)
+  assert.equal(chat.claim(conversation), undefined)
   assert.deepEqual(
     query((db) => db.prepare('PRAGMA foreign_key_check').all()),
     [],
@@ -632,10 +655,17 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
 test('archiving fences new follow-ups, deleting a Run retires the launch and follow-up keys but not the chat', async (t) => {
   const { r, ws, chat, request } = project(t)
   const { conversation } = request
+  const blank = await snapshot('manual')
   const { run } = await startWork(r.cwd, 'owner', request)
   const dir = findRunById(selectRuns(ws), run)!
   const send = (key: string) =>
     followWork(r.cwd, 'owner', { conversation, run, request: key, transferId: null, body: 'fix' })
+  edit(dir, (s) => {
+    s.leader.state = 'idle'
+    for (const mail of s.mail) confirm(mail, 'leader')
+  })
+  const begun = await snapshot('manual')
+  assert.ok(blank && begun)
   const receipt = send('fix')
   const target = edit(dir, (s) => {
     s.leader.state = 'idle'
@@ -657,6 +687,13 @@ test('archiving fences new follow-ups, deleting a Run retires the launch and fol
   await restore(linked.id, signal)
   assert.equal(chat.history(conversation)?.at(-1)?.run, run)
   assert.deepEqual(send('fix'), receipt)
+  // Keys used after a snapshot stay spent when it is restored: the follow-up, then the work itself.
+  await restore(begun.id, signal)
+  assert.throws(() => send('fix'), /rolled back history/)
+  assert.equal((await startWork(r.cwd, 'owner', request)).duplicate, true)
+  await restore(blank.id, signal)
+  chat.resume(conversation)
+  await assert.rejects(startWork(r.cwd, 'owner', request), /removed by a restore/)
   await restore(retired.id, signal)
   await assert.rejects(startWork(r.cwd, 'owner', request), /deleted/)
   assert.throws(() => chat.send({ conversation, request: 'fix', body: 'new' }), /Request changed/)
