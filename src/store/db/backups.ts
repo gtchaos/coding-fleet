@@ -59,6 +59,7 @@ function verify(db: DatabaseSync) {
   checkVersion(db)
   for (const name of [
     'runs',
+    'leader_history',
     'tasks',
     'messages',
     'deliveries',
@@ -68,6 +69,16 @@ function verify(db: DatabaseSync) {
     'task_dependencies',
   ])
     need(table(db, name), 'Incomplete Fleet snapshot')
+  // Missing attempts can change idle limits and usage even with intact foreign keys.
+  need(
+    !db
+      .prepare(`SELECT 1 FROM runs r WHERE
+    r.history_count != (SELECT count(*) FROM leader_history h WHERE h.run_id=r.id)
+    OR EXISTS (SELECT 1 FROM leader_history h WHERE h.run_id=r.id AND h.position>=r.history_count)
+    OR (r.history_count>0 AND json_array_length(r.metadata,'$.leader.attempts') IS NOT 1)`)
+      .get(),
+    'Incomplete leader history',
+  )
   need(
     db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok' &&
       !db.prepare('PRAGMA foreign_key_check').get(),
@@ -301,7 +312,7 @@ export async function restore(id: string, signal: AbortSignal) {
   } finally {
     source.close()
   }
-  // Create or upgrade the profile, so that every table to replace exists.
+  // Open a matching profile or initialize a fresh one before the safety snapshot.
   transaction(() => {})
   const db = maintenance()
   try {
@@ -320,6 +331,7 @@ export async function restore(id: string, signal: AbortSignal) {
       // that started it come from the same moment, so nothing is merged.
       const names = [
         'runs',
+        'leader_history',
         'messages',
         'deliveries',
         'mutation_receipts',

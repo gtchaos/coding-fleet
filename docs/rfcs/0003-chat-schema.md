@@ -68,7 +68,7 @@ Publish committed changes by stable source ID and revision. Ignore stale updates
 
 ## Offline measurements
 
-These are historical B1 observations, **not acceptance results for schema v3**. Both local trials used simulated model streams. Each counted 2,336 turns including setup and found no missing or duplicate turns in the checked totals. The first trial (revision not recorded in the log) ran on the same host alongside the offline suite; its worst first-delta p95 was **509.15 ms**, above the 500 ms target.
+These historical B1 observations predate schema v3 and do not establish cutover readiness. Both local trials used simulated model streams. Each counted 2,336 turns including setup and found no missing or duplicate turns in the checked totals. The first trial (revision not recorded in the log) ran on the same host alongside the offline suite; its worst first-delta p95 was **509.15 ms**, above the 500 ms target.
 
 The quieter [6816862](https://github.com/gtchaos/coding-fleet/commit/6816862) trial used Linux, Xeon Platinum 8124M, 8 CPUs, about 16 GB RAM, Node 24.24.0 and SQLite 3.54.1. Seed 1,000 turns, then compare before and after linking 24 Runs. For each case run 3 × 20 rounds with no concurrent stream, then four simulated streams in one host process with 1,024- or 16-character chunks. Replies had 8,192 characters. Each case also started 20 separate processes to read the latest reply and check pending work.
 
@@ -79,6 +79,23 @@ The quieter [6816862](https://github.com/gtchaos/coding-fleet/commit/6816862) tr
 | New process to verified history read | 2,000 ms | 160.46 ms |
 
 A callback is not a rendered frame. A history read is not a full host restart. The loads differed. The cause of the first miss remains unknown.
+
+### Long Run contention
+
+In schema v4 the latest leader attempt stays in Run metadata for admission and recovery checks. Earlier attempts occupy ordered rows in the same database. [Prepare changed attempts](../../src/store/db/runs/leader-attempts.ts) and [compare mail](../../src/store/db/messages/message-insert.ts) before taking the SQLite writer. Check the Run revision and commit the entire edit together. Full Run reads can still load all attempts and mail.
+
+Run `node scripts/long-run.ts` separately from the normal suite. The [diagnostic](../../scripts/long-run.ts) seeds a temporary profile with 1,024 leader attempts containing 4,096 ASCII characters each and 1,000 acknowledged messages. It measures 50 sends per case, retries every request and checks the receipts and total. For competing edits a second process signals after acquiring the writer. The script counts sends that start before that process returns from COMMIT.
+
+Two Linux trials used the Xeon host and software above, first alongside the offline suite and then without it. Both revisions used B1. The leader case changed the latest attempt's token count and loaded all mail. All 50 sends per revision in each trial began before the writer returned from COMMIT in this case.
+
+| Revision and load | Idle send p95 | Send p95 during leader edits | Writer held p95 | Mean writer process bytes per leader edit |
+| --- | ---: | ---: | ---: | ---: |
+| [aa65150](https://github.com/gtchaos/coding-fleet/commit/aa65150) · v3, suite running | 13.34 ms | 58.64 ms | 38.84 ms | 532,010 |
+| v4, suite running | 7.63 ms | 21.41 ms | 15.24 ms | 16,224 |
+| v3, suite stopped | 2.18 ms | 20.45 ms | 21.33 ms | 532,912 |
+| v4, suite stopped | 2.38 ms | 6.21 ms | 2.44 ms | 12,866 |
+
+Linux `wchar` includes IPC and other writes by the writer process. It does not measure physical disk traffic. The trials ran sequentially under changing load. Both met the 100 ms send target in this sample. Rendering, reconnect, Stop and sustained streams remain separate checks.
 
 ## Proof before enabling writes
 

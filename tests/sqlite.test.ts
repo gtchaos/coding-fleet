@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { openSnapshot, snapshot } from '../src/store/db/backups.ts'
 import { settings, update } from '../src/store/settings.ts'
 import { repo, task } from './helpers.ts'
 import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
@@ -96,8 +97,64 @@ test('failed claims roll back tasks, mail and receipts together and never notify
     /UNIQUE/,
   )
   assert.equal(read(dir).mail.length, 1)
+  assert.throws(() => edit(dir, (s) => s.mail.pop()), /Cannot remove messages/)
+  assert.throws(
+    () =>
+      edit(dir, (s) => {
+        s.mail[0].body = 'different'
+      }),
+    /Cannot rewrite message content/,
+  )
+  assert.equal(read(dir).mail[0].body, 'go')
   db.exec('DELETE FROM mutation_receipts')
   assert.throws(() => read(dir), /Missing message receipt/)
+})
+
+test('leader edits write only changed attempts and roll back with the Run', async (t) => {
+  const dir = create(repo(t).tmp)
+  const attempts = Array.from({ length: 12 }, (_, i) => ({ id: 'turn-' + i, answer: '蓝'.repeat(4000) + i }))
+  edit(dir, (s) => {
+    s.leader = { state: 'idle', attempts }
+    post(s, 'user', 'api', 'original')
+  })
+  const stale = loadRun(dir)
+  transaction((db) =>
+    db.exec(`
+    CREATE TRIGGER unchanged BEFORE UPDATE ON leader_history
+    BEGIN SELECT RAISE(ABORT,'rewrote history'); END;
+    CREATE TRIGGER blocked BEFORE INSERT ON leader_history
+    BEGIN SELECT RAISE(ABORT,'history full'); END`),
+  )
+  edit(dir, (s) => {
+    s.leader.attempts.at(-1).tokens = 42
+  })
+  const next = { id: 'next', answer: 'final' }
+  const append = () =>
+    edit(dir, (s) => {
+      s.leader.attempts.push(next)
+      post(s, 'user', 'api', 'after')
+    })
+  const before = loadRun(dir)
+  assert.throws(append, /history full/)
+  assert.deepEqual(loadRun(dir), before)
+  transaction((db) => db.exec('DROP TRIGGER blocked'))
+  append()
+  assert.throws(() => writeRun(dir, stale.state, stale), /Run changed/)
+  assert.deepEqual(read(dir).leader.attempts, [...before.state.leader.attempts, next])
+  assert.deepEqual(
+    read(dir).mail.map((m) => m.body),
+    ['original', 'after'],
+  )
+  transaction((db) => db.exec('DROP TRIGGER unchanged'))
+  edit(dir, (s) => {
+    s.leader.attempts[0].answer = 'edited'
+    s.leader.attempts.length = 3
+  })
+  assert.deepEqual(read(dir).leader.attempts, [{ ...attempts[0], answer: 'edited' }, ...attempts.slice(1, 3)])
+  // An interrupted or damaged history must never be renumbered by the next edit.
+  transaction((db) => db.exec('DELETE FROM leader_history WHERE position=0'))
+  assert.throws(append, /Incomplete leader history/)
+  await assert.rejects(snapshot('manual'), /Incomplete leader history/)
 })
 
 test('reassignment fences the former consumer and repeated ACK preserves its original receipt', (t) => {
@@ -388,13 +445,15 @@ test('a retained reader and writer recheck the profile version at every transact
     send('before')
     assert.deepEqual(inspect(), ['before'])
     assert.equal(version(), schemaVersion)
-    other.exec('PRAGMA user_version=999')
-    assert.throws(inspect, /Unknown Fleet database version/)
-    assert.throws(
-      () => transaction((db) => db.exec("UPDATE messages SET body='unsupported'")),
-      /Unknown Fleet database version/,
-    )
-    assert.equal(version(), 999)
+    for (const unsupported of [1, 2, 3, 999]) {
+      other.exec('PRAGMA user_version=' + unsupported)
+      assert.throws(inspect, /Unknown Fleet database version/)
+      assert.throws(
+        () => transaction((db) => db.exec("UPDATE messages SET body='unsupported'")),
+        /Unknown Fleet database version/,
+      )
+      assert.equal(version(), unsupported)
+    }
     other.exec('PRAGMA user_version=' + schemaVersion)
     send('after')
     assert.deepEqual(inspect(), ['before', 'after'])
@@ -404,54 +463,21 @@ test('a retained reader and writer recheck the profile version at every transact
   }
 })
 
-// What a profile held before conversations existed.
-const withoutConversations = `DROP TABLE conversation_attempts; DROP TABLE conversation_results;
-  DROP TABLE conversation_items; DROP TABLE conversations; DROP TABLE retired_chat_requests;`
-
-test('a version 1 database is upgraded once, on the first read, to the current names', (t) => {
-  const { tmp } = repo(t)
-  const dir = create(tmp)
-  edit(dir, (s) => {
-    s.audits.push(
-      { id: 'a1', commit: 'c', state: 'pass', checks: [] },
-      { id: 'a2', commit: 'c', state: 'fail', checks: [] },
-    )
-    s.tasks[0].goal = 'kept'
-  })
-  // Write what version 1 stored: the leader's turns as `runs`, a review's attempt as `run`, a task's `runLimit`.
-  const old = new DatabaseSync(databaseFile())
-  old.exec(`UPDATE runs SET metadata=json_set(metadata,
-      '$.leader',json('{"id":"leader","state":"idle","runs":[{"id":"t1","state":"passed"}]}'),
-      '$.audits[1].run',json('{"id":"a2","session":"s"}'));
-    UPDATE tasks SET data=json_set(data,'$.runLimit',4) WHERE name='api';
-    ${withoutConversations}
-    PRAGMA user_version=1`)
-  old.close()
-  const state = read(dir)
-  assert.deepEqual(state.leader, { id: 'leader', state: 'idle', attempts: [{ id: 't1', state: 'passed' }] })
-  assert.deepEqual(
-    state.audits.map((a) => [a.id, a.reviewAttempt, 'run' in a]),
-    [
-      ['a1', undefined, false],
-      ['a2', { id: 'a2', session: 's' }, false],
-    ],
-  )
-  assert.deepEqual([state.tasks[0].attemptLimit, state.tasks[0].goal, 'runLimit' in state.tasks[0]], [4, 'kept', false])
-  const db = new DatabaseSync(databaseFile())
-  const profile = () => ({
-    ...db.prepare('SELECT user_version AS version FROM pragma_user_version').get(),
-    ...db.prepare('SELECT count(*) AS conversations FROM conversations').get(),
-  })
-  assert.deepEqual(profile(), { version: schemaVersion, conversations: 0 })
-  // Version 2 only lacked conversations. A write adds them and keeps the rest.
-  db.exec(withoutConversations + 'PRAGMA user_version=2')
-  edit(dir, (s) => {
-    s.tasks[0].goal = 'kept again'
-  })
-  assert.deepEqual(profile(), { version: schemaVersion, conversations: 0 })
-  assert.equal(read(dir).tasks[0].goal, 'kept again')
-  // An unknown version is still refused.
-  db.exec('PRAGMA user_version=999')
+test('reject an old profile without checkpointing its outstanding WAL on first write', (t) => {
+  create(repo(t).tmp)
+  const file = databaseFile()
+  const wal = file + '-wal'
+  const db = new DatabaseSync(file)
+  db.exec('PRAGMA user_version=3')
+  // Reproduce a stopped host with committed changes still in the WAL.
+  const original = fs.readFileSync(file)
+  const pending = fs.readFileSync(wal)
   db.close()
-  assert.throws(() => read(dir), /Unknown Fleet database version/)
+  fs.writeFileSync(file, original)
+  fs.writeFileSync(wal, pending, { mode: 0o600 })
+  assert.throws(() => transaction(() => assert.fail('unexpected write')), /Unknown Fleet database version/)
+  assert.throws(() => query(() => assert.fail('unexpected read')), /Unknown Fleet database version/)
+  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
+  assert.ok(fs.readFileSync(file).equals(original))
+  assert.ok(fs.readFileSync(wal).equals(pending))
 })

@@ -17,7 +17,15 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
   r.init()
   const dir = r.cwd + '/.git/fleet-node/demo'
   r.call('send', 'api', '--message', 'First instruction')
+  const attempts = [
+    { id: 'one', answer: 'first' },
+    { id: 'two', answer: 'second' },
+  ]
+  edit(dir, (s) => {
+    s.leader = { state: 'idle', attempts }
+  })
   const saved = r.call('storage', 'backup')
+  edit(dir, (s) => s.leader.attempts.push({ id: 'three', answer: 'third' }))
   assert.equal(fs.statSync(saved.file).mode & 0o777, 0o600)
   assert.equal(r.call('storage', 'status').messages, 1)
   send(dir, 'api', 'Second instruction', { key: 'late-request' })
@@ -35,11 +43,13 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
   assert.equal(r.call('list').length, 1)
   const restored = r.call('storage', 'restore', saved.id, '--confirm')
   assert.equal(r.history().mail.length, 1)
+  assert.deepEqual(r.history().leader.attempts, attempts)
   assert.throws(() => writeRun(dir, stale.state, stale), /changed during update/)
   assert.throws(() => send(dir, 'api', 'Second instruction', { key: 'late-request' }), /rolled back/)
   assert.equal(r.history().mail[0].body, 'First instruction')
   r.call('storage', 'restore', restored.safety, '--confirm')
   assert.equal(r.history().mail.length, 2)
+  assert.deepEqual(r.history().leader.attempts, [...attempts, { id: 'three', answer: 'third' }])
   assert.equal(send(dir, 'api', 'Second instruction', { key: 'late-request' }).duplicate, true)
   r.call('storage', 'archive', 'demo')
   r.fail('storage', 'delete', 'demo')
