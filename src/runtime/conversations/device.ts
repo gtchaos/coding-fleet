@@ -15,6 +15,7 @@ export type DeviceAction =
   | { op: 'list' }
   | { op: 'agents' }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
+  | { op: 'attachment'; conversation: string; item: string; marker: number }
   | { op: 'receipt'; requestId: string }
   | { op: 'create'; requestId: string; body: string; agent: string }
   | { op: 'send'; conversation: string; requestId: string; body: string }
@@ -27,6 +28,7 @@ const rights: Record<DeviceAction['op'], Access> = {
   agents: 'create',
   preview: 'read',
   history: 'read',
+  attachment: 'read',
   receipt: 'chat',
   send: 'chat',
   create: 'create',
@@ -119,6 +121,10 @@ export async function deviceAction(
             stream: visibleStream(),
           },
         }
+      }
+      case 'attachment': {
+        const image = store.attachment(conversation, a.item, a.marker)
+        return { value: { mimeType: image.mimeType, data: Buffer.from(image.bytes).toString('base64') } }
       }
       case 'history': {
         const active = visibleStream()

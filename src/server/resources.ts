@@ -64,6 +64,13 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
     if (!parts.length) return { op: 'list' }
     if (parts.length === 1 && conversation === 'agents') return { op: 'agents' }
     if (parts.length === 2 && conversation === 'receipts') return { op: 'receipt', requestId: method }
+    if (
+      method === 'attachments' &&
+      parts.length === 4 &&
+      /^[1-9][0-9]*$/.test(parts[3]) &&
+      Number.isSafeInteger(Number(parts[3]))
+    )
+      return { op: 'attachment', conversation, item: parts[2], marker: Number(parts[3]) }
     if (method === 'history' && parts.length <= 3) return { op: 'history', conversation, before: parts[2] }
   }
   need(req.method === 'POST', 'Invalid request')

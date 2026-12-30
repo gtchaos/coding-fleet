@@ -135,6 +135,8 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   runInNewContext(scripts.join('\n'), {
     AbortController,
     AbortSignal,
+    Blob,
+    atob,
     crypto,
     document,
     fetch: (url: string, { signal, body }: { signal: AbortSignal; body?: string }) =>
@@ -1660,7 +1662,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   await respond(second, '/conversations/agents', ['claude'])
   await respond(second, receipt, { conversation: 'saved', input: 'i1' })
   await respond(second, '/descriptor', info)
-  const history = { send: true, items: [{ id: 'i1', from: 'user', body: 'check this' }] }
+  const history = { send: true, items: [{ id: 'i1', from: 'user', body: 'check this', images: [3] }] }
   await respond(second, '/conversations/saved/history', history)
   assert.ok(second.requests.every((r) => !r.body))
   assert.match(second.content(), /check this/)
@@ -1679,6 +1681,11 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
       }),
     ),
   )
+  click(second.element('#content'), 'View image 3')
+  await respond(second, '/conversations/saved/attachments/i1/3', { mimeType: 'image/jpeg', data: '/9j/AQ==' })
+  const image = second.element('#content').find((el) => el.tag === 'img') as Element & { src: string; onload(): void }
+  assert.match(image.src, /^blob:/)
+  image.onload()
   const emit = async (snapshot: object) => {
     out.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ instance: 'runtime', snapshot }) + '\n\n'))
     await setImmediate()

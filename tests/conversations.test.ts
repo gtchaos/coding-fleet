@@ -1559,6 +1559,8 @@ test('image receipts cover bytes, marker and order and restore the exact queued 
   assert.ok(!JSON.stringify(history).includes('bytes'))
   restored.resume(conversation)
   const claim = restored.claim(conversation)!
+  assert.deepEqual(restored.attachment(conversation, input, 3), image)
+  assert.throws(() => conversations(ws, 'other').attachment(conversation, input, 3), /Unknown conversation/)
   assert.deepEqual(restored.images(claim), message.images)
   assert.throws(() => conversations(ws, 'other').images(claim), /Unknown conversation/)
   assert.equal(
@@ -1566,6 +1568,10 @@ test('image receipts cover bytes, marker and order and restore the exact queued 
     2,
   )
   restored.release(claim)
+  transaction((db) =>
+    db.prepare("UPDATE conversation_images SET data=x'ffd8ff02' WHERE item_id=? AND marker=3").run(input),
+  )
+  assert.throws(() => restored.attachment(conversation, input, 3), /Image content changed/)
 })
 
 test('missing image data prevents a text-only submission or snapshot', async (t) => {

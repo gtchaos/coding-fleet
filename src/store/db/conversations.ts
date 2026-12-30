@@ -1374,6 +1374,21 @@ export function conversations(
     schedules: schedules(automationTarget, enqueueAutomation),
     revokeAutomation,
     images,
+    attachment(conversation: string, item: string, marker: number) {
+      checkWorkspace()
+      const row = query((db) => {
+        chatAccess(db, conversation)
+        return db
+          .prepare(`SELECT x.mime_type,x.data,x.digest FROM conversation_images x
+          JOIN conversation_items i ON i.id=x.item_id
+          WHERE i.conversation_id=? AND i.kind IN ('first','send') AND i.id=? AND x.marker=?`)
+          .get(conversation, item, marker)
+      })
+      need(row && row.data instanceof Uint8Array, 'Unknown conversation')
+      const image = { index: marker, mimeType: String(row.mime_type), bytes: row.data }
+      need(imageReceipt([image])[0].digest === row.digest, 'Image content changed')
+      return image
+    },
     rename(conversation: string, value: string) {
       checkWorkspace()
       const title = threadTitle(value)
