@@ -100,6 +100,12 @@ export async function serve(idleMs = 60000) {
       if (frame === 'attach\n') {
         try {
           useAgents(peer)
+          // Release the dashboard lease before the socket acknowledges EOF.
+          // The client may request exclusive agent access before 'close' runs.
+          peer.once('end', () => {
+            users.delete(peer)
+            releaseIdle()
+          })
           peer.setTimeout(0)
         } catch {
           peer.destroy()
