@@ -170,7 +170,7 @@ test('agent override and missing ID never trigger fallback or replay', (t) => {
   assert.ok(!fs.existsSync(path.join(r.cwd, 'unexpected')))
 })
 
-test('bare fleet keeps multi-turn questions in leader chat without workers, branches or worktrees', {
+test('an explicit leader instruction keeps follow-up questions in the same Run without workers, branches or worktrees', {
   skip: !typesKeys,
   timeout: 35000,
 }, async (t) => {
@@ -187,8 +187,8 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  for (const question of ['what is a queue?', 'question 2', 'question 3']) {
-    s.type(question + '\r')
+  for (const [i, question] of ['what is a queue?', 'question 2', 'question 3'].entries()) {
+    s.type((i === 0 ? '@leader ' : '') + question + '\r')
     await s.see('echo ' + question)
   }
   s.type('\x18a')
