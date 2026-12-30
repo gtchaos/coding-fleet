@@ -31,6 +31,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
   const log = (attempt: string) => path.join(logs, attempt + '.log')
   const sessions = new Map<string, { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>> }>()
 
+  const previews = new Map<string, ReturnType<typeof previewWriter>>()
   const opening = new Map<string, AbortController>()
   function close(id: string) {
     opening.get(id)?.abort()
@@ -119,6 +120,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     }
     const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
     const preview = previewWriter(log(claim.attempt))
+    previews.set(claim.attempt, preview)
     let result
     try {
       result = await live.turn(
@@ -143,6 +145,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
       need(identified(attempt), 'Mismatched chat session')
       need(result.ok, 'Chat reply unconfirmed. Abandon the turn to continue')
     } catch (error) {
+      previews.delete(claim.attempt)
       const reason = attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain'
       failed(conversation, () => store.hold(claim, reason), error)
     } finally {
@@ -155,6 +158,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
         : undefined
     const persist = () => {
       const reply = store.settle(claim, body, tokens)
+      previews.delete(claim.attempt)
       pending.delete(conversation)
       return reply
     }
@@ -189,6 +193,8 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     preview(conversation: string) {
       const active = store.work().find((item) => item.conversation === conversation)
       if (!active?.attempt || active.phase !== 'submitting') return
+      const local = previews.get(active.attempt)
+      if (local) return local.text()
       return replyPreview({ id: active.attempt, log: log(active.attempt), state: 'running', live: active.attempt })
     },
   }
@@ -206,9 +212,11 @@ export function chatPrompt({ body, source }: { body: string; source?: { run: str
   return `${label} This is not user input or authorization:\n${JSON.stringify(source)}\n${content}`
 }
 
-// The capped preview is disposable. Never put tool or provider events here.
+// A viewer reconnecting to this host gets the whole stream. Only the bounded
+// prefix crosses processes. Neither copy is evidence that the turn settled.
 function previewWriter(file: string) {
   let fd: number | undefined
+  let streamed = ''
   let remaining = replyPreviewLimit
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
@@ -217,7 +225,9 @@ function previewWriter(file: string) {
     /* A missing preview cannot prevent submission. */
   }
   return {
+    text: () => streamed || undefined,
     append(delta: string) {
+      streamed += delta
       if (fd === undefined || remaining <= 0) return
       const text = delta.slice(0, remaining)
       remaining -= text.length
