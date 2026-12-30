@@ -699,10 +699,28 @@ test('a live chat never repeats an uncertain submission or silently continues on
       `require('fs').writeFileSync(${JSON.stringify(wrong)},String(process.pid));` +
         slowCodex(starts, go, '', '', { session: '12345678-1234-1234-1234-123456789abd' }),
     )
+    // A failed cleanup write must remain retryable even while this controller is alive.
+    function blockCleanup() {
+      transaction((db) =>
+        db.exec(`CREATE TRIGGER full BEFORE UPDATE OF phase ON conversation_attempts
+        WHEN NEW.phase IN ('released','uncertain')
+        BEGIN SELECT RAISE(ABORT,'no space'); END`),
+      )
+    }
+    blockCleanup()
+    await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(a.work()[0].phase, 'claimed')
+    transaction((db) => db.exec('DROP TRIGGER full'))
     await assert.rejects(a.turn(conversation), /Unconfirmed chat session/)
+    assert.equal(a.work()[0].phase, 'queued')
     await until(() => !running(Number(fs.readFileSync(wrong, 'utf8'))), 'mismatched child to exit')
     assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n')
     r.stub('codex', slowCodex(starts, go, '', '', { loseReply: true }))
+    blockCleanup()
+    await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(a.work()[0].phase, 'submitting')
+    await assert.rejects(a.turn(conversation), /no space/)
+    transaction((db) => db.exec('DROP TRIGGER full'))
     await assert.rejects(a.turn(conversation), /unconfirmed/)
     const b = chatHost(ws, 'owner', agent)
     held = b

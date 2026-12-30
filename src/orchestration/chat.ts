@@ -84,9 +84,26 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     }
   }
 
-  // If SQLite rejects a completed reply, retry only that write. On host loss
-  // the durable submitting phase still fences every subsequent model call.
+  // Recovery skips a living controller. Keep its final write until it commits,
+  // including a release before submission or a hold after a lost reply.
   const pending = new Map<string, () => string>()
+  function failed(conversation: string, write: () => void, error: unknown): never {
+    function save() {
+      write()
+      pending.delete(conversation)
+    }
+    pending.set(conversation, () => {
+      save()
+      throw error
+    })
+    try {
+      close(conversation)
+    } finally {
+      save()
+    }
+    throw error
+  }
+
   async function turn(conversation: string, onDelta?: (delta: string) => void) {
     const save = pending.get(conversation)
     if (save) return save()
@@ -98,12 +115,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
       need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
       store.submitting(claim, live.sessionId)
     } catch (error) {
-      try {
-        close(conversation)
-      } finally {
-        store.release(claim)
-      }
-      throw error
+      failed(conversation, () => store.release(claim), error)
     }
     const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
     const preview = previewWriter(log(claim.attempt))
@@ -131,9 +143,8 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
       need(identified(attempt), 'Mismatched chat session')
       need(result.ok, 'Chat reply unconfirmed. Abandon the turn to continue')
     } catch (error) {
-      close(conversation)
-      store.hold(claim, attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain')
-      throw error
+      const reason = attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain'
+      failed(conversation, () => store.hold(claim, reason), error)
     } finally {
       preview.close()
     }
