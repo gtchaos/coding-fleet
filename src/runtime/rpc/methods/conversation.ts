@@ -5,6 +5,7 @@ import { need, text } from '../../../governance/git.ts'
 import { savedRoute } from '../../../orchestration/conversation.ts'
 import { type ConversationEvent, otherStorage, type TurnEnd } from '../../../orchestration/conversation-host.ts'
 import {
+  answersPermission,
   applyUpdate,
   endTurn,
   type LiveStreamState,
@@ -35,6 +36,7 @@ interface Hosted {
   ready: boolean
   viewers: Set<Viewer>
   stream: LiveStreamState
+  answeredPermission?: string
   /** Wakes sent, and the last one the host has dealt with. */
   wakes: number
   answered: number
@@ -64,6 +66,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   // No turn is in progress any more, and every viewer shows that.
   function rest() {
     delete hosted.stream.turnId
+    delete hosted.stream.permission
     Object.assign(hosted.stream, restingStream())
     tell({ stream: restingStream() })
   }
@@ -163,6 +166,15 @@ export function conversationRequest(
       store.abandon({ conversation: a.conversation, attempt: a.attempt })
       rouse(a.conversation)
       return { value: null }
+    case 'answer': {
+      bound(store, a.conversation, a.storage)
+      const hosted = hosts.get(a.conversation)
+      if (!hosted?.child.connected || hosted.answeredPermission === a.request || !answersPermission(hosted.stream, a))
+        return { value: false }
+      hosted.answeredPermission = a.request
+      hosted.child.send({ attempt: a.attempt, request: a.request, choice: a.choice }, () => {})
+      return { value: true }
+    }
     case 'stop': {
       store.binding(a.conversation)
       // Only a turn in progress can be stopped. Nothing is started to stop one.
