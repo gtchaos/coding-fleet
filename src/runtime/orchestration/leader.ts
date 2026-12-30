@@ -179,11 +179,24 @@ export async function startWork(
     goal,
     agent,
   }: { conversation: string; request: string; base: string; goal: string; agent: Tool },
-  host?: { home: string; agent: Route; vendors?: string; authorize: () => void; automation?: WorkOrigin['automation'] },
+  host?: {
+    home: string
+    agent: Route
+    vendors?: string
+    authorize: () => void
+    automation?: WorkOrigin['automation']
+    remote?: WorkOrigin['remote']
+  },
 ) {
   need(!caller().role, 'Only the owner can start work')
   validateKey(request)
-  const origin = conversations(workspace(repo), owner).origin(conversation, request, base, host?.automation)
+  const origin = conversations(workspace(repo), owner).origin(
+    conversation,
+    request,
+    base,
+    host?.automation,
+    host?.remote,
+  )
   const key =
     'work:' +
     createHash('sha256')
@@ -332,6 +345,7 @@ export async function createRun(
       origin.request,
       origin.base,
       origin.automation,
+      origin.remote,
     )
     need(current.scope === origin.scope, 'Workspace changed')
   }
@@ -504,6 +518,7 @@ export function followWork(
     body: string
     question?: string
   },
+  remote?: WorkOrigin['remote'],
 ) {
   need(!caller().role, 'Only the owner can follow up')
   const { conversation, run, request, transferId, body, question } = input
@@ -511,7 +526,7 @@ export function followWork(
   need(transferId === null || text(transferId), 'Missing leader target')
   validateKey(request)
   const ws = workspace(repo)
-  const { name, target } = conversations(ws, owner).follow(conversation, run, request)
+  const { name, target } = conversations(ws, owner).follow(conversation, run, request, remote)
   const dir = path.join(ws.home, id(name))
   const key =
     'follow:' +
