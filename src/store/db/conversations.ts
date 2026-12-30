@@ -10,6 +10,12 @@ import { query, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 
+export class SessionConflict extends Error {
+  constructor() {
+    super('Native session already belongs to another conversation')
+  }
+}
+
 interface Send {
   conversation?: string
   request: string
@@ -549,16 +555,34 @@ export function conversations(
     })
   }
 
-  function settle(turn: Turn, body: string, tokens?: number) {
+  function bindSession(db: DatabaseSync, turn: Turn, session: string | undefined) {
+    need(text(session) && session.isWellFormed(), 'Missing session identity')
+    if (
+      db
+        .prepare('SELECT 1 FROM conversations WHERE native_scope=? AND session=? AND id!=?')
+        .get(storage, session, turn.conversation)
+    )
+      throw new SessionConflict()
+    const saved = db
+      .prepare('UPDATE conversations SET session=? WHERE id=? AND (session IS NULL OR session=?)')
+      .run(session, turn.conversation, session)
+    need(saved.changes === 1, 'Conversation session changed')
+  }
+
+  function settle(turn: Turn, body: string, tokens?: number, confirmed?: string) {
     need(typeof body === 'string' && body.isWellFormed() && !body.includes('\0'), 'Invalid reply')
     return transaction((db) => {
-      recipient(db, turn.conversation, false)
+      const session = recipient(db, turn.conversation, false)
       const previous = db
         .prepare(`SELECT id,body FROM conversation_items WHERE conversation_id=? AND attempt_id=? AND kind='reply'`)
         .get(turn.conversation, turn.attempt)
       if (previous) {
         need(previous.body === body, 'Reply changed')
         return String(previous.id)
+      }
+      if (native) {
+        if (session) need(confirmed === undefined || confirmed === session, 'Conversation session changed')
+        else bindSession(db, turn, confirmed)
       }
       // The live protocol confirms acceptance with its final result. Store both
       // facts in this commit; no accepted-but-missing reply on a failed insert.
@@ -700,7 +724,7 @@ export function conversations(
     abandon,
     resume,
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
-    submitting(turn: Turn, session?: string) {
+    submitting(turn: Turn, session?: string | null) {
       checkWorkspace()
       transaction((db) => {
         const input = advance(db, turn, 'claimed', 'submitting')
@@ -708,12 +732,10 @@ export function conversations(
           db.prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND ${eligible}`).get(input),
           'Work input removed or stale',
         )
+        // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
-          need(text(session) && session.isWellFormed(), 'Missing session identity')
-          const saved = db
-            .prepare('UPDATE conversations SET session=? WHERE id=? AND (session IS NULL OR session=?)')
-            .run(session, turn.conversation, session)
-          need(saved.changes === 1, 'Conversation session changed')
+          if (session === null) need(!recipient(db, turn.conversation), 'Conversation session changed')
+          else bindSession(db, turn, session)
         }
       })
     },

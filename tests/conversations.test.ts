@@ -158,6 +158,7 @@ test('restore returns conversations to the snapshot, paused, and nothing sent or
   assert.throws(() => restored.send(later), /removed by a restore/)
   assert.throws(() => restored.send(fresh), /removed by a restore/)
   assert.throws(() => restored.send({ ...later, body: 'Other text' }), /removed by a restore/)
+  assert.equal(restored.settle(input, answer, undefined, 'original-session'), reply)
   // The native session may hold later turns. Nothing runs until the owner resumes.
   assert.deepEqual(
     query((db) => db.prepare('SELECT DISTINCT paused,session FROM conversations').all())?.map((row) => ({ ...row })),

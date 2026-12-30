@@ -411,6 +411,7 @@ export async function execute(
   env: NodeJS.ProcessEnv = process.env,
   acp?: AcpOptions,
   permit?: (request: Fields, signal: AbortSignal, pause: () => void) => Promise<string | undefined>,
+  signal?: AbortSignal,
 ) {
   const out = fs.openSync(log, 'wx', 0o600)
   let err,
@@ -445,6 +446,7 @@ export async function execute(
     if (remaining <= 0) stop('timed_out')
   }
   try {
+    signal?.throwIfAborted()
     err = fs.openSync(log + '.err', 'wx', 0o600)
     // Codex strips custom env vars from shell subprocesses unless explicitly set via shell_environment_policy.
     const fleetEnv =
@@ -466,9 +468,11 @@ export async function execute(
       spawned.once('exit', (code) => resolve({ code, state: reason ?? (code === 0 ? 'passed' : 'failed') }))
     })
     if (spawned.pid) {
-      keeper = guard(spawned.pid, { log, seconds })
+      // A Conversation can continue without a viewer, never without the host that owns this turn.
+      keeper = guard(spawned.pid, env.FLEET_ROLE === ':chat' ? undefined : { log, seconds })
       onStart(spawned.pid, keeper.pid)
     }
+    signal?.addEventListener('abort', interrupt, { once: true })
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, interrupt)
     arm()
     watch = setInterval(() => {
@@ -515,6 +519,7 @@ export async function execute(
     interrupt()
     throw e
   } finally {
+    signal?.removeEventListener('abort', interrupt)
     waiting.abort()
     // What a worker or a check left running could still write to the checkout Fleet is about to record. A leader may have
     // started something for the user.
