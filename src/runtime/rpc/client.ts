@@ -5,8 +5,9 @@ import { entryPoint } from '../../paths.ts'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { need } from '../../governance/git.ts'
+import { decodeReply, type Reply } from './wire.ts'
 import { endpoint } from './endpoint.ts'
-import { requestTimeout, requestLimit, type HostRequest, type RuntimeRequest, type RuntimeResult } from './protocol.ts'
+import { requestTimeout, requestLimit, type RpcRequest, type RuntimeRequest, type RuntimeResult } from './protocol.ts'
 
 function connect(path: string) {
   return new Promise<Socket>((resolve, reject) => {
@@ -93,35 +94,42 @@ export class UncertainDelivery extends Error {
     super('Fleet runtime disconnected. Check fleet inbox or history before retrying.')
   }
 }
-async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: string) => void, signal?: AbortSignal) {
+async function exchange(request: RpcRequest, emit?: (line: string) => void, signal?: AbortSignal) {
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
   const socket = await openRuntime()
   const uncertain = new UncertainDelivery()
-  const response = await new Promise<string>((resolve, reject) => {
+  const response = await new Promise<Reply>((resolve, reject) => {
     let text = ''
+    let final: Reply | undefined
     socket.setEncoding('utf8')
     socket.setTimeout(requestTimeout(request), () => socket.destroy(uncertain))
     socket.on('data', (chunk) => {
       text += chunk
-      if (emit && chunk.includes('\n')) {
-        let end
-        while ((end = text.indexOf('\n')) >= 0) {
-          try {
-            const part = JSON.parse(text.slice(0, end))
-            if (part.id !== id) return socket.destroy(uncertain)
-            if (typeof part.line !== 'string') break
-            emit(part.line)
-            text = text.slice(end + 1)
-          } catch {
-            return socket.destroy(uncertain)
+      if (!chunk.includes('\n')) return
+      let end
+      while ((end = text.indexOf('\n')) >= 0) {
+        try {
+          const reply = decodeReply(text.slice(0, end), id, request)
+          if (!reply || final) throw uncertain
+          text = text.slice(end + 1)
+          if ('line' in reply) {
+            if (!emit) throw uncertain
+            emit(reply.line)
+          } else {
+            final = reply
+            if (text) throw uncertain
+            if (request.method === 'watch') resolve(final)
           }
+        } catch {
+          socket.destroy()
+          reject(uncertain)
+          return
         }
       }
-      if (request.method === 'watch' && text.endsWith('\n')) resolve(text)
     })
-    socket.once('end', () => (text.endsWith('\n') ? resolve(text) : reject(uncertain)))
+    socket.once('end', () => (final && !text ? resolve(final) : reject(uncertain)))
     socket.once('error', () => reject(uncertain))
     if (signal) {
       const cancel = () => socket.destroy(uncertain)
@@ -131,19 +139,15 @@ async function exchange(request: RuntimeRequest | HostRequest, emit?: (line: str
     }
     socket.write(line)
   })
-  try {
-    const envelope = JSON.parse(response)
-    if (envelope?.id !== id || (!envelope.result && typeof envelope.error !== 'string')) throw uncertain
-    if (envelope.error !== undefined) throw Error(envelope.error)
-    return { result: envelope.result as RuntimeResult, socket }
-  } catch (error) {
+  if ('error' in response) {
     socket.destroy()
-    throw error instanceof SyntaxError ? uncertain : error
+    throw Error(response.error)
   }
+  return { result: response.result, socket }
 }
 
 export async function callRuntime(
-  request: RuntimeRequest | HostRequest,
+  request: RpcRequest,
   emit?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<RuntimeResult> {
@@ -166,10 +170,15 @@ export function releaseRuntime(socket: Socket) {
 // reply releases it when the socket closes, without a separate logout RPC.
 export async function watchRuntime(request: RuntimeRequest) {
   const { result, socket } = await exchange({ ...request, method: 'watch' })
+  const since = result.value
+  if (since !== undefined && (typeof since !== 'number' || !Number.isSafeInteger(since))) {
+    socket.destroy()
+    throw new UncertainDelivery()
+  }
   socket.setTimeout(0)
   socket.unref()
   return {
-    since: result.value as number | undefined,
+    since,
     get connected() {
       return !socket.destroyed && !socket.readableEnded
     },

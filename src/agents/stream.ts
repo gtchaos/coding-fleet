@@ -1,4 +1,4 @@
-import type { Failure, Fields, ImageFile, Installed } from '../types.ts'
+import { isRecord, type Failure, type Fields, type ImageFile, type Installed } from '../types.ts'
 import { spawn } from 'node:child_process'
 import { guard } from './guard.ts'
 
@@ -170,15 +170,19 @@ export function classifyFailure(detail: string): Failure | undefined {
   if (outage(detail)) return 'unavailable'
 }
 
-export function extractTokens(usage: Fields | undefined) {
-  if (!usage || typeof usage !== 'object') return undefined
+function tokenCount(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+}
+
+export function extractTokens(usage: unknown): number | undefined {
+  if (!isRecord(usage)) return undefined
   const input = usage.input_tokens ?? usage.inputTokens ?? usage.input
   const output = usage.output_tokens ?? usage.outputTokens ?? usage.output
   const reported = usage.totalTokens ?? usage.total_tokens ?? usage.total
-  if (reported != null) return Number.isSafeInteger(reported) && reported >= 0 ? reported : undefined
+  if (reported != null) return tokenCount(reported) ? reported : undefined
   // Pi separates cache reads and writes. Codex cached_input_tokens is already in input.
   const parts = [input, output, usage.cacheRead ?? 0, usage.cacheWrite ?? 0]
-  if (!parts.every((n) => Number.isSafeInteger(n) && n >= 0)) return
+  if (!parts.every(tokenCount)) return
   const total = parts.reduce((sum, n) => sum + n, 0)
   return Number.isSafeInteger(total) ? total : undefined
 }

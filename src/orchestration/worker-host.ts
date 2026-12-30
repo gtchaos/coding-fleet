@@ -10,13 +10,23 @@ import { listen } from './notify.ts'
 import { locked, read } from '../store/store.ts'
 import { waitPatiently } from '../store/lock.ts'
 import { attachRuntime, callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
-import type { Fields } from '../types.ts'
+import type { WorkerLaunch } from '../runtime/rpc/protocol.ts'
 
-function notify(reply: Fields) {
+function notify(
+  reply: { started: true; task: string; pid: number; id: string } | { error: string; uncertain: boolean },
+) {
   if (process.connected) process.send?.(reply, undefined, undefined, () => {})
 }
 
-async function start({ dir, runId, name, workspace, role, turn, ...args }: Fields) {
+async function start({
+  dir,
+  runId,
+  name,
+  workspace,
+  role,
+  turn,
+  ...args
+}: WorkerLaunch & { dir: string; runId: string }) {
   const dispatchId = randomUUID()
   try {
     await attachRuntime()

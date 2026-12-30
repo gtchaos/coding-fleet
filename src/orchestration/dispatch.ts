@@ -15,11 +15,17 @@ import { authorizeAttempt, available, ready, launch, reserveWorktree } from './w
 export const startsOnMessage = (t: Task) =>
   t.agent.tool !== 'native' && ['claimed', 'pending', 'dispatch_failed'].includes(t.state)
 
+// A queued instruction identifies the exact assignment shown when it was composed.
+export type Assignment = Pick<Task, 'id' | 'state' | 'agent'> & {
+  attempts: { id: string }[]
+  transfer?: Pick<NonNullable<Task['transfer']>, 'from'>
+}
+
 export function dispatch(
   dir: string,
   name: string,
   host: { pid: number; id: string; verifyOnly?: boolean; once?: boolean },
-  instruction?: { body: string; expected: Task; images?: DraftImage[] },
+  instruction?: { body: string; expected: Assignment; images?: DraftImage[] },
 ) {
   return edit(dir, (s) => {
     const { id, pid, once, verifyOnly } = host

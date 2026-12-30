@@ -13,7 +13,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { leaderResult } from '../runtime/rpc/protocol.ts'
+import { leaderResult } from '../runtime/rpc/completion.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { commit, need, text, git } from '../governance/git.ts'
 import {
