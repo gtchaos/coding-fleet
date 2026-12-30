@@ -147,7 +147,7 @@ ingress:
 fleet pair --origin https://fleet.example.com --allow read
 ```
 
-Without `--origin`, pairing targets the primary listener. Invitations, devices and permissions are separate for each origin. Both show the same workspace. In dual mode, `remote devices` includes each origin. Revoke by device ID from either list. Stopping Fleet Remote closes both listeners. Manually configured proxies stay in place. To disable only Cloudflare, disable its tunnel route and retain the Access policy until the hostname is no longer routed.
+Without `--origin`, pairing targets the primary listener. Invitations, devices and permissions are separate for each origin. Both show the same workspace. In dual mode, `fleet pair devices` includes each origin. Revoke by device ID from either list. Stopping Fleet Server closes both listeners. Manually configured proxies stay in place. To disable only Cloudflare, disable its tunnel route and retain the Access policy until the hostname is no longer routed.
 
 ## Manage access
 
@@ -243,9 +243,38 @@ For a project with several repositories, start `fleet serve --tailscale` in the 
 - **Projects** allows listing direct clones and selecting them at creation. **Review repositories** uses both **Projects** and **Code**. Choose a repository to compare its worktree with the starting commit and browse files at the current commit. When GitHub reports a matching PR for that branch and head, use its review links for the published changes. Open **Changes** for local edits on top.
 - The project conversation cannot authorize publication or merge for any member. Each repository needs its own governed Run for Fleet delivery.
 
-## Projects, shells and agents
+## Switch Hosts on one page
 
-Use **More → Hosts → Add host** to bookmark another Fleet HTTPS origin in this browser. Each origin has its own storage and requires its own pairing. Host switching opens that origin directly. No credential travels with the link.
+Use the same browser on a phone that can reach A, B and C over private Tailscale HTTPS. The phone connects to each Host directly. The Hosts need no access to each other. Replace the example names below with the exact lowercase HTTPS origins printed by Fleet in your tailnet, without a trailing slash.
+
+1. On A, start `fleet serve --tailscale`. Open its page on the phone. Run `fleet pair --qr --allow read` in a second terminal in the same workspace to read A's Conversations and Runs.
+2. On B, start the Server with A's page origin. In another terminal on B, issue a code for that same page. Repeat both commands on C.
+
+   ```sh
+   fleet serve --tailscale --allow-page-origin https://a.example.ts.net
+   fleet pair --page-origin https://a.example.ts.net --allow read
+   ```
+
+3. On A's page, tap the Host name at the top or **Hosts** if unpaired. Enter B's exact origin and B's code, then tap **Connect host**. Repeat for C. Adding `--qr` to the pairing command opens A's page with the destination filled in. Check it before connecting.
+4. Tap the Host name to see each workspace and its available chats, Runs and shells. **Open** changes the destination in place. Check the Host and workspace above the input before typing. Switching releases the old terminal viewer and leaves work running. Return to a Host to resume its own view and drafts.
+
+**Trust the page before granting access.** Code running on A's page can use the credentials you grant it on B and C. With `approval`, `terminal`, `--agent-policy` or `--allow-all`, compromised code on A could act as your OS account on the target. Use each Host's own page if you cannot extend that trust. A bare pairing grants status only. Each target decides its own permissions. To trust additional pages, repeat `--allow-page-origin` on that target and pair each page separately.
+
+- A loaded page can still use B and C if A goes offline. Reloading needs A again. A's page receives push notifications only from A. To enable background notifications for B, pair on B's own page.
+- Renew an existing Device on B with `fleet pair --page-origin https://a.example.ts.net --renew ID`. Use **Pair again** in the original browser. Renewal preserves permissions. A different browser or page origin needs its own pairing.
+- Restarting B without A's `--allow-page-origin` blocks requests from A. Restoring the flag lets a still-valid Device reconnect. Shells and accepted work continue. To end access permanently run `fleet pair devices` and `fleet pair revoke ID` on B.
+- **Forget** deletes that pairing and local drafts from this browser. It leaves the Device grant on the Host and keeps its shells running. Earlier bookmarks confer no access.
+
+### Check a three-Host deployment
+
+Use temporary workspaces and a phone that can reach all three HTTPS origins while the Hosts cannot reach each other. For the shell and chat checks, grant `--allow chat,create,terminal` on the test targets only if you trust A with full OS account access.
+
+1. Leave different drafts on B and C. While an agent is responding on B, create two shells in the same workspace. Run `echo B-$$` in each and compare the PIDs. Switch to C and run `echo C-$$` in its shell. Check each draft and screen when switching back.
+2. Disconnect B and keep working on C. Restart B without A's page flag and check that the page cannot read B. Restore the flag and verify the same shell PIDs, one copy of the accepted message and no repeated keystrokes.
+3. Take A offline while the page is loaded and use C. Bring A back before reloading. Verify that the selected target and shell return. Revoke the test Device on B. Check that B refuses the page and both A and C still work.
+4. Stop the remaining test shells and revoke the test Devices on their respective Hosts. Record only whether identities matched. Keep tokens, invitation codes, messages and terminal contents private.
+
+## Projects, shells and agents
 
 For more projects on one machine, configure separate origins and ports in the existing `remote` object of `~/.coding-fleet/settings.json`. Set up private HTTPS routing to the corresponding loopback listeners. Pair each project with `fleet pair --origin https://docs.example.net --qr --allow chat,create,projects,code`. The example uses placeholder hosts and local executables.
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Switch Hosts on one page](docs/remote.md#switch-hosts-on-one-page) lets a phone connect directly to several Fleet Servers on the same tailnet. Approve the exact page on each target with `fleet serve --tailscale --allow-page-origin`, then pair it with `fleet pair --page-origin`. Existing same-origin pairings continue to work.
+
 - [Fleet Server](docs/remote.md) replaces `fleet remote` with `fleet serve` and `fleet pair`. Pair each old Fleet Remote device once when switching to Fleet Server. Use `fleet pair --qr --allow read` for the previous Observe access. Bare pairing provides status only.
 
 - **Permission change.** New `fleet pair --allow-all` invitations grant every capability and the workspace Agent policy, including full OS account access. Use `--allow read,chat,create,decision,stop` to keep the previous scope. Existing Fleet Server grants keep their permissions across updates and renewals.
