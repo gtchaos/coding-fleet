@@ -94,12 +94,12 @@ export class UncertainDelivery extends Error {
     super('Fleet runtime disconnected. Check fleet inbox or history before retrying.')
   }
 }
-async function exchange(request: RpcRequest, emit?: (line: string) => void, signal?: AbortSignal) {
+async function exchange(request: RpcRequest, emit?: (line: string) => void, signal?: AbortSignal, existing = false) {
   need(process.env.FLEET_ROLE !== ':chat', 'Only a user or a Run participant may use this operation')
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')
-  const socket = await openRuntime()
+  const socket = existing ? await connect(endpoint().socket) : await openRuntime()
   const uncertain = new UncertainDelivery()
   const response = await new Promise<Reply>((resolve, reject) => {
     let text = ''
@@ -155,6 +155,23 @@ export async function callRuntime(
   const { result, socket } = await exchange(request, emit, signal)
   socket.end()
   return result
+}
+
+// Passive Server observation must never start, retry or retain a Runtime.
+export async function previewConversation(
+  workspace: RuntimeRequest<'conversation'>['workspace'],
+  grant: import('../../store/grants/repository.ts').GrantRef,
+  conversation: string,
+  signal?: AbortSignal,
+) {
+  const request: RuntimeRequest<'conversation'> = {
+    method: 'conversation',
+    workspace,
+    args: { op: 'device', grant, action: { op: 'preview', conversation } },
+  }
+  const { result, socket } = await exchange(request, undefined, signal, true)
+  socket.end()
+  return result.value
 }
 
 export async function independentTerminal(

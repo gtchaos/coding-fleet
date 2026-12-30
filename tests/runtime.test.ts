@@ -1182,3 +1182,51 @@ test('maintenance blocks daemon election and retirement drains an admitted shell
   assert.equal(receipt.status, 'ready')
   await independentTerminal(ws, { op: 'stop', terminalId: receipt.terminalId, daemonEpoch: receipt.daemonEpoch }, env)
 })
+
+test('passive Device previews never start Runtime, acquire agent access or postpone retirement', async (t) => {
+  const r = repo(t)
+  const { previewConversation } = await import('../src/runtime/rpc/client.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { conversations } = await import('../src/store/db/conversations.ts')
+  const ws = workspace(r.cwd)
+  const repoGrants = grantRepository()
+  const origin = 'https://example.test'
+  const { grant } = repoGrants.issue(
+    { origin, page: origin, host: repoGrants.initialize(), workspace: scope(ws, origin) },
+    ['read'],
+  )
+  const store = conversations(ws, 'owner')
+  const { conversation, input } = store.send({ request: 'local', body: 'Local draft' })
+  const peek = () => previewConversation(ws, grant, conversation)
+  const { socket } = endpoint()
+  await assert.rejects(peek())
+  assert.ok(!fs.existsSync(socket))
+  const url = new URL('../src/runtime/runtime.ts', import.meta.url).href
+  const runtime = spawn(
+    process.execPath,
+    ['--input-type=module', '-e', `import {serve} from ${JSON.stringify(url)};await serve(1000)`],
+    { env: r.env, cwd: r.cwd, stdio: 'ignore' },
+  )
+  t.after(() => {
+    if (runtime.exitCode === null) runtime.kill()
+  })
+  await until(() => fs.existsSync(socket), 'private socket')
+  const { acquireAgentAccess } = await import('../src/runtime/agent-access.ts')
+  const release = acquireAgentAccess('exclusive')
+  try {
+    const first = (await peek()) as { instance: string; snapshot: { last: string; state: string } }
+    assert.equal(first.snapshot.last, input)
+    assert.equal(first.snapshot.state, 'queued')
+    for (let i = 0; i < 40 && runtime.exitCode === null; i++) {
+      await delay(60)
+      await peek().catch(() => {})
+    }
+    assert.equal(runtime.exitCode, 0)
+    await assert.rejects(peek())
+    assert.ok(!fs.existsSync(socket))
+    assert.equal(store.list()[0].state, 'queued')
+  } finally {
+    release()
+  }
+})
