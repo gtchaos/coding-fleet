@@ -115,7 +115,8 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
     if (current) tokenStats = current.stats
     const lines = live?.streaming ? rowDetail(row)?.tools : current?.lines
     const tools = lines?.length ? lines : live?.streaming ? live.tools : []
-    const expanded = !!attempt && talk.expanded.has(attempt.id)
+    const activeId = live?.turnId ?? attempt?.id
+    const expanded = !!activeId && talk.expanded.has(activeId)
     const phase = live?.streaming ? live.phase : pendingTurn ? 'queued' : row.state
     const action =
       phase && !['running', 'thinking'].includes(phase) ? phase[0].toUpperCase() + phase.slice(1) : 'Working'
@@ -129,7 +130,11 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
         shortcut =
           talk.shell.history.length || talk.editor.getText()
             ? ['Ctrl+R', 'search previous prompts']
-            : row.task === 'leader' && !snapshot.title && owner && owner.attempts.length % 2 === 0
+            : row.task === 'leader' &&
+                !snapshot.title &&
+                owner &&
+                owner.attempts.length > 0 &&
+                owner.attempts.length % 2 === 0
               ? ['/rename <name>', 'find this thread later']
               : ['!', 'run a local command, e.g. !ls']
     }

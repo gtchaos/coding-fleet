@@ -842,7 +842,7 @@ test('two hosts race the first send and turn, then a restarted host recovers the
       [],
       [
         { id: receipt.input, createdAt: sent.createdAt, from: 'user', body: first.body, phase: 'settled' },
-        { id: reply, createdAt: answered.createdAt, from: 'agent', body: answer },
+        { id: reply, createdAt: answered.createdAt, from: 'agent', body: answer, replyTo: receipt.input },
       ],
       null,
     ],

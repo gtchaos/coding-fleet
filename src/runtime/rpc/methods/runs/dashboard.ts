@@ -1,3 +1,5 @@
+import { localOwner } from '../conversation.ts'
+import { conversations } from '../../../../store/db/conversations.ts'
 import { stateAccess, workspaceAccess } from '../../../../agents/doctor.ts'
 import { chatPermissions, update } from '../../../../store/settings.ts'
 import { randomUUID } from 'node:crypto'
@@ -23,6 +25,7 @@ export async function workspaceRequest(
       value: {
         ...runCatalog({ ...selectRuns(ws, undefined, true), dir: null }),
         permissions: chatPermissions(),
+        hasConversations: conversations(ws, localOwner).exists(),
         access: stateAccess(ws.home),
       },
     }

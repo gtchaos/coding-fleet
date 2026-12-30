@@ -23,7 +23,11 @@ export function chatThreads(ui: DashboardState, { create, show }: Deps) {
     const messages = (ui.snapshot.mail ?? []).filter(
       (m) => m.from === 'user' && m.to === to && ['objective', 'message'].includes(m.kind),
     )
-    return [...messages, ...talk.shell.history]
+    const prompts =
+      ui.thread?.items
+        .filter((item) => item.from === 'user')
+        .map((item) => ({ at: item.createdAt, body: item.body ?? '' })) ?? messages
+    return [...prompts, ...talk.shell.history]
       .sort((a, b) => String(a.at).localeCompare(String(b.at)))
       .map((m) => m.body)
   }

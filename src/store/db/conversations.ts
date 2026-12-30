@@ -77,14 +77,14 @@ const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','r
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,
+const timeline = `SELECT i.id,i.kind,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
   coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
   FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
   LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id
-  LEFT JOIN conversation_attempts a ON i.kind!='reply' AND a.id=i.attempt_id`
+  LEFT JOIN conversation_attempts a ON a.id=i.attempt_id`
 
 export interface ConversationItem {
   id: string
@@ -92,6 +92,7 @@ export interface ConversationItem {
   from: 'user' | 'agent' | 'work' | 'leader' | 'result'
   body?: string
   images?: number[]
+  replyTo?: string
   phase?: string
   run?: string | null
   question?: string | null
@@ -685,7 +686,7 @@ export function conversations(
               passive: row.passive !== 0,
               phase,
             }
-          if (row.kind === 'reply') return { ...item, from: 'agent', body }
+          if (row.kind === 'reply') return { ...item, from: 'agent', body, replyTo: String(row.reply_to) }
           const images: number[] = row.markers === null ? [] : JSON.parse(String(row.markers))
           return { ...item, from: 'user', body, phase, ...(images.length ? { images } : {}) }
         })
@@ -695,6 +696,12 @@ export function conversations(
   return {
     send,
     images,
+    exists() {
+      checkWorkspace()
+      return !!query((db) =>
+        db.prepare('SELECT 1 FROM conversations WHERE workspace=? AND owner=? LIMIT 1').get(scope, owner),
+      )
+    },
     binding(conversation: unknown) {
       checkWorkspace()
       need(text(conversation), 'Unknown conversation')

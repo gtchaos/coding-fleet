@@ -19,7 +19,7 @@ import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
 
 /** The person at this profile. A paired phone or a rule will be a different owner. */
-const localOwner = 'owner'
+export const localOwner = 'owner'
 
 /** What a viewer hears: the turn in progress as far as it has come, or how a turn ended. */
 export type ConversationUpdate = { stream: StreamUpdate } | TurnEnd

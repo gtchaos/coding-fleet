@@ -1,4 +1,5 @@
 import { workspace, workspaceHead } from '../store/workspace.ts'
+import { conversationClient } from '../runtime/rpc/conversation.ts'
 import { runClient, rowDetail } from '../runtime/rpc/run.ts'
 import { Sidebar, sideWidth, sidebarMin } from './sidebar.ts'
 import { choose, leaderBlockReason } from '../orchestration/leader.ts'
@@ -141,7 +142,18 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     },
   })
   const forking = !!reconnect && 'name' in reconnect
-  const run = runSession(ui, { ...host, runtime, monitor, panes, board, work, nav, decisions, forking })
+  const run = runSession(ui, {
+    ...host,
+    runtime,
+    client: conversationClient(ws),
+    monitor,
+    panes,
+    board,
+    work,
+    nav,
+    decisions,
+    forking,
+  })
   const chats = chatThreads(ui, { ...host, create: () => conversation(tui, repo, parts) })
   const status = statusLine(ui, { ...host, side, panes, run, chats, decisions, directory, branch })
   const sessions = nativeSessions(ui, { ...host, tui, runtime, monitor, panes, nav, run })
@@ -220,13 +232,14 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       talk.sync(
         ui.dir
           ? historyBlocks({ snapshot: ui.snapshot, row, head: ui.data.head }, talk.expanded, ui.absent)
-          : welcome(ui.draftAgent, ui.options.publish, access, tools.installed.length),
+          : (ui.thread?.blocks ?? welcome(ui.draftAgent, ui.options.publish, access, tools.installed.length)),
       )
       ui.renderedRow = row
     }
     talk.ask(decisions.choice())
     talk.editor.placeholder = ui.dir && row.type ? 'Message @' + row.task + '…' : 'Ask Fleet anything'
     syncLive(row, talk)
+    if (ui.thread && !side.focused && talk.scroll.isFollowingEnd) ui.thread.markRead()
     const marker = ui.unread.get(row.task)
     if (!ui.changed() && !side.focused && talk.scroll.isFollowingEnd && marker) {
       const destination = ui.dir
