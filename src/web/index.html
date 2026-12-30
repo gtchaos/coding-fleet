@@ -19,6 +19,7 @@
     <script src="/inbox.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/team.js" defer></script>
+    <script src="/client/hosts.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -31,6 +32,7 @@
         <small id="status" role="status">Connecting</small>
         <button type="button" id="search" aria-label="Search chats" hidden></button>
       </div>
+      <button id="switch-host" type="button" aria-label="Switch host" hidden></button>
     </header>
     <main>
       <form hidden>
@@ -52,6 +54,7 @@
     </div>
     <footer id="dock" hidden></footer>
     <dialog aria-labelledby="action-title"></dialog>
+    <dialog id="hosts" aria-label="Host picker"></dialog>
     <dialog id="extras" class="extras" aria-labelledby="extras-title"></dialog>
     <dialog id="preview" aria-labelledby="file-path"></dialog>
     <div role="status" id="notice" hidden></div>

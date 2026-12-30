@@ -26,7 +26,7 @@ function projectCode(root) {
     const runId = picker.value
     const previous = history.state?.codeRun === runId ? history.state.codeMember : undefined
     repos.hidden = true
-    history.replaceState({ ...history.state, codeRun: runId, codeMember: previous }, '')
+    history.replaceState(fleetTarget.state({ ...history.state, codeRun: runId, codeMember: previous }), '')
     const pending = ++seq
     panel.replaceChildren()
     add(panel, 'p', 'Reading repository…')
@@ -40,7 +40,7 @@ function projectCode(root) {
       repos.hidden = state.members.length === 1
       repos.value = state.members.includes(previous) ? previous : state.members[0]
       selection.member = repos.value
-      history.replaceState({ ...history.state, codeRun: runId, codeMember: repos.value }, '')
+      history.replaceState(fleetTarget.state({ ...history.state, codeRun: runId, codeMember: repos.value }), '')
       state = await request('repository', { ...summary, ...selection })
     }
     if (!panel.isConnected || pending !== seq) return
@@ -112,7 +112,7 @@ function projectCode(root) {
     codeSections(panel, state, runId, selection)
   }
   repos.onchange = () => {
-    history.replaceState({ ...history.state, codeRun: picker.value, codeMember: repos.value }, '')
+    history.replaceState(fleetTarget.state({ ...history.state, codeRun: picker.value, codeMember: repos.value }), '')
     load()
   }
   picker.onchange = load
@@ -310,7 +310,7 @@ async function previewFile(input) {
   add(title, 'strong', input.path).id = 'file-path'
   const info = add(title, 'small', input.head.slice(0, 8))
   const body = add(preview, 'pre', 'Reading file…', 'source')
-  history.pushState({ ...history.state, reading: true }, '')
+  history.pushState(fleetTarget.state({ ...history.state, reading: true }), '')
   preview.oncancel = (event) => {
     event.preventDefault()
     history.back()
@@ -339,53 +339,9 @@ async function previewFile(input) {
 
 function hostDirectory(parent) {
   const card = add(parent, 'section', '', 'device')
-  add(card, 'strong', location.host)
-  const key = 'fleet.hosts'
-  let saved = []
-  try {
-    saved = JSON.parse(localStorage.getItem(key) ?? '[]')
-  } catch {}
-  const list = add(card, 'div', '', 'directory')
-  function paint() {
-    list.replaceChildren()
-    for (const item of [...(data.projects ?? []), ...saved]) {
-      if (item.origin === location.origin || !/^https:\/\//.test(item.origin)) continue
-      const row = add(list, 'div', '')
-      const link = add(row, 'a', item.name + ' · ' + new URL(item.origin).host)
-      link.href = item.origin
-      link.rel = 'noreferrer noopener'
-      if (saved.includes(item))
-        button(row, 'Forget', () => {
-          saved = saved.filter((v) => v !== item)
-          localStorage.setItem(key, JSON.stringify(saved))
-          paint()
-        })
-    }
-  }
-  paint()
-  button(card, 'Add host', () => {
-    const url = window.prompt('Fleet HTTPS address. Pair separately on each host.')
-    if (!url) return
-    try {
-      const target = new URL(url)
-      if (
-        target.protocol !== 'https:' ||
-        target.username ||
-        target.password ||
-        target.hash ||
-        target.search ||
-        target.pathname !== '/'
-      )
-        throw Error()
-      const name = window.prompt('Display name', target.hostname)
-      if (!name) return
-      saved = [...saved.filter((i) => i.origin !== target.origin), { origin: target.origin, name }]
-      localStorage.setItem(key, JSON.stringify(saved))
-      paint()
-    } catch {
-      notify('Enter an HTTPS origin without a path or pairing code.')
-    }
-  })
+  add(card, 'strong', fleetTarget.load()?.info.origin ?? location.origin)
+  if (fleetTarget.suffix) button(card, 'Switch host', () => fleetHosts.open())
+  else add(card, 'p', 'Use a private Tailscale HTTPS page to pair more hosts.')
   if (data.noHead || !data.allow.includes('projects')) return
   const trees = add(parent, 'section', '', 'device')
   async function load(branch = '') {
@@ -420,9 +376,13 @@ function detachTerminal() {
 }
 function terminalView(parent) {
   detachTerminal()
-  const device = credential
+  const device = credential,
+    version = fleetTarget.generation
   const remember = (value) => fleetTarget.remember('shell', value)
-  const resource = (url, body) => fleetResource(url, body, undefined, device)
+  const resource = async (url, body) => {
+    if (version !== fleetTarget.generation) throw Error('Pairing changed')
+    return fleetResource(url, body, undefined, device)
+  }
   const info = add(parent, 'p', 'Full OS account access · shells continue until stopped.')
   const list = add(parent, 'div', '', 'device')
   const screen = add(parent, 'pre', '', 'source console')
@@ -438,7 +398,12 @@ function terminalView(parent) {
     timer,
     next = 0,
     sending = false
-  const active = (n) => n === generation && device === credential && parent.isConnected && !document.hidden
+  const active = (n) =>
+    n === generation &&
+    version === fleetTarget.generation &&
+    device === credential &&
+    parent.isConnected &&
+    !document.hidden
   const post = (target, op, body = {}) => {
     const { terminalId, ...lease } = target
     return resource('/terminals/' + terminalId + '/' + op, { ...lease, ...body })
@@ -516,6 +481,8 @@ function terminalView(parent) {
     }
   }
   async function create() {
+    // Disable the previous writer before waiting for the new shell.
+    release()
     const n = generation
     list.replaceChildren()
     const requestId = crypto.randomUUID()
@@ -638,7 +605,9 @@ function terminalView(parent) {
       result = await fleetConnection.confirm(
         () => post(lease, 'input', { sequence, input: text + key }),
         () => post(lease, 'receipt', { sequence }),
+        () => active(n),
       )
+      if (!active(n)) return
       following = fleetTerminal.next(sequence, result?.status)
       if (following !== undefined && fleetTarget.recall(receiptKey) === pending) fleetTarget.remember(receiptKey)
     } catch {}

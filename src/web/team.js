@@ -128,7 +128,7 @@ function openExtras(attach, agents) {
 }
 function openMember(id) {
   if (!data?.snapshot.runs.some((r) => r.id === id)) return
-  history.replaceState({ page: tab, run: id }, '')
+  history.replaceState(fleetTarget.state({ page: tab, run: id }), '')
   go(tab, id)
 }
 // A member opens that Run for earlier history and approvals. Only the
