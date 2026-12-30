@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { pullRequest, repo, testFolder, native, task } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
@@ -387,6 +387,14 @@ test('a local gate and its result commit together; a later Run cannot take the w
     db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_results BEGIN SELECT RAISE(ABORT,'no space'); END`),
   )
   assert.throws(() => gate(dir), /no space/)
+  const leaderEnv = { FLEET_ROLE: 'leader', FLEET_TURN: 'explaining', FLEET_RUN: basename(dir) }
+  Object.assign(r.env, leaderEnv)
+  try {
+    assert.match(r.fail('gate', '--audit-id', 'old', '--rationale', rationale).message, /current passing/)
+    assert.match(r.fail('gate', '--audit-id', auditId, '--rationale', rationale).message, /no space/)
+  } finally {
+    for (const key of Object.keys(leaderEnv)) delete r.env[key]
+  }
   assert.equal(read(dir).gated, undefined)
   assert.equal(chat.history(conversation)?.filter((x) => x.from === 'result').length, 0)
   transaction((db) => db.exec('DROP TRIGGER full;UPDATE conversations SET paused=1'))
@@ -433,7 +441,7 @@ test('a local gate and its result commit together; a later Run cannot take the w
 })
 
 test('PR-linked results remain passive, display only a matching PR number and never replay provider text', async (t) => {
-  const { chat, dir, commit, conversation } = await auditedWork(t)
+  const { chat, dir, commit, conversation, run } = await auditedWork(t)
   edit(dir, (s) => {
     s.pr = Object.assign(pullRequest({ number: 42, head: commit, url: 'private URL' }), { title: 'untrusted PR text' })
   })
@@ -443,6 +451,13 @@ test('PR-linked results remain passive, display only a matching PR number and ne
   assert.equal(item.passive, true)
   assert.equal(item.rationale, null)
   assert.equal(JSON.parse(item.body!).pr, 42)
+  const { delivery } = await import('../src/orchestration/delivery.ts')
+  const linked = { conversation, run, head: commit, number: 42, transferId: null }
+  assert.throws(() => delivery(dir, 'fix', { linked: { ...linked, head: 'old' } }), /Work or PR changed/)
+  assert.throws(() => delivery(dir, 'fix', { linked: { ...linked, run: 'other' } }), /Work item changed/)
+  transaction((db) => db.prepare('UPDATE conversations SET paused=1 WHERE id=?').run(conversation))
+  assert.throws(() => delivery(dir, 'fix', { linked }), /paused/)
+  chat.resume(conversation)
   assert.doesNotMatch(item.body!, /untrusted|private/)
   assert.deepEqual(chat.work(), [])
   assert.equal(chat.claim(conversation), undefined)
@@ -566,7 +581,20 @@ test('a linked leader queues one attributed owner question; answering it targets
   transaction((db) => db.exec('DROP TRIGGER full'))
   const question = ask().id
   assert.equal(ask().id, question)
+  const original = r.env
+  Object.assign(original, { FLEET_ROLE: 'leader', FLEET_TURN: 'warm', FLEET_RUN: basename(dir) })
+  try {
+    assert.equal(r.call('ask', 'Which API?', '--owner', '--key', 'ask').id, question)
+    original.FLEET_ROLE = ':chat'
+    assert.match(JSON.stringify(r.fail('ask', 'Attempt', '--owner', '--key', 'bad')), /Conversation agents/)
+  } finally {
+    delete original.FLEET_ROLE
+    delete original.FLEET_TURN
+    delete original.FLEET_RUN
+  }
   const other = callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which version?', 'second')).id
+  const openQuestions = () => chat.linked(conversation).runs!.map((r) => r.questions.map((q) => q.id))
+  assert.deepEqual(openQuestions(), [[question, other], []])
   edit(dir, (s) => {
     assert.ok(s.leader)
     s.leader.state = 'idle'
@@ -605,6 +633,7 @@ test('a linked leader queues one attributed owner question; answering it targets
   assert.throws(() => answer({ question: read(dir).mail[0].id }), /Unknown or answered/)
   const receipt = answer()
   assert.deepEqual(answer(), receipt)
+  assert.deepEqual(openQuestions(), [[other], []])
   assert.throws(() => answer({ request: 'again' }), /Unknown or answered/)
   assert.throws(() => answer({ question: undefined }), /different event/)
   assert.equal(read(dir).mail.at(-1)?.reply, question)

@@ -95,6 +95,7 @@ export class UncertainDelivery extends Error {
   }
 }
 async function exchange(request: RpcRequest, emit?: (line: string) => void, signal?: AbortSignal) {
+  need(process.env.FLEET_ROLE !== ':chat', 'Only a user or a Run participant may use this operation')
   const id = randomUUID()
   const line = JSON.stringify({ id, request }) + '\n'
   need(Buffer.byteLength(line) <= requestLimit, 'Fleet request too large')

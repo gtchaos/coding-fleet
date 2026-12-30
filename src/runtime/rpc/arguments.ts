@@ -24,13 +24,25 @@ export type MailboxArgs = {
   inbox: { id?: string; take?: boolean; pending?: boolean; limit?: string; ack?: string[] }
   ack: { messageIds: string[] }
   send: (Instruction & { note?: never }) | { note: string; message?: never }
-  ask: GateOptions & { human?: boolean; timeout: number }
+  ask: GateOptions & { owner?: boolean; human?: boolean; timeout: number }
   reply: { message: string }
   gates: { sub?: undefined } | ({ sub: 'create'; message: string } & GateOptions) | { sub: 'resolve'; message: string }
 }
 
 type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
+  | { op: 'mode'; mode: import('../../store/settings.ts').WorkMode; agent?: Route }
+  | ({ op: 'workPlan'; request: string } & Bound)
+  | ({ op: 'startWork'; request: string; goal: string; base: string; vendors?: string } & Bound)
+  | ({
+      op: 'followWork'
+      run: string
+      request: string
+      transferId: string | null
+      question?: string
+      body: string
+    } & Bound)
+  | ({ op: 'linked'; previous?: string } & Bound)
   | { op: 'rename'; conversation: string; title: string }
   | { op: 'binding' | 'summary'; conversation: string }
   | { op: 'list' }
@@ -128,6 +140,7 @@ export type OperationArgs = {
       once?: boolean
     }
   pr: {
+    linked?: { conversation: string; run: string; head: string; number: number; transferId: string | null }
     base?: string
     draft?: boolean
     title?: string
@@ -143,7 +156,7 @@ export type OperationArgs = {
   finish: Target & { timeout: number }
   cleanup: { retained?: boolean }
   bind: { brief: string; session: string; tokens?: string; model?: string; effort?: string; ack?: string[] }
-  gate: Record<string, never>
+  gate: { auditId?: string; rationale?: string }
   audit: { review?: string; timeout: number; once?: boolean; design?: boolean }
   notify: { preview: true } | { preview?: false; words: string[]; chat?: boolean; revision?: string }
   notice: Notice

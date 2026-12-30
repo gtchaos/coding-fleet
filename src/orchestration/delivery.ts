@@ -1,4 +1,6 @@
-import { requirePlan } from '../store/workspace.ts'
+import { type FollowUp, conversations } from '../store/db/conversations.ts'
+import { runId } from '../store/db/runs/run-store.ts'
+import { workspace, requirePlan } from '../store/workspace.ts'
 import type { Fields, Run, Publication, PullRequest } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
@@ -114,6 +116,26 @@ export function delivery(
   const automatic = s.autoPublish === 'merge'
   if (automatic) need(!allow && action !== 'fix', 'Automatic follow-up owns PR repair and publication')
   const head = commit(s.root, s.ref)
+  let follow: FollowUp | undefined
+  if (a.linked) {
+    const target = a.linked
+    need(action === 'fix' && target.run === runId(dir), 'Work item changed')
+    const store = conversations(workspace(s.root), 'owner')
+    const request = 'pr-fix:' + target.run + ':' + head
+    need(store.list(target.conversation)[0]?.paused === false, 'Conversation paused')
+    const { target: origin } = store.follow(target.conversation, target.run, request)
+    follow = { ...origin, repair: { number: target.number, head } }
+    const link = store.linked(target.conversation).runs?.find((r) => r.run === target.run)
+    need(
+      link &&
+        !link.archived &&
+        link.transferId === target.transferId &&
+        link.pr?.head === head &&
+        target.head === head &&
+        link.pr.number === target.number,
+      'Work or PR changed. Reopen repair.',
+    )
+  }
   function verify() {
     const g = gate(dir)
     const state = read(dir)
@@ -263,7 +285,13 @@ export function delivery(
         const prior = s.mail?.find((m) => m.from === 'user' && m.key === key)
         need(prior?.turn && s.leader.state === 'idle', 'Wait for the original repair request to finish')
       }
-      const m = send(dir, 'leader', body, { key: key + (a.retry ? '-retry' : '') })
+      const m = send(
+        dir,
+        'leader',
+        body,
+        { key: key + (a.retry ? '-retry' : ''), transferId: a.linked?.transferId },
+        follow,
+      )
       if (!m.duplicate) background(dir, 'wake')
       result.action = m.duplicate ? 'already requested' : 'queued'
     } else result.action = 'Give this to the original host: ' + body

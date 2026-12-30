@@ -8,7 +8,7 @@ import { need } from '../../../governance/git.ts'
 import type { Run, NewRun } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
-import { checkFollowUp, linkWork, recordFollowUp, recordWorkResult } from '../conversations.ts'
+import { checkFollowUp, linkedConversation, linkWork, recordFollowUp, recordWorkResult } from '../conversations.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
@@ -70,7 +70,10 @@ export function snapshot(db: DatabaseSync, dir: string, mail: Projection, reques
     tasks: loadTasks(db, row.id),
     mail: mail === 'none' ? [] : loadMessages(db, row.id, filter),
   }
-  if (row.launch_key !== null) state.startRequest = { key: row.launch_key, request: row.launch_request }
+  if (row.launch_key !== null) {
+    state.startRequest = { key: row.launch_key, request: row.launch_request }
+    if (row.launch_key.startsWith('work:') && linkedConversation(db, row.id)) state.startRequest.linked = true
+  }
   if (replay) need(state.mail.length === 1 && state.mail[0].key === request?.key, 'Receipt result unavailable')
   return { id: String(row.id), state, revision: Number(row.revision), replay, follow: request?.follow }
 }

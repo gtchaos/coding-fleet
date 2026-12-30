@@ -237,7 +237,12 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       ui.renderedRow = row
     }
     talk.ask(decisions.choice())
-    talk.editor.placeholder = ui.dir && row.type ? 'Message @' + row.task + '…' : 'Ask Fleet anything'
+    talk.editor.placeholder =
+      ui.dir && row.type
+        ? 'Message @' + row.task + '…'
+        : ui.dir
+          ? 'Ask Fleet anything'
+          : 'Ask Fleet anything · ' + ((ui.thread?.workMode ?? ui.catalog.workMode) === 'workers' ? 'Workers' : 'Self')
     syncLive(row, talk)
     if (ui.thread && !side.focused && talk.scroll.isFollowingEnd) ui.thread.markRead()
     const marker = ui.unread.get(row.task)

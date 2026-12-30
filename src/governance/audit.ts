@@ -387,11 +387,12 @@ export function requireDetached(s: Run) {
   need(!(s.leader && attached(s.leader)) && !s.tasks.some(attached), 'Release attached sessions before delivery')
 }
 
-export function gate(dir: string) {
+export function gate(dir: string, expectedAudit?: string) {
   const s = read(dir)
   requirePlan(s)
   const head = commit(s.root, s.ref),
     a = s.audits.at(-1)
+  need(expectedAudit === undefined || expectedAudit === a?.id, 'Audit changed')
   need(!a?.plan, 'Require independent code review after design review')
   const protectedChange = inspect(s, head)
   need(a?.commit === head && validChecks(s, a), 'Missing, stale or failed audit')

@@ -1,7 +1,7 @@
 import { localOwner } from '../conversation.ts'
 import { conversations } from '../../../../store/db/conversations.ts'
 import { stateAccess, workspaceAccess } from '../../../../agents/doctor.ts'
-import { chatPermissions, update } from '../../../../store/settings.ts'
+import { settings, chatPermissions, update } from '../../../../store/settings.ts'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../../../../governance/git.ts'
 import { runCatalog, createRun, chatSendLeader, send } from '../../../../orchestration/leader.ts'
@@ -20,15 +20,18 @@ export async function workspaceRequest(
   signal: AbortSignal,
 ): Promise<RuntimeResult> {
   if (method === 'access') return { value: workspaceAccess(ws, a.committed) }
-  if (method === 'catalog')
+  if (method === 'catalog') {
+    const profile = settings()
     return {
       value: {
         ...runCatalog({ ...selectRuns(ws, undefined, true), dir: null }),
-        permissions: chatPermissions(),
+        permissions: profile.chatPermissions,
+        workMode: profile.workMode ?? 'self',
         hasConversations: conversations(ws, localOwner).exists(),
         access: stateAccess(ws.home),
       },
     }
+  }
   if (method === 'usage') {
     const scope = a.scope ?? 'project'
     need(scope === 'global' || scope === 'project', 'Unknown usage scope')

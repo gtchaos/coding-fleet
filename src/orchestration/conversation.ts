@@ -84,7 +84,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     }
   }
 
-  async function open(conversation: string, auto: boolean, old?: string) {
+  async function open(conversation: string, auto: boolean, workers: boolean, old?: string) {
     need(scope === storage(), 'Native storage changed')
     const current = sessions.get(conversation)
     if (current && !current.live.closed && old && current.live.sessionId === old) return current.live
@@ -116,6 +116,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
           old,
           token,
           auto,
+          workers,
           signal,
           onSpawn(pid) {
             // Resume may be cancelled before the CLI returns a LiveSession.
@@ -204,7 +205,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       } catch {
         // A lost viewer cannot strand a claim.
       }
-      if (!supportsLive(agent)) {
+      if (!supportsLive(agent) && claim.workMode !== 'workers') {
         const controller = new AbortController()
         const abort = () => controller.abort()
         background.set(conversation, controller)
@@ -311,7 +312,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     let images
     try {
       images = store.images(claim)
-      live = await open(conversation, claim.auto, claim.session)
+      live = await open(conversation, claim.auto, claim.workMode === 'workers', claim.session)
       need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
       // Stopped before anything was sent: the agent never sees this input.
       if (stopped()) throw new TurnStopped()
@@ -357,7 +358,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
             shown(view?.onDelta)(text)
           },
           async permit(request, withdrawn) {
-            if (stopped() || !identified(attempt) || withdrawn.aborted) return
+            if (claim.workMode === 'workers' || stopped() || !identified(attempt) || withdrawn.aborted) return
             const automatic = claim.auto ? autoAllow(request) : undefined
             const choice = automatic ?? (await view?.permit?.(request, withdrawn))
             if (!stopped() && identified(attempt) && !withdrawn.aborted) return choice
@@ -391,7 +392,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
 
   function settle(
     claim: NonNullable<ReturnType<typeof store.claim>>,
-    result: { answer: string; tokens?: number },
+    result: { answer: string; tokens?: number; proposal?: true },
     confirmed?: string,
   ) {
     const { conversation } = claim
@@ -403,7 +404,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     const persist = () => {
       let reply
       try {
-        reply = store.settle(claim, body, tokens, confirmed)
+        reply = store.settle(claim, body, tokens, confirmed, result.proposal)
       } catch (error) {
         if (error instanceof SessionConflict) failed(conversation, () => store.hold(claim, 'mismatch'), error)
         throw error

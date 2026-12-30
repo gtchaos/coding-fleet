@@ -11,6 +11,7 @@ import type { HostRequest, RuntimeResult } from '../protocol.ts'
 import { captureNotice } from './messaging/mailbox.ts'
 
 export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResult | Promise<RuntimeResult> {
+  need(!('env' in req) || req.env.FLEET_ROLE !== ':chat', 'Conversation agents cannot operate on Runs')
   if (req.method === 'operation') return foreground(req, signal)
   need(text(req.dir), 'Missing Run directory')
   if (req.method === 'terminal') {

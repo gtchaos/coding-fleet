@@ -43,6 +43,7 @@ export function composer(
       ? { ...ui.options, run: undefined, publish: undefined, key: undefined }
       : { ...ui.options, run: undefined }
     const draft = ui.blank && !fresh ? ui.conversations.get(ui.chat) : undefined
+    const workMode = ui.catalog.workMode ?? 'self'
     function start(permissions: 'ask' | 'auto', remember = false) {
       const selected = agent ?? choose(ui.repo, { ...opts, catalog: ui.catalog })
       if (kind === 'conversation' && tools.allowed.length && !tools.allowed.includes(selected.vendor))
@@ -55,10 +56,11 @@ export function composer(
           try {
             if (kind === 'conversation') {
               const options = {
+                workMode,
                 permissions,
                 remember,
                 timeout: opts.timeout,
-                defaultPermissions: !remember && !opts.permissions,
+                defaultPermissions: workMode === 'self' && !remember && !opts.permissions,
               }
               const receipt = await run.client.send(goal, { agent: selected, options }, undefined, images)
               committed()
@@ -107,6 +109,7 @@ export function composer(
         },
       )
     }
+    if (kind === 'conversation' && workMode === 'workers') return start('ask')
     const permissions = ui.options.permissions ?? (choosePermissions ? undefined : ui.catalog.permissions)
     if (permissions) return start(permissions)
 

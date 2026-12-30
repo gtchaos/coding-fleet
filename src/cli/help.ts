@@ -102,7 +102,7 @@ export const commands: Record<string, CommandSpec> = {
   history: spec('Private evidence and audit history'),
   report: spec('Show commit checks, review, authorization and blockers'),
   ack: spec('Confirm processed events together', 'ID [ID ...]'),
-  ask: spec('Wait for a decision', 'TEXT', 'human approval option key timeout'),
+  ask: spec('Ask a decision or leave a leader question', 'TEXT', 'owner human approval option key timeout'),
   reply: spec('Answer a question', 'ID', 'message'),
   wake: spec('Drain pending leader events'),
   dispatch: spec('Launch a worker', 'TASK', 'wait verify-only timeout once dispatch'),
@@ -115,7 +115,7 @@ export const commands: Record<string, CommandSpec> = {
   cleanup: spec('Remove an integrated task worktree and the ones its handoffs left', 'TASK', 'retained'),
   verify: spec('Verify changed paths and policy', '', 'base head worktree protect'),
   audit: spec('Run checks and peer review', '', 'review timeout once design'),
-  gate: spec('Require current passing evidence'),
+  gate: spec('Require current passing evidence', '', 'audit-id rationale'),
   approve: spec('Approve a protected commit', '', 'commit reason'),
   repair: spec('Add scoped work', '', 'plan commit reason'),
 }
@@ -183,7 +183,7 @@ const examples: Record<string, string[]> = {
   ],
 }
 export const bool = new Set(
-  'confirm design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped human managed tailscale qr allow-all'.split(
+  'confirm design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped owner human managed tailscale qr allow-all'.split(
     ' ',
   ),
 )
@@ -195,6 +195,8 @@ const labels: Record<string, string> = {
   resume: 'ID',
   session: 'ID',
   attempt: 'ID',
+  'audit-id': 'ID',
+  rationale: 'TEXT',
   tail: 'LINES',
   limit: 'COUNT',
   channel: Object.keys(channels)

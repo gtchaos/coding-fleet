@@ -1,5 +1,5 @@
 import type { conversationClient } from '../../runtime/rpc/conversation.ts'
-import type { ConversationItem, ConversationSummary } from '../../store/db/conversations.ts'
+import type { LinkedWork, ConversationItem, ConversationSummary } from '../../store/db/conversations.ts'
 import type { LiveStreamState } from '../../orchestration/live-stream.ts'
 import type { Block } from '../chat.ts'
 import { clean } from '../format.ts'
@@ -9,12 +9,42 @@ import type { pendingWork } from './work.ts'
 
 type Client = ReturnType<typeof conversationClient>
 
-function transcript(items: ConversationItem[]): Block[] {
+export function progress(run: LinkedWork) {
+  const parts = [run.archived ? 'archived' : run.state]
+  if (run.decision) parts.push('Decision required · open /work')
+  if (run.tasks) parts.push(run.done + '/' + run.tasks + ' tasks')
+  if (run.audit) parts.push('Review ' + run.audit)
+  if (run.pr) parts.push('PR #' + run.pr.number)
+  if (run.questions.length) parts.push('Waiting for /answer')
+  return parts.join(' · ')
+}
+
+function resultText(item: ConversationItem) {
+  const raw = item.body ?? ''
+  try {
+    const result = JSON.parse(raw)
+    if (result.outcome === 'gate_passed')
+      return [
+        result.objective,
+        'Gate passed · ' + result.checksPassed + ' checks · ' + result.commit,
+        result.pr ? 'PR #' + result.pr : '',
+        item.rationale ? 'Leader note · ' + item.rationale : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+  } catch {
+    /* A removed Run can leave an empty reference. */
+  }
+  return raw
+}
+
+function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
   const replies = new Map(items.filter((item) => item.replyTo).map((item) => [item.replyTo, item]))
   const blocks: Block[] = []
   let busy = false
   for (const item of items) {
     if (item.replyTo) continue
+    const linked = item.run ? runs.find((r) => r.run === item.run) : undefined
     const mine = item.from === 'user'
     const late = busy && mine && !item.phase
     if (item.phase === 'claimed' || item.phase === 'submitting' || (mine && !item.phase)) busy = true
@@ -28,7 +58,10 @@ function transcript(items: ConversationItem[]): Block[] {
             : ''
     const held = item.phase === 'uncertain' || item.phase === 'mismatch'
     const head = label
-      ? label + ' · ' + (item.run ?? 'Removed Run')
+      ? label +
+        ' · ' +
+        (linked?.name ?? item.run ?? 'Removed Run') +
+        (item.question && linked?.questions.some((q) => q.id === item.question) ? ' · /answer' : '')
       : held
         ? 'Reply unconfirmed'
         : item.phase === 'abandoned'
@@ -41,13 +74,24 @@ function transcript(items: ConversationItem[]): Block[] {
       head,
       mine,
       late,
-      body: item.body ?? '',
+      body:
+        item.from === 'work' && linked
+          ? linked.objective + '\n' + progress(linked)
+          : item.from === 'result'
+            ? resultText(item)
+            : (item.body ?? ''),
       images: item.images,
-      markdown: !mine,
+      markdown: !mine && !label,
       error: held,
     })
     const reply = replies.get(item.id)
-    if (reply) blocks.push({ id: reply.id, head: '', body: reply.body ?? '', markdown: true })
+    if (reply)
+      blocks.push({
+        id: reply.id,
+        head: reply.proposal ? 'Proposed work · /work to review' : '',
+        body: reply.body ?? '',
+        markdown: true,
+      })
   }
   return blocks
 }
@@ -63,6 +107,24 @@ export function conversationScreen(
   const id = saved.conversation
   let connection: Awaited<ReturnType<Client['watch']>> | undefined
   let revision = 0
+  let version: string | undefined
+  let timer: NodeJS.Timeout | undefined
+  function poll() {
+    clearTimeout(timer)
+    if (disposed || screen.disconnected || !screen.items.some((item) => item.from === 'work' && item.run)) return
+    timer = setTimeout(async () => {
+      const current = revision
+      try {
+        const update = await client.linked(id, version)
+        if (!disposed && current === revision && update.runs) await reload()
+      } catch (error) {
+        if (current === revision && !screen.disconnected) problem(error)
+      } finally {
+        poll()
+      }
+    }, 1500)
+    timer.unref()
+  }
   let turn: string | undefined
   let paused = saved.paused
   let pending: string | undefined
@@ -83,7 +145,11 @@ export function conversationScreen(
       if (!disposed && current === revision) throw error
     }
   }
-  async function loadHistory(current: number) {
+  async function loadHistory(current: number, withWork = version !== undefined): Promise<void> {
+    // Observe the Run version first so a result arriving during pagination
+    // always invalidates this view on the next poll.
+    const linked = withWork ? await client.linked(id) : undefined
+    if (disposed || current !== revision) return
     const items: ConversationItem[] = []
     let before: string | undefined
     let unread: string | undefined
@@ -96,13 +162,16 @@ export function conversationScreen(
       if (batch.length < 100) break
       before = batch[0].id
     }
+    if (!withWork && items.some((item) => item.from === 'work' && item.run)) return loadHistory(current, true)
     const held = items.some((i) => i.phase === 'uncertain' || i.phase === 'mismatch')
       ? (await client.list()).held.find((h) => h.conversation === id)
       : undefined
     if (disposed || current !== revision) return
     pending = held?.attempt
     screen.items = items
-    screen.blocks = transcript(items)
+    version = linked?.version
+    screen.blocks = transcript(items, linked?.runs ?? [])
+    poll()
     read = unread
       ? items.findLast(
           (i) => i.from === 'agent' || (i.from === 'leader' && i.question) || (i.from === 'result' && i.audit),
@@ -139,6 +208,7 @@ export function conversationScreen(
       turn = undefined
       screen.stream = undefined
       screen.disconnected = true
+      clearTimeout(timer)
       read = undefined
       // Invalidate in-flight reads. The Runtime that would answer another read
       // may itself be shutting down. Reconcile history on explicit reconnect.
@@ -194,6 +264,7 @@ export function conversationScreen(
   const screen = {
     id,
     title: saved.title,
+    workMode: saved.workMode ?? 'self',
     get queued(): boolean {
       return !paused && !pending && screen.items.some((i) => i.from === 'user' && (!i.phase || i.phase === 'claimed'))
     },
@@ -222,6 +293,7 @@ export function conversationScreen(
     },
     leave() {
       disposed = true
+      clearTimeout(timer)
       connection?.detach()
     },
   }

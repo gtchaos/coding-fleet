@@ -62,7 +62,8 @@ interface Start {
   cmd: string
   dir: string
   options: Fields
-  catalog: Partial<Pick<Catalog, 'permissions' | 'hasConversations'>> & Pick<Catalog, 'names' | 'prior' | 'access'>
+  catalog: Partial<Pick<Catalog, 'workMode' | 'permissions' | 'hasConversations'>> &
+    Pick<Catalog, 'names' | 'prior' | 'access'>
   draftAgent?: Route
   saved?: { state: Run; next: View }
 }

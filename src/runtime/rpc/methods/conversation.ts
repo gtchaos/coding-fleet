@@ -1,5 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import type { Socket } from 'node:net'
+import { requireWorkers } from '../../../agents/live.ts'
+import { update } from '../../../store/settings.ts'
 import { stateAccess } from '../../../agents/doctor.ts'
 import { vendorList } from '../../../agents/agents.ts'
 import { adapters } from '../../../agents/adapters.ts'
@@ -15,7 +17,10 @@ import {
   type StreamUpdate,
 } from '../../../orchestration/live-stream.ts'
 import { conversations } from '../../../store/db/conversations.ts'
-import { workspace } from '../../../store/workspace.ts'
+import path from 'node:path'
+import { withWriteSlot } from '../../../store/lock.ts'
+import { id } from '../../../store/store.ts'
+import { requireProject, workspaceHead, workspace } from '../../../store/workspace.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
@@ -139,16 +144,69 @@ function bound(store: ReturnType<typeof conversations>, conversation: unknown, s
 }
 
 /** Everything a person asks of a conversation. A change that can free queued input wakes the host, watched or not. */
-export function conversationRequest(
+export async function conversationRequest(
   { workspace: ws, args: a }: RuntimeRequest<'conversation'>,
+  signal: AbortSignal,
   env?: NodeJS.ProcessEnv,
-): RuntimeResult {
+): Promise<RuntimeResult> {
   const store = conversations(ws, localOwner)
   function rouse(conversation: string) {
     need(env, 'Missing caller environment')
     wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
   }
   switch (a.op) {
+    case 'mode': {
+      need(a.mode === 'self' || a.mode === 'workers', 'Invalid work mode')
+      if (a.mode === 'workers') {
+        requireWorkers(a.agent)
+        requireProject(ws)
+      }
+      update((profile) => {
+        profile.workMode = a.mode
+      })
+      return { value: a.mode }
+    }
+    case 'linked': {
+      bound(store, a.conversation, a.storage)
+      const snapshot = store.linked(a.conversation, a.previous)
+      return { value: snapshot }
+    }
+    case 'workPlan': {
+      const saved = bound(store, a.conversation, a.storage)
+      need(saved.route, 'Unknown agent')
+      requireProject(ws)
+      const base = workspaceHead(ws)
+      store.origin(a.conversation, a.request, base)
+      return { value: { base, agent: savedRoute(saved.route) } }
+    }
+    case 'startWork':
+    case 'followWork': {
+      need(env, 'Missing caller environment')
+      const saved = bound(store, a.conversation, a.storage)
+      need(saved.route, 'Unknown agent')
+      const agent = savedRoute(saved.route)
+      need(agent.tool !== 'native' && Object.hasOwn(adapters, agent.tool), 'Unknown agent')
+      const { startWork, followWork } = await import('../../../orchestration/leader.ts')
+      if (a.op === 'followWork') {
+        const { name } = store.follow(a.conversation, a.run, a.request)
+        const dir = path.join(ws.home, id(name))
+        const value = await withWriteSlot(dir, () => followWork(ws.root, localOwner, a), signal)
+        return { value, runId: value.run, wake: dir }
+      }
+      const value = await startWork(
+        ws.root,
+        localOwner,
+        { ...a, agent: agent.tool },
+        {
+          home: ws.home,
+          agent,
+          vendors: a.vendors,
+          authorize: () => bound(store, a.conversation, a.storage),
+        },
+      )
+      const { name } = store.follow(a.conversation, value.run, a.request)
+      return { value, runId: value.run, wake: path.join(ws.home, id(name)) }
+    }
     case 'rename':
       return { value: store.rename(a.conversation, a.title) }
     case 'summary':
@@ -205,6 +263,14 @@ export function conversationRequest(
       need(text(binding?.route) && text(binding?.storage), 'Unknown agent')
       const agent = savedRoute(binding.route)
       need(Object.hasOwn(adapters, agent.tool), 'Unknown agent')
+      if (a.options?.workMode === 'workers') {
+        requireWorkers(agent)
+        need(
+          ws.repository && workspaceHead(ws),
+          'Workers needs a committed Git base. Choose /mode self to edit in a folder.',
+        )
+        requireProject(ws)
+      }
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
       const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send({

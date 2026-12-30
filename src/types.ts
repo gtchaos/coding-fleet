@@ -419,7 +419,7 @@ export interface Run extends Partial<RunPlan> {
   root: string
   base: string
   updated: string
-  startRequest?: Omit<StartRequest, 'origin'>
+  startRequest?: Omit<StartRequest, 'origin'> & { linked?: true }
   project?: import('./orchestration/project.ts').ProjectTask
   remoteTeam?: string
 

@@ -9,6 +9,10 @@ import { repo, cli, sid, openScreen, typesKeys, task, until } from './helpers.ts
 import { reviewAction, unwatched } from '../src/orchestration/follow-pr.ts'
 import { pollView, view } from '../src/store/view.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
+import { conversations, linkWork } from '../src/store/db/conversations.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { transaction } from '../src/store/db/orchestration-connection.ts'
+import { runId } from '../src/store/db/runs/run-store.ts'
 import { checks } from '../src/integrations/github.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'
@@ -465,28 +469,52 @@ test('grant wakes the original leader to publish one draft on the exact head', a
   assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
 })
 
-test('fix wakes the original managed session once per PR head and does not publish', async (t) => {
-  const r = fixture(t)
-  r.audit()
-  r.call('pr', 'create')
-  r.patch({ reviewDecision: 'CHANGES_REQUESTED' })
-  managed(r)
-  assert.equal(r.call('pr', 'fix').action, 'queued')
-  assert.equal(r.call('pr', 'fix').action, 'already requested')
-  const idleAfter = (count: number) =>
-    until(
-      () => r.history().leader,
-      'leader idle after run ' + count,
-      (c) => c.attempts.length === count && c.state === 'idle',
-    )
-  const c = await idleAfter(2)
-  assert.equal(c.attempts[1].evidence, 'confirmed')
-  assert.equal(r.call('pr', 'fix', '--retry').action, 'queued')
-  await idleAfter(3)
-  assert.equal(r.call('pr', 'fix', '--retry').action, 'already requested')
-  assert.equal(r.history().leader.attempts.length, 3)
-  assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
-})
+for (const first of ['CLI', 'Conversation'] as const)
+  test(first + ' fix wakes the original managed session once per PR head and does not publish', async (t) => {
+    const r = fixture(t)
+    r.audit()
+    r.call('pr', 'create')
+    r.patch({ reviewDecision: 'CHANGES_REQUESTED' })
+    managed(r)
+    const ws = workspace(r.cwd)
+    const dir = path.join(ws.home, 'demo')
+    const run = runId(dir)
+    const store = conversations(ws, 'owner')
+    const { conversation } = store.send({ request: 'message', body: 'test' })
+    const origin = store.origin(conversation, 'work', r.base)
+    transaction((db) => linkWork(db, origin, run))
+    const fix = async () => {
+      const { value } = await callRuntime({
+        method: 'operation',
+        cwd: r.cwd,
+        env: r.env,
+        op: 'pr',
+        dir,
+        runId: run,
+        sub: 'fix',
+        args: { linked: { conversation, run, head: r.head, number: 42, transferId: null } },
+      })
+      return (value as { action: string }).action
+    }
+    assert.equal(first === 'CLI' ? r.call('pr', 'fix').action : await fix(), 'queued')
+    assert.equal(await fix(), 'already requested')
+    assert.equal(r.call('pr', 'fix').action, 'already requested')
+    const idleAfter = (count: number) =>
+      until(
+        () => r.history().leader,
+        'leader idle after run ' + count,
+        (c) => c.attempts.length === count && c.state === 'idle',
+      )
+    const c = await idleAfter(2)
+    assert.equal(c.attempts[1].evidence, 'confirmed')
+    if (first === 'CLI') {
+      assert.equal(r.call('pr', 'fix', '--retry').action, 'queued')
+      await idleAfter(3)
+      assert.equal(r.call('pr', 'fix', '--retry').action, 'already requested')
+      assert.equal(r.history().leader.attempts.length, 3)
+    }
+    assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
+  })
 
 test('leader needs a human one-shot grant bound to audit, head and draft', (t) => {
   const r = fixture(t)

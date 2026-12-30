@@ -21,9 +21,10 @@ import { workspace } from '../src/store/workspace.ts'
 // A chat agent that starts each reply at once. The test says when turn n ends: a file named finish+n completes
 // it, and finish+n+'x' takes the agent down in the middle of it. A 'deaf' one ignores a request to interrupt
 // its turn, and a 'slow' one opens no session until finish+'start' exists.
-const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'deaf' | 'slow') => String.raw`
+const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'deaf' | 'slow' | 'linked') => String.raw`
   const fs=require('fs'), rl=require('readline')
-  if(process.argv[2]!=='app-server'||process.env.FLEET_ROLE!==':chat'||process.env.FLEET_RUN) process.exit(9)
+  const leader=${fate === 'linked'}&&process.env.FLEET_ROLE==='leader'&&process.env.FLEET_RUN
+  if(process.argv[2]!=='app-server'||(!leader&&(process.env.FLEET_ROLE!==':chat'||process.env.FLEET_RUN))) process.exit(9)
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
   let n=0, running
   // Something an agent starts can outlive it and keep its output open.
@@ -1265,4 +1266,180 @@ test('a plain first message saves only a Conversation and /resume finds its edit
   assert.deepEqual(r.call('list'), [])
   screen.type('\x04')
   assert.equal(await screen.exited, 0)
+})
+
+test('linked work checks the approved base and routes each follow-up to its own Run', async (t) => {
+  const { r, agent, finish } = setup(t)
+  const git = (...args: string[]) => r.git(r.cwd, ...args)
+  git('init', '-q')
+  const commit = () =>
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'base')
+  commit()
+  const ws = workspace(r.cwd)
+  const client = conversationClient(ws)
+  fs.writeFileSync(finish + '1', '')
+  const { conversation } = await client.send('private chat', { agent })
+  const stale = await client.workPlan(conversation)
+  commit()
+  await assert.rejects(client.startWork(stale, 'obsolete'), /base changed/)
+  const plan = await client.workPlan(conversation)
+  const first = await client.startWork(plan, 'First goal')
+  assert.deepEqual(await client.startWork(plan, 'First goal'), { ...first, duplicate: true })
+  const second = await client.startWork(await client.workPlan(conversation), 'Second goal')
+  const snapshot = await client.linked(conversation)
+  assert.deepEqual(
+    snapshot.runs?.map((r) => [r.run, r.objective]),
+    [
+      [first.run, 'First goal'],
+      [second.run, 'Second goal'],
+    ],
+  )
+  assert.equal((await client.linked(conversation, snapshot.version)).runs, undefined)
+  const a = snapshot.runs![0]
+  await assert.rejects(client.followWork(conversation, { ...a, transferId: 'stale' }, 'bad'), /Leader changed/)
+  const release = acquire(path.join(ws.home, a.name), 'writing')!
+  const waiting = client.followWork(conversation, a, 'only for A', undefined, 'specific')
+  try {
+    // Keep the Run busy until the same Runtime answers an independent request.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    assert.equal((await client.summary(conversation))?.conversation, conversation)
+  } finally {
+    release()
+  }
+  const reply = await waiting
+  assert.equal(reply.run, first.run)
+  assert.deepEqual(await client.followWork(conversation, a, 'only for A', undefined, 'specific'), reply)
+  const { read } = await import('../src/store/store.ts')
+  for (const [index, run] of snapshot.runs!.entries()) {
+    const state = read(path.join(ws.home, run.name))
+    assert.equal(state.permissions, 'ask')
+    assert.deepEqual(
+      state.mail.map((m) => m.body),
+      index ? ['Second goal'] : ['First goal', 'only for A'],
+    )
+  }
+  assert.equal((await client.history(conversation)).items.filter((item) => item.from === 'work').length, 2)
+})
+
+test('Workers pins a restricted chat across mode changes and only a structured reply proposes work', async (t) => {
+  const { r, agent } = setup(t)
+  const flags = path.join(r.tmp, 'flags')
+  r.stub(
+    'claude',
+    `const args=process.argv,send=v=>console.log(JSON.stringify(v))
+ const session_id=args[args.indexOf(args.includes('--resume')?'--resume':'--session-id')+1]
+ if(process.env.FLEET_ROLE!==':chat')process.exit(9)
+ require('fs').writeFileSync(${JSON.stringify(flags)},JSON.stringify(args))
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ const m=JSON.parse(line)
+ if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
+ if(m.type==='control_response'){
+   if(m.response?.response?.behavior!=='deny')process.exit(3)
+   return send({type:'result',session_id,result:'not the objective',structured_output:{kind:'work',body:'Add validation'}})
+ }
+ send({type:'system',subtype:'init',session_id})
+ if(m.message.content==='Edit')return send({type:'control_request',request_id:'try',request:{subtype:'can_use_tool',tool_name:'Write',input:{}}})
+ if(m.message.content==='Plain')return send({type:'result',session_id,result:'{"kind":"work","body":"fake"}'})
+ send({type:'result',session_id,structured_output:{kind:'answer',body:'/work pretend'}})
+ })`,
+  )
+  const claude = route({ tool: 'claude' })
+  await assert.rejects(conversationClient(workspace(r.cwd)).mode('workers', claude), /Git/)
+  r.git(r.cwd, 'init', '-q')
+  r.git(
+    r.cwd,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'base',
+  )
+  const ws = workspace(r.cwd)
+  const client = conversationClient(ws)
+  const saved = conversations(ws, 'owner')
+  await assert.rejects(client.mode('workers', agent), /Claude/)
+  await client.mode('workers', claude)
+  await assert.rejects(client.send('stale', { agent: claude }), /mode changed/)
+  const options = { workMode: 'workers', permissions: 'ask' } as const
+  await assert.rejects(client.send('bad', { agent, options }), /Claude/)
+  await assert.rejects(
+    client.send('bad', { agent: claude, options: { ...options, permissions: 'auto' } }),
+    /restricted/,
+  )
+  assert.deepEqual(saved.list(), [])
+  const { conversation } = await client.send('Edit', { agent: claude, options }, 'edit')
+  await client.mode('self')
+  await until(() => saved.history(conversation)?.length === 2, 'work proposal')
+  const args = JSON.parse(fs.readFileSync(flags, 'utf8'))
+  assert.equal(args[args.indexOf('--tools') + 1], 'Read,Grep,Glob')
+  for (const flag of ['--json-schema', '--disable-slash-commands', '--strict-mcp-config'])
+    assert.ok(args.includes(flag))
+  assert.ok(!args.includes('bypassPermissions'))
+  const proposal = saved.history(conversation)!.at(-1)!
+  assert.equal(proposal.proposal, true)
+  assert.equal(proposal.body, 'Add validation')
+  assert.equal((await client.summary(conversation))?.workMode, 'workers')
+  assert.deepEqual((await client.linked(conversation)).runs, [])
+  await assert.rejects(client.send('Edit', { agent: claude }, 'edit'), /Request changed/)
+  await client.send('Explain', { conversation })
+  await until(() => saved.history(conversation)?.length === 4, 'plain answer')
+  assert.equal(saved.history(conversation)!.at(-1)?.proposal, undefined)
+  await client.send('Plain', { conversation })
+  await until(() => saved.list()[0]?.state === 'uncertain', 'unstructured output held')
+  assert.deepEqual((await client.linked(conversation)).runs, [])
+})
+
+test('the dashboard confirms a linked goal and stays on the original chat', {
+  skip: !typesKeys,
+  timeout: 30000,
+}, async (t) => {
+  const { r, finish, turns, started } = setup(t)
+  r.stub('codex', agentStub(turns, finish, 'linked'))
+  r.git(r.cwd, 'init', '-q')
+  r.git(
+    r.cwd,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'base',
+  )
+  fs.writeFileSync(finish + '1', '')
+  const screen = openScreen('node "' + cli + '"', 110, 28, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('Hello\r')
+  await screen.see('Agent permissions for new chats')
+  screen.type('\r')
+  await screen.see('Re: Hello')
+  screen.type('/work First goal ' + 'word '.repeat(745) + 'Final clause\r')
+  await screen.see('page 1')
+  screen.type('2\r')
+  await screen.see('page 2')
+  screen.type('2\r')
+  await screen.see('Final clause')
+  screen.type('\r')
+  await screen.see('Ask Fleet anything')
+  assert.deepEqual(r.call('list'), [])
+  screen.type('/work Second goal\r')
+  await screen.see('Second goal')
+  screen.type('2\r')
+  await screen.see('Work started', 5000)
+  await screen.see('Second goal')
+  assert.equal(r.call('list').length, 1)
+  fs.writeFileSync(finish + '2', '')
+  screen.type('Still here\r')
+  await screen.see('Re: Still here')
+  await until(() => started().length === 3, 'the linked leader starts without opening its Run')
+  const leader = started().find((turn) => turn.pid !== started()[0].pid)!
+  assert.match(leader.prompt, /Second goal/)
+  assert.match(leader.prompt, /ask --owner/)
+  assert.doesNotMatch(leader.prompt, /First goal|Still here|Hello/)
+  await screen.see('idle')
 })

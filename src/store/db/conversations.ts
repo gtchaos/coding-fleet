@@ -1,4 +1,4 @@
-import { readSettings, updateSettings } from '../settings.ts'
+import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
 import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
 import { imageType, type DraftImage } from '../images.ts'
@@ -19,6 +19,7 @@ export class SessionConflict extends Error {
 }
 
 export interface ConversationOptions {
+  workMode?: WorkMode
   permissions: 'ask' | 'auto'
   timeout?: number
   remember?: boolean
@@ -87,7 +88,7 @@ const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','r
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
+const timeline = `SELECT i.id,i.kind,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
@@ -102,6 +103,7 @@ export interface ConversationItem {
   from: 'user' | 'agent' | 'work' | 'leader' | 'result'
   body?: string
   images?: number[]
+  proposal?: true
   replyTo?: string
   phase?: string
   run?: string | null
@@ -111,12 +113,28 @@ export interface ConversationItem {
   passive?: boolean
 }
 
+export interface LinkedWork {
+  decision: boolean
+  run: string
+  name: string
+  objective: string
+  state: string
+  audit?: string
+  done: number
+  tasks: number
+  transferId: string | null
+  archived: boolean
+  pr?: { number: number; head: string }
+  questions: { id: string; body: string }[]
+}
+
 export interface ConversationSummary {
   conversation: string
   route?: string
   storage?: string
   paused: boolean
   permissions: 'ask' | 'auto'
+  workMode?: WorkMode
   opening: string
   title: string
   updatedAt: string
@@ -153,7 +171,7 @@ function spent(db: DatabaseSync, owner: string, request: string) {
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false, folder = scope) {
   const row = db
     .prepare(
-      'SELECT paused,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
+      'SELECT paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
     )
     .get(id, scope, folder, owner)
   need(row, 'Unknown conversation')
@@ -215,7 +233,7 @@ export function recordWorkResult(db: DatabaseSync, run: string, state: Run) {
   ).run(item, run, audit.id, body, rationale, passive)
 }
 
-export type FollowUp = Omit<WorkOrigin, 'base'> & { run: string }
+export type FollowUp = Omit<WorkOrigin, 'base'> & { run: string; repair?: { number: number; head: string } }
 
 function linkedRun(db: DatabaseSync, target: FollowUp) {
   const { scope, owner, conversation, run } = target
@@ -235,7 +253,9 @@ export function checkFollowUp(db: DatabaseSync, target: FollowUp, run: string, r
   linkedRun(db, target)
   const { owner, scope, conversation, request } = target
   const prior = spent(db, owner, request)
-  if (prior || replay)
+  // A repair started from the CLI already has the same per-head mailbox
+  // receipt, but no chat pointer. Recheck access and let send verify the replay.
+  if (prior || (replay && !target.repair))
     need(replay && prior?.conversation_id === conversation && prior.message_id === replay, 'Request changed')
   else {
     access(db, scope, owner, conversation, true)
@@ -284,6 +304,7 @@ export function conversations(
     need(row.route === route && row.native_scope === storage, 'Conversation route changed')
     return {
       session: row.session === null ? undefined : String(row.session),
+      workMode: row.work_mode === 'workers' ? ('workers' as const) : ('self' as const),
       permissions: row.permissions,
       timeout: Number(row.timeout),
     }
@@ -306,6 +327,54 @@ export function conversations(
     return { scope, owner, conversation, request, base }
   }
 
+  // Poll only the links and revisions. Never load a Run's mail or past attempts for progress.
+  function linked(conversation: string, previous?: string) {
+    checkWorkspace()
+    return query((db) => {
+      access(db, scope, owner, conversation)
+      const links = db
+        .prepare(`SELECT r.id,r.revision,r.name,a.run_id AS archived FROM conversation_items i
+        JOIN runs r ON i.run_id=r.id LEFT JOIN archived_runs a ON a.run_id=r.id
+        WHERE i.conversation_id=? AND i.kind='work' ORDER BY i.sequence`)
+        .all(conversation)
+      const version = JSON.stringify(links.map((r) => [r.id, r.revision, !!r.archived]))
+      if (previous === version) return { version }
+      const details = db.prepare(`SELECT
+        (SELECT body FROM messages WHERE run_id=r.id AND type='objective' AND from_handle='user'
+          AND to_handle='leader' ORDER BY sequence LIMIT 1) AS objective,
+        json_extract(metadata,'$.leader.state') AS state,json_extract(metadata,'$.pr.number') AS pr,json_extract(metadata,'$.pr.head') AS head,json_extract(metadata,'$.audits[#-1].state') AS audit,
+        CASE WHEN json_extract(metadata,'$.leader.attempts[#-1].handoff') IS NOT NULL
+        THEN json_extract(metadata,'$.leader.attempts[#-1].id')
+        ELSE (SELECT json_extract(data,'$.id') FROM leader_history WHERE run_id=r.id
+          AND json_extract(data,'$.handoff') IS NOT NULL ORDER BY position DESC LIMIT 1) END AS transfer,
+        (json_extract(metadata,'$.leader.gate') IS NOT NULL OR EXISTS (
+          SELECT 1 FROM tasks WHERE run_id=r.id AND json_extract(data,'$.gate') IS NOT NULL)) AS decision,
+        (SELECT count(*) FROM tasks WHERE run_id=r.id) AS tasks,
+        (SELECT count(*) FROM tasks WHERE run_id=r.id AND status='done') AS done
+        FROM runs r WHERE r.id=?`)
+      const open = db.prepare(`SELECT m.id,m.body FROM conversation_items i JOIN messages m ON m.id=i.message_id
+        WHERE i.conversation_id=? AND i.kind='question' AND m.run_id=? AND ${currentQuestion} ORDER BY i.sequence`)
+      const runs = links.map((r): LinkedWork => {
+        const d = details.get(r.id)!
+        return {
+          run: String(r.id),
+          name: String(r.name),
+          archived: !!r.archived,
+          decision: !!d.decision,
+          objective: String(d.objective),
+          state: String(d.state),
+          audit: d.audit ? String(d.audit) : undefined,
+          done: Number(d.done),
+          tasks: Number(d.tasks),
+          pr: d.pr && d.head ? { number: Number(d.pr), head: String(d.head) } : undefined,
+          transferId: d.transfer ? String(d.transfer) : null,
+          questions: open.all(conversation, r.id).map((q) => ({ id: String(q.id), body: String(q.body) })),
+        }
+      })
+      return { version, runs }
+    })!
+  }
+
   function follow(conversation: string, run: string, request: string) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
@@ -323,6 +392,8 @@ export function conversations(
       'Expected a message of 1–4000 characters',
     )
     need(options === undefined || conversation === undefined, 'Cannot change the settings of a conversation')
+    const workMode = options?.workMode ?? 'self'
+    need(workMode === 'workers' || workMode === 'self', 'Invalid work mode')
     const permissions = options?.permissions ?? 'ask',
       timeout = options?.timeout ?? 900
     need(permissions === 'auto' || permissions === 'ask', 'Invalid permissions')
@@ -336,7 +407,10 @@ export function conversations(
         const id = String(prior.conversation_id)
         const saved = recipient(db, id, false)
         if (kind === 'first') {
-          need(saved.permissions === permissions && saved.timeout === timeout, 'Request changed')
+          need(
+            saved.workMode === workMode && saved.permissions === permissions && saved.timeout === timeout,
+            'Request changed',
+          )
         }
         need(
           prior.kind === kind &&
@@ -350,15 +424,22 @@ export function conversations(
       }
       const id = conversation ?? generateId('conversation')
       if (conversation === undefined) {
+        const profile = readSettings(db)
+        need((profile.workMode ?? 'self') === workMode, 'Work mode changed. Reopen Fleet before sending.')
+        if (workMode === 'workers')
+          need(
+            ws.repository && permissions === 'ask' && !options?.remember,
+            'Workers requires a project and restricted permissions',
+          )
         if (options?.defaultPermissions)
-          need(readSettings(db).chatPermissions === permissions, 'Permissions changed. Send again to review them.')
+          need(profile.chatPermissions === permissions, 'Permissions changed. Send again to review them.')
         if (options?.remember)
           updateSettings(db, (current) => {
             current.chatPermissions = permissions
           })
         db.prepare(
-          'INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout) VALUES(?,?,?,?,?,?,?)',
-        ).run(id, scope, owner, route, storage, permissions, timeout)
+          'INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
+        ).run(id, scope, owner, route, storage, permissions, timeout, workMode)
       } else recipient(db, id)
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count)
@@ -398,7 +479,7 @@ export function conversations(
   function claim(conversation: string) {
     checkWorkspace()
     return transaction((db) => {
-      const { session, permissions, timeout } = recipient(db, conversation)
+      const { session, permissions, timeout, workMode } = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
       const item = db
@@ -423,6 +504,7 @@ export function conversations(
         body: String(item.body),
         session,
         source,
+        workMode,
         auto: permissions === 'auto',
         timeout,
       }
@@ -524,7 +606,7 @@ export function conversations(
     return (
       query((db) =>
         db
-          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,c.title,c.permissions,a.phase,last.created_at,
+          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
       (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first' ORDER BY sequence LIMIT 1) AS opening,
       CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
       FROM conversations c
@@ -546,6 +628,7 @@ export function conversations(
               route: row.route === null ? undefined : String(row.route),
               storage: row.native_scope === null ? undefined : String(row.native_scope),
               paused,
+              workMode: row.work_mode === 'workers' ? 'workers' : 'self',
               opening,
               permissions: row.permissions === 'auto' ? 'auto' : 'ask',
               title:
@@ -613,15 +696,18 @@ export function conversations(
     need(saved.changes === 1, 'Conversation session changed')
   }
 
-  function settle(turn: Turn, body: string, tokens?: number, confirmed?: string) {
+  function settle(turn: Turn, body: string, tokens?: number, confirmed?: string, proposal = false) {
     need(typeof body === 'string' && body.isWellFormed() && !body.includes('\0'), 'Invalid reply')
     return transaction((db) => {
-      const { session } = recipient(db, turn.conversation, false)
+      const { session, workMode } = recipient(db, turn.conversation, false)
+      need(!proposal || workMode === 'workers', 'Unexpected work proposal')
       const previous = db
-        .prepare(`SELECT id,body FROM conversation_items WHERE conversation_id=? AND attempt_id=? AND kind='reply'`)
+        .prepare(
+          `SELECT id,body,proposal FROM conversation_items WHERE conversation_id=? AND attempt_id=? AND kind='reply'`,
+        )
         .get(turn.conversation, turn.attempt)
       if (previous) {
-        need(previous.body === body, 'Reply changed')
+        need(previous.body === body && !!previous.proposal === proposal, 'Reply changed')
         return String(previous.id)
       }
       if (native) {
@@ -634,12 +720,9 @@ export function conversations(
       if (tokens !== undefined)
         db.prepare('UPDATE conversation_attempts SET tokens=? WHERE id=?').run(tokens, turn.attempt)
       const reply = generateId('reply')
-      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,attempt_id) VALUES(?,?,'reply',?,?)`).run(
-        reply,
-        turn.conversation,
-        body,
-        turn.attempt,
-      )
+      db.prepare(
+        `INSERT INTO conversation_items(id,conversation_id,kind,body,attempt_id,proposal) VALUES(?,?,'reply',?,?,?)`,
+      ).run(reply, turn.conversation, body, turn.attempt, Number(proposal))
       return reply
     })
   }
@@ -729,7 +812,14 @@ export function conversations(
               passive: row.passive !== 0,
               phase,
             }
-          if (row.kind === 'reply') return { ...item, from: 'agent', body, replyTo: String(row.reply_to) }
+          if (row.kind === 'reply')
+            return {
+              ...item,
+              from: 'agent',
+              body,
+              ...(row.proposal ? { proposal: true as const } : {}),
+              replyTo: String(row.reply_to),
+            }
           const images: number[] = row.markers === null ? [] : JSON.parse(String(row.markers))
           return { ...item, from: 'user', body, phase, ...(images.length ? { images } : {}) }
         })
@@ -767,6 +857,7 @@ export function conversations(
       }
     },
     origin,
+    linked,
     follow,
     history,
     markRead,

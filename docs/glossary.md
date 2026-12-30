@@ -10,6 +10,8 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | --- | --- | --- |
 | Chat | The view for reading and sending messages. A blank Chat can exist before anything is saved. | [TUI](../src/tui/chat.ts) |
 | Conversation | One recipient's durable messages, turns and links to zero or more Runs in a workspace. The first ordinary message in a blank Chat creates it. | [Conversation store](../src/store/db/conversations.ts), table `conversations` |
+| Self | The native agent handles a Conversation under its existing permissions. | [Work modes](rfcs/0002-conversations.md#who-edits) |
+| Workers | The chat agent can inspect and propose a goal. The owner confirms delegation to a fresh Run. | [Work modes](rfcs/0002-conversations.md#who-edits) |
 | Work item | A deliverable tracked in a Conversation, with a title, completion criteria, status, open questions and links to the Run and PR that deliver it. | [RFC 0002](rfcs/0002-conversations.md) |
 | Run | Managed work on one objective with its own leader, execution policy, mailbox, tasks, reviews and outcome. A Run has a global ID and a short name that `--run NAME` selects within a project. | [`Run`](../src/types.ts), table `runs` |
 | Leader | The agent that plans a Run and coordinates its workers. A Run has at most one. | [`Leader`](../src/types.ts) |

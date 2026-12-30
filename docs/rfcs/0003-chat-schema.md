@@ -8,6 +8,8 @@
 
 **Keep everything needed to execute and settle a turn in `orchestration.db`.** This revises the [two-file proposal](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8186455460). The [unread-input race](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8188932508) is a reason to put the queue and the attempt in one transaction, not to introduce a second verdict on a worker's pass.
 
+**Work modes in schema v7.** Store the profile preference and pin the expected Self or Workers mode in the transaction accepting the first input. Record a structured proposal with its reply. A proposal has no launch authority. Refuse older databases and snapshots without modifying them.
+
 **Conversation settings in schema v6.** The first input pins its permission policy and timeout. Save an explicit change to the profile default in that transaction. Reject a stale default before accepting input. A title can change without changing the opening message or its receipt. Use a fresh profile and leave all older databases and snapshots untouched.
 
 **Image inputs in schema v5.** Store each image with the input in the same profile transaction. Match retries by position, marker, media type and content digest. Read bytes only for the claimed turn, outside the writer transaction. History exposes marker numbers. Profile snapshots include the images. Start with a fresh profile and reject earlier schemas without writing to them.
