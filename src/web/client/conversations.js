@@ -49,7 +49,8 @@ globalThis.fleetChats = (() => {
   function composer(info, id, agents, active) {
     const draftKey = key(info, 'draft', id)
     const fresh = id === 'new'
-    const draft = JSON.parse(localStorage.getItem(draftKey) || '{}')
+    let previous = localStorage.getItem(draftKey)
+    const draft = JSON.parse(previous || '{}')
     const wrapper = add(dock, 'div', '', 'composer')
     const input = add(wrapper, 'textarea', '')
     input.setAttribute('aria-label', 'Message')
@@ -73,8 +74,14 @@ globalThis.fleetChats = (() => {
     }
     function save() {
       try {
-        if (input.value || draft.requestId) localStorage.setItem(draftKey, JSON.stringify(draft))
-        else localStorage.removeItem(draftKey)
+        if (localStorage.getItem(draftKey) !== previous) {
+          note.textContent = 'Draft changed in another tab. Copy your text before reopening.'
+          return false
+        }
+        const value = input.value || draft.requestId ? JSON.stringify(draft) : null
+        if (value === null) localStorage.removeItem(draftKey)
+        else localStorage.setItem(draftKey, value)
+        previous = value
         return true
       } catch {
         note.textContent = 'Cannot save draft on this phone.'
@@ -83,6 +90,8 @@ globalThis.fleetChats = (() => {
     }
     input.oninput = () => {
       if (draft.requestId) return
+      // Tabs opening the same draft must submit the same receipt key.
+      if (input.value !== draft.body || picker?.value !== draft.agent) draft.deliveryId = crypto.randomUUID()
       draft.body = input.value
       if (picker) draft.agent = picker.value
       save()
@@ -95,7 +104,8 @@ globalThis.fleetChats = (() => {
       const check = !!draft.requestId
       if (!check) {
         input.oninput()
-        draft.requestId = crypto.randomUUID()
+        draft.requestId = draft.deliveryId ?? crypto.randomUUID()
+        delete draft.deliveryId
         if (!save()) {
           delete draft.requestId
           return
@@ -162,6 +172,10 @@ globalThis.fleetChats = (() => {
       composer(info, id, agents, active)
       return
     }
+    const identity = add(content, 'details', '')
+    add(identity, 'summary', 'Identity')
+    add(identity, 'p', 'Conversation ' + id)
+    const attemptId = add(identity, 'p', '')
     const cursor = key(info, 'position', id)
     const timeline = add(content, 'section', '', 'timeline')
     const live = add(content, 'section', '')
@@ -195,6 +209,7 @@ globalThis.fleetChats = (() => {
       }
       const attempt = stream?.turnId,
         prompt = stream?.permission
+      if (attempt) attemptId.textContent = 'Attempt ' + attempt
       const next = JSON.stringify([attempt, stream?.streaming, prompt, stream?.needsApproval, last])
       if (next !== offered) {
         offered = next
@@ -234,11 +249,13 @@ globalThis.fleetChats = (() => {
         add(block, 'small', [mine ? 'You' : item.from, stamp(item.createdAt), item.phase].filter(Boolean).join(' · '))
         if (mine) add(block, 'p', item.body ?? '')
         else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), item.body ?? '')
-        if (item.run)
+        if (item.run) {
+          add(block, 'small', 'Run ' + item.run)
           button(block, 'Open Run', () => {
             history.pushState({ page: 0, run: item.run }, '')
             go(0, item.run)
           })
+        }
       }
     }
     async function refresh(first = false) {
