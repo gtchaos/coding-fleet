@@ -29,6 +29,7 @@ export type MailboxArgs = {
 
 type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
+  | { op: 'binding'; conversation: string }
   | { op: 'list' }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'markRead'; conversation: string; item: string }

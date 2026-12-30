@@ -145,6 +145,8 @@ export function conversationRequest(
     wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
   }
   switch (a.op) {
+    case 'binding':
+      return { value: store.binding(a.conversation) }
     case 'list':
       return { value: { conversations: store.list(), held: store.held() } }
     case 'history':
