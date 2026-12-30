@@ -1,12 +1,12 @@
-# RFC — Fleet Remote, direct multi-host access and shared PTYs
+# RFC — Fleet Gateway, direct multi-host access and shared PTYs
 
 **Proposed · 2026-12-30 · Design only**
 
 ## 1. Decision
 
-**Fleet Remote** is the user-facing feature. **Fleet Gateway** is its per-Host process. It serves **Fleet Web** and exposes the authorized API. **Fleet Client** is shared code inside the browser or a future app. It connects directly to each Gateway, using Tailscale for private reachability across Hosts.
+**Fleet Gateway** runs on each target Host and provides remote access to that Host. It serves **Fleet Web** and exposes the authorized API. **Fleet Client** is shared code inside the browser or a future app. It connects directly to each Gateway, using Tailscale for private reachability across Hosts.
 
-**Stopping remote access leaves work running.** `fleet remote stop` exits the Gateway, closes its listeners and disconnects clients. It never cancels an agent, terminates a PTY, clears a pairing or stops Runtime or the Terminal Daemon. Grant expiry and revocation remain independent of Gateway availability (§5–6).
+**Stopping remote access leaves work running.** `fleet gateway stop` exits the Gateway, closes its listeners and disconnects clients. It never cancels an agent, terminates a PTY, clears a pairing or stops Runtime or the Terminal Daemon. Grant expiry and revocation remain independent of Gateway availability (§5–6).
 
 **Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Gateway restart, the user should return to the same live shell without pairing again while the grant is valid.
 
@@ -18,21 +18,21 @@ The phone must reach Fleet Gateway on every selected Host. Tailscale chooses the
 
 **Local interaction stays unchanged.** Ghostty and iTerm2 own ordinary local terminals. Fleet keeps its existing native agent panes. Only Fleet Web adds a multi-shell interface. No new local terminal picker, tabs, splits or shell-management commands.
 
-### Fleet Remote commands
+### Fleet Gateway commands
 
 | Command | Purpose |
 | --- | --- |
-| `fleet remote --help` | Show usage and examples. Bare `fleet remote` prints the same help. |
-| `fleet remote start` | Start the local Gateway with a loopback listener. |
-| `fleet remote start --tailscale` | Start with private HTTPS and QR pairing. Terminal access still requires an explicit grant. |
-| `fleet remote pair` | Issue a single-use pairing invitation. Add `--qr` for a configured HTTPS origin. |
-| `fleet remote devices` | List paired Devices on this Host. |
-| `fleet remote revoke DEVICE_ID` | Revoke the selected Device on this Host (§5). |
-| `fleet remote stop` | Stop remote access on this Host. Keep Agent and PTY sessions running (§6). |
+| `fleet gateway --help` | Show usage and examples. Bare `fleet gateway` prints the same help. |
+| `fleet gateway start` | Start the local Gateway with a loopback listener. |
+| `fleet gateway start --tailscale` | Start with private HTTPS and QR pairing. Terminal access still requires an explicit grant. |
+| `fleet gateway pair` | Issue a single-use pairing invitation. Add `--qr` for a configured HTTPS origin. |
+| `fleet gateway devices` | List paired Devices on this Host. |
+| `fleet gateway revoke DEVICE_ID` | Revoke the selected Device on this Host (§5). |
+| `fleet gateway stop` | Stop remote access on this Host. Keep Agent and PTY sessions running (§6). |
 
 Only `start` launches the Gateway. Help exits successfully without contacting it. Bare `fleet` opens the interactive TUI. `fleet stop TASK` targets a managed attempt.
 
-**Breaking CLI change in P2.** Remove `fleet remote serve`. Reject `fleet serve`, `fleet server` and `fleet gateway` as command groups. No aliases, translation or transition period. Keep the [command definitions][fleet-cli], [user-only checks][fleet-cli-main], [local control path][fleet-control], managed launches, generated instructions, help, docs and tests consistent in the same release. The name change preserves settings, Device grants and session recovery.
+**Breaking CLI change in P2.** Use `fleet gateway` as the sole command group for remote access. Remove the entire `fleet remote` group, including `fleet remote serve`. Reject `fleet serve`, `fleet server` and `fleet gateway serve`. No aliases, translation or transition period. Keep the [command definitions][fleet-cli], [user-only checks][fleet-cli-main], [local control path][fleet-control], managed launches, generated instructions, help, docs and tests consistent in the same release. The name change preserves settings, Device grants and session recovery.
 
 ## 2. Architecture
 
@@ -187,7 +187,7 @@ Keep editable drafts and reading position in the UI's target-scoped store. For s
 
 ### Pair one machine at a time
 
-1. **Reachability.** Run `fleet remote start --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
+1. **Reachability.** Run `fleet gateway start --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
 2. **One trusted page.** Open A's private HTTPS page. Opt into multi-host mode in Fleet Web. On B and C the owner explicitly allows the exact page origin of A. Keep same-origin access as the default. This setting authorizes browser requests from that origin only. It grants no Device permissions.
 3. **Add and pair.** In A's page, enter B's canonical HTTPS origin and a local alias. Use a pairing code issued by B and exchange it directly with B. Repeat for C. Each Host grants its own permissions. Never reuse A's token, invitation or approval on B.
 4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, including for observe-only clients. Bind the saved entry to that identity and check it before enabling actions. Require the expected Host and workspace on target-aware requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
@@ -252,7 +252,7 @@ Keep the 30-day validity period. Traffic does not extend it. Serialize renewal a
 
 ### Stopping remote access
 
-`fleet remote stop` targets the local Gateway and all workspace listeners it owns. Stop accepting requests, close its HTTP listeners and streams, release its own temporary forwarding resources and exit. In managed mode stop the supervisor's restart loop too. Never stop Tailscale itself or touch unrelated routes. Confirm shutdown from the control path. A repeated stop succeeds when the Gateway is confirmed absent. Report an unverified shutdown if the control path times out. Never start the Gateway to stop it.
+`fleet gateway stop` targets the local Gateway and all workspace listeners it owns. Stop accepting requests, close its HTTP listeners and streams, release its own temporary forwarding resources and exit. In managed mode stop the supervisor's restart loop too. Never stop Tailscale itself or touch unrelated routes. Confirm shutdown from the control path. A repeated stop succeeds when the Gateway is confirmed absent. Report an unverified shutdown if the control path times out. Never start the Gateway to stop it.
 
 - **No session cleanup.** Do not send a terminal stop, cancel an Agent or Run, revoke a grant, erase credentials, shut down Runtime or signal the Daemon. Runtime may still retire normally when idle. Drop view subscriptions and let abandoned writer leases expire. Do not wait for a child to exit.
 - **In-flight work.** Reject new requests after shutdown begins. Already admitted work may finish. If the reply is lost, reconcile by receipt on reconnect (§4). Never replay input or infer cancellation from transport loss.
@@ -311,7 +311,7 @@ Ship P0–P2 as one single-host workflow. P2.1 is a release gate for P3, with no
 | --- | --- | --- |
 | P0 | Terminal Daemon | One Daemon, two shells in the same directory, separate children and snapshots, isolated stop and bounded output. |
 | P1 | Runtime terminal operations | With the Gateway disabled and zero Runs, retire Runtime and reattach to both original shells. Verify startup election, admission and maintenance. |
-| P2 | Fleet Remote on one Host | Connect Fleet Web through Fleet Client and the Gateway. Verify same-origin pairing, chat, drafts, multiple shells, access control and explicit stop semantics. |
+| P2 | Fleet Gateway on one Host | Connect Fleet Web through Fleet Client and the Gateway. Verify same-origin pairing, chat, drafts, multiple shells, access control and explicit stop semantics. |
 | P2.1 | Real-phone resilience checks | Pass the single-host scenarios below before enabling multi-host work. |
 | P3 | Client-managed multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
 | P4 | Native pane migration | Pass the ownership and maintenance-lock tests before migrating embedded PTYs. Preserve current TUI and structured provider behavior. |
@@ -323,7 +323,7 @@ Ship P0–P2 as one single-host workflow. P2.1 is a release gate for P3, with no
 Pair a real phone once. Start two independent shells with distinct working directories and environment markers alongside active agents. Record the terminal IDs, epochs, child PIDs, agent identities and current work. Keep the grant valid and the Daemon running except where a test explicitly says otherwise.
 
 1. Lock the phone for 30 minutes, switch between Wi-Fi and cellular with Tailscale enabled, then test browser process eviction and cold reopen. Recover the selected target, session, draft and reading position after revalidation.
-2. Run `fleet remote stop` with active sessions. Verify all local Gateway listeners and streams close, managed mode stays down and a second stop is harmless. From the Host verify the same agent work and PTYs continue while remote access is unavailable. Run `fleet remote start --tailscale` and reattach without pairing. Repeat for a Gateway crash, upgrade and independent Runtime restart.
+2. Run `fleet gateway stop` with active sessions. Verify all local Gateway listeners and streams close, managed mode stays down and a second stop is harmless. From the Host verify the same agent work and PTYs continue while remote access is unavailable. Run `fleet gateway start --tailscale` and reattach without pairing. Repeat for a Gateway crash, upgrade and independent Runtime restart.
 3. Race two tabs for one writer. Drop detach, delay an old resize and flood a sibling PTY. Verify exclusive control, bounded queues, responsive input on the other terminal and a current snapshot after reconnect.
 4. Drop a create reply and an input acknowledgement, including during Gateway shutdown. Verify one child and at most one command execution. Show unknown delivery if no receipt confirms the result. Never resubmit to guess.
 5. Renew the same grant and verify its original children survive the old deadline while the old credential is rejected. Separately test replacement, revocation and expiry with pending cleanup while Gateway and Runtime are offline. Only affected remote shells may exit.
@@ -331,7 +331,7 @@ Pair a real phone once. Start two independent shells with distinct working direc
 
 ### Additional verification
 
-- **Remote CLI (P2)** — compare `fleet remote` and `fleet remote --help` offline. Expect identical help, exit code zero and no side effects. Exercise every command in §1. Reject the retired startup spelling, alternative groups, unknown subcommands and startup flags without `start` before changing state. Check owner restrictions, generated commands, managed restart and pairing hints. Verify interactive `fleet` and `fleet stop TASK` retain their distinct meanings.
+- **Gateway CLI (P2)** — compare `fleet gateway` and `fleet gateway --help` offline. Expect identical help, exit code zero and no side effects. Exercise every command in §1. Verify every retired invocation, unknown subcommand and startup flag without `start` exits nonzero without opening a listener or changing state. Check owner restrictions, generated commands, managed restart and pairing hints. Verify interactive `fleet` and `fleet stop TASK` retain their distinct meanings.
 - **Fleet Client (P2)** — exercise the same logic without a DOM using a fake transport, clock, store and lifecycle events. Run the [Web regression tests][fleet-web-tests] against the browser wiring. Race foreground signals with a stale stream. Verify one active subscription, no duplicate chat submission, no replayed keys and no stop on view disposal.
 - **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
