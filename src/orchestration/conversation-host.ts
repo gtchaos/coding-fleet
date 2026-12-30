@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
 import { workspace } from '../store/workspace.ts'
-import { conversationBinding, conversationHost, savedRoute } from './conversation.ts'
+import { conversationBinding, conversationHost, savedRoute, TurnStopped } from './conversation.ts'
 
 /** What the host tells the Runtime, which keeps the text of the reply in progress for whoever looks next. */
 export type ConversationEvent =
@@ -14,6 +14,8 @@ export type ConversationEvent =
   | { working: true }
   | { delta: string }
   | { settled: string }
+  /** The owner stopped the turn. It ended without a reply. */
+  | { stopped: true }
   | { failed: string }
   /** Nothing is left to do for the wake with this number or any before it. */
   | { idle: number }
@@ -60,9 +62,15 @@ function host(root: string, owner: string, conversation: string) {
         while (retry || queued()) {
           retry = false
           tell({ working: true })
-          const reply = await controller.turn(conversation, (delta) => tell({ delta }))
-          if (reply === undefined) break
-          tell({ settled: reply })
+          try {
+            const reply = await controller.turn(conversation, (delta) => tell({ delta }))
+            if (reply === undefined) break
+            tell({ settled: reply })
+          } catch (error) {
+            // A stopped turn is over, not failed. What waits behind it goes on.
+            if (!(error instanceof TurnStopped)) throw error
+            tell({ stopped: true })
+          }
         }
       } catch (error) {
         stalled = true
@@ -109,6 +117,7 @@ function host(root: string, owner: string, conversation: string) {
     AsyncLocalStorage.bind((command: unknown) => {
       if (leaving) return
       if (Number.isSafeInteger(command)) pump(true, command as number)
+      else if (command === 'stop') controller.stop(conversation)
       // Nobody is watching and the Runtime has nothing more to ask. A wake that crosses this on its way gets a new host.
       else if (command === 'leave' && !draining) end()
     }),

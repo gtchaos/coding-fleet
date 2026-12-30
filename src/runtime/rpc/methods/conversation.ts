@@ -14,7 +14,7 @@ const localOwner = 'owner'
 
 /** What a viewer hears about the turn in progress. */
 export type ConversationUpdate =
-  { working: boolean; text: string } | { append: string } | { settled: string } | { failed: string }
+  { working: boolean; text: string } | { append: string } | { settled: string } | { stopped: true } | { failed: string }
 
 interface Viewer {
   hear(update: ConversationUpdate): void
@@ -72,7 +72,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
     } else if ('delta' in event) {
       hosted.text += event.delta
       tell({ append: event.delta })
-    } else if ('settled' in event || 'failed' in event) {
+    } else if ('settled' in event || 'stopped' in event || 'failed' in event) {
       hosted.text = ''
       tell(event)
     } else if ('idle' in event) {
@@ -156,6 +156,17 @@ export function conversationRequest(
       store.abandon({ conversation: a.conversation, attempt: a.attempt })
       rouse(a.conversation)
       return { value: null }
+    case 'stop': {
+      need(
+        store.list().some((item) => item.conversation === a.conversation),
+        'Unknown conversation',
+      )
+      // Only a turn in progress can be stopped. Nothing is started to stop one.
+      const hosted = hosts.get(a.conversation)
+      const asked = !!hosted?.working && hosted.child.connected
+      if (asked) hosted.child.send('stop', () => {})
+      return { value: asked }
+    }
     case 'resume':
       bound(store, a.conversation, a.storage)
       store.resume(a.conversation)

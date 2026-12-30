@@ -575,6 +575,12 @@ export function conversations(
         }
       })
     },
+    // The owner stopped the turn. It ends without a reply, and its input is not sent again.
+    stop(turn: Turn, from: 'claimed' | 'submitting') {
+      transaction((db) => {
+        advance(db, turn, from, 'abandoned')
+      })
+    },
     hold(turn: Turn, reason: 'mismatch' | 'uncertain') {
       transaction((db) => {
         advance(db, turn, 'submitting', reason)

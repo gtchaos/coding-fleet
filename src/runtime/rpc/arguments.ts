@@ -33,6 +33,7 @@ export type ConversationArgs =
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'markRead'; conversation: string; item: string }
   | ({ op: 'abandon'; attempt: string } & Bound)
+  | { op: 'stop'; conversation: string }
   | ({ op: 'resume' } & Bound)
   | ({ op: 'send'; request: string; body: string } & (
       | { binding: ReturnType<typeof conversationBinding>; conversation?: never; storage?: never }

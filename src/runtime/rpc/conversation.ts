@@ -13,6 +13,9 @@ import { sessionChannel } from './session.ts'
 type Store = ReturnType<typeof conversations>
 type Receipt = ReturnType<Store['send']>
 
+/** How a turn ended: with the saved reply's item, stopped by the owner, or with a failure to show. */
+export type TurnEnd = Exclude<ConversationUpdate, { working: boolean } | { append: string }>
+
 /** The reply a conversation's agent is writing now, as far as it has come. */
 export interface ConversationStream {
   working: boolean
@@ -62,15 +65,16 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     async abandon(conversation: string, attempt: string) {
       await call({ op: 'abandon', conversation, attempt, storage: await storage(conversation) }, cleanEnv())
     },
+    /** Stop the reply in progress. The turn ends without one, and what waits behind it starts. False if none ran. */
+    async stop(conversation: string) {
+      return (await call({ op: 'stop', conversation })) as boolean
+    },
     /** Let a conversation that a restore paused run again. */
     async resume(conversation: string) {
       await call({ op: 'resume', conversation, storage: await storage(conversation) }, cleanEnv())
     },
     /** Follow the turn in progress. Detaching leaves the turn running. `gone` settles only if the host leaves first. */
-    async watch(
-      conversation: string,
-      onChange: (stream: ConversationStream, settled?: string, failed?: string) => void,
-    ) {
+    async watch(conversation: string, onChange: (stream: ConversationStream, ended?: TurnEnd) => void) {
       const stream: ConversationStream = { working: false, text: '' }
       const from = await storage(conversation)
       const channel = sessionChannel(
@@ -80,7 +84,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
           if ('append' in event) stream.text += event.append
           else if ('working' in event) Object.assign(stream, event)
           else stream.text = ''
-          onChange(stream, 'settled' in event ? event.settled : undefined, 'failed' in event ? event.failed : undefined)
+          onChange(stream, 'working' in event || 'append' in event ? undefined : event)
         },
       )
       return { stream, admitted: channel.admitted, gone: channel.done, detach: channel.detach }
