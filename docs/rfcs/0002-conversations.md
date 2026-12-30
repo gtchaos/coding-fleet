@@ -1,6 +1,6 @@
 # RFC 0002 · Conversations, Runs and coordinator ownership
 
-[Product scope](0001-fleet-bots.md) · [RFC 0003 · Conversation storage](0003-chat-schema.md) · [Current Runtime](../design.md)
+[RFC status](README.md) · [Product scope](0001-fleet-bots.md) · [RFC 0003 · Conversation storage](0003-chat-schema.md) · [Current Runtime](../design.md)
 
 **Accepted architecture.** A Conversation owns the ongoing exchange. Each governed work item has its own Run and fresh leader. The chat agent routes and does not coordinate. Opening a chat or reading a result starts no work. Build the core without Bots, rooms or automation.
 

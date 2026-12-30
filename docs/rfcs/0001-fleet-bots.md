@@ -1,6 +1,6 @@
 # RFC 0001 · Fleet Bots
 
-**Accepted architecture** · [RFC 0002 · Conversations and coordinators](0002-conversations.md) · [RFC 0003 · Storage and recovery](0003-chat-schema.md) · [Storage study](0001-storage.md) · [Automatic memory](0001-memory.md) · [Mobile interaction study](0001-mobile.md) · [Orca storage map](0001-orca-storage.md) · [Existing runtime](../design.md) · [Existing phone access](../remote.md)
+**Product roadmap** · [RFC status](README.md) · [RFC 0002 · Conversations and coordinators](0002-conversations.md) · [RFC 0003 · Storage and recovery](0003-chat-schema.md) · [Storage study](0001-storage.md) · [Automatic memory](0001-memory.md) · [Mobile interaction study](0001-mobile.md) · [Orca storage map](0001-orca-storage.md) · [Existing runtime](../design.md) · [Existing phone access](../remote.md)
 
 Keep talking to the same teammate, retain the decisions behind a request, let several objectives progress at once, hide scheduling from everyday use and keep delivery independently verifiable. A Conversation owns the exchange. A Run tracks one objective. An ordinary question needs neither a Run nor a Bot.
 

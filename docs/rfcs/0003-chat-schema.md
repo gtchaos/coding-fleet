@@ -1,6 +1,6 @@
 # RFC 0003 · Conversation storage and recovery
 
-[Product scope](0001-fleet-bots.md) · [RFC 0002 · Coordinator ownership](0002-conversations.md#who-coordinates) · [Storage study](0001-storage.md)
+[RFC status](README.md) · [Product scope](0001-fleet-bots.md) · [RFC 0002 · Coordinator ownership](0002-conversations.md#who-coordinates) · [Storage study](0001-storage.md)
 
 **Accepted: B1.** Use one SQLite database plus private attempt logs. B2 is an untested contingency for a measured streaming bottleneck, not a parallel implementation. [Preliminary measurements](#offline-measurements) do not establish readiness for the default composer.
 
