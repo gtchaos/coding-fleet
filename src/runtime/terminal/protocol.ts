@@ -1,6 +1,6 @@
-// Private Runtime ↔ Daemon protocol. No CLI arguments or credentials.
+// Private Runtime ↔ Daemon protocol. Agent launch never goes over the public shell API.
 import type { GrantRef } from '../../store/grants/repository.ts'
-export const protocolVersion = 2
+export const protocolVersion = 3
 export const leaseMs = 15000
 export const receiptMs = 60000
 export const maxInput = 4096

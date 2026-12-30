@@ -300,3 +300,141 @@ test('terminal maintenance fences creates across builds while writers and isolat
   assert.equal(next.status, 'ready')
   await call({ op: 'stop', terminalId: next.terminalId, daemonEpoch: next.daemonEpoch })
 })
+
+test('Native reservations share the shell Daemon but only a private controller can reach their child', async (t) => {
+  const { cwd, tmp } = testFolder(t)
+  const { nativeEpoch, callNative, terminalInventory } = await import('../src/runtime/terminal/client.ts')
+  const { directory } = await import('../src/runtime/terminal/directory.ts')
+  const { acquireAgentAccess } = await import('../src/runtime/agent-access.ts')
+  const shell = (call: TerminalCall) => terminal(cwd, call, { HOME: tmp, SHELL: '/bin/sh' })
+  const regular = await shell({ op: 'create', requestId: randomUUID() })
+  assert.equal(regular.status, 'ready')
+  const daemonEpoch = await nativeEpoch()
+  assert.equal(daemonEpoch, regular.daemonEpoch)
+  const bind = () => ({ terminalId: randomUUID(), reservationId: randomUUID(), daemonEpoch })
+  const launch = {
+    cwd: fs.realpathSync(cwd),
+    directory: directory(cwd),
+    argv: ['/bin/sh', '-c', 'read answer; echo "got:$answer"; read done; exit 7'],
+    env: { HOME: tmp, PATH: '/bin:/usr/bin' },
+    size: [80, 22, true] as [number, number, boolean],
+  }
+  const held = bind()
+  const release = acquireAgentAccess('exclusive')
+  try {
+    assert.equal((await callNative({ ...held, op: 'launch', launch })).status, 'failed')
+  } finally {
+    release()
+  }
+  assert.equal((await callNative({ ...held, op: 'launch', launch })).status, 'failed')
+  const a = bind(),
+    b = bind()
+  assert.equal((await callNative({ ...a, op: 'lookup' })).status, 'unknown')
+  const run = () => callNative({ ...a, op: 'launch', launch })
+  const [first, retry] = await Promise.all([run(), run()])
+  assert.equal(first.status, 'running')
+  assert.deepEqual(retry, first)
+  await assert.rejects(callNative({ ...a, op: 'launch', launch: { ...launch, argv: ['/bin/false'] } }), /changed/)
+  const second = await callNative({ ...b, op: 'launch', launch })
+  assert.equal(second.status, 'running')
+  assert.notEqual(first.pid, second.pid)
+  assert.equal((await terminalInventory()).active, 3)
+  assert.deepEqual(await shell({ op: 'list' }), {
+    status: 'list',
+    items: [{ terminalId: regular.terminalId, daemonEpoch, pid: regular.pid, state: 'running' }],
+  })
+  await assert.rejects(shell({ op: 'attach', terminalId: a.terminalId, daemonEpoch }))
+  const attach = async (target: typeof a) => {
+    const res = await callNative({ ...target, op: 'attach' })
+    assert.equal(res.status, 'attached')
+    return { ...target, controllerId: res.controllerId, generation: res.generation }
+  }
+  const original = await attach(a)
+  assert.equal((await callNative({ ...a, op: 'attach' })).status, 'busy')
+  await callNative({ ...original, op: 'detach' })
+  assert.throws(() => acquireAgentAccess('exclusive'), /Runtime busy/)
+  const writer = await attach(a)
+  assert.notEqual(writer.controllerId, original.controllerId)
+  await assert.rejects(callNative({ ...original, op: 'command', sequence: 0, command: { stop: true } }), /Stale/)
+  await assert.rejects(callNative({ ...a, op: 'lookup', daemonEpoch: randomUUID() }), /unavailable/)
+  await assert.rejects(callNative({ ...a, op: 'lookup', terminalId: b.terminalId }), /changed/)
+  const input = () => callNative({ ...writer, op: 'command', sequence: 0, command: { input: 'first\r' } })
+  assert.equal((await input()).status, 'accepted')
+  await assert.rejects(input(), /Unexpected/)
+  await callNative({ ...writer, op: 'command', sequence: 1, command: { size: [61, 12, true] } })
+  for (let i = 0; ; i++) {
+    const view = await callNative({ ...writer, op: 'read' })
+    assert.equal(view.status, 'frame')
+    assert.equal(view.cols, 61)
+    if (view.lines.join('\n').includes('got:first')) break
+    assert.ok(i < 100)
+    await wait(20)
+  }
+  await callNative({ ...writer, op: 'command', sequence: 2, command: { input: 'ok\r' } })
+  async function exited(target: typeof a) {
+    for (let i = 0; i < 100; i++) {
+      const reply = await callNative({ ...target, op: 'lookup' })
+      if (reply.status === 'exited') {
+        assert.deepEqual(await callNative({ ...target, op: 'settled' }), reply)
+        return reply
+      }
+      await wait(25)
+    }
+    throw Error('Missing exit')
+  }
+  const exit = await exited(a)
+  assert.equal(exit.pid, first.pid)
+  assert.equal(exit.exitCode, 7)
+  assert.deepEqual(await run(), exit)
+  assert.throws(() => acquireAgentAccess('exclusive'), /Runtime busy/)
+  await callNative({ ...(await attach(b)), op: 'command', sequence: 0, command: { stop: true } })
+  assert.equal((await exited(b)).pid, second.pid)
+  acquireAgentAccess('exclusive')()
+  await shell({ op: 'stop', terminalId: regular.terminalId, daemonEpoch })
+  assert.equal(fs.existsSync(path.join(tmp, '.coding-fleet', 'orchestration.db')), false)
+})
+
+test('A native lease can expire independently of an unreconciled exit receipt', async (t) => {
+  const { tmp, cwd } = testFolder(t)
+  const { nativePanes } = await import('../src/runtime/terminal/daemon/native.ts')
+  const { directory } = await import('../src/runtime/terminal/directory.ts')
+  const { receiptMs, leaseMs } = await import('../src/runtime/terminal/protocol.ts')
+  let clock = 0
+  const binding = { daemonEpoch: randomUUID(), terminalId: randomUUID(), reservationId: randomUUID() }
+  const panes = nativePanes(binding.daemonEpoch, () => clock)
+  const target = {
+    ...binding,
+    op: 'launch' as const,
+    launch: {
+      cwd: fs.realpathSync(cwd),
+      directory: directory(cwd),
+      argv: ['/bin/sh', '-c', 'read line'],
+      env: { HOME: tmp },
+      size: [80, 22, true] as [number, number, boolean],
+    },
+  }
+  const first = panes.execute(target)
+  assert.equal(first.status, 'running')
+  function attach() {
+    const result = panes.execute({ ...binding, op: 'attach' })
+    assert.equal(result.status, 'attached')
+    return { ...binding, controllerId: result.controllerId, generation: result.generation }
+  }
+  const before = attach()
+  clock += leaseMs
+  const after = attach()
+  assert.throws(() => panes.execute({ ...before, op: 'detach' }), /Stale/)
+  assert.deepEqual(panes.execute({ ...binding, op: 'lookup' }), first)
+  panes.execute({ ...after, op: 'command', command: { stop: true }, sequence: 0 })
+  for (let i = 0; panes.count() && i < 100; i++) await wait(25)
+  assert.equal(panes.count(), 0)
+  clock += receiptMs * 2
+  assert.equal(panes.sweep(), false)
+  const receipt = panes.execute({ ...binding, op: 'lookup' })
+  assert.equal(receipt.status, 'exited')
+  assert.deepEqual(panes.execute({ ...binding, op: 'settled' }), receipt)
+  clock += receiptMs
+  assert.equal(panes.sweep(), true)
+  assert.equal(panes.execute(target).status, 'unknown')
+  assert.equal(panes.count(), 0)
+})

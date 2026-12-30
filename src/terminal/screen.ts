@@ -23,7 +23,11 @@ function style(cell: IBufferCell) {
 }
 
 /** One xterm screen per live PTY. Neither focus nor layout changes restart it. */
-export function terminalScreen(child: IPty, redraw: () => void) {
+export function terminalScreen(
+  child: IPty,
+  redraw: () => void,
+  guard?: { failed(): void; canWrite(bytes: number): boolean },
+) {
   const term = new headless.Terminal({ allowProposedApi: true, cols: child.cols, rows: child.rows, scrollback: 3000 })
   let closed = false,
     cursor = true
@@ -33,13 +37,37 @@ export function terminalScreen(child: IPty, redraw: () => void) {
       return false
     })
   term.onData((reply) => {
-    if (!closed) child.write(reply)
+    if (closed) return
+    try {
+      if (guard && !guard.canWrite(Buffer.byteLength(reply))) return guard.failed()
+      child.write(reply)
+    } catch (error) {
+      if (!guard) throw error
+      guard.failed()
+    }
   })
-  child.onData((chunk) =>
-    term.write(chunk, () => {
-      if (!closed) redraw()
-    }),
-  )
+  child.onData((chunk) => {
+    if (closed) return
+    try {
+      if (guard) {
+        child.pause()
+        if (Buffer.byteLength(chunk) > 256 * 1024) return guard.failed()
+      }
+      term.write(chunk, () => {
+        if (closed) return
+        redraw()
+        if (guard)
+          try {
+            child.resume()
+          } catch {
+            guard.failed()
+          }
+      })
+    } catch (error) {
+      if (!guard) throw error
+      guard.failed()
+    }
+  })
   child.onExit(() => {
     closed = true
     term.dispose()

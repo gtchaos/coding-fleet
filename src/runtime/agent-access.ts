@@ -1,12 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
-import { agentLockFile } from './rpc/endpoint.ts'
+import path from 'node:path'
+import { runtimeDirectory } from './profile.ts'
 
 // Use SQLite's shared and exclusive file locks across installations. This
 // empty file never contains profile data or blocks the orchestration database.
 // The process that launches the updater holds the exclusive lock so a
 // Runtime restart cannot admit an agent before that command finishes.
 export function acquireAgentAccess(mode: 'shared' | 'exclusive') {
-  const db = new DatabaseSync(agentLockFile())
+  const db = new DatabaseSync(path.join(runtimeDirectory(['agents']), 'access.db'))
   const exclusive = mode === 'exclusive'
   try {
     db.exec(exclusive ? 'BEGIN EXCLUSIVE' : 'BEGIN; SELECT 1 FROM sqlite_schema')
