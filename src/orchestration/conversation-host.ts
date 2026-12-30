@@ -5,18 +5,19 @@ import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
 import { workspace } from '../store/workspace.ts'
 import { conversationBinding, conversationHost, savedRoute, TurnStopped } from './conversation.ts'
+import { coalesced, endTurn, restingStream, type StreamUpdate, streamHooks, streamUpdates } from './live-stream.ts'
 
-/** What the host tells the Runtime, which keeps the text of the reply in progress for whoever looks next. */
+/** How a turn ended: with the saved reply's item, stopped by the owner without one, or with a failure to show. */
+export type TurnEnd = { settled: string } | { stopped: true } | { failed: string }
+
+/** What the host tells the Runtime, which keeps the turn in progress for whoever looks next. */
 export type ConversationEvent =
   | { ready: true }
   /** It cannot host this conversation at all. */
   | { refused: string }
-  | { working: true }
-  | { delta: string }
-  | { settled: string }
-  /** The owner stopped the turn. It ended without a reply. */
-  | { stopped: true }
-  | { failed: string }
+  /** The turn in progress, as far as it has come. */
+  | { stream: StreamUpdate }
+  | TurnEnd
   /** Nothing is left to do for the wake with this number or any before it. */
   | { idle: number }
 
@@ -52,6 +53,16 @@ function host(root: string, owner: string, conversation: string) {
   // True until a drain has decided to stop. A wake that comes any later starts the next one, and gets its own answer.
   let draining = false
   let running = Promise.resolve()
+  const stream = restingStream()
+  const update = streamUpdates(stream)
+  const report = coalesced(() => tell({ stream: update() }))
+  const show = streamHooks(stream, report)
+  // Whoever watches has seen all of the turn before hearing how it ended.
+  function ended(end: TurnEnd) {
+    report.flush()
+    endTurn(stream)
+    tell(end)
+  }
   async function drain() {
     draining = true
     let answered = 0
@@ -61,23 +72,26 @@ function host(root: string, owner: string, conversation: string) {
         controller.recover()
         while (retry || queued()) {
           retry = false
-          tell({ working: true })
+          Object.assign(stream, restingStream(), { streaming: true, phase: 'thinking', startedAt: Date.now() })
+          report(true)
           try {
-            const reply = await controller.turn(conversation, (delta) => tell({ delta }))
+            const reply = await controller.turn(conversation, show)
             if (reply === undefined) break
-            tell({ settled: reply })
+            ended({ settled: reply })
           } catch (error) {
             // A stopped turn is over, not failed. What waits behind it goes on.
             if (!(error instanceof TurnStopped)) throw error
-            tell({ stopped: true })
+            ended({ stopped: true })
           }
         }
       } catch (error) {
         stalled = true
-        tell({ failed: error instanceof Error ? error.message : String(error) })
+        ended({ failed: error instanceof Error ? error.message : String(error) })
       }
     } while (answered !== wake && !stalled)
     draining = false
+    report.cancel()
+    Object.assign(stream, restingStream())
     // A stalled host waits for the next request. Every earlier one has had its answer: the failure.
     tell({ idle: stalled ? wake : answered })
   }

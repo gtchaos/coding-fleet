@@ -527,9 +527,11 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   const { conversation } = a.send({ request: 'first', body: 'Hello' })
   try {
     let visible = ''
-    const reply = a.turn(conversation, (text) => {
-      visible += text
-      throw Error('viewer disconnected')
+    const reply = a.turn(conversation, {
+      onDelta(text) {
+        visible += text
+        throw Error('viewer disconnected')
+      },
     })
     await until(() => visible === answer, 'complete stream')
     assert.equal(a.preview(conversation), answer)

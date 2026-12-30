@@ -22,18 +22,9 @@ import {
   loseTurn,
   remindUnfinished,
 } from './leader.ts'
+import { coalesced, type LiveStreamState, restingStream, streamHooks } from './live-stream.ts'
 import { claimSession, SessionBusy } from './session.ts'
 import { waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
-
-export interface LiveStreamState {
-  streaming: boolean
-  turnId?: string
-  progress?: string
-  phase: string
-  startedAt: number
-  text: string
-  tools: string[]
-}
 
 export interface LiveLeaderController {
   readonly stream: LiveStreamState
@@ -67,21 +58,10 @@ export function createLiveLeader(
     lastTurn: string | undefined
   let loop: Promise<void> | undefined
   const lifecycle = new AbortController()
-  const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
-  let flushTimer: NodeJS.Timeout | undefined, tickTimer: NodeJS.Timeout | undefined
-  const notifyStream = (immediate = false) => {
-    if (immediate) {
-      clearTimeout(flushTimer)
-      flushTimer = undefined
-      onStream()
-      return
-    }
-    if (!flushTimer)
-      flushTimer = setTimeout(() => {
-        flushTimer = undefined
-        onStream()
-      }, 30)
-  }
+  const stream = restingStream()
+  let tickTimer: NodeJS.Timeout | undefined
+  const notifyStream = coalesced(onStream)
+  const show = streamHooks(stream, notifyStream)
   const setStreaming = (active: boolean, phase = '') => {
     stream.streaming = active
     stream.turnId = active ? activeTurnId : ''
@@ -337,32 +317,19 @@ export function createLiveLeader(
                   live.close()
                 }
               },
-              onPhase(phase) {
-                if (!stream.text) {
-                  stream.phase = phase
-                  notifyStream(true)
-                }
-              },
-              onProgress(text) {
-                stream.progress = text.slice(0, 512)
-                notifyStream(false)
-              },
+              onPhase: show.onPhase,
+              onProgress: show.onProgress,
               onDelta(chunk) {
-                stream.progress = ''
-                stream.phase = 'streaming'
                 const previewRoom = replyPreviewLimit - stream.text.length
-                stream.text += chunk
                 if (previewRoom > 0) writeLog({ type: 'fleet.reply_delta', text: chunk.slice(0, previewRoom) })
-                notifyStream(false)
+                show.onDelta(chunk)
               },
               onTool(label, id) {
-                stream.phase = 'running tool'
-                stream.tools = [...stream.tools.slice(-5), label]
                 writeLog({
                   type: 'item.started',
                   item: { type: 'command_execution', id, command: label.replace(/^\$\s*/, '') },
                 })
-                notifyStream(true)
+                show.onTool(label)
               },
               onLog(ev) {
                 writeLog(ev)
@@ -440,7 +407,7 @@ export function createLiveLeader(
       if (closed) return
       closed = true
       lifecycle.abort()
-      clearTimeout(flushTimer)
+      notifyStream.cancel()
       clearInterval(tickTimer)
       // The host drains its native child before exiting.
       if (writer) process.once('exit', writer.release)
