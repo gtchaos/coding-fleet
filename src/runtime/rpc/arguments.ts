@@ -142,6 +142,7 @@ export type OperationArgs = {
   notice: Notice
   fork: { attempt?: string }
   attachTarget: Record<string, never>
+  remoteProjects: Device & { ws: ReturnType<typeof workspace>; branch: string }
   remoteCode: Device & {
     ws: ReturnType<typeof workspace>
     input: Record<string, unknown>

@@ -15,7 +15,7 @@ import { permits } from '../store/grants/repository.ts'
 import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
 import { callRuntime, previewRuns, UncertainDelivery } from '../runtime/rpc/client.ts'
-import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
+import type { RunObservation } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { agentManager } from './agents.ts'
 import { notifications } from './push.ts'
@@ -181,7 +181,7 @@ export function gateway(
       const { value } = result
       if (signal.aborted || streams.get(res) !== id) return
       if (!canRead(id) || devices.grant(id)?.revision !== revision) return res.end('event: expired\ndata: {}\n\n')
-      const { current, ...outline } = value as Awaited<ReturnType<typeof observe>>
+      const { current, ...outline } = value as RunObservation
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
@@ -288,7 +288,7 @@ export function gateway(
         })
           .then(({ value }) => {
             if (!valid()) return deny(403)
-            const result = value as Awaited<ReturnType<typeof observe>>
+            const result = value as RunObservation
             if (run[1] && !result.current) return deny(404)
             res
               .writeHead(200, { 'Content-Type': 'application/json' })

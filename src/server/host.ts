@@ -1,6 +1,5 @@
 import type { agentManager } from './agents.ts'
-import { projects } from './projects.ts'
-import { operate } from '../runtime/jobs/client.ts'
+import { deviceOperation } from '../runtime/rpc/client.ts'
 import type { notifications } from './push.ts'
 import { validHostFields } from './access.ts'
 import type { maintenance } from './maintenance.ts'
@@ -25,11 +24,11 @@ export function hostActions(
           need(!host?.busy(), 'Busy')
           return agents.start(ws, a, () => !host?.busy() && authorized())
         case 'projects':
-          return projects(ws, a.branch, authorized)
+          return deviceOperation({ op: 'remoteProjects', args: { ws, origin, device, revision, branch: a.branch } })
         case 'repository':
         case 'publish':
         case 'merge':
-          return operate({ op: 'remoteCode', dir: '', args: { origin, device, revision, ws, input: a, action: name } })
+          return deviceOperation({ op: 'remoteCode', args: { origin, device, revision, ws, input: a, action: name } })
         case 'pushKey':
           return push.key(device)
         case 'push':

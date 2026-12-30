@@ -17,6 +17,7 @@ import { holding, onJobsIdle, scheduled } from './jobs/hold.ts'
 // native assignment. Unknown operations keep the conservative default.
 function needsAgents(request: RpcRequest) {
   if (request.method === 'shell') return false
+  if (request.method === 'operation' && request.op === 'remoteProjects') return false
   if (request.method === 'inspect' && request.args.op === 'observe') return false
   if (request.method === 'conversation' && request.args.op === 'device')
     return ['send', 'create'].includes(request.args.action?.op)

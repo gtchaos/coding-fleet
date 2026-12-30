@@ -25,6 +25,10 @@ async function loadCommand<T>(loading: Promise<T>) {
 export async function perform(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, args: a, dir } = request
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_RUN: run } = process.env
+  if (cmd === 'remoteProjects') {
+    const { projects } = await loadCommand(import('../orchestration/worktrees.ts'))
+    return projects(a.ws, a.branch, a)
+  }
   if (cmd === 'remoteCode') {
     const { remoteCode } = await loadCommand(import('../orchestration/remote-code.ts'))
     return remoteCode(a)

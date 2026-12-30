@@ -6,9 +6,9 @@ import { need } from '../governance/git.ts'
 import { previewRuns } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { deviceDirectory } from '../store/grants/devices.ts'
-import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
+import type { RunObservation } from '../runtime/rpc/client.ts'
 
-type List = Awaited<ReturnType<typeof observe>>['runs']
+type List = RunObservation['runs']
 type Subscription = push.PushSubscription
 
 export function subscription(value: Subscription) {

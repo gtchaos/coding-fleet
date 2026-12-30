@@ -284,11 +284,23 @@ test('Remote repository only reads regular Git blobs at the displayed commit', a
 test('mobile worktrees are generated on the host', async (t) => {
   const r = repo(t)
   const { workspace } = await import('../src/store/workspace.ts')
-  const { projects } = await import('../src/server/projects.ts')
+  const { deviceOperation } = await import('../src/runtime/rpc/client.ts')
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
   const ws = workspace(r.cwd)
-  await assert.rejects(projects(ws, '../elsewhere', () => true))
-  const { trees } = await projects(ws, 'docs', () => true)
-  const tree = trees.find((x) => x.branch === 'mobile/docs')!
+  const origin = 'https://example.test'
+  const repoGrants = grantRepository()
+  const target = { host: repoGrants.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const grant = repoGrants.issue(target, ['projects']).grant
+  const list = (branch: string, device = grant.id) =>
+    deviceOperation({ op: 'remoteProjects', args: { device, origin, ws, branch, revision: grant.revision } })
+  await assert.rejects(list('../elsewhere'), /Invalid branch/)
+  await assert.rejects(list('hidden', repoGrants.issue(target, ['read']).grant.id), /Access revoked/)
+  const { trees } = await list('docs')
+  const tree = trees.find((x: Fields) => x.branch === 'mobile/docs')!
+  repoGrants.revoke(grant.id)
+  await assert.rejects(list('denied'), /Access revoked/)
+  assert.equal(r.git(r.cwd, 'branch', '--list', 'mobile/denied', 'mobile/hidden'), '')
   assert.ok(tree)
   assert.match(tree.id, /^[a-f0-9]{64}$/)
   assert.ok(!('root' in tree))
