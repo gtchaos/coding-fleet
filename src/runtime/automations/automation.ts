@@ -45,10 +45,10 @@ export async function launchWork(
   const { route, storage } = store.binding(conversation)
   need(rule.work && route && storage, 'Unknown work rule')
   checkWorkspace(ws, rule.work.base, rule.work.publication?.repo)
-  const { savedRoute } = await import('./conversation.ts')
+  const { savedRoute } = await import('../conversations/conversation.ts')
   const agent = savedRoute(route)
   requireWorkers(agent)
-  const { startWork } = await import('./leader.ts')
+  const { startWork } = await import('../orchestration/leader.ts')
   const base = rule.work.base
   await startWork(
     ws.root,

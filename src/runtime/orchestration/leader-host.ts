@@ -8,7 +8,7 @@ import type { Fields } from '../../types.ts'
 import { background } from '../jobs/client.ts'
 import { cleanEnv } from '../../agents/agents.ts'
 import { createLiveLeader } from './live-leader.ts'
-import { applyUpdate, type LiveStreamState, restingStream, streamUpdates } from './live-stream.ts'
+import { applyUpdate, type LiveStreamState, restingStream, streamUpdates } from '../agent-session/live-stream.ts'
 import { listen } from './notify.ts'
 
 /** How long an idle host may take to close its agent and exit. */

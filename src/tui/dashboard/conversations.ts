@@ -1,6 +1,6 @@
 import type { conversationClient } from '../../runtime/rpc/conversation.ts'
 import type { LinkedWork, ConversationItem, ConversationSummary } from '../../store/db/conversations.ts'
-import type { LiveStreamState } from '../../runtime/orchestration/live-stream.ts'
+import type { LiveStreamState } from '../../runtime/agent-session/live-stream.ts'
 import type { Block } from '../chat.ts'
 import { clean } from '../format.ts'
 import type { Decision } from './decisions.ts'

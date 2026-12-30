@@ -44,7 +44,10 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
 | [Fleet Remote](../src/remote/server.ts) | Serves a limited view of one workspace and forwards permitted actions from paired browsers. |
 | [RPC server](../src/runtime/server.ts) | Accepts local connections, routes requests and reuses SQLite connections. |
-| [Orchestration](../src/runtime/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
+| [Conversations](../src/runtime/conversations) | Admit input, drive Turns and link work to Runs. RPC delivers live updates and wakes the Conversation process after commit. |
+| [Automations](../src/runtime/automations) | Check rules and decide occurrences. Jobs owns timers and invokes the saved work. |
+| [Agent sessions](../src/runtime/agent-session) | Protect the native writer and interpret agent stream events across Conversations and Runs. |
+| [Orchestration](../src/runtime/orchestration) | Assigns worktrees, delivers messages and enforces delivery rules for Runs. |
 | [Orchestration store](../src/store/db) | Commits Run state, task dependencies, claims, messages and receipts in a single SQLite database. |
 | [Scheduler](../src/runtime/jobs/scheduler.ts) | Starts isolated hosts for agent turns, background jobs and PR operations. |
 | [Terminal hosts](../src/terminal) | Own the pseudo-terminal (PTY) and screen so a native pane can reconnect. |
@@ -189,7 +192,7 @@ To continue a stopped task, Fleet checks the native session ID. If it cannot con
 
 ## Who controls a session?
 
-Fleet allows multiple observers and [one local writer](../src/runtime/orchestration/session.ts) per tool, storage location and native session ID. An idle live leader still owns its session. Closing a pane disconnects the viewer. Exiting the CLI releases control.
+Fleet allows multiple observers and [one local writer](../src/runtime/agent-session/session.ts) per tool, storage location and native session ID. An idle live leader still owns its session. Closing a pane disconnects the viewer. Exiting the CLI releases control.
 
 Each [CLI adapter](../src/agents/adapters.ts) declares its own interactive capabilities. Pi hosts providers such as DeepSeek and MiniMax. ACP sessions use the server’s advertised recovery method. A native fork creates a separate session and worktree without copying Fleet tasks, checks, review results or publication grants.
 

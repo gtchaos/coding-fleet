@@ -1,5 +1,5 @@
 import { linkedCommands } from './linked.ts'
-import { savedRoute } from '../../runtime/orchestration/conversation.ts'
+import { savedRoute } from '../../runtime/conversations/conversation.ts'
 import { projectMembers, selectMembers } from '../../runtime/orchestration/project.ts'
 import { sessionActions, type newFork } from '../../runtime/orchestration/attach.ts'
 import { type CommandName, slashCommands, type CommandHandlers, runCommand } from '../commands.ts'

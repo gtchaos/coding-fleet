@@ -8,8 +8,8 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { readManaged, repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
-import { conversationHost } from '../src/runtime/orchestration/conversation.ts'
-import { claimSession } from '../src/runtime/orchestration/session.ts'
+import { conversationHost } from '../src/runtime/conversations/conversation.ts'
+import { claimSession } from '../src/runtime/agent-session/session.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { version } from '../src/paths.ts'
 import { openLiveSession } from '../src/agents/live.ts'
@@ -610,7 +610,7 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   const receipt = host.send(first)
   const { conversation } = receipt
   host.send({ conversation, request: 'second', body: 'Next' })
-  const code = `import {conversationHost} from '${new URL('../src/runtime/orchestration/conversation.ts', import.meta.url)}'
+  const code = `import {conversationHost} from '${new URL('../src/runtime/conversations/conversation.ts', import.meta.url)}'
     import {workspace} from '${new URL('../src/store/workspace.ts', import.meta.url)}'
     const host=conversationHost(workspace(process.cwd()),'owner',${JSON.stringify(agent)})
     await host.turn(${JSON.stringify(conversation)})`

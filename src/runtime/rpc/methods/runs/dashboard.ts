@@ -1,4 +1,4 @@
-import { localOwner } from '../conversation.ts'
+import { localOwner } from '../../../conversations/actions.ts'
 import { conversations } from '../../../../store/db/conversations.ts'
 import { stateAccess, workspaceAccess } from '../../../../agents/doctor.ts'
 import { settings, chatPermissions, update } from '../../../../store/settings.ts'
