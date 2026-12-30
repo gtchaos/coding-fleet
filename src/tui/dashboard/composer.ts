@@ -194,10 +194,12 @@ export function composer(
     if (address && !body.trim()) return nav.selectAgent(target)
     if (ui.thread) {
       const thread = ui.thread
-      if (thread.disconnected) throw Error('Conversation disconnected · reopen with /resume')
       const talk = chats.current()
       return work.queue(
         async (committed) => {
+          // The transcript is visible before watch admission. This queue waits for
+          // openConversation to finish, so assess the connection here.
+          if (thread.disconnected) throw Error('Conversation disconnected · reopen with /resume')
           await run.client.send(body, { conversation: thread.id }, undefined, images)
           committed()
           if (ui.thread !== thread) return
