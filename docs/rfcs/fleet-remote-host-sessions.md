@@ -53,7 +53,7 @@ These boundaries describe responsibilities within existing modules. Introduce no
 
 ## 3. Implementation basis and trade-offs
 
-Code observations are pinned to Fleet [90eb81b](https://github.com/gtchaos/coding-fleet/commit/90eb81be4b2fc539f54ccce075f50e85ac3cb95e), Orca [495383e](https://github.com/stablyai/orca/commit/495383e44318fff767134a5fc2745dc2cfa76285) and Oh My Term [a67f709](https://github.com/oh-my-term/oh-my-term/commit/a67f709b2cb5bd56edbc48167f4b7812dc5b9aa0). Everything below concerning new Fleet behavior is proposed.
+Code observations are pinned to Fleet [4660138](https://github.com/gtchaos/coding-fleet/commit/4660138ed6821fe940f8d654a0afba1344f32b73), Orca [495383e](https://github.com/stablyai/orca/commit/495383e44318fff767134a5fc2745dc2cfa76285) and Oh My Term [a67f709](https://github.com/oh-my-term/oh-my-term/commit/a67f709b2cb5bd56edbc48167f4b7812dc5b9aa0). Everything below concerning new Fleet behavior is proposed.
 
 | Evidence | Decision for Fleet |
 | --- | --- |
@@ -163,7 +163,7 @@ Keep the existing [Fleet vocabulary][fleet-glossary]. A native Session identifie
 
 - Preserve [Runtime observations][fleet-observe], [session streams][fleet-session], native ownership, busy observation, idle resume and explicit fork. A provider can use structured I/O or a PTY. Never send a managed prompt through shell keystrokes. A worker pane stays scoped to its Run and attempt. A new managed assignment starts with fresh context.
 - Orca separates [agent records][orca-session] and [leases][orca-lease] from [Run operations][orca-run-rpc], [coordinator binding][orca-run-bind], [generation checks][orca-run-schema], [assignee admission][orca-assignee] and the [task graph][orca-graph]. Preserve Fleet's own worktree, dispatch, verification, review and publication rules. A Host switch never places tasks on another Host.
-- Fleet's [Conversation schema][fleet-conv-schema] remains an isolated experiment with its own version guard. Keep production first-message behavior unchanged. Once the existing [Conversation store][fleet-conv] ships, expose its history, native binding, explicit work and follow-up links, receipts and active-turn checks through Runtime. Require a server-authorized owner mapping for Remote. A Pairing alone cannot establish a Conversation owner. Observing never advances owner reads. The shell rollout does not depend on Conversation activation.
+- Fleet's [Conversation schema][fleet-conv-schema] has a distinct version guard. The [store initializer][fleet-store] permits a first valid chat send to create a fresh chat profile and refuses to upgrade existing profiles through that operation. Shell creation, listing and recovery must leave an absent orchestration database absent and preserve the version of any existing profile. This keeps the first chat eligible even if a shell was opened first. As the [Conversation store][fleet-conv] reaches the user interfaces, expose its history, native binding, explicit work and follow-up links, receipts and active-turn checks through Runtime. Require a server-authorized owner mapping for Remote. A Pairing alone cannot establish a Conversation owner. Observing never advances owner reads. The shell rollout does not depend on Conversation activation.
 
 ## 8. Delivery order and acceptance gates
 
@@ -181,7 +181,7 @@ Each increment should be reviewable on its own. The local terminal feature can s
 
 ### Verification matrix
 
-- **Local first** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts` with real PTYs. Run without Remote configuration, Pairings, Git history or agent credentials. Check independent child identity, cwd, exported shell variables and screen sentinels. Verify a real Runtime instance change after idle retirement, reconnect, resize, stale writer rejection and exact stop. Retain current agent and foreground job hold tests.
+- **Local first** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts` with real PTYs. Run without Remote configuration, Pairings, Git history or agent credentials. On a fresh profile, verify shell-only actions leave the orchestration database absent, then exercise a valid first chat send. On an existing profile verify its version stays unchanged. Check independent child identity, cwd, exported shell variables and screen sentinels. Verify a real Runtime instance change after idle retirement, reconnect, resize, stale writer rejection and exact stop. Retain current agent and foreground job hold tests.
 - **Recovery** — crash before and after launch, lose a create response, start two clients concurrently, use separate build endpoints, race maintenance with create, simulate unavailable socket and reused PID, repeat input after an uncertain acknowledgement. Assert no duplicate shell, no repeated command and no destruction by inference. Verify unknown entries still count against quota.
 - **Remote** — extend `tests/remote.test.ts`, `tests/remote-host.test.ts`, `tests/remote-web.test.ts` and `tests/remote-tailscale.test.ts`. Exercise wrong Host, stale workspace, unauthorized Pairing, agent pane isolation and revoked output. Leave the phone offline beyond the old five-minute timeout. Test revocation and expiry with Gateway and Runtime absent using persisted grant changes and controlled time. Verify startup, explicit stop and rollback gates with local and remote shells present together.
 - **End to end** — run a managed agent and local shell on A. Create two additional shells from a phone on A, switch to B and back, reattach and stop one. Revoke the phone. Confirm the other phone shell stops while the local shell and agent continue. Repeat after same-build Gateway and Runtime restarts.
@@ -189,22 +189,22 @@ Each increment should be reviewable on its own. The local terminal feature can s
 
 Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [Remote guide][fleet-remote] for deployed behavior.
 
-[fleet-remote]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/docs/remote.md
-[fleet-design]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/docs/design.md
-[fleet-agents]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/AGENTS.md
-[fleet-devices]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/devices.ts
-[fleet-control]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/control.ts
-[fleet-server]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/server.ts
-[fleet-actions]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/access.ts
-[fleet-host]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/host.ts
-[fleet-shell]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/terminal.ts
-[fleet-pane]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/terminal/host.ts
-[fleet-pty]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/terminal/pty.ts
-[fleet-observe]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/methods/runs/observe.ts
-[fleet-remote-rpc]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/methods/runs/remote.ts
-[fleet-session]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/methods/sessions.ts
-[fleet-conv-schema]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/store/db/schema/create-conversation-tables-sql.ts
-[fleet-conv]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/store/db/conversations.ts
+[fleet-remote]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/docs/remote.md
+[fleet-design]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/docs/design.md
+[fleet-agents]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/AGENTS.md
+[fleet-devices]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/devices.ts
+[fleet-control]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/control.ts
+[fleet-server]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/server.ts
+[fleet-actions]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/access.ts
+[fleet-host]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/host.ts
+[fleet-shell]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/terminal.ts
+[fleet-pane]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/terminal/host.ts
+[fleet-pty]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/terminal/pty.ts
+[fleet-observe]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/methods/runs/observe.ts
+[fleet-remote-rpc]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/methods/runs/remote.ts
+[fleet-session]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/methods/sessions.ts
+[fleet-conv-schema]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/store/db/schema/create-conversation-tables-sql.ts
+[fleet-conv]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/store/db/conversations.ts
 [orca-host]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/shared/execution-host/execution-host.ts
 [orca-registry]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/shared/execution-host/execution-host-registry-entry.ts
 [orca-mobile-host]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/mobile/src/host-catalog/host-profile.ts
@@ -228,20 +228,20 @@ Follow the project checks for each implementation change. This proposal makes no
 [omt-history]: https://github.com/oh-my-term/oh-my-term/blob/a67f709b2cb5bd56edbc48167f4b7812dc5b9aa0/web/src/js/acp_history_cache.js
 [omt-acp]: https://github.com/oh-my-term/oh-my-term/blob/a67f709b2cb5bd56edbc48167f4b7812dc5b9aa0/crates/omtc/src/acp/session/persistence.rs
 [omt-license]: https://github.com/oh-my-term/oh-my-term/blob/a67f709b2cb5bd56edbc48167f4b7812dc5b9aa0/LICENSE
-[fleet-workbench]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/web/workbench.js
-[fleet-maintenance]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/maintenance.ts
-[fleet-supervisor]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/remote/supervisor.ts
-[fleet-jobs]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/methods/jobs.ts
-[fleet-router]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/methods/routing.ts
-[fleet-rpc]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/protocol.ts
-[fleet-runtime]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/server.ts
-[fleet-endpoint]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/rpc/endpoint.ts
-[fleet-start]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/jobs/scheduler.ts
-[fleet-store]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/store/db/orchestration-connection.ts
-[fleet-glossary]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/docs/glossary.md
+[fleet-workbench]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/web/workbench.js
+[fleet-maintenance]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/maintenance.ts
+[fleet-supervisor]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/remote/supervisor.ts
+[fleet-jobs]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/methods/jobs.ts
+[fleet-router]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/methods/routing.ts
+[fleet-rpc]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/protocol.ts
+[fleet-runtime]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/server.ts
+[fleet-endpoint]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/rpc/endpoint.ts
+[fleet-start]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/jobs/scheduler.ts
+[fleet-store]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/store/db/orchestration-connection.ts
+[fleet-glossary]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/docs/glossary.md
 [orca-pty]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/main/runtime/terminal/lifecycle/pty-registry-part.ts
 [orca-launch]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/main/runtime/rpc/methods/terminal/terminal-lifecycle-methods.ts
 [orca-list]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/main/runtime/rpc/methods/terminal/terminal-query-methods.ts
 [orca-daemon]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/main/daemon/terminal-host/terminal-host.ts
 [orca-supervision]: https://github.com/stablyai/orca/blob/495383e44318fff767134a5fc2745dc2cfa76285/src/main/orcad/daemon/orcad-daemon-supervision.ts
-[fleet-hold]: https://github.com/gtchaos/coding-fleet/blob/90eb81be4b2fc539f54ccce075f50e85ac3cb95e/src/runtime/jobs/hold.ts
+[fleet-hold]: https://github.com/gtchaos/coding-fleet/blob/4660138ed6821fe940f8d654a0afba1344f32b73/src/runtime/jobs/hold.ts
