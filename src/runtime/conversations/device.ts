@@ -11,6 +11,7 @@ import { conversationBinding, savedRoute } from './conversation.ts'
 import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-stream.ts'
 
 export type DeviceAction =
+  | { op: 'preview'; conversation: string }
   | { op: 'list' }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'receipt'; requestId: string }
@@ -22,6 +23,7 @@ export type DeviceAction =
 
 const rights: Record<DeviceAction['op'], Access> = {
   list: 'read',
+  preview: 'read',
   history: 'read',
   receipt: 'chat',
   send: 'chat',
@@ -82,6 +84,16 @@ export async function deviceAction(
     need(text(conversation), 'Unknown conversation')
     const binding = store.binding(conversation)
     switch (a.op) {
+      case 'preview': {
+        const [summary] = store.list(conversation)
+        return {
+          value: {
+            state: summary.state,
+            last: store.history(conversation, undefined, 1)?.at(-1)?.id,
+            stream: control.stream(conversation),
+          },
+        }
+      }
       case 'history': {
         const active = control.stream(conversation)
         return {

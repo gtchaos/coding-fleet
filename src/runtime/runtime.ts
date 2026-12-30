@@ -167,8 +167,12 @@ export async function serve(idleMs = 60000) {
           return
         }
         const terminal = parsed.request.method === 'shell'
-        if (!terminal) usesStore = true
-        const poll = terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op)
+        const preview =
+          parsed.request.method === 'conversation' &&
+          parsed.request.args.op === 'device' &&
+          parsed.request.args.action?.op === 'preview'
+        if (!terminal && !preview) usesStore = true
+        const poll = preview || (terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op))
         if (poll) {
           polling.add(peer)
           schedule()
@@ -222,6 +226,7 @@ export async function serve(idleMs = 60000) {
           },
         )
         if (peer.writableEnded) return
+        if (preview) result.value = { instance, snapshot: result.value }
         const reply = JSON.stringify({ id, result }) + '\n'
         if (parsed.request.method === 'watch') {
           peer.setTimeout(0)
