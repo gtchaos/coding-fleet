@@ -3,7 +3,7 @@ import type { Socket } from 'node:net'
 import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
 import { savedRoute } from '../../../orchestration/chat.ts'
-import type { ChatEvent } from '../../../orchestration/chat-host.ts'
+import { type ChatEvent, otherStorage } from '../../../orchestration/chat-host.ts'
 import { conversations } from '../../../store/db/conversations.ts'
 import { workspace } from '../../../store/workspace.ts'
 import { startHost } from '../../jobs/scheduler.ts'
@@ -120,6 +120,15 @@ function letGo(hosted: Hosted) {
   if (hosted.child.connected) hosted.child.send('leave', () => {})
 }
 
+/** The conversation as saved, for a caller whose agent keeps sessions where this conversation's are.
+ *  A host runs in its caller's environment, so one started from anywhere else could not reach them. */
+function bound(store: ReturnType<typeof conversations>, conversation: unknown, storage: unknown) {
+  const saved = store.list().find((item) => item.conversation === conversation)
+  need(saved, 'Unknown conversation')
+  need(storage === saved.storage, otherStorage)
+  return saved
+}
+
 /** Everything a person asks of a conversation. A change that can free queued input wakes the host, watched or not. */
 export function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: NodeJS.ProcessEnv): RuntimeResult {
   const store = conversations(ws, localOwner)
@@ -140,10 +149,12 @@ export function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: No
     case 'markRead':
       return { value: store.markRead(a.conversation, a.item) }
     case 'abandon':
+      bound(store, a.conversation, a.storage)
       store.abandon({ conversation: a.conversation, attempt: a.attempt })
       rouse(a.conversation)
       return { value: null }
     case 'resume':
+      bound(store, a.conversation, a.storage)
       store.resume(a.conversation)
       rouse(a.conversation)
       return { value: null }
@@ -151,10 +162,9 @@ export function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: No
       need(env, 'Missing caller environment')
       // The first message binds the conversation to the caller's agent and to where that agent keeps sessions.
       // Both depend on the caller's environment. Every later message goes where the conversation is bound.
-      const saved = store.list().find((item) => item.conversation === a.conversation)
-      const binding = a.conversation === undefined ? a.binding : saved
-      need(text(binding?.route) && text(binding?.storage), 'Unknown conversation or agent')
-      if (!saved) need(Object.hasOwn(adapters, savedRoute(binding.route).tool), 'Unknown conversation or agent')
+      const binding = a.conversation === undefined ? a.binding : bound(store, a.conversation, a.storage)
+      need(text(binding?.route) && text(binding?.storage), 'Unknown agent')
+      need(Object.hasOwn(adapters, savedRoute(binding.route).tool), 'Unknown agent')
       const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send({
         conversation: a.conversation,
         request: a.request,
@@ -170,14 +180,11 @@ export function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: No
 
 /** Watch one conversation's turn in progress. Leaving ends only the view: the host finishes what was asked. */
 export function serveChat(request: ChatStreamRequest, peer: Socket, id: unknown, signal: AbortSignal) {
-  const { root, conversation, env, role, turn } = request
+  const { root, conversation, storage, env, role, turn } = request
   need(role === undefined && !turn, 'Only a user can watch a conversation')
   need(text(root) && text(conversation), 'Missing conversation')
   const ws = workspace(root)
-  const known = conversations(ws, localOwner)
-    .list()
-    .some((item) => item.conversation === conversation)
-  need(known, 'Unknown conversation')
+  bound(conversations(ws, localOwner), conversation, storage)
   signal.throwIfAborted()
   return new Promise<RuntimeResult>((resolve, reject) => {
     const viewer: Viewer = {

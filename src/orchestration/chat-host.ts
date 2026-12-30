@@ -20,6 +20,10 @@ export type ChatEvent =
 
 /** How often an idle host looks for input that arrived without a wake, such as a result from a Run. */
 const lookEvery = 10000
+/** How long a host that has given its session back may take to exit before it stops waiting. */
+const lingerLimit = 5000
+
+export const otherStorage = 'This conversation started with different agent storage. Open it from that environment.'
 
 const tell = (event: ChatEvent, sent = () => {}) => {
   if (process.connected) process.send!(event, undefined, undefined, sent)
@@ -34,10 +38,7 @@ function host(root: string, owner: string, conversation: string) {
   need(saved?.route, 'Unknown conversation')
   const agent = savedRoute(saved.route)
   // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.
-  need(
-    chatBinding(agent).storage === saved.storage,
-    'This conversation started with different agent storage. Open it from that environment.',
-  )
+  need(chatBinding(agent).storage === saved.storage, otherStorage)
   const chat = chatHost(ws, owner, agent)
   const queued = () => chat.work().some((item) => item.conversation === conversation && item.phase === 'queued')
 
@@ -46,8 +47,11 @@ function host(root: string, owner: string, conversation: string) {
   // Asking runs a turn even with nothing queued, because a reply that could not be saved waits inside one.
   let retry = false
   let stalled = false
-  let running: Promise<void> | undefined
+  // True until a drain has decided to stop. A wake that comes any later starts the next one, and gets its own answer.
+  let draining = false
+  let running = Promise.resolve()
   async function drain() {
+    draining = true
     let answered = 0
     do {
       answered = wake
@@ -65,6 +69,7 @@ function host(root: string, owner: string, conversation: string) {
         tell({ failed: error instanceof Error ? error.message : String(error) })
       }
     } while (answered !== wake && !stalled)
+    draining = false
     // A stalled host waits for the next request. Every earlier one has had its answer: the failure.
     tell({ idle: stalled ? wake : answered })
   }
@@ -74,9 +79,7 @@ function host(root: string, owner: string, conversation: string) {
       retry ||= stalled
       stalled = false
     } else if (stalled || !queued()) return
-    running ??= drain().finally(() => {
-      running = undefined
-    })
+    if (!draining) running = drain()
   }
 
   let leaving = false
@@ -85,6 +88,8 @@ function host(root: string, owner: string, conversation: string) {
     chat.close(conversation)
     // Wait for the native child to exit before another host opens this session.
     if (process.connected) process.disconnect()
+    // Something the agent started can hold its pipes open long after the agent is gone.
+    setTimeout(() => process.exit(), lingerLimit).unref()
   }
   // The Runtime is gone. Finish what the owner queued before leaving: nothing else will.
   async function finish() {
@@ -104,15 +109,19 @@ function host(root: string, owner: string, conversation: string) {
     AsyncLocalStorage.bind((command: unknown) => {
       if (leaving) return
       if (Number.isSafeInteger(command)) pump(true, command as number)
-      // Nobody is watching and the Runtime has nothing more to ask. Input that arrived meanwhile keeps the host,
-      // unless a failure already stopped it: the next host starts that input afresh.
-      else if (command === 'leave' && !running && (stalled || !queued())) end()
+      // Nobody is watching and the Runtime has nothing more to ask. A wake that crosses this on its way gets a new host.
+      else if (command === 'leave' && !draining) end()
     }),
   )
   if (!process.connected) return finish()
   tell({ ready: true })
   setInterval(() => {
-    if (!leaving) pump(false)
+    if (leaving) return
+    try {
+      pump(false)
+    } catch {
+      /* A look that could not read the queue is repeated by the next one. */
+    }
   }, lookEvery).unref()
 }
 
