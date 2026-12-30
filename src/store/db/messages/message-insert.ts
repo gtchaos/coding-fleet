@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Message } from '../../../types.ts'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { need } from '../../../governance/git.ts'
+import { linkedConversation } from '../conversations.ts'
 import { recordReceipt } from '../mutation-receipts/mutation-receipt-store.ts'
 import { saveDelivery } from './mailbox-delivery.ts'
 
@@ -40,11 +41,10 @@ export function saveMessages(db: DatabaseSync, run: string, mail: Message[], pre
       if (kind === 'question' && from === 'leader' && to === 'user') {
         // Only the linked conversation may receive the question. Keep its
         // text in the Run so deleting the source revokes access to the body.
-        const queued = db
-          .prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,message_id)
-          SELECT ?,conversation_id,'question','',? FROM conversation_items WHERE kind='work' AND run_id=?`)
-          .run('question:' + id, id, run)
-        need(queued.changes === 1, 'Missing conversation for owner question')
+        const conversation = linkedConversation(db, run)
+        need(conversation, 'Missing conversation for owner question')
+        db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,message_id)
+          VALUES(?,?,'question','',?)`).run('question:' + id, conversation, id)
       }
     }
     saveDelivery(db, run, m, old)

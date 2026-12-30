@@ -9,7 +9,7 @@ import { repo, testFolder, native, task } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
 import { nativeBrief } from '../src/governance/brief.ts'
-import { askOwner, explainWork, followWork, startWork, reply } from '../src/orchestration/leader.ts'
+import { askOwner, explainWork, followWork, start, startWork, reply } from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { audit, gate } from '../src/governance/audit.ts'
 import { edit, findRunById, read, selectRuns } from '../src/store/store.ts'
@@ -18,7 +18,7 @@ import { storage } from '../src/store/storage.ts'
 import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { conversationVersion, conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
-import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
+import { chatTransaction, databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
 import { chatPrompt } from '../src/orchestration/chat.ts'
 
@@ -32,7 +32,7 @@ function setup(t: TestContext) {
 
 const first = { request: 'start', body: 'What changed?\nGive me the details.' }
 
-function project(t: TestContext) {
+function stubbedRepo(t: TestContext) {
   const r = repo(t)
   const previous = process.env.PATH
   process.env.PATH = r.env.PATH
@@ -40,6 +40,11 @@ function project(t: TestContext) {
     process.env.PATH = previous
   })
   r.stub('codex', "throw Error('Admission cannot launch the agent')")
+  return r
+}
+
+function project(t: TestContext) {
+  const r = stubbedRepo(t)
   const ws = workspace(r.cwd)
   const chat = conversations(ws, 'owner')
   const { conversation } = chat.send(first)
@@ -769,22 +774,100 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   })
 })
 
-test('first send refuses to modify a pre-existing non-chat profile', (t) => {
+function ordinaryProfile(t: TestContext) {
   const { cwd } = testFolder(t)
   const chat = conversations(workspace(cwd), 'owner')
   transaction((db) => db.exec('CREATE TABLE marker (id INTEGER); INSERT INTO marker VALUES(42)'))
   const db = new DatabaseSync(databaseFile())
-  try {
-    for (const v of [2, 1]) {
-      db.exec('PRAGMA user_version=' + v)
-      assert.throws(() => chat.send(first), /fresh Fleet profile/)
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, v)
-      assert.equal(db.prepare('SELECT id FROM marker').get()?.id, 42)
-      assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='conversations'").get(), undefined)
-    }
-  } finally {
-    db.close()
-  }
+  t.after(() => db.close())
+  const profile = () => ({
+    version: db.prepare('PRAGMA user_version').get()?.user_version,
+    marker: db.prepare('SELECT id FROM marker').get()?.id,
+    chatTables: db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'conversation%'").get()?.n,
+  })
+  return { chat, db, profile }
+}
+
+test('an ordinary profile has no conversations until a first message adds them in one write', (t) => {
+  const { chat, db, profile } = ordinaryProfile(t)
+  const ordinary = { version: 2, marker: 42, chatTables: 0 }
+  assert.deepEqual(chat.work(), [])
+  assert.deepEqual(chat.recover(), [])
+  assert.deepEqual(chat.held(), [])
+  assert.equal(chat.history('conversation_missing'), undefined)
+  assert.equal(chat.firstUnread('conversation_missing'), undefined)
+  assert.throws(() => chat.send({ ...first, conversation: 'conversation_missing' }), /Unknown conversation/)
+  assert.throws(() => chat.claim('conversation_missing'), /Unknown conversation/)
+  assert.throws(
+    () => chat.abandon({ conversation: 'conversation_missing', attempt: 'attempt_missing' }),
+    /Unknown conversation/,
+  )
+  assert.throws(() => chat.send({ ...first, body: ' ' }), /Expected a message/)
+  assert.deepEqual(profile(), ordinary)
+  // A failed install leaves nothing behind.
+  db.exec('CREATE INDEX one_reply ON marker(id)')
+  assert.throws(() => chat.send(first), /already exists/)
+  assert.deepEqual(profile(), ordinary)
+  db.exec('DROP INDEX one_reply')
+  assert.throws(
+    () =>
+      chatTransaction(() => {
+        throw Error('after install')
+      }, true),
+    /after install/,
+  )
+  assert.deepEqual(profile(), ordinary)
+  const receipt = chat.send(first)
+  assert.deepEqual(chat.send(first), receipt)
+  assert.equal(profile().version, conversationVersion)
+  assert.equal(profile().marker, 42)
+  assert.deepEqual(chat.work(), [{ conversation: receipt.conversation, attempt: null, phase: 'queued' }])
+  transaction((db) => db.exec('INSERT INTO marker VALUES(43)'))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
+// A Run that no conversation started, in a profile that holds none.
+async function ordinaryRun(t: TestContext) {
+  const r = stubbedRepo(t)
+  const fields = { agent: 'codex', key: 'plain', permissions: 'ask', multiline: true }
+  const { dir } = await start(r.cwd, fields, 'Plain work')
+  return { dir, chat: conversations(workspace(r.cwd), 'owner') }
+}
+
+for (const [trigger, expected] of [
+  ['a conversation read', 2],
+  ['its first message', conversationVersion],
+] as const)
+  test(`a version 1 profile gets its fields renamed by ${trigger}`, async (t) => {
+    const { dir, chat } = await ordinaryRun(t)
+    const db = new DatabaseSync(databaseFile())
+    t.after(() => db.close())
+    db.exec(`UPDATE runs SET metadata=json_remove(json_set(metadata,
+      '$.leader.runs',json('[{"id":"t1","state":"passed"}]')),'$.leader.attempts');
+      PRAGMA user_version=1`)
+    if (expected === 2) assert.deepEqual(chat.work(), [])
+    else assert.equal(chat.history(chat.send(first).conversation)?.[0].body, first.body)
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, expected)
+    assert.deepEqual(
+      { ...db.prepare(`SELECT json_type(metadata,'$.leader.runs') AS old FROM runs`).get() },
+      { old: null },
+    )
+    assert.deepEqual(read(dir).leader.attempts, [{ id: 't1', state: 'passed' }])
+  })
+
+test('a Run that no conversation started cannot question the owner through chat', async (t) => {
+  const { dir, chat } = await ordinaryRun(t)
+  edit(dir, (s) => {
+    s.leader.state = 'running'
+    s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
+  })
+  const mail = read(dir).mail.length
+  const ask = () => callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which API?', 'ask'))
+  assert.throws(ask, /Missing conversation for owner question/)
+  // The profile holding conversations does not link this Run to one.
+  chat.send(first)
+  assert.throws(ask, /Missing conversation for owner question/)
+  assert.equal(read(dir).mail.length, mail)
 })
 
 test('release fences its own claim; possible submission holds the queue until settlement', (t) => {

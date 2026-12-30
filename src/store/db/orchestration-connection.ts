@@ -55,17 +55,26 @@ export function retainConnections() {
     retained = undefined
   }
 }
-function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, input?: 'first' | 'send'): T {
+// A profile holds conversations from its first chat message on. That message
+// creates the profile with their tables or adds them to an ordinary one in the
+// same write. Until then there is no conversation to read or to change.
+type Chat = 'first' | 'existing'
+class NoConversations extends Error {
+  constructor() {
+    super('Unknown conversation')
+  }
+}
+function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, chat?: Chat): T {
   const file = databaseFile()
   if (mode === 'write' && !fs.existsSync(file)) {
-    need(input !== 'send', 'Unknown conversation')
-    if (input === 'first') {
+    if (chat === 'existing') throw new NoConversations()
+    if (chat === 'first') {
       const orphaned = ['-wal', '-shm', '-journal'].some((suffix) =>
         fs.lstatSync(file + suffix, { throwIfNoEntry: false }),
       )
       need(!orphaned || fs.existsSync(file), 'Found orphaned Fleet database files. Check the selected profile.')
     }
-    initialize(file, input === 'first')
+    initialize(file, chat === 'first')
   }
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid?.())
@@ -86,10 +95,12 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, in
       db,
       mode + '_run',
       () => {
-        // A competing initializer may have won. Never upgrade an existing
-        // profile or run its legacy migrations on behalf of a chat send.
-        if (input) need(identity(db) === conversationVersion, 'Chat requires a fresh Fleet profile')
-        else current(db, mode)
+        const found = current(db, mode)
+        // An ordinary initializer may have won the race for a new profile.
+        if (chat && found !== conversationVersion) {
+          if (chat === 'existing') throw new NoConversations()
+          db.exec(conversationTables)
+        }
         return fn(db)
       },
       mode,
@@ -99,15 +110,28 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, in
   }
 }
 
-export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
+function read<T>(fn: (db: DatabaseSync) => T, chat?: Chat): T | undefined {
   if (!fs.existsSync(databaseFile())) return
   try {
-    return withDatabase('read', fn)
+    return withDatabase('read', fn, chat)
   } catch (error) {
     if (!(error instanceof Outdated)) throw error
     // A reader cannot change the file. Upgrade it once through a writer, then read.
     withDatabase('write', () => {})
-    return withDatabase('read', fn)
+    return withDatabase('read', fn, chat)
+  }
+}
+
+export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
+  return read(fn)
+}
+
+// A profile without conversations reads like one without a database.
+export function chatQuery<T>(fn: (db: DatabaseSync) => T): T | undefined {
+  try {
+    return read(fn, 'existing')
+  } catch (error) {
+    if (!(error instanceof NoConversations)) throw error
   }
 }
 
@@ -116,8 +140,8 @@ export function transaction<T>(fn: (db: DatabaseSync) => T): T {
   return withDatabase('write', fn)
 }
 
-export function sendTransaction<T>(kind: 'first' | 'send', fn: (db: DatabaseSync) => T): T {
-  return withDatabase('write', fn, kind)
+export function chatTransaction<T>(fn: (db: DatabaseSync) => T, first = false): T {
+  return withDatabase('write', fn, first ? 'first' : 'existing')
 }
 
 class Outdated extends Error {}
@@ -160,9 +184,11 @@ UPDATE tasks SET data=${renamed('data', 'runLimit', 'attemptLimit')} WHERE json_
 PRAGMA user_version=2;
 `
 function current(db: DatabaseSync, mode: 'read' | 'write') {
-  if (identity(db) !== 1) return
+  const found = identity(db)
+  if (found !== 1) return found
   if (mode === 'read') throw new Outdated()
   db.exec(fromVersion1)
+  return version
 }
 
 export function checkVersion(db: DatabaseSync) {
