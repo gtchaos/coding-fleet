@@ -52,7 +52,7 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | Self | Code-work preference for direct editing by the native chat agent under existing permissions, without a governed Run. |
 | Workers | Code-work preference for delegating an objective to a governed Run. It does not grant authority to start or publish work. |
 | Automation | A rule specifying a trigger, execution Chat, action and result destination. |
-| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
+| Result card | A passive reference to an authorized Automation result in a Chat. Reading it cannot launch work. |\n| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
 | Bot | A recurring teammate with a profile identity and separately granted workspace access. |
 | Home | The owner’s default conversation with one Bot in an authorized workspace. |
 | Room | A shared view of separate recipient conversations. Each recipient can have independent Runs. |

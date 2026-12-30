@@ -31,10 +31,11 @@ CREATE TABLE automations (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
   instruction TEXT NOT NULL,
+  result_chat TEXT REFERENCES conversations(id),
   destination TEXT NOT NULL CHECK(destination IN ('current','new')),
   revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1))
 ) STRICT;
-CREATE UNIQUE INDEX active_automation ON automations(conversation_id,destination,instruction) WHERE revoked=0;
+CREATE UNIQUE INDEX active_automation ON automations(conversation_id,destination,ifnull(result_chat,''),instruction) WHERE revoked=0;
 
 -- For one text recipient the input is also its queue entry and immutable send receipt.
 -- The first send targets a blank chat; a retry targeting the resulting ID is not the same request.
@@ -42,7 +43,7 @@ CREATE TABLE conversation_items (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question','result','automation')),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question','result','automation','report')),
   -- Deletion removes the destination, not the caller's spent request key.
   automation_id TEXT REFERENCES automations(id),
   message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
@@ -59,17 +60,26 @@ CREATE TABLE conversation_items (
   CHECK((kind='automation')=(automation_id IS NOT NULL)),
   FOREIGN KEY(conversation_id,caller) REFERENCES conversations(id,owner),
   FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
-  CHECK((kind IN ('reply','question','result'))=(caller IS NULL)),
-  CHECK((kind IN ('reply','question','result'))=(request_id IS NULL)),
+  CHECK((kind IN ('reply','question','result','report'))=(caller IS NULL)),
+  CHECK((kind IN ('reply','question','result','report'))=(request_id IS NULL)),
   CHECK(kind!='reply' OR attempt_id IS NOT NULL),
   CHECK(kind='work' OR run_id IS NULL),
   CHECK(kind IN ('follow','question') OR message_id IS NULL),
-  CHECK(kind NOT IN ('work','follow') OR attempt_id IS NULL)
+  CHECK(kind NOT IN ('work','follow','report') OR attempt_id IS NULL)
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
 CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result','automation');
+CREATE INDEX report_history ON conversation_items(conversation_id,sequence) WHERE kind='report';
 CREATE INDEX automation_history ON conversation_items(automation_id,sequence) WHERE automation_id IS NOT NULL;
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
+
+-- One immutable reply or gated result is one version. An absent card is a pending delivery.
+CREATE TABLE automation_reports (
+  source_id TEXT PRIMARY KEY REFERENCES conversation_items(id),
+  automation_id TEXT NOT NULL REFERENCES automations(id),
+  item_id TEXT UNIQUE REFERENCES conversation_items(id)
+) STRICT;
+CREATE INDEX pending_reports ON automation_reports(automation_id) WHERE item_id IS NULL;
 
 -- Only the active Runtime knows the caller's launch environment. A replacement
 -- must obtain a new generation before admitting a scheduled turn.

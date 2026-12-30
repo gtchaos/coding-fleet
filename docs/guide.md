@@ -29,6 +29,8 @@ In a Workers chat, enter `/automation Summarize the project structure`. Choose w
 - **This chat** queues a turn behind the current reply. Claude can use the full session. The answer appears here.
 - **New chat each time** opens a fresh Claude session for each confirmed request. It receives the instruction without the source chat's history or linked Runs. The reply stays in that new chat. Use `/resume` and match the eight characters shown after **Automation** to open it.
 
+Choose **New chat and send result** or **This chat and send result** to share the full answer with a specific Workers chat in the same project and native account scope. Review the destination ID before saving. The original answer stays in the execution chat. The extra card is read-only. It never enters an agent prompt or starts another turn. To deliver pending cards after a failure, open `/automation` and choose **Retry results**. Each confirmation retries up to 50 results without running the rule again. Revocation prevents further sharing.
+
 Both choices allow project file reads. The Workers turn cannot start a Run, edit files or publish changes. To run it, enter `/automation` in the original chat, choose the rule and review **Run once**. The default is **Cancel**. A retry of the same request returns its original destination.
 
 The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A submitted turn can finish. To interrupt it, open the chat where it is running and press Esc there. Restoring a snapshot disables all saved rules. Save a new rule to use it again.

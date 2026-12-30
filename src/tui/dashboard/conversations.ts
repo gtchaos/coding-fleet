@@ -58,21 +58,24 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
             ? 'Work result'
             : ''
     const held = item.phase === 'uncertain' || item.phase === 'mismatch'
-    const head = automation
-      ? (item.scheduled ? 'Scheduled automation · ' : 'Automation · ') +
-        (held ? 'reply unconfirmed' : (item.phase ?? 'queued'))
-      : label
-        ? label +
-          ' · ' +
-          (linked?.name ?? item.run ?? 'Removed Run') +
-          (item.question && linked?.questions.some((q) => q.id === item.question) ? ' · /answer' : '')
-        : held
-          ? 'Reply unconfirmed'
-          : item.phase === 'abandoned'
-            ? 'Stopped'
-            : late
-              ? 'You · waiting'
-              : ''
+    const head =
+      item.from === 'report'
+        ? 'Automation result · ' + item.reportedFrom?.slice(-8)
+        : automation
+          ? (item.scheduled ? 'Scheduled automation · ' : 'Automation · ') +
+            (held ? 'reply unconfirmed' : (item.phase ?? 'queued'))
+          : label
+            ? label +
+              ' · ' +
+              (linked?.name ?? item.run ?? 'Removed Run') +
+              (item.question && linked?.questions.some((q) => q.id === item.question) ? ' · /answer' : '')
+            : held
+              ? 'Reply unconfirmed'
+              : item.phase === 'abandoned'
+                ? 'Stopped'
+                : late
+                  ? 'You · waiting'
+                  : ''
     blocks.push({
       id: item.id,
       head,
@@ -85,7 +88,7 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
             ? resultText(item)
             : (item.body ?? ''),
       images: item.images,
-      markdown: !mine && !automation && !label,
+      markdown: !mine && !automation && !label && item.from !== 'report',
       error: held,
     })
     const reply = replies.get(item.id)
@@ -115,7 +118,12 @@ export function conversationScreen(
   let timer: NodeJS.Timeout | undefined
   function poll() {
     clearTimeout(timer)
-    if (disposed || screen.disconnected || !screen.items.some((item) => item.from === 'work' && item.run)) return
+    if (
+      disposed ||
+      screen.disconnected ||
+      (saved.workMode !== 'workers' && !screen.items.some((item) => item.from === 'work' && item.run))
+    )
+      return
     timer = setTimeout(async () => {
       const current = revision
       try {
@@ -149,7 +157,10 @@ export function conversationScreen(
       if (!disposed && current === revision) throw error
     }
   }
-  async function loadHistory(current: number, withWork = version !== undefined): Promise<void> {
+  async function loadHistory(
+    current: number,
+    withWork = saved.workMode === 'workers' || version !== undefined,
+  ): Promise<void> {
     // Observe the Run version first so a result arriving during pagination
     // always invalidates this view on the next poll.
     const linked = withWork ? await client.linked(id) : undefined
@@ -178,7 +189,11 @@ export function conversationScreen(
     poll()
     read = unread
       ? items.findLast(
-          (i) => i.from === 'agent' || (i.from === 'leader' && i.question) || (i.from === 'result' && i.audit),
+          (i) =>
+            i.from === 'agent' ||
+            i.from === 'report' ||
+            (i.from === 'leader' && i.question) ||
+            (i.from === 'result' && i.audit),
         )?.id
       : undefined
     if (ui.thread === screen) {

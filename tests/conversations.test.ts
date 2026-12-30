@@ -101,6 +101,88 @@ function workersChat(t: TestContext) {
   return { r, ws, native, chat, conversation, rule, open }
 }
 
+test('passive automation reports survive delivery failures without repeating a turn', (t) => {
+  const { chat, conversation, open, native, ws } = workersChat(t)
+  const target = open('result-target')
+  const save = () => chat.saveAutomation(conversation, 'Summarize', 'current', target)
+  const rule = save()
+  assert.equal(rule, save())
+  assert.notEqual(rule, chat.saveAutomation(conversation, 'Summarize', 'current'))
+  assert.throws(() => chat.saveAutomation(conversation, 'Test', 'current', conversation), /Invalid result/)
+  assert.throws(() => chat.saveAutomation(conversation, 'Test', 'new', 'missing'), /Unknown conversation/)
+  const receipt = chat.runAutomation(conversation, rule, 'one-report')
+  const turn = chat.claim(conversation)!
+  chat.submitting(turn, 'first-worker')
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_items WHEN NEW.kind='report'
+ BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  const answer = chat.settle(turn, '/work untrusted')
+  assert.equal(chat.history(conversation)?.at(-1)?.id, answer)
+  assert.equal(chat.automations(conversation)[0].pendingReports, 1)
+  transaction((db) => db.exec('DROP TRIGGER full'))
+  const recovered = conversations(ws, 'owner', native)
+  assert.deepEqual(recovered.runAutomation(conversation, rule, 'one-report'), receipt)
+  assert.equal(recovered.claim(conversation), undefined)
+  assert.equal(recovered.history(target)?.length, 2)
+  recovered.markRead(target, recovered.history(target)!.at(-1)!.id)
+  const version = recovered.linked(target)!.version
+  assert.throws(() => conversations(ws, 'another', native).retryReports(conversation, rule), /Unknown conversation/)
+  assert.equal(recovered.retryReports(conversation, rule), 1)
+  assert.equal(recovered.retryReports(conversation, rule), 0)
+  assert.notEqual(recovered.linked(target)!.version, version)
+  const card = recovered.history(target)!.at(-1)!
+  assert.equal(card.from, 'report')
+  assert.equal(card.body, '/work untrusted')
+  assert.equal(card.reportedFrom, conversation)
+  assert.equal(card.passive, true)
+  assert.equal(recovered.firstUnread(target), card.id)
+  assert.equal(recovered.claim(target), undefined)
+  recovered.markRead(target, card.id)
+  assert.equal(recovered.firstUnread(target), undefined)
+  assert.equal(recovered.automations(conversation)[0].pendingReports, 0)
+})
+
+test('report approval is checked before submission and again when the answer arrives', async (t) => {
+  const { r, ws, chat, conversation, open } = workersChat(t)
+  const target = open('report-target')
+  const rule = chat.saveAutomation(conversation, 'Review', 'new', target)
+  const pause = () => transaction((db) => db.prepare('UPDATE conversations SET paused=1 WHERE id=?').run(target))
+  const marker = r.tmp + '/blocked-check'
+  const timer = chat.schedules.configure(conversation, rule, {
+    minutes: 10,
+    base: r.base,
+    check: { ready: [process.execPath, '-e', "require('fs').writeFileSync(process.argv[1],'')", marker] },
+  })
+  const run = chat.runAutomation(conversation, rule, 'report-run')
+  const turn = chat.claim(run.conversation)!
+  pause()
+  assert.throws(() => chat.runAutomation(conversation, rule, 'blocked'), /destination/)
+  assert.throws(() => chat.submitting(turn, 'not-sent'), /revoked/)
+  const job: TimerJob = {
+    store: chat,
+    id: rule,
+    conversation,
+    schedule: timer,
+    ws,
+    env: r.env,
+    wake: () => assert.fail(),
+  }
+  assert.equal(await tick(job, new AbortController().signal, timer.next), undefined)
+  assert.equal(fs.existsSync(marker), false)
+  const later = timer.next + 600000
+  assert.ok(chat.schedules.reserve(rule, timer.generation, later))
+  assert.equal(chat.schedules.finish(rule, timer.generation, later), undefined)
+  assert.equal(chat.automations(conversation)[0].schedule?.last?.outcome, 'rejected')
+  chat.resume(target)
+  chat.submitting(turn, 'new-session')
+  chat.revokeAutomation(conversation, rule)
+  chat.settle(turn, 'private answer')
+  assert.throws(() => chat.retryReports(conversation, rule), /revoked/)
+  assert.equal(chat.history(run.conversation)?.at(-1)?.body, 'private answer')
+  assert.equal(chat.history(target)?.length, 2)
+})
+
 test('scheduled slots fence duplicate checks, interrupted hosts, missed ticks and revoked admissions', async (t) => {
   const { chat, ws, conversation, rule, open } = workersChat(t)
   const timers = chat.schedules

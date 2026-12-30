@@ -46,12 +46,20 @@ export async function automationMenu(
   instruction: string,
   { show, draw, confirm, current, check, scheduling }: Controls,
 ) {
-  function scope(destination: AutomationDestination) {
+  function executionScope(destination: AutomationDestination) {
     return destination === 'new'
       ? 'New chat each time · Fresh Claude session, no chat history. Claude can read project files. The reply stays in the new chat. Claude cannot edit or publish.'
       : 'This chat · ' +
           clean(title) +
           '\nClaude can use the full session and read project files. The reply stays here. Claude cannot edit or publish.'
+  }
+  function scope(destination: AutomationDestination, resultChat?: string) {
+    return (
+      executionScope(destination) +
+      (resultChat
+        ? '\nAlso send each full answer as a passive card to Workers chat ' + resultChat + '. It cannot start a turn.'
+        : '')
+    )
   }
   function reviewSchedule(rule: Automation, spec: Schedule) {
     const check = spec.check
@@ -65,7 +73,7 @@ export async function automationMenu(
     confirm(
       'Enable scheduled turns?',
       [
-        scope(rule.destination),
+        scope(rule.destination, rule.resultChat),
         rule.instruction,
         '',
         'Every ' +
@@ -99,6 +107,24 @@ export async function automationMenu(
     }
     plan = client.schedulePlan(Number(match[1]), check)
   } else if (instruction) {
+    const { conversations } = await client.list()
+    const source = conversations.find((item) => item.conversation === conversation)
+    const targets = conversations.filter(
+      (item) =>
+        item.workMode === 'workers' && !item.paused && item.route === source?.route && item.storage === source?.storage,
+    )
+    function review(destination: AutomationDestination, resultChat?: string) {
+      check()
+      confirm(
+        'Save manual automation?',
+        scope(destination, resultChat) + '\nSaving starts no turn.\n\n' + instruction,
+        'Save rule',
+        async () => {
+          await client.saveAutomation(conversation, instruction, destination, resultChat)
+          return 'Rule saved · /automation to run'
+        },
+      )
+    }
     if (!current()) return
     show({
       id: 'automation-destination-' + conversation,
@@ -108,20 +134,36 @@ export async function automationMenu(
       items: [
         { value: 'current', label: 'This chat', description: 'Use the full session' },
         { value: 'new', label: 'New chat each time', description: 'Start a fresh session' },
+        { value: 'new-report', label: 'New chat and send result', description: 'Choose a Workers chat for the answer' },
+        ...(targets.some((t) => t.conversation !== conversation)
+          ? [
+              {
+                value: 'current-report',
+                label: 'This chat and send result',
+                description: 'Share the answer with another Workers chat',
+              },
+            ]
+          : []),
       ],
       pick: (value) => {
         check()
-        if (value !== 'new' && value !== 'current') throw Error('Choose an automation destination')
-        const destination = value
-        confirm(
-          'Save manual automation?',
-          scope(destination) + '\nSaving starts no turn.\n\n' + instruction,
-          'Save rule',
-          async () => {
-            await client.saveAutomation(conversation, instruction, destination)
-            return 'Rule saved · /automation to run'
-          },
-        )
+        if (value === 'current' || value === 'new') return review(value)
+        const destination = value === 'new-report' ? 'new' : 'current'
+        show({
+          id: 'result-target-' + conversation,
+          title: 'Who receives the full answer?',
+          hint: 'Enter review · Esc cancel',
+          requireEnter: true,
+          items: targets
+            .filter((t) => destination === 'new' || t.conversation !== conversation)
+            .map((t) => ({
+              value: t.conversation,
+              label: (t.conversation === conversation ? 'This chat · ' : '') + clean(t.title),
+              description: t.conversation,
+            })),
+          pick: (id) => review(destination, id),
+        })
+        draw()
       },
     })
     draw()
@@ -141,6 +183,7 @@ export async function automationMenu(
       label:
         (rule.schedule ? timerState(rule.schedule) + ' · ' : '') +
         (rule.destination === 'new' ? 'New chat · ' : 'This chat · ') +
+        (rule.resultChat ? 'To ' + rule.resultChat.slice(-8) + ' · ' : '') +
         clean(rule.instruction),
       description: rule.latest
         ? 'Last · ' + rule.latest.phase + (rule.destination === 'new' ? ' · ' + rule.latest.conversation.slice(-8) : '')
@@ -153,7 +196,12 @@ export async function automationMenu(
       const timer = rule.schedule
       show({
         id: 'automation-' + id,
-        detail: timer ? timerDetails(timer) : 'Use /schedule MINUTES to set a timer.',
+        detail: [
+          timer ? timerDetails(timer) : 'Use /schedule MINUTES to set a timer.',
+          rule.resultChat ? 'Results to ' + rule.resultChat + ' · ' + rule.pendingReports + ' pending' : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
         title: 'Automation',
         hint: 'Enter review · Esc cancel',
         requireEnter: true,
@@ -164,6 +212,15 @@ export async function automationMenu(
             description: rule.destination === 'new' ? 'Start a new chat' : 'Queue a reply in this chat',
           },
           { value: 'revoke', label: 'Revoke rule', description: 'Cancel waiting occurrences' },
+          ...(rule.pendingReports
+            ? [
+                {
+                  value: 'retry',
+                  label: 'Retry results',
+                  description: 'Deliver up to 50 pending answers without running the rule',
+                },
+              ]
+            : []),
           ...(timer && !timer.paused
             ? [{ value: 'pause', label: 'Pause timer', description: 'Stop scheduling across Runtimes' }]
             : []),
@@ -173,6 +230,16 @@ export async function automationMenu(
         ],
         pick: (action) => {
           check()
+          if (action === 'retry')
+            return confirm(
+              'Retry result delivery?',
+              scope(rule.destination, rule.resultChat) + '\n' + rule.instruction,
+              'Deliver results',
+              async () => {
+                const count = await client.retryReports(conversation, id)
+                return count + ' results delivered · /automation to check pending results'
+              },
+            )
           if (action === 'resume' && timer) return reviewSchedule(rule, timer)
           if (action === 'pause' && timer) {
             confirm(
@@ -187,7 +254,7 @@ export async function automationMenu(
           } else if (action === 'revoke') {
             confirm(
               'Revoke automation?',
-              scope(rule.destination) +
+              scope(rule.destination, rule.resultChat) +
                 '\n\n' +
                 rule.instruction +
                 '\n\nWaiting turns are cancelled. A submitted turn can finish.\n' +
@@ -203,7 +270,7 @@ export async function automationMenu(
           } else {
             confirm(
               'Run automation once?',
-              scope(rule.destination) + '\n\n' + rule.instruction,
+              scope(rule.destination, rule.resultChat) + '\n\n' + rule.instruction,
               'Run once',
               async () => {
                 const result = await client.runAutomation(conversation, id)

@@ -191,6 +191,7 @@ export async function conversationRequest(
     case 'scheduleAutomation':
     case 'pauseSchedule':
     case 'automations':
+    case 'retryReports':
     case 'saveAutomation':
     case 'runAutomation':
     case 'revokeAutomation': {
@@ -202,6 +203,7 @@ export async function conversationRequest(
         for (const rule of rules) if (rule.schedule) rule.schedule.online = online(rule.id, rule.schedule.generation)
         return { value: rules }
       }
+      if (a.op === 'retryReports') return { value: target.retryReports(a.conversation, a.automation) }
       if (a.op === 'pauseSchedule') {
         target.schedules.pause(a.conversation, a.automation, a.generation)
         stopSchedule(a.automation)
@@ -218,7 +220,7 @@ export async function conversationRequest(
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
       if (a.op === 'saveAutomation')
-        return { value: target.saveAutomation(a.conversation, a.instruction, a.destination) }
+        return { value: target.saveAutomation(a.conversation, a.instruction, a.destination, a.resultChat) }
       need(env, 'Missing caller environment')
       const access = stateAccess(ws.home)
       need(access === 'ok', access + '. Run fleet doctor.')
