@@ -30,6 +30,11 @@ export type MailboxArgs = {
 }
 
 export type ConversationArgs =
+  | {
+      op: 'device'
+      grant: import('../../store/grants/repository.ts').GrantRef
+      action: import('../conversations/device.ts').DeviceAction
+    }
   | AutomationAction
   | ConversationAction<EncodedImage>
   | { op: 'stop'; conversation: string; attempt: string }

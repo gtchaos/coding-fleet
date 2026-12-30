@@ -433,7 +433,7 @@ export const codex: Adapter = {
   openLive,
   session: {
     attach: 'resume',
-    storage: (home) => process.env.CODEX_HOME || path.join(home, '.codex'),
+    storage: (home, env = process.env) => env.CODEX_HOME || path.join(home, '.codex'),
     fork: (id) => ['fork', id, '--worktree'],
     nativeWorktree: true,
   },

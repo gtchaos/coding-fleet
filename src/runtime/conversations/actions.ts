@@ -55,7 +55,12 @@ export function bound(store: ReturnType<typeof conversations>, conversation: unk
   return saved
 }
 
-export async function applyConversation(ws: ReturnType<typeof workspace>, a: ConversationAction, signal: AbortSignal) {
+export async function applyConversation(
+  ws: ReturnType<typeof workspace>,
+  a: ConversationAction,
+  signal: AbortSignal,
+  remote?: import('../../store/grants/source.ts').RemoteSource,
+) {
   const store = conversations(ws, localOwner)
   switch (a.op) {
     case 'mode': {
@@ -154,13 +159,16 @@ export async function applyConversation(ws: ReturnType<typeof workspace>, a: Con
       }
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send({
-        conversation: a.conversation,
-        request: a.request,
-        body: a.body,
-        images: a.images,
-        options: a.options,
-      })
+      const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send(
+        {
+          conversation: a.conversation,
+          request: a.request,
+          body: a.body,
+          images: a.images,
+          options: a.options,
+        },
+        remote,
+      )
       return { value: receipt, rouse: receipt.conversation }
     }
     default:

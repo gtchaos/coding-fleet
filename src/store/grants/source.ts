@@ -78,9 +78,10 @@ export function sameGrant(previous: RemoteSource | undefined, current: RemoteSou
     : !previous && !current
 }
 
-export function checkSource(repository: ReturnType<typeof grantRepository>, source: RemoteSource) {
+export function checkSource(repository: ReturnType<typeof grantRepository>, source: RemoteSource, exact = false) {
   const evidence = repository.evidence(source)
   if (evidence.state !== 'allowed') return evidence.state
+  if (exact && evidence.grant.revision !== source.revision) return 'unavailable'
   if (!evidence.grant.allow.includes('chat') || !sameGrant(source, sourceOf(evidence.grant))) return 'unavailable'
   return 'allowed'
 }

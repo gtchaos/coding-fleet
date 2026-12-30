@@ -17,6 +17,8 @@ import { holding, onJobsIdle, scheduled } from './jobs/hold.ts'
 function needsAgents(request: RpcRequest) {
   if (request.method === 'shell') return false
   if (request.method === 'inspect' && request.args.op === 'observe') return false
+  if (request.method === 'conversation' && request.args.op === 'device')
+    return ['send', 'create'].includes(request.args.action?.op)
   if (request.method === 'conversation')
     return ![
       'summary',

@@ -18,9 +18,9 @@ export class SessionBusy extends Error {
   }
 }
 
-export function sessionStorage(tool: string) {
+export function sessionStorage(tool: string, env = process.env) {
   const home = fs.realpathSync(os.homedir())
-  const root = adapters[tool as Tool]?.session?.storage?.(home) ?? home
+  const root = adapters[tool as Tool]?.session?.storage?.(home, env) ?? home
   return fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root)
 }
 

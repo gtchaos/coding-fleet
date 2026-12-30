@@ -1,0 +1,144 @@
+import { hostRoute } from '../../agents/agents.ts'
+import { need, text } from '../../governance/git.ts'
+import { conversations } from '../../store/db/conversations.ts'
+import { permits, type GrantRef, type Access } from '../../store/grants/repository.ts'
+import { sourceOf, requestKey } from '../../store/grants/source.ts'
+import { settings } from '../../store/settings.ts'
+import { workspace } from '../../store/workspace.ts'
+import { authorizeDevice, canSend } from './access.ts'
+import { applyConversation, localOwner } from './actions.ts'
+import { conversationBinding, savedRoute } from './conversation.ts'
+import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-stream.ts'
+
+export type DeviceAction =
+  | { op: 'list' }
+  | { op: 'history'; conversation: string; before?: string; limit?: number }
+  | { op: 'receipt'; requestId: string }
+  | { op: 'create'; requestId: string; body: string; agent: string }
+  | { op: 'send'; conversation: string; requestId: string; body: string }
+  | { op: 'markRead'; conversation: string; item: string }
+  | { op: 'stop'; conversation: string; attempt: string }
+  | ({ op: 'answer'; conversation: string } & PermissionAnswer)
+
+const rights: Record<DeviceAction['op'], Access> = {
+  list: 'read',
+  history: 'read',
+  receipt: 'chat',
+  send: 'chat',
+  create: 'create',
+  markRead: 'chat',
+  stop: 'stop',
+  answer: 'approval',
+}
+export async function deviceAction(
+  ws: ReturnType<typeof workspace>,
+  ref: GrantRef,
+  a: DeviceAction,
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv | undefined,
+  control: {
+    stream(id: string): LiveStreamState | undefined
+    answer(id: string, answer: PermissionAnswer): boolean
+    stop(id: string, attempt: string): boolean
+  },
+): Promise<{ value: unknown; rouse?: string }> {
+  const current = workspace(ws.root)
+  need(
+    current.home === ws.home && current.root === ws.root && current.repository === ws.repository,
+    'Workspace changed',
+  )
+  need(a && Object.hasOwn(rights, a.op), 'Unknown Device action')
+  const grant = authorizeDevice(ws, ref, rights[a.op])
+  const store = conversations(ws, localOwner)
+  const profile = settings()
+  const source = permits(grant, 'chat') ? sourceOf(grant) : undefined
+  if (a.op === 'list') {
+    return {
+      value: store.list().map(({ conversation, route, title, state, updatedAt, workMode, permissions }) => ({
+        conversation,
+        title,
+        state,
+        updatedAt,
+        unread: store.firstUnread(conversation),
+        send: !!(
+          route &&
+          source &&
+          canSend(source, savedRoute(route), {
+            mode: workMode ?? 'self',
+            auto: permissions === 'auto',
+            settings: profile,
+          })
+        ),
+      })),
+    }
+  }
+  if (a.op === 'receipt') {
+    need(source, 'Device access denied')
+    return { value: store.receipt(requestKey(grant, a.requestId), source) ?? null }
+  }
+  if (a.op !== 'create') {
+    const { conversation } = a
+    need(text(conversation), 'Unknown conversation')
+    const binding = store.binding(conversation)
+    switch (a.op) {
+      case 'history': {
+        const active = control.stream(conversation)
+        return {
+          value: {
+            items: store.history(conversation, a.before, a.limit),
+            unread: store.firstUnread(conversation),
+            ...(active?.streaming ? { stream: active } : {}),
+          },
+        }
+      }
+      case 'markRead':
+        return { value: store.markRead(conversation, a.item) }
+      case 'stop':
+        return { value: control.stop(conversation, a.attempt) }
+      case 'answer':
+        return { value: control.answer(conversation, a) }
+      case 'send': {
+        need(source && binding.route && binding.storage, 'Device access denied')
+        const agent = savedRoute(binding.route)
+        const saved = store.list(conversation)[0]
+        need(env, 'Missing caller environment')
+        need(
+          hostRoute(agent, env).binary === agent.binary &&
+            binding.storage === conversationBinding(agent, env).storage &&
+            canSend(source, agent, {
+              mode: saved.workMode ?? 'self',
+              auto: saved.permissions === 'auto',
+              settings: profile,
+            }),
+          'Start a compatible chat',
+        )
+        return applyConversation(
+          ws,
+          { op: 'send', conversation, storage: binding.storage, request: requestKey(grant, a.requestId), body: a.body },
+          signal,
+          source,
+        )
+      }
+    }
+  }
+  need(source && typeof a.agent === 'string', 'Device access denied')
+  need(env, 'Missing caller environment')
+  const agent = hostRoute({ tool: a.agent }, env)
+  const mode = profile.workMode ?? 'self'
+  const auto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
+  if (mode === 'self' && !auto) agent.restricted = true
+  need(canSend(source, agent, { mode, auto, settings: profile }), 'Select an agent that supports this Device policy')
+  const binding = conversationBinding(agent, env)
+  return applyConversation(
+    ws,
+    {
+      op: 'send',
+      binding,
+      request: requestKey(grant, a.requestId),
+      body: a.body,
+      options: { workMode: mode, permissions: auto ? 'auto' : 'ask', defaultPermissions: auto },
+    },
+    signal,
+    source,
+  )
+}

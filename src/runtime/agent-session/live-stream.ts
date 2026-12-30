@@ -4,7 +4,7 @@ import type { LiveHooks } from '../../agents/stream.ts'
 export interface LiveStreamState {
   streaming: boolean
   turnId?: string
-  permission?: { id: string; title: string; labels: string[] }
+  permission?: { id: string; title: string; labels: string[]; once?: number[] }
   progress?: string
   phase: string
   startedAt: number

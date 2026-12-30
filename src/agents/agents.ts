@@ -47,10 +47,10 @@ export function vendorList(value?: string) {
   return [...new Set(ids.map((v) => aliases.get(v) ?? (tools.includes(v) ? adapters[v as Tool].vendor : null) ?? v))]
 }
 
-export function discover() {
+export function discover(env = process.env) {
   const found: Record<string, string> = {}
   for (const name of tools) {
-    for (const dir of (process.env.PATH ?? '').split(':').filter(path.isAbsolute)) {
+    for (const dir of (env.PATH ?? '').split(':').filter(path.isAbsolute)) {
       const bin = path.join(dir, adapters[name as Tool].command ?? name)
       try {
         fs.accessSync(bin, fs.constants.X_OK)
@@ -65,6 +65,9 @@ export function discover() {
 }
 
 export function route(input: Fields): Route {
+  return hostRoute(input, process.env)
+}
+export function hostRoute(input: Fields, env: NodeJS.ProcessEnv): Route {
   const { tool, provider, model, effort } = input ?? {}
   need(tools.includes(tool) || tool === 'native', 'Unknown agent tool')
   const adapter = adapters[tool as Tool]
@@ -88,7 +91,7 @@ export function route(input: Fields): Route {
       (adapter?.effort || tool === 'native') && ['minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort),
       'Unsupported effort',
     )
-  const binary = discover()[tool]
+  const binary = discover(env)[tool]
   need(binary || tool === 'native', 'Missing CLI: ' + tool)
   return { tool, provider: id, vendor, model, effort, binary, transport }
 }
