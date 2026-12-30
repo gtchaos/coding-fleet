@@ -46,7 +46,6 @@ During the transition, use the definitions above for the current dashboard, whic
 | --- | --- |
 | Chat | A view for reading and sending messages. A blank Chat can exist before any work is saved. |
 | Conversation | One recipient’s durable messages, turns and references to zero or more Runs in a workspace. A Run leader and each addressable worker have their own Conversations. |
-| Journal | Optional store in [prototype B2](rfcs/0003-chat-schema.md#prototype-b) for the text of replies in progress. Final replies, read positions and execution state stay in orchestration. |
 | Session | Native model context for a chat or an individual assignment. A delegated leader starts fresh. |
 | Turn | One execution attempt owned by a Conversation or Run. |
 | Work item | One deliverable as the owner sees it in a Conversation: a title, what done means, a status, an open question and links. It can exist before any Run and links to the Run and PR that deliver it. |

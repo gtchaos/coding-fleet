@@ -2,7 +2,7 @@
 
 [RFC status](README.md) · [Product scope](0001-fleet-bots.md) · [RFC 0002 · Coordinator ownership](0002-conversations.md#who-coordinates) · [Storage study](0001-storage.md)
 
-**Accepted: B1.** Use one SQLite database plus private attempt logs. B2 is an untested contingency for a measured streaming bottleneck, not a parallel implementation. [Preliminary measurements](#offline-measurements) do not establish readiness for the default composer.
+**B1 is the storage architecture.** Use one SQLite database plus private attempt logs. [Preliminary measurements](#offline-measurements) do not establish readiness for the default composer.
 
 ## Source and scope
 
@@ -13,14 +13,14 @@
 - **Host loss.** Recovery rechecks the exact attempt and dead controller. Release a pre-submit claim. Mark a possible submission uncertain; never retry on a timeout alone. The owner can explicitly abandon an uncertain or mismatched attempt. This does not undo an external effect or resend the input.
 - **Profile recovery.** [Restore](../../src/store/db/backups.ts) treats Runs and Conversations as one snapshot. Active or uncertain turns prevent a restorable snapshot. Preserve spent request keys and sequence high-water marks, and fence inputs consumed after the snapshot. Restored Conversations are paused with native session bindings cleared. Reading history does not resume them. See [recovery tests](../../tests/conversations.test.ts).
 
-| Fact | Owner in both arms |
+| Fact | Owner |
 | --- | --- |
 | Conversation identity, bindings, grants, session ownership and generations | Orchestration |
 | Accepted human input including its body, agent mail and required ACKs | Orchestration |
 | Queue position, turn claim, submission state, consumption, retry, wake and caller receipts | Orchestration |
 | Runs, attempts, reports needed for execution, decisions, evidence, results and tombstones | Orchestration |
 | Final reply text, reader positions and item change events | Orchestration. Each is written once per turn or per read, and a reply must survive the loss of any display store. |
-| Text of a reply in progress and its stream revisions | Presentation; [placement varies by arm](#prototype-b) |
+| Text of a reply in progress and its stream revisions | [Live host and private attempt log](#prototype-b) |
 
 If a fact is needed to resume work, answer a delivery check or enforce a gate, it is not display data. For example, a leader's open question and its routing ID are durable execution state; the card is a view. Neither reading the card nor scrolling to the bottom acknowledges input. No scheduler, permission check or recovery job reads a UI cursor to decide what to execute.
 
@@ -50,23 +50,21 @@ Serialize enqueue and [worker settlement](../../src/orchestration/workers.ts#L21
 
 - **Enqueue first.** Stamp input with the current attempt at admission. If that attempt still owes a read, refuse the pass and preserve the input for recovery. A claim, display read or provider acknowledgment alone is not consumption. Keep the existing [owedMail](../../src/orchestration/protocol.ts#L323-L331) checks for agent instructions and replies.
 - **Settlement first.** Later input for the participant cannot attach to the closed attempt. Queue it and persist a wake for the next eligible attempt. Reject an explicitly stale attempt target instead of redirecting it.
-- **Crash on either side of commit.** Recover either the open attempt or the committed outcome and input dispositions. A duplicate completion cannot settle twice. There is no intermediate state in which a separate journal has closed a turn but the attempt is still open.
+- **Crash on either side of commit.** Recover either the open attempt or the committed outcome and input dispositions. A duplicate completion cannot settle twice.
 
 ## Prototype B
 
-### B1 · One database and attempt logs first
+### B1 · One database and private attempt logs
 
-Keep final replies, reader positions and display changes in `orchestration.db`. Stream live and append deltas to the [private attempt log](../../src/orchestration/chat.ts), not to SQLite. The current chat host shows previews only during submission and removes logs on cleanup or recovery. The reconnect target is to authorize the reader, prefer a committed reply and otherwise show a bounded preview from available events for the exact attempt, generation and offset. Never expose raw logs. A missing tail may lose preview text, never trigger a model call. Replace the preview once on completion.
+A normal text turn writes to SQLite at send, claim, submission and settlement. The [chat host](../../src/orchestration/chat.ts) streams deltas directly to viewers and keeps the text so far in memory for the current attempt. The private log keeps only the first [2,000 characters](../../src/orchestration/logs.ts#L62). Chunk size does not change the number of SQLite writes.
 
-The log keeps the first [2000 characters](../../src/orchestration/logs.ts#L62) of a reply. A live host also holds the [full text so far](../../src/orchestration/live-leader.ts#L352-L355) in memory. If a preview survives a restart, label any truncation. Never use it as the final reply. Today's [live](../../src/orchestration/live-leader.ts#L397) and [background](../../src/orchestration/leader.ts#L1136) leader paths retain only the last 8000 characters and [mail](../../src/orchestration/leader.ts#L786) caps the report again. Conversation turns instead settle with the complete authorized final answer. [Chat host tests](../../tests/live.test.ts) cover preview loss and failure to persist a completed reply. Retry persistence, not the model call.
+On reconnect, authorize the reader and prefer the committed reply. During submission the owning host can supply the full preview. Another host can read only the bounded prefix for that attempt. Label truncated previews in the UI. Never expose raw logs. Replace the preview with the complete final reply on settlement. Host loss can cost preview text. Never replay input to reconstruct it.
 
-### B2 · Optional stream journal
+[Chat host tests](../../tests/live.test.ts) cover disconnect, log loss and failed writes. Retry only the pending state change. A Conversation saves the complete authorized answer even though today's [live](../../src/orchestration/live-leader.ts#L397) and [background](../../src/orchestration/leader.ts#L1136) Run leaders retain only the last 8,000 characters and [mail](../../src/orchestration/leader.ts#L786) caps the report again.
 
-Only if B1 misses the targets below, move the text of replies in progress to `journal.db` with a [dedicated writer](https://github.com/stablyai/orca/blob/de5bc7c5498ae5293dd28b0db9537a15f58db83c/src/main/native-chat/agent-session-journal/journal-sql-worker-entry.ts#L1-L32). Store [append-only text tails](https://github.com/stablyai/orca/blob/de5bc7c5498ae5293dd28b0db9537a15f58db83c/src/main/native-chat/agent-session-journal/text-tail/journal-text-tail.ts#L146-L156) and their stream revisions only. Final replies, reader positions and item changes stay in `orchestration.db`. Coalesce intermediate saves per item to at most one every 250 ms. On completion commit the final reply in orchestration and drop the tail. Do not save the same stream in the attempt log in this arm.
+Publish committed changes by stable source ID and revision. Ignore stale updates. Filter before pagination. Use a stable insertion order and an opaque cursor scoped to audience and roster. Reauthorize on reconnect and refresh a bounded page on a gap. No projection grants access.
 
-Publish after commit by stable source ID and revision. Ignore stale updates. No cross-file join, foreign key, synchronous acknowledgment or second input queue. Rebuild Run cards from authorized orchestration state. If the journal stalls, disappears or is corrupt, continue admission, dispatch, settlement, receipt lookup and recovery. The only loss is the preview of turns still in progress, as in B1. Every settled reply remains readable. Never re-execute a turn to repair a view.
-
-In either arm, filter before pagination. Use a stable insertion order, separate revisions and an opaque cursor scoped to audience and roster. Reauthorize on reconnect and refresh a bounded page on a gap. No projection grants access.
+**B2 rejected.** A separate stream journal adds a writer and complicates recovery without relieving SQLite contention from deltas, which never enter SQLite. If full recovery of unfinished replies after host restart becomes mandatory, raise the log limit first and reopen B2 only if measurements isolate persistence of in-progress text as the bottleneck.
 
 ## Offline measurements
 
@@ -80,13 +78,13 @@ The quieter [6816862](https://github.com/gtchaos/coding-fleet/commit/6816862) tr
 | Send to first stream callback | 500 ms | 49.26 ms |
 | New process to verified history read | 2,000 ms | 160.46 ms |
 
-A callback is not a rendered frame. A history read is not a full host restart. The loads differed, so the second run does not resolve the first miss or justify a second database.
+A callback is not a rendered frame. A history read is not a full host restart. The loads differed. The cause of the first miss remains unknown.
 
 ## Proof before enabling writes
 
 **Remaining cutover checks.** Keep the [two-host regression](../../tests/conversations.test.ts): race a first send, settle, restart and retry with no Run. Require one input, one attempt, one final reply and the original receipt. Reject the same key with a different body.
 
-1. **Fix the comparison first.** Before the acceptance run on the current schema, publish the hardware, profile size, concurrency, stream lengths, repetitions and acceptable p95 latency, recovery time and history-loss bounds. Use the same recorded workload for both arms: a long chat without Runs, many linked Runs, concurrent streams from multiple processes, worker mail, Stop and reconnect under both idle and competing load. Compare with idle streams. Record p95 send, dispatch, settlement, first visible text and reconnect times, writer waits, Runtime responsiveness, bytes written and missing or duplicated text. Vary chunk size with identical final content.
-2. **Require correctness independently of speed.** With no Bot module, race both settlement orders, including outstanding ACKs. Interrupt around every commit, retry sends, fence stale completions and test genuine versus spoofed user input at the idle limit. Repeat on live and background paths. In B2 take the journal offline mid-turn and restart without it. Require identical execution outcomes, one receipt and no false pass or duplicate submission.
-3. **Choose the simpler passing arm.** If B1 meets the agreed targets, stop. Otherwise identify the bottleneck before running B2. Adopt B2 only if it addresses the miss, passes the same checks and justifies a second file to back up and recover. If neither passes, do not cut over. Run the workload under the [coordinator rules](0002-conversations.md#who-coordinates) of RFC 0002.
-4. **Rehearse recovery.** Start from a fresh profile. Interrupt writes and test a corrupt snapshot, a deleted objective and a pending send. [Restore the profile](0001-storage.md#move-a-client-a-bot-or-a-host) and verify read positions, receipts, explicit resumption and no replay of settled input. No display backup can roll back execution.
+1. **Publish the B1 workload before acceptance.** Record hardware, schema, profile size, concurrency, stream lengths, repetitions and thresholds for p95 latency, recovery time and history loss. Under the [coordinator rules](0002-conversations.md#who-coordinates), exercise a long chat without Runs, many linked Runs, concurrent streams from multiple processes, worker mail, Stop and reconnect. Include idle and competing load. Vary chunk size with identical final content. Record p95 send, dispatch, settlement, first visible text and reconnect times, writer waits, Runtime responsiveness, bytes written and missing or duplicated text.
+2. **Measure long Run contention.** Report chat send p95 against the 100 ms target with a long engineering Run idle and while another process updates it. Record leader attempt and message counts, writer lock duration and bytes rewritten. If [Run metadata or mail](0001-fleet-bots.md#delivery-plan-and-exit-criteria) dominates, narrow the reads and writes within B1 and repeat. Hold cutover until the targets pass.
+3. **Require correctness independently of speed.** With no Bot module, race both settlement orders, including outstanding ACKs. Interrupt around every commit, retry sends, fence stale completions and test genuine versus spoofed user input at the idle limit. Repeat on live and background paths. Disconnect during a long reply and reconnect to the same host. Remove the preview log and verify one complete settled reply, one receipt and no false pass or duplicate submission.
+4. **Rehearse recovery.** Start from a fresh profile. Interrupt writes and test a corrupt snapshot, a deleted objective and a pending send. [Restore the profile](0001-storage.md#move-a-client-a-bot-or-a-host) and verify read positions, receipts, explicit resumption and no replay of settled input. A missing preview must not affect recovery.

@@ -505,7 +505,8 @@ const slowCodex = (
     const answer=${JSON.stringify(answer)}
     const item={type:'agentMessage',phase:answer?'final_answer':'commentary',id:'progress'}
     send({method:'item/started',params:{turnId:id,item}})
-    send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:answer||'working on it'}})
+    for (const delta of answer ? [answer.slice(0,2000),answer.slice(2000)].filter(Boolean) : ['working on it'])
+      send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta}})
     if(!answer) send({method:'item/completed',params:{turnId:id,item:{...item,text:'working on it'}}})
     const timer=setInterval(()=>{
       if(!fs.existsSync(${JSON.stringify(go)})) return
@@ -540,9 +541,9 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
       visible += text
       throw Error('viewer disconnected')
     })
-    await until(() => b.preview(conversation), 'preview')
+    await until(() => visible === answer, 'complete stream')
+    assert.equal(a.preview(conversation), answer)
     assert.equal(b.preview(conversation), answer.slice(0, 2000))
-    assert.equal(visible, answer)
     assert.equal(chatHost(ws, 'other', agent).preview(conversation), undefined)
     assert.equal(await b.turn(conversation), undefined)
     const pid = Number(fs.readFileSync(starts, 'utf8'))
@@ -564,9 +565,12 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
       BEGIN SELECT RAISE(ABORT,'no space'); END`),
     )
     await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(a.preview(conversation), answer)
+    assert.equal(b.preview(conversation), undefined)
     assert.equal(await b.turn(conversation), undefined)
     transaction((db) => db.exec('DROP TRIGGER full'))
     await a.turn(conversation)
+    assert.equal(a.preview(conversation), undefined)
     assert.equal(a.history(conversation)?.at(-1)?.body, answer)
     assert.equal(fs.readFileSync(starts, 'utf8'), `${pid}\n${pid}\n`)
     a.close(conversation)

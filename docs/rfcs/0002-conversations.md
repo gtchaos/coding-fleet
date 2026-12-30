@@ -9,7 +9,7 @@
 | [Who coordinates](#who-coordinates) | One fresh leader per Run. Use one task for a single developer, including when the leader can safely take that task. The chat agent proposes the objective and ends its turn. Results return to chat as input. |
 | [Who edits](#who-edits) | Keep native editing available. Choose Self or Workers for code work, independently of permission mode. |
 | [Where messages live](0003-chat-schema.md#one-queue-per-participant) | Input, claims, receipts and attempt settlement share `orchestration.db`. Agent mail enters the participant queue by reference. |
-| [How replies stream](0003-chat-schema.md#prototype-b) | Test one database plus attempt logs first. Split display storage only if measured results justify it. |
+| [How replies stream](0003-chat-schema.md#prototype-b) | Stream directly from the host and keep a bounded attempt log. Commit the final reply in the single database. |
 | [What remains to ship](#client-cutover) | Connect the composer to the Conversation queue. Qualify each route without making Bots or rooms a prerequisite. |
 
 ## What Orca means by Run
