@@ -119,7 +119,9 @@ export async function serve(idleMs = 60000) {
           return
         }
         if (!(parsed.request.method === 'inspect' && parsed.request.args.op === 'observe')) useAgents(peer)
-        const streaming = parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
+        const watchesChat = parsed.request.method === 'conversationStream'
+        const streaming =
+          watchesChat || parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
         peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()
         peer.once('close', () => disconnected.abort())
@@ -127,6 +129,11 @@ export async function serve(idleMs = 60000) {
         const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
         // A dashboard lease needs only the listener. Load the relevant handler on the first request.
         const invoke = async () => {
+          if (watchesChat) {
+            const { serveChat } = await import('./rpc/methods/chat.ts')
+            signal.throwIfAborted()
+            return serveChat(parsed.request, peer, id, signal)
+          }
           if (streaming) {
             const { serveSession } = await import('./rpc/methods/sessions.ts')
             signal.throwIfAborted()

@@ -370,6 +370,28 @@ export function conversations(
 
   // Turns that wait for the owner's decision. Like the decision itself this
   // needs no route, or a turn fenced after a change of model could not be found.
+  // The owner's conversations in this workspace, the latest activity first.
+  // Each keeps the route it was started on, whichever route the caller has now.
+  function list() {
+    checkWorkspace()
+    return (
+      query((db) =>
+        db
+          .prepare(`SELECT c.id,c.route,c.paused,
+      (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first') AS opening,
+      (SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id) AS latest
+      FROM conversations c WHERE c.workspace=? AND c.owner=? ORDER BY latest DESC`)
+          .all(scope, owner)
+          .map((row) => ({
+            conversation: String(row.id),
+            route: row.route === null ? undefined : String(row.route),
+            paused: row.paused !== 0,
+            opening: String(row.opening ?? ''),
+          })),
+      ) ?? []
+    )
+  }
+
   function held() {
     checkWorkspace()
     return (
@@ -530,6 +552,7 @@ export function conversations(
         releaseClaim(db, turn)
       })
     },
+    list,
     held,
     abandon,
     resume,

@@ -27,6 +27,7 @@ export type DashboardMethod =
   | 'rename'
   | 'stop'
   | 'dispatch'
+  | 'conversation'
 export interface RuntimeRequest {
   runId?: string
   method: MailboxMethod | DashboardMethod | 'answer'
@@ -103,6 +104,13 @@ export type SessionRequest = { runId?: string; dir: string; env: NodeJS.ProcessE
   | { method: 'leaderStream' }
   | { method: 'attachSession'; name: string; attempt?: string | null }
 )
+/** Watch a conversation that has no Run. Its turns belong to a host the Runtime shares between viewers. */
+export type ChatStreamRequest = {
+  method: 'conversationStream'
+  root: string
+  conversation: string
+  env: NodeJS.ProcessEnv
+}
 export type HostRequest = { runId?: string } & (
   | { method: 'terminal'; dir: string; env: NodeJS.ProcessEnv; name: string; attempt?: string }
   | OperationRequest
