@@ -1,0 +1,59 @@
+import os from 'node:os'
+import path from 'node:path'
+import fs from 'node:fs'
+import { need } from '../../governance/git.ts'
+import { directory } from './directory.ts'
+import { callDaemon } from './client.ts'
+import { maxInput, type TerminalCall } from './protocol.ts'
+
+const ids = ['terminalId', 'daemonEpoch']
+const writer = [...ids, 'controllerId', 'generation']
+const fields: Record<TerminalCall['op'], string[]> = {
+  list: [],
+  create: ['requestId'],
+  lookup: ['requestId'],
+  attach: ids,
+  stop: ids,
+  detach: writer,
+  read: writer,
+  resize: [...writer, 'cols', 'rows'],
+  input: [...writer, 'sequence', 'input'],
+  receipt: [...writer, 'sequence'],
+}
+const identifier = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+function validate(call: TerminalCall) {
+  const invalid = 'Invalid terminal request'
+  need(call && typeof call.op === 'string' && Object.hasOwn(fields, call.op), invalid)
+  const names = fields[call.op]
+  need(
+    Object.keys(call).length === names.length + 1 &&
+      Object.hasOwn(call, 'op') &&
+      names.every((k) => Object.hasOwn(call, k)),
+    invalid,
+  )
+  for (const [key, value] of Object.entries(call)) {
+    if (key === 'op') continue
+    if (key === 'input')
+      need(typeof value === 'string' && value.length && Buffer.byteLength(value) <= maxInput, invalid)
+    else if (['generation', 'sequence', 'cols', 'rows'].includes(key))
+      need(Number.isSafeInteger(value) && value >= 0, invalid)
+    else need(typeof value === 'string' && identifier.test(value), invalid)
+  }
+}
+
+export function terminal(root: string, call: TerminalCall, environment: NodeJS.ProcessEnv) {
+  validate(call)
+  const cwd = fs.realpathSync(root)
+  const identity = directory(cwd)
+  const owner = JSON.stringify(['local', cwd, identity])
+  if (call.op !== 'create') return callDaemon({ owner, call })
+  const shell = environment.SHELL || '/bin/sh'
+  need(path.isAbsolute(shell), 'Invalid login shell')
+  fs.accessSync(shell, fs.constants.X_OK)
+  const env: Record<string, string> = { HOME: os.homedir(), SHELL: shell, TERM: 'xterm-256color', PWD: cwd }
+  for (const k of ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'USER', 'LOGNAME']) {
+    const value = environment[k]
+    if (value !== undefined) env[k] = value
+  }
+  return callDaemon({ owner, call, launch: { cwd, directory: identity, shell, env } })
+}

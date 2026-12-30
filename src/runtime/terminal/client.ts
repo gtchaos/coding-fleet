@@ -1,0 +1,82 @@
+import { createConnection } from 'node:net'
+import fs from 'node:fs'
+import { spawn } from 'node:child_process'
+import os from 'node:os'
+import { setTimeout as wait } from 'node:timers/promises'
+import { entryPoint } from '../../paths.ts'
+import { need } from '../../governance/git.ts'
+import { discover, election, terminalDirectory } from './endpoint.ts'
+import { maxFrame, protocolVersion, type Request, type Reply } from './protocol.ts'
+
+type Peer = NonNullable<ReturnType<typeof discover>>
+async function exchange(owner: Peer, request: Request): Promise<Reply> {
+  const socket = fs.lstatSync(owner.socket)
+  need(socket.isSocket() && socket.uid === process.getuid?.() && !(socket.mode & 0o077), 'Unsafe terminal socket')
+  const frame = JSON.stringify({ version: protocolVersion, expected: owner.epoch, request }) + '\n'
+  need(Buffer.byteLength(frame) <= maxFrame, 'Terminal request too large')
+  const peer = createConnection(owner.socket)
+  peer.setTimeout(5000, () => peer.destroy(Error('Terminal unavailable')))
+  try {
+    peer.write(frame)
+    peer.setEncoding('utf8')
+    let data = ''
+    for await (const chunk of peer) {
+      data += chunk
+      need(Buffer.byteLength(data) <= maxFrame, 'Terminal frame too large')
+      if (data.includes('\n')) {
+        const response = JSON.parse(data)
+        need(
+          response.version === protocolVersion &&
+            response.epoch === owner.epoch &&
+            response.pid === owner.pid &&
+            response.profile === owner.profile,
+          'Incompatible terminal daemon',
+        )
+        if (response.error) throw Error(response.error)
+        return response.reply
+      }
+    }
+    throw Error('Terminal unavailable')
+  } finally {
+    peer.destroy()
+  }
+}
+
+async function start(dir: string) {
+  const existing = discover(dir)
+  const child = existing
+    ? undefined
+    : spawn(process.execPath, [entryPoint('./runtime/terminal/daemon/entry')], {
+        cwd: os.homedir(),
+        detached: true,
+        stdio: 'ignore',
+        env: { HOME: os.homedir(), PATH: process.env.PATH },
+      })
+  let failed = false
+  child?.once('error', () => {
+    failed = true
+  })
+  child?.unref()
+  const deadline = performance.now() + 8000
+  for (;;) {
+    const owner = discover(dir)
+    if (owner && fs.existsSync(owner.socket)) {
+      // Probe the elected peer before transferring a launch environment.
+      const check = await exchange(owner, { owner: '', call: { op: 'list' } })
+      need(check.status === 'list', 'Terminal unavailable')
+      return owner
+    }
+    need(!failed && (!child || child.exitCode === null) && performance.now() < deadline, 'Terminal startup failed')
+    await wait(30)
+  }
+}
+
+export async function callDaemon(request: Request): Promise<Reply> {
+  const dir = terminalDirectory()
+  if (request.call.op === 'create') return election(dir, async () => exchange(await start(dir), request))
+  const owner = discover(dir)
+  if (owner) return exchange(owner, request)
+  if (request.call.op === 'list') return { status: 'list', items: [] }
+  if (request.call.op === 'lookup' || request.call.op === 'receipt') return { status: 'unknown' }
+  throw Error('Terminal lost')
+}

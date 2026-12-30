@@ -5,6 +5,11 @@ import test from 'node:test'
 import ts from 'typescript'
 
 function forbidden(file: string, target: string) {
+  if (
+    file.startsWith('src/runtime/terminal/daemon/') &&
+    /^src\/(store\/(db|store)|runtime\/(rpc|orchestration|conversations|jobs))/.test(target)
+  )
+    return true
   if (file.startsWith('src/shared/')) return !target.startsWith('src/shared/')
   if (/^src\/(remote|server|web)\//.test(target)) return true
   if (!/^src\/runtime\/(conversations|agent-session|automations|orchestration)\//.test(file)) return false

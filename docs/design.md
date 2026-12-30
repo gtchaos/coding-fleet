@@ -50,7 +50,8 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 | [Orchestration](../src/runtime/orchestration) | Assigns worktrees, delivers messages and enforces delivery rules for Runs. |
 | [Orchestration store](../src/store/db) | Commits Run state, task dependencies, claims, messages and receipts in a single SQLite database. |
 | [Scheduler](../src/runtime/jobs/scheduler.ts) | Starts isolated hosts for agent turns, background jobs and PR operations. |
-| [Terminal hosts](../src/terminal) | Own the pseudo-terminal (PTY) and screen so a native pane can reconnect. |
+| [Native terminal hosts](../src/terminal) | Own the pseudo-terminal (PTY) and screen so a native pane can reconnect. |
+| [Terminal Daemon](../src/runtime/terminal/daemon) | Keeps independent shells in a detached process per profile. Only the [private Runtime service](../src/runtime/terminal/service.ts) can start it on a create request. |
 | [Delivery](../src/runtime/orchestration/delivery.ts) | Checks the integrated commit, independent review and publication authority before opening a PR. |
 | [Agent adapters](../src/agents) | Start or resume native agents and translate requests and progress updates. |
 

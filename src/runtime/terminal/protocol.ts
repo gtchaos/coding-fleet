@@ -1,0 +1,45 @@
+// Private Runtime ↔ Daemon protocol. No CLI arguments or credentials.
+export const protocolVersion = 1
+export const leaseMs = 15000
+export const receiptMs = 60000
+export const maxInput = 4096
+export const maxShells = 8
+export const maxFrame = 256 * 1024
+
+export interface Handle {
+  terminalId: string
+  daemonEpoch: string
+}
+export interface Controller extends Handle {
+  controllerId: string
+  generation: number
+}
+export type TerminalCall =
+  | { op: 'list' }
+  | { op: 'create' | 'lookup'; requestId: string }
+  | ({ op: 'attach' | 'stop' } & Handle)
+  | ({ op: 'read' | 'detach' } & Controller)
+  | ({ op: 'resize'; cols: number; rows: number } & Controller)
+  | ({ op: 'input'; sequence: number; input: string } & Controller)
+  | ({ op: 'receipt'; sequence: number } & Controller)
+
+export interface Launch {
+  cwd: string
+  directory: string
+  shell: string
+  env: Record<string, string>
+}
+export interface Request {
+  owner: string
+  call: TerminalCall
+  launch?: Launch
+}
+export type TerminalInfo = Handle & { pid: number; state: 'running' | 'stopping' | 'exited' }
+export type Screen = { revision: number; lines: string[]; next: number }
+export type Reply =
+  | { status: 'list'; items: TerminalInfo[] }
+  | ({ status: 'ready' } & TerminalInfo)
+  | { status: 'unknown' | 'failed' | 'exited' | 'stopping' | 'detached' | 'accepted' | 'refused' }
+  | { status: 'busy'; retryMs: number }
+  | ({ status: 'attached'; leaseMs: number; renewMs: number } & Controller & Screen)
+  | ({ status: 'screen' } & Screen)
