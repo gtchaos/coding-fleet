@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
 import { runLifecycleWriteTransaction } from '../lifecycle-transition.ts'
+import { version14, remoteColumn } from './014-remote-source.ts'
 import { activityTables } from './create-activity-tables-sql.ts'
 import { coreTables } from './create-core-tables-sql.ts'
 import { conversationTables } from './create-conversation-tables-sql.ts'
@@ -9,7 +10,7 @@ import { graphTables } from './create-graph-tables-sql.ts'
 
 export const application = 0x464c4554
 export const minimumVersion = 13
-export const createTables = coreTables + graphTables + activityTables + conversationTables
+export const createTables = coreTables + graphTables + activityTables + conversationTables(', ' + remoteColumn)
 
 // Keep each source definition until the corresponding step is retired.
 // A fresh profile executes only the current definition.
@@ -18,12 +19,13 @@ export interface Upgrade {
   rebuild?: true
   source: string
   apply(db: DatabaseSync): void
+  verify?(db: DatabaseSync): void
 }
 export interface Schema {
   current: string
   steps: readonly Upgrade[]
 }
-const profile: Schema = { current: createTables, steps: [] }
+const profile: Schema = { current: createTables, steps: [version14] }
 export const schemaVersion = minimumVersion + profile.steps.length
 
 // Known builds for readers of profiles that predate in-place upgrades.
@@ -60,6 +62,10 @@ function version(db: DatabaseSync, expected: number, minimum: number) {
 // Retained connections and snapshots never migrate. Check every transaction.
 export function checkVersion(db: DatabaseSync) {
   version(db, schemaVersion, schemaVersion)
+}
+
+export function verifyCurrentLayout(db: DatabaseSync, schema: Schema = profile) {
+  schema.steps.at(-1)?.verify?.(db)
 }
 
 function checkLayout(db: DatabaseSync, sql: string) {
@@ -104,7 +110,10 @@ export function upgradeOnOpen(reader: DatabaseSync, openWriter: () => DatabaseSy
   const latest = minimumVersion + schema.steps.length
   function pending(db: DatabaseSync) {
     const stored = version(db, latest, minimumVersion)
-    if (stored === latest) return []
+    if (stored === latest) {
+      verifyCurrentLayout(db, schema)
+      return []
+    }
     const steps = schema.steps.slice(stored - minimumVersion)
     for (const [index, step] of steps.entries())
       need(step.version === stored + index + 1, 'Missing Fleet schema upgrade')

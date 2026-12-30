@@ -191,7 +191,7 @@ test('a backup from active work is readable but cannot restore a live owner or a
   edit(r.cwd + '/.git/fleet-node/busy', (s) => {
     s.tasks[0].state = 'running'
   })
-  const busy = await snapshot('manual')
+  const busy = r.call('storage', 'backup')
   assert.ok(busy?.historyOnly)
   await assert.rejects(restore(busy.id, new AbortController().signal), /active work/)
   r.fail('storage', 'delete', 'demo', '--confirm')

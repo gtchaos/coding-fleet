@@ -4,7 +4,7 @@ import { archivedTable } from './optional.ts'
 // stays active until its owner abandons it; nothing resubmits its input.
 export const activeTurn = `phase NOT IN ('released','settled','abandoned')`
 
-export const conversationTables = `
+export const conversationTables = (extraColumns = '') => `
 ${archivedTable};
 CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
@@ -57,7 +57,7 @@ CREATE TABLE conversation_items (
   caller TEXT,
   request_id TEXT,
   attempt_id TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))${extraColumns},
   UNIQUE(caller,request_id),
   UNIQUE(conversation_id,id),
   CHECK(kind='work' OR (kind='automation')=(automation_id IS NOT NULL)),
