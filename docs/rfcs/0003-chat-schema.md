@@ -33,7 +33,7 @@ Keep human input distinct from [agent mail](../../src/store/db/schema/create-cor
 | Send | Recheck grants, expected binding and generation. Create the Conversation if absent. Commit input, queue entry, caller receipt and pending wake together. |
 | Agent mail | Commit routing, ACK requirements and one queue reference per recipient. Provider acceptance is not an ACK. |
 | Claim | Check eligibility and reserve one running turn per participant. Bind its inputs to the attempt and writer generation. Never mix incompatible grants, routes or trust levels. |
-| Start work | Commit the approved objective, checked base, Run, origin link and receipt together. No extra chat turn. Start the selected coordinator only after commit. |
+| Start work | Commit the approved objective, checked base, Run, origin link and receipt together. No extra chat turn. Start that Run’s fresh leader only after commit. |
 | Settle | Check attempt, generation, unread input and required ACKs. Record outcome, input disposition, pending work and any execution-critical result together. Apply the same task checks when the leader implements. |
 | [Merge](0002-conversations.md#publication-and-merge) | Before the request, reserve the bound attempt once. In a separate transaction record the reconciled outcome and any pending author notice. Retain delivery status separately. Restart must not replay the merge. |
 | Delete a Run | After quiescence retire the link and affected request keys with removal. A stale card cannot revive work. |
@@ -56,9 +56,9 @@ Serialize enqueue and [worker settlement](../../src/orchestration/workers.ts#L21
 
 ### B1 · One database and attempt logs first
 
-Keep final replies, reader positions and display changes in `orchestration.db`. Stream live and append deltas to the [private attempt log](../../src/orchestration/chat.ts), not to SQLite. On reconnect authorize the reader, prefer a committed reply and otherwise reconstruct a bounded preview from allowed events for the exact attempt, generation and offset. Never expose raw logs. A missing tail may lose preview text, never trigger a model call. Replace the preview once on completion.
+Keep final replies, reader positions and display changes in `orchestration.db`. Stream live and append deltas to the [private attempt log](../../src/orchestration/chat.ts), not to SQLite. The current chat host shows previews only during submission and removes logs on cleanup or recovery. The reconnect target is to authorize the reader, prefer a committed reply and otherwise show a bounded preview from available events for the exact attempt, generation and offset. Never expose raw logs. A missing tail may lose preview text, never trigger a model call. Replace the preview once on completion.
 
-The log keeps the first [2000 characters](../../src/orchestration/logs.ts#L62) of a reply. A live host also holds the [full text so far](../../src/orchestration/live-leader.ts#L352-L355) in memory. Allow a truncated preview after restart and label it. Never use it as the final reply. Today's [live](../../src/orchestration/live-leader.ts#L397) and [background](../../src/orchestration/leader.ts#L1136) leader paths retain only the last 8000 characters and [mail](../../src/orchestration/leader.ts#L786) caps the report again. Conversation turns instead settle with the complete authorized final answer. [Chat host tests](../../tests/live.test.ts) cover preview loss and failure to persist a completed reply. Retry persistence, not the model call.
+The log keeps the first [2000 characters](../../src/orchestration/logs.ts#L62) of a reply. A live host also holds the [full text so far](../../src/orchestration/live-leader.ts#L352-L355) in memory. If a preview survives a restart, label any truncation. Never use it as the final reply. Today's [live](../../src/orchestration/live-leader.ts#L397) and [background](../../src/orchestration/leader.ts#L1136) leader paths retain only the last 8000 characters and [mail](../../src/orchestration/leader.ts#L786) caps the report again. Conversation turns instead settle with the complete authorized final answer. [Chat host tests](../../tests/live.test.ts) cover preview loss and failure to persist a completed reply. Retry persistence, not the model call.
 
 ### B2 · Optional stream journal
 
@@ -70,7 +70,7 @@ In either arm, filter before pagination. Use a stable insertion order, separate 
 
 ## Offline measurements
 
-These are historical B1 observations, **not acceptance results for schema v3**. Both local trials used simulated model streams. Each counted 2,336 turns including setup and found no missing or duplicate turns in the checked totals. The first trial ran alongside the offline suite; its worst first-delta p95 was **509.15 ms**, above the 500 ms target.
+These are historical B1 observations, **not acceptance results for schema v3**. Both local trials used simulated model streams. Each counted 2,336 turns including setup and found no missing or duplicate turns in the checked totals. The first trial on [e16f5c0](https://github.com/gtchaos/coding-fleet/commit/e16f5c0) ran on the same host alongside the offline suite; its worst first-delta p95 was **509.15 ms**, above the 500 ms target.
 
 The quieter [6816862](https://github.com/gtchaos/coding-fleet/commit/6816862) trial used Linux, Xeon Platinum 8124M, 8 CPUs, about 16 GB RAM, Node 24.24.0 and SQLite 3.54.1. Seed 1,000 turns, then compare before and after linking 24 Runs. For each case run 3 × 20 rounds with no concurrent stream, then four simulated streams in one host process with 1,024- or 16-character chunks. Replies had 8,192 characters. Each case also started 20 separate processes to read the latest reply and check pending work.
 

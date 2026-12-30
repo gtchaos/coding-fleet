@@ -45,7 +45,7 @@ The arrows to Runs are references. No default Run owns the composer. The chat ag
 
 ## Who coordinates
 
-**Follow Orca's three records and its one working role.** The owner keeps talking to one Bot in one long-lived Conversation. Work leaves that Conversation as items.
+**Follow Orca's three records and its one working role.** The owner keeps talking to one recipient in a long-lived Conversation, with or without a Bot. Work leaves that Conversation as items.
 
 | Orca | Fleet | Who sees it |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ The local owner chooses a code-work preference in the shared profile. It selects
 | Self | The current native agent edits under its existing workspace and tool permissions. Default for ordinary local chat. Available in plain folders. | No Fleet leader identity, dispatch, audit credit or publication authority. Serialize conflicting edits or use a separate worktree. |
 | Workers | The chat agent can inspect to answer a question. For code work it proposes the objective and ends its turn. The Runtime admits a Run on a verified committed base and starts [its leader](#who-coordinates). | Require an enforceable tool policy on the chat route. In a plain folder explain the missing base and offer Self explicitly. Never silently switch routes. |
 
-**A chat agent is not the local owner.** The [current caller check](../../src/orchestration/protocol.ts#L15-L22) treats an absent role as the user. Simply omitting the leader environment would be unsafe. The [chat host](../../src/orchestration/chat.ts) supplies `FLEET_ROLE=:chat`. Reject that identity on owner-only and Run operations; allow only typed proposals for delegation. Verify this on live, detached and resumed paths. This protects Fleet entry points, not the host filesystem from another process with the same OS access.
+**A chat agent is not the local owner.** The [current caller check](../../src/orchestration/protocol.ts#L15-L22) treats an absent role as the user. Simply omitting the leader environment would be unsafe. The [chat host](../../src/orchestration/chat.ts) supplies `FLEET_ROLE=:chat`. The complete RPC contract is still planned: reject that identity on owner-only and Run operations and allow only typed proposals for delegation. Verify this on live, detached and resumed paths. This protects Fleet entry points, not the host filesystem from another process with the same OS access.
 
 Pin the choice and permission scope on admission. A preference change cannot retarget pending sends, change an active Run or widen a session's permissions. Require an explicit fresh session when its policy cannot safely change. A local preference cannot grant a phone or rule native write access. If an adapter cannot enforce a mode, disable that mode only. Keep standalone native panes independent.
 
@@ -129,7 +129,7 @@ Orca [chooses an existing chat or starts one](https://github.com/stablyai/orca/b
 | --- | --- | --- | --- |
 | Summarize this week's design discussion | Selected design Chat | Chat turn | Same Chat |
 | Morning reminder based on personal context | Owner Home | Chat turn | Home |
-| Diagnose a failing check on an outside contributor's PR | New Chat | Start work · read-only | Original authorized project Chat |
+| Diagnose a failing check on an outside contributor's PR | New Chat | Chat turn on a [qualified diagnosis route](0001-fleet-bots.md#unattended-writes) or hold | Passive report in the authorized project Chat |
 | Repair a failing check on a collaborator's PR | New Chat | Start work · publish to that PR | Original authorized project Chat |
 | Schedule an independently tracked report | New Chat | Start work under a scoped rule | Home |
 | Update dependencies every Monday and open a PR | Home | Start work · publish `ready` | Home |
@@ -138,7 +138,7 @@ Orca [chooses an existing chat or starts one](https://github.com/stablyai/orca/b
 
 **Existing context is authority-sensitive.** Show the owner which prior context the rule can use and who can read its answer. A reused session can recall earlier turns. Permit that mode only for a trusted source authorized for the full session, effective tools and audience. Keep the ordinary execution transcript visible under its own access rules. A different result destination needs separate approval to release the output. A results setting cannot hide the execution transcript. Reject incompatible combinations during configuration and again before execution. Do not silently switch to Home or a fresh chat. External PR text stays out of Home's native context. Its result card is passive data and excluded from prompt replay and automatic memory.
 
-**Target identity.** Bind an existing Chat by Bot, workspace and conversation ID. Pin Home to its approved generation, including an unused Home that may be created on first delivery. A reset requires explicit retargeting. A new Chat gets a fresh ID and session per admitted occurrence. An authorized retry resolves the saved ID. Result delivery to the execution Chat reuses its existing event when possible.
+**Target identity.** Bind an existing Chat by workspace, recipient and conversation ID. Verify the Bot binding when present. Pin Home to its approved generation, including an unused Home that may be created on first delivery. A reset requires explicit retargeting. A new Chat gets a fresh ID and session per admitted occurrence. An authorized retry resolves the saved ID. Result delivery to the execution Chat reuses its existing event when possible.
 
 **Check first.** Orca's [`--precheck`](https://github.com/stablyai/orca/blob/de5bc7c5498ae5293dd28b0db9537a15f58db83c/docs/site/content/docs/cli/automations.mdx) skips a scheduled run when a shell command fails, so nothing starts when there is nothing to do. Take the rule and tighten the form. The owner saves one command as a named argv array with the rule, as [setup and check commands are pinned](../../src/governance/git.ts#L183-L188). No shell string. The owner wrote it, as they wrote the pinned checks. Run it in the rule's workspace as [the project's program, without a Fleet identity](../../src/governance/audit.ts#L173-L176), under a time limit. Its exit code is the only thing read. Its output goes to a log and never into a prompt. Record the skipped occurrence with the exit code or the timeout, so a rule that always skips is visible. A manual occurrence does not run the check. A passing check grants nothing: admission still rechecks the rule and its grants.
 
@@ -181,7 +181,7 @@ Commit the outcome and pending author notice together. Deduplicate by merge atte
 
 | Current constraint | Proposed change and proof |
 | --- | --- |
-| [Chat creation and watch](../../src/runtime/rpc/methods/runs/conversation.ts#L34-L116) use Run directories. [Messages](../../src/store/db/schema/create-core-tables-sql.ts#L21-L40) require a Run foreign key. | Move all new human input to [participant queues](0003-chat-schema.md#one-queue-per-participant). Preserve existing Run history and IDs. Prove startup, streaming, read positions, file handling, rename, search and restart with zero Runs. |
+| [Chat creation and watch](../../src/runtime/rpc/methods/runs/conversation.ts#L34-L116) use Run directories. [Messages](../../src/store/db/schema/create-core-tables-sql.ts#L21-L40) require a Run foreign key. | Move all new human input to [participant queues](0003-chat-schema.md#one-queue-per-participant). Keep explicit Run navigation separate from ordinary sends. Prove startup, streaming, read positions, file handling, rename, search and restart with zero Runs. |
 | [Live admission](../../src/orchestration/live-leader.ts#L232-L269), [background turns](../../src/orchestration/leader.ts) and recovery use leader state. | Extract shared queue reservation, attempt settlement and wake rules with an explicit owner. Keep leader prompts, task checks, Run environment and publication paths exclusive to Runs. Test disconnect, interruption, stale completion, busy sessions and retry on both transports. |
 | Chat and Run hosts share [writer claims](../../src/orchestration/session.ts) keyed by tool, storage scope and native ID. | Verify two clients, a conflicting native writer, child survival and release after failed persistence on each supported transport. |
 | Chat capabilities and agent tools can outlive a client. | Ship a route only after proving tool and permission enforcement, usage accounting, prompts, logs and recovery for both owners. A chat turn never receives a Run leader identity. Prove the [selected route](#who-edits) independently for each adapter and transport. Prompt text is not enforcement. |
