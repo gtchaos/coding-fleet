@@ -259,6 +259,15 @@ export async function conversationRequest(
       }
       return { value: result.value }
     }
+    case 'recoverDevices': {
+      need(env && !env.FLEET_ROLE && !env.FLEET_TURN, 'Missing owner environment')
+      const { recoverDevices } = await import('../../jobs/devices.ts')
+      return {
+        value: await recoverDevices(ws, a.grant, env, (id) => {
+          if (!hosts.has(id)) wake(start(ws.root, id, env, undefined, true), true)
+        }),
+      }
+    }
     case 'device': {
       need(!env?.FLEET_ROLE && !env?.FLEET_TURN, 'Only a user can operate a Device')
       if (a.action.op === 'send' || a.action.op === 'create') need(env, 'Missing caller environment')

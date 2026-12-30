@@ -2163,3 +2163,57 @@ test('an authorized Workers reply starts exactly one linked Auto Run without a v
   repo.revoke(trusted.grant.id)
   await assert.rejects(delegateProposal(ws.root, conversation, reply.id, process.env), /access/)
 })
+
+test('Jobs recovers remote queue heads without a viewer and stops at local or revoked input', async (t) => {
+  const { ws, agent, prompts, finish, saved } = setup(t)
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const { sourceOf, requestKey } = await import('../src/store/grants/source.ts')
+  const { update } = await import('../src/store/settings.ts')
+  const repo = grantRepository()
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const issue = () =>
+    repo.issue(target, ['chat', 'create'], { mode: 'self', permissions: 'auto', vendors: [agent.vendor] }).grant
+  const grant = issue()
+  const revoked = issue()
+  const recover = async () =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: process.env,
+        args: { op: 'recoverDevices', grant },
+      })
+    ).value
+  assert.deepEqual(await recover(), { waiting: 0, started: 0, held: 0, live: 0 })
+  update((s) => {
+    s.chatPermissions = 'auto'
+  })
+  const store = conversations(ws, 'owner', conversationBinding(agent))
+  const send = (body: string, conversation?: string, ref = grant) =>
+    store.send(
+      {
+        conversation,
+        request: requestKey(ref, crypto.randomUUID()),
+        body,
+        ...(!conversation ? { options: { permissions: 'auto' as const } } : {}),
+      },
+      sourceOf(ref),
+    )
+  const a = send('first')
+  store.send({ conversation: a.conversation, body: 'local', request: 'local' })
+  send('behind local', a.conversation)
+  const b = store.send({ request: 'first-local', body: 'local first', options: { permissions: 'auto' } })
+  send('also behind local', b.conversation)
+  const c = send('revoked', undefined, revoked)
+  repo.revoke(revoked.id)
+  await recover()
+  await until(() => prompts().length === 1, 'recovered remote input', Boolean, 6000)
+  await recover()
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(a.conversation)?.at(-1)?.from === 'agent', 'remote reply', Boolean, 5000)
+  await until(() => saved.history(c.conversation)?.[0].phase === 'abandoned', 'denied pending input', Boolean, 5000)
+  assert.deepEqual(await recover(), { waiting: 2, started: 0, held: 0, live: 0 })
+  assert.deepEqual(prompts(), ['first'])
+})
