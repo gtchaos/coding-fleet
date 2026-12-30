@@ -634,7 +634,6 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
       await exited
     }
     assert.equal(chatHost(ws, 'other', agent).recover(), 0)
-    assert.equal(chatHost(ws, 'owner', { ...agent, model: 'other' }).recover(), 0)
     assert.equal(host.work()[0]?.phase, phase)
   }
   await crash('claimed')
@@ -656,7 +655,8 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   await crash('submitting')
   const restarted = chatHost(ws, 'owner', agent)
   assert.deepEqual(restarted.send(first), receipt)
-  assert.equal(restarted.recover(), 1)
+  // A dead controller is recorded whichever model the owner selects now.
+  assert.equal(chatHost(ws, 'owner', { ...agent, model: 'other' }).recover(), 1)
   assert.equal(restarted.recover(), 0)
   assert.equal(restarted.work()[0]?.phase, 'uncertain')
   assert.equal(restarted.preview(conversation), undefined)
@@ -664,6 +664,8 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   assert.equal(restarted.history(conversation)?.length, 2)
   assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"Send only once"\n')
   assert.deepEqual(fs.readdirSync(path.join(r.tmp, '.coding-fleet', 'chat-logs')), [])
+  restarted.abandon({ conversation, attempt: restarted.work()[0].attempt! })
+  assert.equal(restarted.work()[0]?.phase, 'queued')
 })
 
 test('a live chat never repeats an uncertain submission or silently continues on a replacement thread', async (t) => {
@@ -680,6 +682,7 @@ test('a live chat never repeats an uncertain submission or silently continues on
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
   const a = chatHost(ws, 'owner', agent)
+  let held: ReturnType<typeof chatHost> | undefined
   const { conversation } = a.send({ request: 'first', body: 'One' })
   try {
     fs.writeFileSync(go, '')
@@ -697,14 +700,26 @@ test('a live chat never repeats an uncertain submission or silently continues on
     await until(() => !running(Number(fs.readFileSync(wrong, 'utf8'))), 'mismatched child to exit')
     assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n')
     r.stub('codex', slowCodex(starts, go, '', '', { loseReply: true }))
-    await assert.rejects(a.turn(conversation), /reconciliation/)
+    await assert.rejects(a.turn(conversation), /unconfirmed/)
     const b = chatHost(ws, 'owner', agent)
+    held = b
     assert.equal(b.work()[0]?.phase, 'uncertain')
     assert.equal(await b.turn(conversation), undefined)
     assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n"Two"\n')
     assert.equal(b.history(conversation)?.length, 3)
+    // Once the owner abandons the turn, the same session answers the next input only.
+    b.send({ conversation, request: 'third', body: 'Three' })
+    b.abandon({ conversation, attempt: b.work()[0].attempt! })
+    r.stub('codex', stub)
+    await b.turn(conversation)
+    assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n"Two"\n"Three"\n')
+    assert.deepEqual(
+      b.history(conversation)?.map((item) => item.phase ?? item.from),
+      ['settled', 'agent', 'abandoned', 'settled', 'agent'],
+    )
   } finally {
     a.close(conversation)
+    held?.close(conversation)
   }
 })
 

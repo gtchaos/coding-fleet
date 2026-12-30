@@ -88,7 +88,7 @@ function remove(db: DatabaseSync, id: string) {
     'Archive this conversation before deleting it',
   )
   idle(db, id)
-  checkChatIdle(db, 'main')
+  checkChatIdle(db, 'main', id)
   rememberRemoved(db, id)
   for (const name of ['archived_runs', 'run_visits', 'run_viewers', 'thread_read_positions', 'deliveries']) {
     if (table(db, name)) db.prepare('DELETE FROM ' + name + ' WHERE run_id=?').run(id)
