@@ -29,14 +29,14 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     const msg=JSON.parse(line)
     if(msg.method==='initialize') return send({id:msg.id,result:{}})
     // Every conversation has a session of its own.
-    if(msg.method==='thread/start'){
-      const open=()=>send({id:msg.id,result:{thread:{id:require('crypto').randomUUID()}}})
+    if(msg.method==='thread/start'||msg.method==='thread/resume'){
+      const thread=msg.method==='thread/start'?require('crypto').randomUUID():msg.params.threadId
+      const open=()=>send({id:msg.id,result:{thread:{id:thread}}})
       if(!${fate === 'slow'}) return open()
       fs.writeFileSync(${JSON.stringify(finish)}+'opening','')
       const wait=setInterval(()=>fs.existsSync(${JSON.stringify(finish)}+'start')&&(clearInterval(wait),open()),25)
       return
     }
-    if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:msg.params.threadId}}})
     if(msg.method==='turn/interrupt'&&running) fs.writeFileSync(${JSON.stringify(finish)}+'interrupted','')
     if(msg.method==='turn/interrupt'&&running&&!${fate === 'deaf'}){
       clearInterval(running.timer)
