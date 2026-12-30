@@ -1,5 +1,5 @@
 import { ensureWake } from '../../jobs/wake.ts'
-import { remoteAction, type RemoteMethod } from '../../../remote/access.ts'
+import { remoteAction, type RemoteMethod } from '../../../shared/protocol/actions.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { need, text } from '../../../governance/git.ts'
 import { selectRuns } from '../../../store/store.ts'

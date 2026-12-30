@@ -106,12 +106,10 @@ export async function inspect(
   }
   if (a.op === 'observe') {
     need(!role, 'Only a user can observe Runs')
-    const { deviceDirectory, registry, scope } = await import('../../../../remote/devices.ts')
+    const { devicePermissions } = await import('../../../../store/grants/devices.ts')
     const { observe } = await import('./observe.ts')
     const observer = a.approval
-    const permissions = observer
-      ? registry(deviceDirectory(), scope(workspace, observer.origin)).permissions(observer.device)
-      : []
+    const permissions = observer ? devicePermissions(workspace, observer.origin, observer.device) : []
     return observe(
       ws,
       a.selected,

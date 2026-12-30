@@ -5,8 +5,8 @@ import { need } from '../../../../governance/git.ts'
 import { start, send } from '../../../../orchestration/leader.ts'
 import { control } from '../../../../orchestration/workers.ts'
 import { resolveGate } from '../../../../orchestration/protocol.ts'
-import { remoteAction, methods, validRequest, type RemoteMethod } from '../../../../remote/access.ts'
-import { registry, scope, deviceDirectory } from '../../../../remote/devices.ts'
+import { remoteAction, methods, validRequest, type RemoteMethod } from '../../../../shared/protocol/actions.ts'
+import { devicePermissions } from '../../../../store/grants/devices.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import { binding } from '../../../../store/db/runs/binding.ts'
 import { findRunById, lookupLaunch, selectRuns } from '../../../../store/store.ts'
@@ -43,8 +43,7 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
   )
   const { action, input: a } = request
   const authorize = () => {
-    const devices = registry(deviceDirectory(), scope(req.workspace, origin))
-    const permissions = devices.permissions(device)
+    const permissions = devicePermissions(req.workspace, origin, device)
     need(permissions.includes(methods[action].permission), 'Access revoked')
     if ('members' in a && a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')
     return permissions.includes('approval')

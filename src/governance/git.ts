@@ -1,3 +1,5 @@
+import { text } from '../shared/text.ts'
+export { text } from '../shared/text.ts'
 import type { Task, Claimed, Done, Run, Checks } from '../types.ts'
 import { promisify } from 'node:util'
 import { execFile, spawnSync } from 'node:child_process'
@@ -10,7 +12,6 @@ export function need(ok: unknown, message: string): asserts ok {
 export const json = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'))
 export const inside = (p: string, scope: string) => p === scope || p.startsWith(scope + '/')
 export const unique = <T>(items: T[]) => [...new Set(items)]
-export const text = (s: unknown): s is string => typeof s === 'string' && !!s.trim() && !/[\x00-\x1f\x7f]/.test(s)
 const gitArgs = (repo: string, args: string[]) => [
   '--no-replace-objects',
   '--no-optional-locks',

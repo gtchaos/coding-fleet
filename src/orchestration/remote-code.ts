@@ -2,7 +2,7 @@ import { reviewMember } from './project.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { commit, git, gitResult, need } from '../governance/git.ts'
 import { checks, github } from '../integrations/github.ts'
-import { registry, deviceDirectory, scope } from '../remote/devices.ts'
+import { devicePermissions } from '../store/grants/devices.ts'
 import { findRunById, selectRuns, read, locked } from '../store/store.ts'
 import { runId } from '../store/db/runs/run-store.ts'
 import { binding } from '../store/db/runs/binding.ts'
@@ -56,7 +56,7 @@ export function repository(root: string, head: string, base: string | undefined,
 export function remoteCode({ origin, device, ws, input, action }: Fields) {
   const authorize = () => {
     need(!process.env.FLEET_ROLE && isDeepStrictEqual(workspace(ws.root), ws), 'Workspace changed')
-    const grants = registry(deviceDirectory(), scope(ws, origin)).permissions(device)
+    const grants = devicePermissions(ws, origin, device)
     if (!ws.repository || input.member !== undefined) need(grants.includes('projects'), 'Project access required')
     need(grants.includes('code') && (action === 'repository' || grants.includes('publish')), 'Access revoked')
   }

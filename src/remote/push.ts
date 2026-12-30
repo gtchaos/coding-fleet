@@ -5,7 +5,7 @@ import push from 'web-push'
 import { need } from '../governance/git.ts'
 import { callRuntime } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
-import { deviceDirectory } from './devices.ts'
+import { deviceDirectory } from '../store/grants/devices.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 
 type List = Awaited<ReturnType<typeof observe>>['runs']
