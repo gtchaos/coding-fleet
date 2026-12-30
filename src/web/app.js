@@ -15,12 +15,9 @@ window.addEventListener('storage', (event) => {
   if (event.key === fleetTarget.active || event.key?.startsWith('fleet.grant.v1.') || event.key === null)
     location.reload()
 })
-let source,
-  data,
+let data,
   selected = '',
   tab = location.hash === '#activity' ? 1 : 0,
-  retry,
-  handover,
   failures = 0,
   replyPreview,
   replyView,
@@ -45,22 +42,12 @@ function status(text) {
       (text === 'Reconnecting' ? 'Stream interrupted' : text) + ' at ' + new Date().toLocaleTimeString()
   showConnection()
 }
-function disconnect() {
-  clearTimeout(retry)
-  clearTimeout(handover)
-  handover = undefined
-  source?.abort()
-  source = undefined
-}
-// A single foreground transition can fire visibilitychange, pageshow and online.
-// Connect on the first signal. Navigation and offline events cancel the guard.
+const lifecycle = fleetConnection.lifecycle(globalThis, connect)
+const { disconnect } = lifecycle
 function resume() {
-  if (handover || document.hidden || !form.hidden || !credential) return
+  if (document.hidden || !form.hidden || !credential) return
   if (!navigator.onLine) return status('Offline')
-  connect(!data)
-  handover = setTimeout(() => {
-    handover = undefined
-  }, 150)
+  lifecycle.resume(!data)
 }
 function pair(renew = false) {
   fleetWorkbench.detachTerminal()
@@ -150,13 +137,13 @@ async function connect(navigation = false) {
   if (!navigator.onLine) return status('Offline')
   status('Connecting')
   const active = new AbortController()
-  source = active
+  lifecycle.begin(active)
   const saved = fleetTarget.load()
   const dedicated = tab === 4 && saved?.info.features?.includes('terminals') && saved.info.allow.includes('terminal')
   if (saved && (dedicated || !saved.info.allow.some((c) => c === 'read' || c === 'chat'))) {
     try {
       const info = await fleetResource('/descriptor')
-      if (source !== active) return
+      if (lifecycle.current !== active) return
       if (!fleetTarget.matches(saved.info, info)) return pair()
       project.textContent = info.workspaceName
       status('Live')
@@ -177,10 +164,10 @@ async function connect(navigation = false) {
       button(card, 'Forget on this browser', () => pair())
       if (info.allow.includes('terminal')) fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
     } catch (error) {
-      if (source !== active) return
+      if (lifecycle.current !== active) return
       if (error.message === '401') return pair()
       status('Unavailable')
-      retry = setTimeout(connect, 4000)
+      lifecycle.schedule(active, 4000)
     }
     return
   }
@@ -188,7 +175,7 @@ async function connect(navigation = false) {
     try {
       await fleetChats.open(active, saved)
     } catch (error) {
-      if (source !== active) return
+      if (lifecycle.current !== active) return
       active.abort()
       if (error.message === '401') return pair()
       if (['403', '404'].includes(error.message)) {
@@ -196,7 +183,7 @@ async function connect(navigation = false) {
         return go(0)
       }
       status('Reconnecting')
-      retry = setTimeout(connect, Math.min(15000, 500 * 2 ** failures++))
+      lifecycle.schedule(active, Math.min(15000, 500 * 2 ** failures++))
     }
     return
   }
@@ -215,15 +202,15 @@ async function connect(navigation = false) {
       signal: active.signal,
       redirect: 'error',
     })
-    if (source !== active) return
+    if (lifecycle.current !== active) return
     if (response.status === 401) return pair()
     code = response.status
     if (!response.ok) throw Error()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''
-    while (source === active) {
+    while (lifecycle.current === active) {
       const { done, value } = await reader.read()
-      if (source !== active || done) break
+      if (lifecycle.current !== active || done) break
       // Heartbeats alone must not keep a connection without a snapshot alive.
       if (live) refresh()
       buffer += value
@@ -239,7 +226,7 @@ async function connect(navigation = false) {
           if (navigation === true && !live) {
             navigation = false
             await fleetResource('/runs' + (selected ? '/' + selected : ''), undefined, active.signal)
-            if (source !== active) return
+            if (lifecycle.current !== active) return
           }
           continue
         }
@@ -276,11 +263,9 @@ async function connect(navigation = false) {
   } finally {
     clearTimeout(timeout)
     active.abort()
-    if (source === active) {
+    if (lifecycle.current === active) {
       status(code === 429 ? 'Rate limited' : code >= 500 ? 'Unavailable' : 'Reconnecting')
-      const delay = [200, 1000, 2000, 4000, 8000][failures++] ?? 15000
-      const minimum = code === 429 ? 3000 : 0
-      retry = setTimeout(connect, Math.min(15000, Math.max(minimum, delay) * (1 + Math.random() / 4)))
+      lifecycle.schedule(active, fleetConnection.delay(failures++, code, Math.random()))
     }
   }
 }
@@ -627,7 +612,7 @@ async function loadEarlier(position) {
   if (control.disabled) return
   control.disabled = true
   control.textContent = 'Loading…'
-  const stream = source?.signal
+  const stream = lifecycle.current?.signal
   const start = main.scrollTop
   if (position) {
     position.pendingAt = start
@@ -1864,11 +1849,11 @@ window.addEventListener('offline', () => {
 window.addEventListener('online', resume)
 // Require a tap before exchanging or replacing a credential, even on a scanned link.
 function scanInvitation() {
-  if (location.protocol !== 'https:' || !location.hash.startsWith('#pair=')) return false
-  const invitation = location.hash.slice(6)
+  const invitation = fleetInvitation(location.protocol, location.hash)
+  if (invitation === undefined) return false
   history.replaceState(null, '', '/')
   pair(!!credential)
-  if (/^[A-Za-z0-9_-]{16}$/.test(invitation)) code.value = invitation
+  if (invitation) code.value = invitation
   else error.textContent = 'Invalid pairing link. Scan a new code.'
   return true
 }

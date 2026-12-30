@@ -503,8 +503,7 @@ function terminalView(parent) {
       button(list, 'New Terminal', create, 'primary')
       button(list, 'Refresh', () => load())
       if (target) {
-        if (items.some((item) => item.terminalId === target.terminalId && item.daemonEpoch === target.daemonEpoch))
-          await attach(target, true)
+        if (items.some((item) => fleetTerminal.matches(item, target))) await attach(target, true)
         else info.textContent = 'Previous shell unavailable. No replacement started.'
       }
     } catch {
@@ -522,8 +521,9 @@ function terminalView(parent) {
     const requestId = crypto.randomUUID()
     try {
       remember({ requestId })
-      const shell = await resource('/terminals', { requestId }).catch(() =>
-        resource('/terminals/receipts/' + requestId),
+      const shell = await fleetConnection.confirm(
+        () => resource('/terminals', { requestId }),
+        () => resource('/terminals/receipts/' + requestId),
       )
       if (!active(n)) return
       if (shell.status !== 'ready') throw Error()
@@ -630,21 +630,22 @@ function terminalView(parent) {
     sending = true
     reading++
     clearTimeout(timer)
-    let result
+    let result, following
     try {
       const receiptKey = 'input.' + lease.terminalId + '.' + lease.daemonEpoch
       const pending = crypto.randomUUID()
       fleetTarget.remember(receiptKey, pending)
-      result = await post(lease, 'input', { sequence, input: text + key }).catch(() =>
-        post(lease, 'receipt', { sequence }),
+      result = await fleetConnection.confirm(
+        () => post(lease, 'input', { sequence, input: text + key }),
+        () => post(lease, 'receipt', { sequence }),
       )
-      if (['accepted', 'refused'].includes(result.status) && fleetTarget.recall(receiptKey) === pending)
-        fleetTarget.remember(receiptKey)
+      following = fleetTerminal.next(sequence, result?.status)
+      if (following !== undefined && fleetTarget.recall(receiptKey) === pending) fleetTarget.remember(receiptKey)
     } catch {}
     if (!active(n)) return
     sending = false
+    if (following !== undefined) next = following
     if (result?.status === 'accepted') {
-      next++
       if (text && input.value === text) input.value = ''
     } else if (result?.status === 'refused') info.textContent = 'Input refused. Check the draft before retrying.'
     else {

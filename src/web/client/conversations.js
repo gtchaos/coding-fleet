@@ -107,7 +107,11 @@ globalThis.fleetChats = (() => {
       const saved = localStorage.getItem(draftKey)
       let receipt
       try {
-        if (!check) receipt = await fleetResource(fresh ? prefix : prefix + '/' + id + '/messages', draft)
+        receipt = await fleetConnection.confirm(
+          check ? undefined : () => fleetResource(fresh ? prefix : prefix + '/' + id + '/messages', draft),
+          () => fleetResource(prefix + '/receipts/' + draft.requestId),
+          active,
+        )
       } catch (error) {
         if (['400', '403', '404', '409'].includes(error.message)) {
           if (!active()) return
@@ -118,7 +122,6 @@ globalThis.fleetChats = (() => {
           return
         }
       }
-      if (!receipt && active()) receipt = await fleetResource(prefix + '/receipts/' + draft.requestId).catch(() => null)
       if (!active()) return
       if (!receipt?.conversation || (!fresh && receipt.conversation !== id)) {
         note.textContent = 'Delivery unknown. Check again before sending another message.'
@@ -132,7 +135,7 @@ globalThis.fleetChats = (() => {
   }
   async function open(controller, saved) {
     const { signal } = controller
-    const active = () => controller === source && !signal.aborted
+    const active = () => controller === lifecycle.current && !signal.aborted
     const id = history.state?.conversation
     const scope = key(saved.info, 'last')
     if (!id || history.state.scope !== scope) return go(0)
@@ -264,12 +267,13 @@ globalThis.fleetChats = (() => {
       },
       { signal },
     )
+    const opening = setTimeout(() => controller.abort(), 15000)
     const res = await fetch(path + '/events', {
       headers: { Authorization: 'Bearer ' + saved.token },
       signal,
       redirect: 'error',
       credentials: 'omit',
-    })
+    }).finally(() => clearTimeout(opening))
     if (!res.ok) throw Error(String(res.status))
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''
