@@ -38,11 +38,11 @@ A task, an attempt and the leader each have their own states. Fleet's checks dec
 | [`TaskState`](../src/types.ts) | `pending`, `claimed`, `dispatching`, `dispatch_failed`, `native`, an attempt state, `verification_failed`, `done` | Before work starts the task is waiting, reserved or starting. During and after an attempt it shows that attempt's state. `done` means the checks passed on its commit. |
 | [`LeaderState`](../src/types.ts) | `queued`, `idle`, `running`, `blocked` | Not started yet, free, in a turn, or stopped until someone acts. |
 
-## Proposed terms in [RFC 0001](rfcs/0001-fleet-bots.md#identity-and-scope)
+## Architecture terms in [RFC 0001](rfcs/0001-fleet-bots.md#identity-and-scope)
 
-Today the dashboard addresses one Run at a time. Under the proposed [lifecycle](rfcs/0002-conversations.md), ordinary messages can start chat turns without creating a Run. The definitions above describe the current release.
+The definitions above describe the current dashboard, which still starts a Run for a new chat. The [accepted lifecycle](rfcs/0002-conversations.md) separates conversation from delivery. The store and chat host already support Run-free text turns. The default composer, Bots, rooms and Automation are still planned.
 
-| Word | Proposed meaning |
+| Word | Meaning in the target architecture |
 | --- | --- |
 | Chat | A view for reading and sending messages. A blank Chat can exist before any work is saved. |
 | Conversation | One recipient’s durable messages, turns and references to zero or more Runs in a workspace. A Run leader and each addressable worker have their own Conversations. |
@@ -50,7 +50,8 @@ Today the dashboard addresses one Run at a time. Under the proposed [lifecycle](
 | Session | Native model context for a chat or an individual assignment. A delegated leader starts fresh. |
 | Turn | One execution attempt owned by a Conversation or Run. |
 | Work item | One deliverable as the owner sees it in a Conversation: a title, what done means, a status, an open question and links. It can exist before any Run and links to the Run and PR that deliver it. |
-| Run | The governed record behind a work item: one objective with its own leader, execution policy, mailbox and outcome. Its leader does the work or splits it into Tasks. |
+| Run | The governed record behind a work item: one objective with its own leader, execution policy, mailbox and outcome. A governed change requires a plan even with one Task. |
+| Task | A unit of planned work in a Run. One developer owns implementation and self-testing. The leader may take a single implementation task only under the same execution and review checks. |
 | Self | Code-work preference for direct editing by the native chat agent under existing permissions, without a governed Run. |
 | Workers | Code-work preference for delegating an objective to a governed Run. It does not grant authority to start or publish work. |
 | Automation | A rule specifying a trigger, execution Chat, action and result destination. |

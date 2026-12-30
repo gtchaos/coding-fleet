@@ -1,6 +1,6 @@
 # RFC 0001 · Mobile chat and attachment study
 
-[Back to the Fleet Bots proposal](0001-fleet-bots.md) · Design for review only · No change to the installed web client
+[Back to Fleet Bots](0001-fleet-bots.md) · Design for review only · No change to the installed web client
 
 **One control, one question.** The plus button answers “What do I want to attach?” The recipient control answers “Who gets this message?” The arrow answers “Am I ready to send it?” The room stays open through all three steps.
 
@@ -12,7 +12,7 @@ Left to right, a room, **Add to message** and **Send to**. The latter two are al
 
 In [#239](https://github.com/gtchaos/coding-fleet/pull/239), [openExtras](../../src/remote/web/team.js) can show Photos and Files under “Send to”. The options look like destinations. The header opens another member's Run and the composer changes the target. First contact can also navigate away. In the proposal the room owns navigation and scroll. A member owns a delivery target. Choosing a target has no navigation side effect.
 
-Use the Runtime's [room identity and membership](0001-fleet-bots.md#rooms-and-compatibility) for the URL, title and roster. Keep the selected recipient separate from the room and from the member being inspected. Require both `chat` and `create` to create a room or confirm a new member. Selecting a draft makes no membership change. A legacy team stays on the existing protocol. Opening a new room from Home or a legacy team needs confirmation and starts with no copied history or attachments. A client without Bot support leaves the draft unsent.
+Use the Runtime's [room identity and membership](0001-fleet-bots.md#room-membership) for the URL, title and roster. Keep the selected recipient separate from the room and from the member being inspected. Require both `chat` and `create` to create a room or confirm a new member. Selecting a draft makes no membership change. Opening a new room from Home needs confirmation and starts with no copied history or attachments. A client without Bot support leaves the draft unsent.
 
 ## Pages and visual hierarchy
 
@@ -67,6 +67,7 @@ Use the [same mark mapping as Orca Mobile](https://github.com/stablyai/orca/blob
 | I inspect Mina's history from details while composing to Lin. | Keep Lin selected. Closing details restores the same scroll anchor and keyboard focus. |
 | Mina delivers a PR. | Normal messages stay in chat. Show **Follow up on this PR** for the exact Run and **Start work** with base and fresh-session preview for callers with create and chat grants. Preserve a stale draft for explicit retargeting. |
 | I open a previous PR after starting a new Run. | Preview first. An explicit follow-up opens a separate draft labelled with that Run and PR. Returning to Home restores its chat draft. |
+| A [merge attempt](0002-conversations.md#publication-and-merge) fails or loses its reply. | Show **Merge rejected** with the next action or **Merge unconfirmed** with **Check on GitHub**. Show author notification status separately. Reconnecting never resubmits the merge. |
 | A rule posts a result. | Label the rule and execution Chat. Show a passive card with a link only if authorized. Keep the composer and selection unchanged. |
 | Lin comments on Mina’s PR. | Label the reply **Second opinion**. Show **Required review** and its status on Mina’s Run. |
 | I send to a new member. | Commit the Conversation binding only on Send. Reject an old draft if the member left and rejoined before the first send. Preserve the room URL and history entry, keyboard and visible transcript. Back still goes to Chats. |
@@ -95,7 +96,7 @@ The image above records a local browser study. It uses fixture messages, local f
 
 - Rehearse at 320, 390 and 430 px widths in both themes, with large text and reduced motion. Keep the send control reachable and the active recipient legible. Check keyboard-only navigation, VoiceOver labels, focus trap, Back and dismissal.
 - On iOS Safari and Android Chrome, test library, camera, cloud file, cancel, repeated selections, oversize batches, keyboard open during selection, app backgrounding, rotating mid-picker and a route disappearing mid-draft.
-- Verify one thumb tap produces one action. Check a sub-300 ms response, a slow upload, a rejected upload, lost receipt, reload, duplicate stream frame and an interrupted sheet. No provider request on picker open. No misdelivery after switching recipients, removing the first member, revoking a device, resetting Home or replacing a workspace. Verify that an old client cannot join a protected room through the legacy team flow.
+- Verify one thumb tap produces one action. Check a sub-300 ms response, a slow upload, a rejected upload, lost receipt, reload, duplicate stream frame and an interrupted sheet. No provider request on picker open. No misdelivery after switching recipients, removing the first member, revoking a device, resetting Home or replacing a workspace. Verify that a missing capability leaves the draft unsent and never creates a different recipient.
 - Review all existing pages before rollout. Remove a status, avatar, action or menu row if it duplicates another affordance without a distinct purpose. Screens outside this study still need separate visual acceptance.
 
 The illustration uses OpenAI and Claude paths from [Orca's icon component](https://github.com/stablyai/orca/blob/04c0f11e4de6ab8c50bc60949124e082cec59d3d/mobile/src/components/icons/AgentIcons.tsx) under its [MIT notice](../../src/store/db/ORCA-LICENSE), and the [Antigravity product mark](https://antigravity.google/assets/image/antigravity-logo.png). Product marks belong to their respective owners.
