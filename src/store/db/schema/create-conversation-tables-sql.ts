@@ -1,16 +1,9 @@
 import { archivedTable } from './optional.ts'
 
-// Marks a profile that holds conversations. An older Fleet build refuses it:
-// it checks user_version inside each transaction, including retained connections.
-export const conversationVersion = 0x43484154 // CHAT
-export const replyIndex = `CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply'`
 // A conversation runs one turn at a time. An uncertain or mismatched attempt
 // stays active until its owner abandons it; nothing resubmits its input.
 export const activeTurn = `phase NOT IN ('released','settled','abandoned')`
-export const turnIndex = `CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
-  WHERE ${activeTurn}`
 
-// Installed by a first chat message: with a new profile, or added to an ordinary one.
 export const conversationTables = `
 ${archivedTable};
 CREATE TABLE conversations (
@@ -57,7 +50,7 @@ CREATE TABLE conversation_items (
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
 CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result');
-${replyIndex};
+CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
 -- Delete the Run-owned summary with its source, not the timeline position
 -- or the record of a turn that already consumed it.
@@ -82,6 +75,12 @@ CREATE TABLE conversation_attempts (
   UNIQUE(conversation_id,id),
   FOREIGN KEY(conversation_id,input_id) REFERENCES conversation_items(conversation_id,id)
 ) STRICT;
-${turnIndex};
-PRAGMA user_version=${conversationVersion};
+CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id) WHERE ${activeTurn};
+
+-- A restore removes what a request created, never the fact that its key was used.
+CREATE TABLE retired_chat_requests (
+  caller TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  PRIMARY KEY(caller,request_id)
+) STRICT;
 `

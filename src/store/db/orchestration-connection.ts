@@ -5,33 +5,28 @@ import path from 'node:path'
 import { need } from '../../governance/git.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
 import { coreTables } from './schema/create-core-tables-sql.ts'
-import {
-  conversationTables,
-  conversationVersion,
-  replyIndex,
-  turnIndex,
-} from './schema/create-conversation-tables-sql.ts'
+import { conversationTables } from './schema/create-conversation-tables-sql.ts'
 import { graphTables } from './schema/create-graph-tables-sql.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
 
 export const databaseFile = () => path.join(os.homedir(), '.coding-fleet', 'orchestration.db')
-const version = 2
+export const schemaVersion = 3
 const application = 0x464c4554
 
 // Concurrent launches can race on a new profile. Publish a complete, closed
 // database without replacing the winner or exposing an unversioned schema.
-function initialize(file: string, chat: boolean) {
+function initialize(file: string) {
+  const orphaned = ['-wal', '-shm', '-journal'].some((suffix) => fs.lstatSync(file + suffix, { throwIfNoEntry: false }))
+  need(!orphaned || fs.existsSync(file), 'Found orphaned Fleet database files. Move them aside with Fleet stopped.')
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = file + '.' + generateId('init')
   fs.closeSync(fs.openSync(tmp, 'wx', 0o600))
   try {
     const db = new DatabaseSync(tmp)
     try {
-      db.exec(coreTables + graphTables + activityTables)
-      db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=' + version)
-      if (chat) db.exec(conversationTables)
-      db.exec('PRAGMA journal_mode=WAL')
+      db.exec(coreTables + graphTables + activityTables + conversationTables)
+      db.exec(`PRAGMA application_id=${application}; PRAGMA user_version=${schemaVersion}; PRAGMA journal_mode=WAL`)
     } finally {
       db.close()
     }
@@ -55,27 +50,9 @@ export function retainConnections() {
     retained = undefined
   }
 }
-// A profile holds conversations from its first chat message on. That message
-// creates the profile with their tables or adds them to an ordinary one in the
-// same write. Until then there is no conversation to read or to change.
-type Chat = 'first' | 'existing'
-class NoConversations extends Error {
-  constructor() {
-    super('Unknown conversation')
-  }
-}
-function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, chat?: Chat): T {
+function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T {
   const file = databaseFile()
-  if (mode === 'write' && !fs.existsSync(file)) {
-    if (chat === 'existing') throw new NoConversations()
-    if (chat === 'first') {
-      const orphaned = ['-wal', '-shm', '-journal'].some((suffix) =>
-        fs.lstatSync(file + suffix, { throwIfNoEntry: false }),
-      )
-      need(!orphaned || fs.existsSync(file), 'Found orphaned Fleet database files. Check the selected profile.')
-    }
-    initialize(file, chat === 'first')
-  }
+  if (mode === 'write' && !fs.existsSync(file)) initialize(file)
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid?.())
     throw Error('Missing or unsafe Fleet database. Check ' + file + ' and restore its private permissions (0600).')
@@ -95,12 +72,7 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, ch
       db,
       mode + '_run',
       () => {
-        const found = current(db, mode)
-        // An ordinary initializer may have won the race for a new profile.
-        if (chat && found !== conversationVersion) {
-          if (chat === 'existing') throw new NoConversations()
-          db.exec(conversationTables)
-        }
+        current(db, mode)
         return fn(db)
       },
       mode,
@@ -110,28 +82,15 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, ch
   }
 }
 
-function read<T>(fn: (db: DatabaseSync) => T, chat?: Chat): T | undefined {
+export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
   if (!fs.existsSync(databaseFile())) return
   try {
-    return withDatabase('read', fn, chat)
+    return withDatabase('read', fn)
   } catch (error) {
     if (!(error instanceof Outdated)) throw error
     // A reader cannot change the file. Upgrade it once through a writer, then read.
     withDatabase('write', () => {})
-    return withDatabase('read', fn, chat)
-  }
-}
-
-export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
-  return read(fn)
-}
-
-// A profile without conversations reads like one without a database.
-export function chatQuery<T>(fn: (db: DatabaseSync) => T): T | undefined {
-  try {
-    return read(fn, 'existing')
-  } catch (error) {
-    if (!(error instanceof NoConversations)) throw error
+    return withDatabase('read', fn)
   }
 }
 
@@ -140,32 +99,13 @@ export function transaction<T>(fn: (db: DatabaseSync) => T): T {
   return withDatabase('write', fn)
 }
 
-export function chatTransaction<T>(fn: (db: DatabaseSync) => T, first = false): T {
-  return withDatabase('write', fn, first ? 'first' : 'existing')
-}
-
 class Outdated extends Error {}
-// A version alone must not opt an ordinary database into the experiment,
-// nor can the optional tables by themselves protect it from old writers.
 function identity(db: DatabaseSync) {
-  const { v, app, chat } = db
-    .prepare(`SELECT user_version AS v, application_id AS app,
-    (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
-      ('conversations','conversation_items','conversation_attempts','conversation_results')) AS chat
-    FROM pragma_user_version, pragma_application_id`)
+  const { v, app } = db
+    .prepare('SELECT user_version AS v, application_id AS app FROM pragma_user_version, pragma_application_id')
     .get()!
-  need(app === application, unknownVersion)
-  if (v === conversationVersion) {
-    need(
-      chat === 4 &&
-        db
-          .prepare(`SELECT 1 FROM pragma_table_info('conversation_attempts') WHERE name='controller_pid'
-      AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND sql IN (?,?))=2`)
-          .get(replyIndex, turnIndex),
-      unknownVersion,
-    )
-  } else need((v === version || v === 1) && chat === 0, unknownVersion)
-  return v
+  need(app === application && [1, 2, schemaVersion].includes(Number(v)), unknownVersion)
+  return Number(v)
 }
 const unknownVersion = 'Unknown Fleet database version. Check the selected profile and Fleet version.'
 
@@ -183,12 +123,14 @@ UPDATE runs SET metadata=json_set(metadata,'$.audits',json((
 UPDATE tasks SET data=${renamed('data', 'runLimit', 'attemptLimit')} WHERE json_type(data,'$.runLimit') IS NOT NULL;
 PRAGMA user_version=2;
 `
+// Version 2 had no conversations. Adding their tables changes nothing that was saved.
+const fromVersion2 = conversationTables + 'PRAGMA user_version=' + schemaVersion
 function current(db: DatabaseSync, mode: 'read' | 'write') {
   const found = identity(db)
-  if (found !== 1) return found
+  if (found === schemaVersion) return
   if (mode === 'read') throw new Outdated()
-  db.exec(fromVersion1)
-  return version
+  if (found === 1) db.exec(fromVersion1)
+  db.exec(fromVersion2)
 }
 
 export function checkVersion(db: DatabaseSync) {

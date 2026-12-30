@@ -159,6 +159,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     work: store.work,
     held: store.held,
     abandon: store.abandon,
+    resume: store.resume,
     recover() {
       need(scope === storage(), 'Native storage changed')
       const attempts = store.recover()

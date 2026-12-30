@@ -149,7 +149,7 @@ test('a missing database can be recovered from an idle local snapshot', async (t
   const signal = new AbortController().signal
   const wal = databaseFile() + '-wal'
   if (!fs.existsSync(wal)) fs.writeFileSync(wal, 'orphan')
-  await assert.rejects(restore(saved.id, signal), /orphaned WAL/)
+  await assert.rejects(restore(saved.id, signal), /orphaned/)
   for (const suffix of ['-wal', '-shm']) {
     const file = databaseFile() + suffix
     if (fs.existsSync(file)) fs.renameSync(file, file + '.aside')
