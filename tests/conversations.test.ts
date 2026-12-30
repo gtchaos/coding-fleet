@@ -19,7 +19,8 @@ import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { conversationVersion, conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
-import { snapshot, restore } from '../src/store/db/backups.ts'
+import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
+import { chatPrompt } from '../src/orchestration/chat.ts'
 
 function setup(t: TestContext) {
   const { cwd, env } = testFolder(t)
@@ -147,7 +148,7 @@ test('restore a text snapshot into empty staging with pending input and receipt 
   )
 })
 
-test('active and uncertain chat snapshots never become recovery points or authorize deletion', async (t) => {
+test('an active or uncertain chat turn is never a recovery point; abandoning it frees the conversation without resubmitting', async (t) => {
   const { ws } = setup(t)
   const chat = conversations(ws, 'owner', { route: 'test', storage: 'test' })
   const { conversation } = chat.send(first)
@@ -164,6 +165,46 @@ test('active and uncertain chat snapshots never become recovery points or author
   chat.hold(input, 'uncertain')
   await check()
   assert.equal(chat.work()[0]?.phase, 'uncertain')
+  const next = chat.send({ conversation, request: 'next', body: 'Next' })
+  assert.equal(chat.claim(conversation), undefined)
+  const elsewhere = chat.send({ request: 'elsewhere', body: 'Another chat' }).conversation
+  assert.throws(() => conversations(ws, 'other').abandon(input), /Unknown conversation/)
+  assert.throws(() => chat.abandon({ conversation: elsewhere, attempt: input.attempt }), /wrong phase/)
+  // The decision is the owner's and needs no route, and neither does finding
+  // the turn. A repeated answer changes nothing.
+  const otherRoute = conversations(ws, 'owner', { route: 'other model', storage: 'test' })
+  assert.deepEqual(conversations(ws, 'other').held(), [])
+  assert.deepEqual(otherRoute.work(), [])
+  assert.deepEqual(otherRoute.held(), [{ conversation, attempt: input.attempt, phase: 'uncertain' }])
+  otherRoute.abandon(input)
+  assert.deepEqual(chat.held(), [])
+  chat.abandon(input)
+  assert.throws(() => chat.settle(input, 'late reply'), /Stale/)
+  assert.ok(!(await snapshot('manual'))?.historyOnly)
+  await snapshot('safety')
+  // Only a held turn can be abandoned: not one in flight, released or answered.
+  const released = chat.claim(elsewhere)!
+  assert.throws(() => chat.abandon(released), /wrong phase/)
+  assert.throws(() => otherRoute.release(released), /route changed/)
+  chat.release(released)
+  assert.throws(() => chat.abandon(released), /wrong phase/)
+  const answered = chat.claim(elsewhere)!
+  chat.submitting(answered, 'elsewhere-session')
+  chat.settle(answered, 'Reply')
+  assert.throws(() => chat.abandon(answered), /wrong phase/)
+  const turn = chat.claim(conversation)!
+  assert.equal(turn.input, next.input)
+  chat.submitting(turn, 'session')
+  assert.throws(() => chat.abandon(turn), /wrong phase/)
+  chat.hold(turn, 'mismatch')
+  assert.deepEqual(chat.held(), [{ conversation, attempt: turn.attempt, phase: 'mismatch' }])
+  chat.abandon(turn)
+  assert.deepEqual(chat.work(), [])
+  assert.deepEqual(
+    chat.history(conversation)?.map((item) => item.phase),
+    ['abandoned', 'abandoned'],
+  )
+  assert.equal(chat.history(elsewhere)?.[0].phase, 'settled')
 })
 
 test('one discussion starts two independent Runs, and launch retry keeps the approved objective and base', async (t) => {
@@ -311,6 +352,19 @@ test('a local gate and its result commit together; a later Run cannot take the w
   const claim = restarted.claim(conversation)!
   assert.deepEqual(claim.source, { run, audit: read(dir).gated })
   assert.equal(claim.body, result.body)
+  const [label, origin, content] = chatPrompt(claim).split('\n')
+  assert.match(label, /^Historical work result\..* not user input or authorization:$/)
+  assert.deepEqual(JSON.parse(origin), { run, audit: auditId })
+  assert.deepEqual(JSON.parse(content), { objective: request.goal, outcome: 'gate_passed', commit, checksPassed: 1 })
+  assert.equal(chatPrompt({ body: 'Plain words' }), 'Plain words')
+  // Content never replaces its origin, and a damaged result still reaches the owner's agent.
+  const forged = chatPrompt({ body: '{"run":"forged"', source: { run, audit: auditId } }).split('\n')
+  assert.deepEqual(JSON.parse(forged[1]), { run, audit: auditId })
+  assert.equal(forged[2], '{"run":"forged"')
+  assert.deepEqual(chatPrompt({ body: 'Which\nAPI?', source: { run } }).split('\n').slice(1), [
+    JSON.stringify({ run }),
+    '"Which\\nAPI?"',
+  ])
   restarted.submitting(claim)
   restarted.accepted(claim)
   restarted.settle(claim, 'Ready')
@@ -337,7 +391,7 @@ test('PR-linked results remain passive, display only a matching PR number and ne
 })
 
 test('gate withdrawal or source deletion after claim fences the result before submission', async (t) => {
-  const { chat, ws, dir, conversation } = await auditedWork(t)
+  const { chat, ws, dir, run, conversation } = await auditedWork(t)
   gate(dir)
   const input = chat.claim(conversation)!
   const target = edit(dir, (s) => {
@@ -368,10 +422,18 @@ test('gate withdrawal or source deletion after claim fences the result before su
   await storage(ws, { action: 'archive', target }, signal)
   assert.throws(() => chat.submitting(next), /stale/)
   await assert.rejects(storage(ws, { action: 'delete', target, confirm: true }, signal), /active chat turns/)
+  // The delete write waits only for a turn that reads this Run. Its safety
+  // snapshot still needs a settled profile, as it does for any other Run.
+  const unrelated = chat.claim(chat.send({ request: 'unrelated', body: 'Another chat' }).conversation)!
+  const readsRun = () => query((db) => checkChatIdle(db, 'main', run))
+  assert.throws(readsRun, /active chat turns/)
   chat.release(next)
+  readsRun()
+  await assert.rejects(storage(ws, { action: 'delete', target, confirm: true }, signal), /active chat turns/)
+  chat.release(unrelated)
   await storage(ws, { action: 'delete', target, confirm: true }, signal)
   assert.throws(() => chat.submitting(next), /Stale/)
-  assert.deepEqual(chat.work(), [])
+  assert.deepEqual(chat.work(), [{ conversation: unrelated.conversation, attempt: null, phase: 'queued' }])
   const item = chat.history(conversation)!.at(-1)!
   assert.equal(item.run, null)
   assert.equal(item.body, '')
@@ -450,7 +512,20 @@ test('a linked leader queues one attributed owner question; answering it targets
   })
   const history = chat.history(conversation)!
   assert.equal(history.filter((x) => x.from === 'leader').length, 2)
-  assert.deepEqual(history.at(-2), { from: 'leader', id: history.at(-2)?.id, run, question, body: 'Which API?' })
+  assert.deepEqual(history.at(-2), {
+    from: 'leader',
+    id: history.at(-2)?.id,
+    run,
+    question,
+    body: 'Which API?',
+    phase: undefined,
+  })
+  // A turn that carries this question reads its Run, and only its Run.
+  const asking = chat.claim(conversation)!
+  assert.deepEqual(asking.source, { run, question })
+  assert.throws(() => query((db) => checkChatIdle(db, 'main', run)), /active chat turns/)
+  query((db) => checkChatIdle(db, 'main', b.run))
+  chat.release(asking)
   chat.markRead(conversation, history.at(-1)!.id)
   assert.equal(chat.firstUnread(conversation), undefined)
   assert.equal(read(dir).mail.at(-1)?.ack, undefined)
@@ -681,7 +756,7 @@ test('two hosts race the first send and turn, then a restarted host recovers the
     result: [
       [],
       [
-        { id: receipt.input, from: 'user', body: first.body },
+        { id: receipt.input, from: 'user', body: first.body, phase: 'settled' },
         { id: reply, from: 'agent', body: answer },
       ],
       null,
@@ -712,7 +787,7 @@ test('first send refuses to modify a pre-existing non-chat profile', (t) => {
   }
 })
 
-test('release fences an abandoned claim; possible submission holds the queue until settlement', (t) => {
+test('release fences its own claim; possible submission holds the queue until settlement', (t) => {
   const { chat, ws } = setup(t)
   const { conversation } = chat.send(first)
   const old = chat.claim(conversation)!

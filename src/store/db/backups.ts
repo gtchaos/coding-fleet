@@ -1,5 +1,6 @@
 import * as optional from './schema/optional.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
+import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
@@ -207,12 +208,18 @@ function checkSettled(db: DatabaseSync) {
   checkChatIdle(db, 'main')
 }
 
-export function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved') {
-  if (table(db, 'conversation_attempts', schema))
-    need(
-      !db.prepare(`SELECT 1 FROM ${schema}.conversation_attempts WHERE phase NOT IN ('released','settled')`).get(),
-      'Finish or reconcile active chat turns first',
-    )
+// A snapshot is a recovery point only when no chat turn is active anywhere.
+// Deleting one Run needs less: no active turn may be reading that Run.
+export function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved', run?: string) {
+  if (!table(db, 'conversation_attempts', schema)) return
+  const reads = `EXISTS (SELECT 1 FROM ${schema}.conversation_items i
+    LEFT JOIN ${schema}.conversation_results x ON x.item_id=i.id
+    LEFT JOIN ${schema}.messages m ON m.id=i.message_id
+    WHERE i.id=a.input_id AND ? IN (x.run_id,m.run_id))`
+  const busy = db
+    .prepare(`SELECT 1 FROM ${schema}.conversation_attempts a WHERE ${activeTurn} AND (? IS NULL OR ${reads})`)
+    .get(run ?? null, run ?? null)
+  need(!busy, 'Finish or abandon active chat turns first')
 }
 
 // Phase 0: restore only into an explicitly provisioned, empty staging profile.

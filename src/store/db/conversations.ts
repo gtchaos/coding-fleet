@@ -6,6 +6,7 @@ import type { workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
 import { query, transaction, sendTransaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
+import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 
 interface Send {
   conversation?: string
@@ -18,7 +19,6 @@ interface Turn {
   attempt: string
 }
 
-const active = "phase NOT IN ('released','settled')"
 // An obsolete question remains readable, but it must not trigger another
 // prompt. Recheck after opening the native session as well as at claim.
 const currentQuestion = `EXISTS (
@@ -41,10 +41,11 @@ const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='resul
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result') AND ${eligible}`
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.message_id,x.audit_id,x.passive,x.rationale,
+const timeline = `SELECT i.id,i.kind,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,
   coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
   FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
-  LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id`
+  LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id
+  LEFT JOIN conversation_attempts a ON i.kind!='reply' AND a.id=i.attempt_id`
 
 export interface WorkOrigin {
   scope: string
@@ -255,7 +256,7 @@ export function conversations(
       query((db) =>
         db
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
-      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${active}
+      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
       WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
       AND (a.id IS NOT NULL OR (c.paused=0 AND EXISTS
         (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})))`)
@@ -273,7 +274,7 @@ export function conversations(
     checkWorkspace()
     return transaction((db) => {
       const session = recipient(db, conversation)
-      if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${active}`).get(conversation))
+      if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
       const item = db
         .prepare(`${timeline} WHERE i.conversation_id=? AND ${queued}
@@ -294,15 +295,7 @@ export function conversations(
     })
   }
 
-  function advance(
-    db: DatabaseSync,
-    { conversation, attempt }: Turn,
-    from: string,
-    to: string,
-    controller = process.pid,
-  ) {
-    // Pause blocks new submission, not the settlement of a turn already in flight.
-    recipient(db, conversation, to === 'submitting')
+  function move(db: DatabaseSync, { conversation, attempt }: Turn, from: string, to: string, controller: number) {
     const result = db
       .prepare(
         `UPDATE conversation_attempts SET phase=? WHERE conversation_id=? AND id=? AND phase=?
@@ -313,8 +306,15 @@ export function conversations(
     return result.input_id
   }
 
+  // The controller's own steps. Only the route that claimed a turn may run it.
+  function advance(db: DatabaseSync, turn: Turn, from: string, to: string) {
+    // Pause blocks new submission, not the settlement of a turn already in flight.
+    recipient(db, turn.conversation, to === 'submitting')
+    return move(db, turn, from, to, process.pid)
+  }
+
   function releaseClaim(db: DatabaseSync, turn: Turn, controller = process.pid) {
-    const input = advance(db, turn, 'claimed', 'released', controller)
+    const input = move(db, turn, 'claimed', 'released', controller)
     const restored = db
       .prepare('UPDATE conversation_items SET attempt_id=NULL WHERE id=? AND attempt_id=?')
       .run(input, turn.attempt)
@@ -323,6 +323,8 @@ export function conversations(
 
   // Only the host initiates recovery. Check processes outside the transaction,
   // then compare the exact attempt and phase again under the writer lock.
+  // A dead controller is a fact about the profile, so any of the owner's
+  // routes may record it. Neither outcome submits anything.
   function recover() {
     checkWorkspace()
     const candidates =
@@ -330,9 +332,8 @@ export function conversations(
         db
           .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
       FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
-      AND ${active} AND a.phase IN ('claimed','submitting')`)
-          .all(scope, owner, route, storage),
+      WHERE c.workspace=? AND c.owner=? AND a.phase IN ('claimed','submitting')`)
+          .all(scope, owner),
       ) ?? []
     const recovered: string[] = []
     for (const row of candidates) {
@@ -347,12 +348,48 @@ export function conversations(
           .get(row.id, row.conversation_id, row.phase, row.controller_pid, row.created_at)
         if (!current) return false
         if (row.phase === 'claimed') releaseClaim(db, turn, controller)
-        else advance(db, turn, 'submitting', 'uncertain', controller)
+        else move(db, turn, 'submitting', 'uncertain', controller)
         return true
       })
       if (changed) recovered.push(turn.attempt)
     }
     return recovered
+  }
+
+  // Turns that wait for the owner's decision. Like the decision itself this
+  // needs no route, or a turn fenced after a change of model could not be found.
+  function held() {
+    checkWorkspace()
+    return (
+      query((db) =>
+        db
+          .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
+      JOIN conversation_attempts a ON a.conversation_id=c.id
+      WHERE c.workspace=? AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
+          .all(scope, owner)
+          .map((row) => ({
+            conversation: String(row.conversation_id),
+            attempt: String(row.id),
+            phase: String(row.phase),
+          })),
+      ) ?? []
+    )
+  }
+
+  // The owner's answer to a turn whose outcome cannot be confirmed. The input
+  // keeps its attempt, so nothing submits it again, and the next input may run.
+  // This needs no route: the decision is about the record, not the session.
+  function abandon({ conversation, attempt }: Turn) {
+    checkWorkspace()
+    transaction((db) => {
+      access(db, scope, owner, conversation)
+      const held = db
+        .prepare('SELECT phase FROM conversation_attempts WHERE conversation_id=? AND id=?')
+        .get(conversation, attempt)
+      if (held?.phase === 'abandoned') return
+      need(held?.phase === 'uncertain' || held?.phase === 'mismatch', 'Stale conversation attempt or wrong phase')
+      db.prepare(`UPDATE conversation_attempts SET phase='abandoned' WHERE id=?`).run(attempt)
+    })
   }
 
   function settle(turn: Turn, body: string, tokens?: number) {
@@ -433,8 +470,10 @@ export function conversations(
           const id = String(row.id),
             body = String(row.body),
             run = row.run_id === null ? null : String(row.run_id)
+          // An input reports how far its turn got. A queued input has none yet.
+          const phase = row.phase === null ? undefined : String(row.phase)
           if (row.kind === 'work') return { id, from: 'work', run }
-          if (row.kind === 'question') return { id, from: 'leader', run, question: row.message_id, body }
+          if (row.kind === 'question') return { id, from: 'leader', run, question: row.message_id, body, phase }
           if (row.kind === 'result')
             return {
               id,
@@ -444,8 +483,10 @@ export function conversations(
               body,
               rationale: row.rationale,
               passive: row.passive !== 0,
+              phase,
             }
-          return { id, from: row.kind === 'reply' ? 'agent' : 'user', body }
+          if (row.kind === 'reply') return { id, from: 'agent', body }
+          return { id, from: 'user', body, phase }
         })
     })
   }
@@ -461,8 +502,13 @@ export function conversations(
     claim,
     recover,
     release(turn: Turn) {
-      transaction((db) => releaseClaim(db, turn))
+      transaction((db) => {
+        recipient(db, turn.conversation, false)
+        releaseClaim(db, turn)
+      })
     },
+    held,
+    abandon,
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string) {
       checkWorkspace()

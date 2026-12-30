@@ -4,8 +4,11 @@ import { archivedTable } from './optional.ts'
 // check user_version inside each transaction, including retained connections.
 export const conversationVersion = 0x43484154 // CHAT
 export const replyIndex = `CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply'`
+// A conversation runs one turn at a time. An uncertain or mismatched attempt
+// stays active until its owner abandons it; nothing resubmits its input.
+export const activeTurn = `phase NOT IN ('released','settled','abandoned')`
 export const turnIndex = `CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
-  WHERE phase NOT IN ('released','settled')`
+  WHERE ${activeTurn}`
 
 // Only a first chat send can start a new profile with these tables.
 export const conversationTables = `
@@ -73,7 +76,7 @@ CREATE TABLE conversation_attempts (
   conversation_id TEXT NOT NULL,
   input_id TEXT NOT NULL,
   controller_pid INTEGER NOT NULL CHECK(controller_pid>0),
-  phase TEXT NOT NULL CHECK(phase IN ('claimed','submitting','accepted','released','settled','uncertain','mismatch')),
+  phase TEXT NOT NULL CHECK(phase IN ('claimed','submitting','accepted','released','settled','uncertain','mismatch','abandoned')),
   tokens INTEGER CHECK(tokens>=0),
   created_at TEXT NOT NULL,
   UNIQUE(conversation_id,id),
