@@ -20,7 +20,7 @@ FLEET_TEST_STARTUP_TIMINGS=1 node --test --test-name-pattern='a cold start keeps
 
 The test measures launch to the first observed draft frame, then the Enter write to the first visible feedback (`Sending…` or `Queued`) and to the first observed `Queued` frame. The harness polls the screen about every 20 ms, so repeat runs and compare medians on the same idle machine. It uses an isolated profile and a simulated agent; it does not measure provider latency. The durations are diagnostics, not pass/fail thresholds.
 
-Run the [B1 diagnostics](rfcs/0003-chat-schema.md#schema-v7-workload) one at a time on an otherwise idle machine. Each uses a fresh temporary profile. The Conversation workload uses a simulated Codex process, verifies each streamed and stored reply and fails on missed p95 targets. `--reopen` waits for host exit between replies. The [TypeScript restart case](rfcs/0003-chat-schema.md#schema-v7-workload) exceeded the first callback target on the reference host.
+Run the [B1 diagnostics](rfcs/0003-chat-schema.md#schema-v7-workload) one at a time on an otherwise idle machine. Each uses a fresh temporary profile. The Conversation workload uses a simulated Codex process, verifies each streamed and stored reply and fails on missed p95 targets. `--reopen` waits for host exit between replies. The portable TypeScript build shares compiled modules across fresh Conversation hosts of the same Runtime. To measure startup without that cache, prefix the last command with `NODE_DISABLE_COMPILE_CACHE=1`.
 
 ```sh
 node scripts/long-run.ts

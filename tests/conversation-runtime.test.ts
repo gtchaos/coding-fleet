@@ -4,7 +4,10 @@ import { conversationScreen } from '../src/tui/dashboard/conversations.ts'
 import { type LiveStreamState, restingStream } from '../src/orchestration/live-stream.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -52,7 +55,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     if(msg.method!=='turn/start') return
     const prompt=msg.params.input[0].text
     if(msg.params.input.length>1)fs.writeFileSync(${JSON.stringify(finish)}+'images',JSON.stringify(msg.params.input.slice(1)))
-    fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid,prompt})+'\n')
+    fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid,prompt,compileCache:process.env.NODE_COMPILE_CACHE})+'\n')
     if(${fate === 'lost'}) process.exit(1)
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -107,7 +110,7 @@ function setup(t: TestContext) {
     finish = path.join(r.tmp, 'finish')
   r.stub('codex', agentStub(turns, finish))
   const ws = workspace(r.cwd)
-  const started = (): { host: number; pid: number; prompt: string }[] =>
+  const started = (): { host: number; pid: number; prompt: string; compileCache?: string }[] =>
     fs.existsSync(turns)
       ? fs
           .readFileSync(turns, 'utf8')
@@ -131,6 +134,60 @@ function setup(t: TestContext) {
     agent: route({ tool: 'codex' }),
   }
 }
+
+test('only TypeScript hosts use the Runtime compile cache and shutdown removes it', { timeout: 30000 }, async (t) => {
+  for (const name of ['NODE_COMPILE_CACHE', 'NODE_DISABLE_COMPILE_CACHE']) {
+    const saved = process.env[name]
+    delete process.env[name]
+    t.after(() => {
+      if (saved === undefined) delete process.env[name]
+      else process.env[name] = saved
+    })
+  }
+  const { r, client, agent, finish, started, leaves, saved } = setup(t)
+  const { socket, dir } = endpoint()
+  const caches = () => fs.readdirSync(dir).filter((name) => name.startsWith('conversation-compile-'))
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/runtime/server.ts', import.meta.url))], {
+    cwd: r.cwd,
+    env: r.env,
+    stdio: 'ignore',
+  })
+  t.after(() => {
+    if (server.exitCode === null) server.kill()
+  })
+  await until(() => fs.existsSync(socket), 'the test Runtime')
+  fs.writeFileSync(finish + '1', '')
+  async function run(n: number) {
+    const { conversation } = await client.send('Hello ' + n, { agent })
+    await until(() => started().length === n, 'a fresh host')
+    await leaves(n - 1, 'the host to exit')
+    assert.equal(saved.history(conversation)?.at(-1)?.body, 'Re: Hello ' + n)
+  }
+  process.env.NODE_DISABLE_COMPILE_CACHE = '1'
+  await run(1)
+  assert.deepEqual(caches(), [])
+  delete process.env.NODE_DISABLE_COMPILE_CACHE
+  const custom = path.join(r.tmp, 'custom')
+  process.env.NODE_COMPILE_CACHE = custom
+  await run(2)
+  assert.deepEqual(caches(), [])
+  delete process.env.NODE_COMPILE_CACHE
+  await run(3)
+  const [name] = caches()
+  const compileCache = path.join(dir, name)
+  assert.ok(fs.readdirSync(compileCache).length)
+  await run(4)
+  assert.deepEqual(caches(), [name])
+  assert.deepEqual(
+    started().map((turn) => turn.compileCache),
+    [undefined, custom, undefined, undefined],
+  )
+  const done = once(server, 'exit')
+  server.kill('SIGTERM')
+  assert.equal((await done)[0], 0)
+  assert.equal(fs.existsSync(compileCache), false)
+  assert.ok(fs.existsSync(custom))
+})
 
 test('a first message is answered without a Run, and leaving mid-reply ends only the view', {
   timeout: 60000,
@@ -462,6 +519,7 @@ test('a host that dies during a reply is replaced, and its turn is held instead 
   await until(() => heard.includes('settled'), 'the second reply')
   assert.equal(saved.history(conversation)?.at(-1)?.body, 'Re: Second')
   assert.deepEqual(prompts(), ['First', 'Second'])
+  assert.equal(started()[1].compileCache, process.env.NODE_COMPILE_CACHE)
   assert.equal(saved.history(conversation)?.at(-1)?.replyTo, queued.input)
   assert.notEqual(started()[1].host, started()[0].host)
 })

@@ -106,7 +106,7 @@ Linux `wchar` includes IPC and other writes by the writer process. It does not m
 
 ### Schema v7 workload
 
-Run the [Conversation diagnostic](../../scripts/conversation-load.ts) [separately from other tests](../development.md#test-locally). These local trials used the Linux Xeon host described above, Node 24.24.0, SQLite 3.54.1 and the runtime at `55c169a`. Only the agent protocol peer is simulated.
+Run the [Conversation diagnostic](../../scripts/conversation-load.ts) [separately from other tests](../development.md#test-locally). These local trials used the Linux Xeon host described above, Node 24.24.0 and SQLite 3.54.1. The baseline used the Runtime at `55c169a`. Only the agent protocol peer is simulated.
 
 - Seed one Conversation with 1,000 turns and three with one turn each. Before and after linking 24 Runs to the long Conversation, run 20 rounds each with one host and 1,024-character chunks, then four hosts and either 1,024- or 16-character chunks. With links, post and acknowledge worker mail in a separate Run during each round.
 - Each 8,192-character reply pauses at 4,096. Drop the viewer, open a new socket, verify the prefix beyond the 2,000-character preview, then verify the entire stream, saved text and retry receipt. Require exactly 1,363 settled attempts and replies, followed by 20 successful Stops. With `--reopen`, wait for the host process to exit after each reply. The Runtime stays up.
@@ -124,9 +124,21 @@ Each cell gives the highest p95 in milliseconds across the six cases and both sa
 
 All four trials verified the full stream, history, receipts, counts and Stops. In the continuous trial the long Conversation alone reached 20.81 ms send p95. The main database ended at 24,547,328 bytes. Over the last 20 seed turns, 80 uncontended writes had p95 writer acquisition of 0.02 ms and hold time of 2.83 ms. Mean process `wchar` was 202,839 bytes per seeded turn. The separate long Run trial above measures contention.
 
-**The TypeScript restart case missed the target.** With four fresh hosts and 16-character chunks, the long Conversation's first callback took 566.10 ms p95 without links and 550.38 ms with 24 links. Dispatch alone exceeded 500 ms in both cases, before any reply text existed. The script reports these misses and exits with a failure. Keep this check open for the portable TypeScript build.
+**The TypeScript baseline missed the restart target.** With four fresh hosts and 16-character chunks, the long Conversation's first callback took 566.10 ms p95 without links and 550.38 ms with 24 links. Dispatch alone exceeded 500 ms in both cases, before any reply text existed. The diagnostic failed on this baseline.
 
-The other restart trials used a fresh temporary `NODE_COMPILE_CACHE` directory or JavaScript emitted with the [npm compiler options](../../tsconfig.npm.json) including the diagnostic. Each restart trial checked for 20 or 80 distinct host PIDs per case and waited for 360 host exits in total. These measurements point to startup as the next place to investigate. They do not isolate a single cause. Fleet enables no new cache by default.
+The baseline comparisons used a fresh temporary `NODE_COMPILE_CACHE` directory or JavaScript emitted with the [npm compiler options](../../tsconfig.npm.json) including the diagnostic. Each restart trial checked for 20 or 80 distinct host PIDs per case and waited for 360 host exits in total. The earlier cache comparison set the environment variable for the entire diagnostic, including its simulated agents and new clients.
+
+**TypeScript host startup.** The [Runtime](../../src/runtime/rpc/methods/conversation.ts) now creates a private temporary directory on demand for Node's compile cache. The [host](../../src/orchestration/conversation-host.ts) removes the temporary setting before launching the native CLI. A caller's explicit cache directory or opt-out takes precedence. The compiled npm build skips Fleet's cache. No database, session or reply is stored there. Normal Runtime exit removes the directory. A forced exit can leave files behind, which a new Runtime never reuses.
+
+All three repeats passed on the same machine with the same workload and thresholds. The previously failing long Conversation with four hosts and 16-character chunks reached the first callback at 281.14 ms p95 without links and 303.25 ms with 24 linked Runs.
+
+| Repeat | Send | Dispatch | First callback | Reconnect | Settle | History | Poll | Stop | New client |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reopen, TypeScript | 26.02 | 277.21 | 308.80 | 31.43 | 23.97 | 16.72 | 15.47 | 26.96 | 250.18 |
+| Continuous, TypeScript | 37.71 | 83.65 | 114.91 | 12.84 | 14.26 | 13.43 | 10.03 | 26.76 | 246.29 |
+| Reopen, compiled JavaScript | 24.41 | 245.39 | 279.19 | 10.06 | 24.26 | 12.19 | 8.05 | 26.83 | 130.11 |
+
+The TypeScript restart trial verified 360 host exits against one Runtime. The first host starts with an empty cache. These results cover repeated host startup and do not establish a latency bound for the first launch of Fleet.
 
 The callback measures delivery to a client. A fresh client reads saved history without restarting the Runtime. The [terminal tests](../../tests/live.test.ts) separately check startup, streaming, scrolling and completion. These trials do not measure real provider latency, a full host machine restart or a sustained deployment.
 
