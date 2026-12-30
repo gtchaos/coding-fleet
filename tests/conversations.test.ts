@@ -999,3 +999,18 @@ test('image receipts cover bytes, marker and order and restore the exact queued 
   )
   restored.release(claim)
 })
+
+test('missing image data prevents a text-only submission or snapshot', async (t) => {
+  const { chat } = setup(t)
+  const { conversation } = chat.send({
+    ...first,
+    images: [{ index: 1, mimeType: 'image/jpeg', bytes: Uint8Array.from([255, 216, 255]) }],
+  })
+  transaction((db) => db.exec('DELETE FROM conversation_images'))
+  const turn = chat.claim(conversation)!
+  assert.throws(() => chat.images(turn), /Incomplete conversation images/)
+  chat.release(turn)
+  await assert.rejects(snapshot('manual'), /Incomplete conversation images/)
+  transaction((db) => db.exec('DROP TABLE conversation_images'))
+  await assert.rejects(snapshot('manual'), /Incomplete Fleet snapshot/)
+})

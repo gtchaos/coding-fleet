@@ -67,8 +67,21 @@ function verify(db: DatabaseSync) {
     'task_claims',
     'worker_dispatches',
     'task_dependencies',
+    'conversations',
+    'conversation_items',
+    'conversation_images',
+    'conversation_results',
+    'conversation_attempts',
+    'retired_chat_requests',
   ])
     need(table(db, name), 'Incomplete Fleet snapshot')
+  need(
+    !db
+      .prepare(`SELECT 1 FROM conversation_items i WHERE
+    i.image_count != (SELECT count(*) FROM conversation_images x WHERE x.item_id=i.id)`)
+      .get(),
+    'Incomplete conversation images',
+  )
   // Missing attempts can change idle limits and usage even with intact foreign keys.
   need(
     !db

@@ -19,7 +19,7 @@ export type TurnView = { onStart?: (attempt: string) => void } & Pick<
   'onDelta' | 'onPhase' | 'onProgress' | 'onTool' | 'permit'
 >
 
-class UnsupportedImages extends Error {
+export class UnsupportedImages extends Error {
   constructor() {
     super('This agent does not accept images. The message was not sent.')
   }
@@ -148,7 +148,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
   // Recovery skips a living controller. Keep its final write until it commits,
   // including a release before submission or a hold after a lost reply.
   const pending = new Map<string, () => string>()
-  function failed(conversation: string, write: () => void, error: unknown): never {
+  function failed(conversation: string, write: () => void, error: unknown, keepSession = false): never {
     function save() {
       write()
       pending.delete(conversation)
@@ -158,7 +158,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       throw error
     })
     try {
-      close(conversation)
+      if (!keepSession) close(conversation)
     } finally {
       save()
     }
@@ -234,7 +234,9 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       opened(live)
     } catch (error) {
       if (stopped()) failed(conversation, () => store.stop(claim, 'claimed'), new TurnStopped())
-      if (error instanceof UnsupportedImages) failed(conversation, () => store.stop(claim, 'claimed'), error)
+      // No prompt crossed the wire. An existing session can still answer queued text, even without resume.
+      if (error instanceof UnsupportedImages)
+        failed(conversation, () => store.stop(claim, 'claimed'), error, !!claim.session)
       failed(conversation, () => store.release(claim), error)
     }
     const attempt: Attempt = {

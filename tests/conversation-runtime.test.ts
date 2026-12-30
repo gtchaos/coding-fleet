@@ -917,3 +917,48 @@ for (const accepts of [true, false]) {
     },
   )
 }
+
+test('an unsupported image between text messages preserves the live ACP session and its queue', async (t) => {
+  const { r, client, finish, turns, saved } = setup(t)
+  r.stub(
+    'gemini',
+    `
+    const fs=require('fs')
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,params}=JSON.parse(line)
+      const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+      if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{}})
+      if(method==='session/new')return reply({sessionId:'native'})
+      if(method==='session/prompt'){
+        fs.appendFileSync(${JSON.stringify(turns)},params.prompt[0].text)
+        const wait=setInterval(()=>{
+          if(fs.existsSync(${JSON.stringify(finish)})){
+            clearInterval(wait)
+            reply({stopReason:'end_turn'})
+          }
+        },25)
+      }
+    })`,
+  )
+  const agent = route({ tool: 'gemini', transport: 'acp' })
+  const { conversation } = await client.send('First', { agent }, 'first')
+  let error = ''
+  const view = await client.watch(conversation, (_, end) => {
+    if (end && 'failed' in end) error = end.failed
+  })
+  t.after(() => view.detach())
+  await until(() => fs.existsSync(turns), 'the text prompt')
+  await client.send('Look', { conversation }, 'image', [photo])
+  await client.send('Next', { conversation }, 'next')
+  fs.writeFileSync(finish, '')
+  await until(() => saved.history(conversation)?.length === 5 && error, 'the next reply and image refusal')
+  assert.match(error, /does not accept images/)
+  assert.equal(fs.readFileSync(turns, 'utf8'), 'FirstNext')
+  assert.deepEqual(
+    saved
+      .history(conversation)
+      ?.filter((x) => x.from === 'user')
+      .map((x) => x.phase),
+    ['settled', 'abandoned', 'settled'],
+  )
+})

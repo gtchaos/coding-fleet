@@ -72,7 +72,7 @@ const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conve
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
 const timeline = `SELECT i.id,i.kind,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,
-  CASE WHEN i.kind IN ('first','send') THEN (
+  CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
   coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
@@ -321,8 +321,8 @@ export function conversations(
         )
       else recipient(db, id)
       const input = generateId('input')
-      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id)
-        VALUES(?,?,?,?,?,?)`).run(input, id, kind, body, owner, request)
+      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count)
+        VALUES(?,?,?,?,?,?,?)`).run(input, id, kind, body, owner, request, receipt.length)
       if (receipt.length) {
         const insert = db.prepare(
           'INSERT INTO conversation_images(item_id,position,marker,mime_type,digest,data) VALUES(?,?,?,?,?,?)',
@@ -386,13 +386,16 @@ export function conversations(
     const rows = query((db) => {
       recipient(db, turn.conversation)
       return db
-        .prepare(`SELECT x.marker,x.mime_type,x.digest,x.data FROM conversation_attempts a
+        .prepare(`SELECT i.image_count,x.marker,x.mime_type,x.digest,x.data FROM conversation_attempts a
+        JOIN conversation_items i ON i.id=a.input_id
         LEFT JOIN conversation_images x ON x.item_id=a.input_id
         WHERE a.conversation_id=? AND a.id=? AND a.phase='claimed' ORDER BY x.position`)
         .all(turn.conversation, turn.attempt)
     })
     need(rows?.length, 'Stale conversation claim')
-    if (rows[0].marker === null) return []
+    const count = rows[0].marker === null ? 0 : rows.length
+    need(count === rows[0].image_count, 'Incomplete conversation images')
+    if (!count) return []
     const files = rows.map((row) => {
       need(row.data instanceof Uint8Array, 'Missing image')
       return { index: Number(row.marker), mimeType: String(row.mime_type), bytes: row.data }
@@ -658,7 +661,7 @@ export function conversations(
               phase,
             }
           if (row.kind === 'reply') return { ...item, from: 'agent', body }
-          const images: number[] = JSON.parse(String(row.markers))
+          const images: number[] = row.markers === null ? [] : JSON.parse(String(row.markers))
           return { ...item, from: 'user', body, phase, ...(images.length ? { images } : {}) }
         })
     })

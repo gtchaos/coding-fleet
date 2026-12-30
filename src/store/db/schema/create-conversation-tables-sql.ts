@@ -33,6 +33,7 @@ CREATE TABLE conversation_items (
   message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
   run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE SET NULL,
   body TEXT NOT NULL,
+  image_count INTEGER NOT NULL DEFAULT 0 CHECK(image_count=0 OR (image_count>0 AND kind IN ('first','send'))),
   caller TEXT,
   request_id TEXT,
   attempt_id TEXT,
