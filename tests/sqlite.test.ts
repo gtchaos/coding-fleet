@@ -486,7 +486,7 @@ test('reject an old profile without checkpointing its outstanding WAL on first w
   const file = databaseFile()
   const wal = file + '-wal'
   const db = new DatabaseSync(file)
-  db.exec('PRAGMA user_version=' + (schemaVersion - 1))
+  db.exec('PRAGMA user_version=' + 12)
   // Reproduce a stopped host with committed changes still in the WAL.
   const original = fs.readFileSync(file)
   const pending = fs.readFileSync(wal)
@@ -498,4 +498,111 @@ test('reject an old profile without checkpointing its outstanding WAL on first w
   assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
   assert.ok(fs.readFileSync(file).equals(original))
   assert.ok(fs.readFileSync(wal).equals(pending))
+})
+
+test('a populated v13 WAL upgrades once on concurrent first reads and matches a fresh profile', async (t) => {
+  const { tmp } = repo(t)
+  const { version14 } = await import('../src/store/db/schema/014-remote-source.ts')
+  const { application, createTables } = await import('../src/store/db/schema/upgrade.ts')
+  const file = databaseFile()
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(file)
+  fs.chmodSync(file, 0o600)
+  db.exec(version14.source)
+  db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=13; PRAGMA journal_mode=WAL')
+  db.exec(`
+ BEGIN;
+ INSERT INTO runs(id,home,name,directory,updated_at,metadata,launch_key,launch_request) VALUES('r','home','work','dir','today','{}','key','work');
+ INSERT INTO messages(id,run_id,from_handle,to_handle,type,runtime_fields,created_at,body) VALUES('m','r','user','leader','message','{}','today','work');
+ INSERT INTO mutation_receipts VALUES('caller','sent','send','hash','m','today');
+ INSERT INTO thread_read_positions VALUES('r','user',1);
+ INSERT INTO tasks(id,run_id,name,position,status,data) VALUES('t','r','one',0,'pending','{}');
+ INSERT INTO task_claims VALUES('claim','t',123,'today');
+ INSERT INTO conversations(id,workspace,owner,route,native_scope,session,owner_read_through) VALUES('c','project','owner','route','scope','native',1);
+ INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count) VALUES('i','c','first','hello','owner','first',1);
+ INSERT INTO conversation_images VALUES('i',0,1,'image/png','digest',X'010203');
+ INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,phase,created_at) VALUES('a','c','i',1,'uncertain','today');
+ UPDATE conversation_items SET attempt_id='a' WHERE id='i';
+ INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id) VALUES('w','c','work','task','owner','work','r');
+ INSERT INTO automations(id,conversation_id,instruction,destination) VALUES('rule','c','inspect','current');
+ INSERT INTO retired_chat_requests VALUES('owner','retired');
+ COMMIT;`)
+  const tables = [
+    'runs',
+    'messages',
+    'mutation_receipts',
+    'thread_read_positions',
+    'tasks',
+    'task_claims',
+    'conversations',
+    'conversation_images',
+    'conversation_attempts',
+    'automations',
+    'retired_chat_requests',
+  ]
+  function rows(db: DatabaseSync) {
+    return [
+      ...tables.map((t) => db.prepare('SELECT * FROM ' + t).all()),
+      db
+        .prepare('SELECT id,sequence,request_id,attempt_id,run_id,body FROM conversation_items ORDER BY sequence')
+        .all(),
+    ]
+  }
+  const before = rows(db)
+  const main = fs.readFileSync(file)
+  const wal = fs.readFileSync(file + '-wal')
+  db.close()
+  fs.writeFileSync(file, main)
+  fs.writeFileSync(file + '-wal', wal, { mode: 0o600 })
+  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const url = new URL('../src/store/db/orchestration-connection.ts', import.meta.url).href
+  const open = () =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import {query} from '${url}'; console.log(query(db=>db.prepare('PRAGMA user_version').get().user_version))`,
+      ],
+      { env: { ...process.env, HOME: tmp } },
+    )
+  for (const result of await Promise.all([open(), open()])) assert.equal(result.stdout.trim(), String(schemaVersion))
+  const fresh = new DatabaseSync(':memory:')
+  try {
+    fresh.exec(createTables)
+    transaction((db) => {
+      const layout = (db: DatabaseSync) => db.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all()
+      assert.deepEqual(layout(db), layout(fresh))
+      assert.deepEqual(rows(db), before)
+      assert.equal(db.prepare('SELECT count(remote_source) AS n FROM conversation_items').get()?.n, 0)
+      assert.throws(() => db.exec("UPDATE conversation_items SET remote_source='invalid'"), /CHECK/)
+      version14.apply(db)
+      assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined)
+    })
+  } finally {
+    fresh.close()
+  }
+})
+
+test('a v14 number patched onto a v13 layout cannot checkpoint its WAL or restore a snapshot', async (t) => {
+  repo(t)
+  const { version14 } = await import('../src/store/db/schema/014-remote-source.ts')
+  const { application } = await import('../src/store/db/schema/upgrade.ts')
+  const file = databaseFile()
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(file)
+  fs.chmodSync(file, 0o600)
+  db.exec(version14.source)
+  db.exec('PRAGMA application_id=' + application + ';PRAGMA journal_mode=WAL; PRAGMA user_version=14')
+  const main = fs.readFileSync(file)
+  const wal = fs.readFileSync(file + '-wal')
+  db.close()
+  fs.writeFileSync(file, main)
+  fs.writeFileSync(file + '-wal', wal, { mode: 0o600 })
+  assert.throws(() => transaction(() => assert.fail('wrong schema')), /Unexpected Fleet schema/)
+  assert.throws(() => openSnapshot(file), /Unexpected Fleet schema/)
+  assert.deepEqual(fs.readFileSync(file), main)
+  assert.deepEqual(fs.readFileSync(file + '-wal'), wal)
 })

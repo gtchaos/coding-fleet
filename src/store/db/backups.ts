@@ -1,4 +1,5 @@
 import * as optional from './schema/optional.ts'
+import { verifyCurrentLayout } from './schema/upgrade.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 import fs from 'node:fs'
@@ -57,6 +58,7 @@ export function backups() {
 function verify(db: DatabaseSync) {
   db.exec('PRAGMA trusted_schema=OFF')
   checkVersion(db)
+  verifyCurrentLayout(db)
   for (const name of [
     'runs',
     'leader_history',
