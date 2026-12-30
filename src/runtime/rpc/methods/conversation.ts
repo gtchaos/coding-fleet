@@ -129,8 +129,7 @@ function letGo(hosted: Hosted) {
 /** The conversation as saved, for a caller whose agent keeps sessions where this conversation's are.
  *  A host runs in its caller's environment, so one started from anywhere else could not reach them. */
 function bound(store: ReturnType<typeof conversations>, conversation: unknown, storage: unknown) {
-  const saved = store.list().find((item) => item.conversation === conversation)
-  need(saved, 'Unknown conversation')
+  const saved = store.binding(conversation)
   need(storage === saved.storage, otherStorage)
   return saved
 }
@@ -163,10 +162,7 @@ export function conversationRequest(
       rouse(a.conversation)
       return { value: null }
     case 'stop': {
-      need(
-        store.list().some((item) => item.conversation === a.conversation),
-        'Unknown conversation',
-      )
+      store.binding(a.conversation)
       // Only a turn in progress can be stopped. Nothing is started to stop one.
       const hosted = hosts.get(a.conversation)
       need(text(a.attempt), 'Missing turn to stop')
