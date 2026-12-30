@@ -114,6 +114,10 @@ Pin the choice and permission scope on admission. A preference change cannot ret
 
 ## Automation routing
 
+**Available now.** A local owner can [save and run a manual rule](../guide.md#manual-automation) in an existing Workers Conversation. The trigger is a separate confirmation for one turn. The immutable rule ID pins the instruction and the Conversation. A queued turn checks revocation at claim and again before submission. The ordinary reply is the only result, visible to the same owner. A structured work proposal from this turn carries no action. Revoking a rule cancels waiting turns and leaves submitted turns under the ordinary stop and recovery controls.
+
+The following design also covers future destinations and triggers. The current slice records admitted inputs and their outcomes. A request denied before admission returns an error. Durable rejection and skip records, independent result delivery, new Chats, timers and Start work remain open.
+
 Orca [chooses an existing chat or starts one](https://github.com/stablyai/orca/blob/de5bc7c5498ae5293dd28b0db9537a15f58db83c/src/main/automations/bot-automation-launch.ts#L270-L309), [queues a turn](https://github.com/stablyai/orca/blob/de5bc7c5498ae5293dd28b0db9537a15f58db83c/src/main/bots/chats/bot-chat-delivery.ts#L33-L71) and [tracks result routing separately](https://github.com/stablyai/orca/blob/de5bc7c5498ae5293dd28b0db9537a15f58db83c/src/main/automations/bot-automation-launch.ts#L205-L258). Fleet proposes the following choices for local rules. External thread connectors remain future work.
 
 | Setting | Options | Meaning |

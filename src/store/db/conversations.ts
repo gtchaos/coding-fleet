@@ -12,6 +12,18 @@ import { query, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 
+export class AutomationRevoked extends Error {
+  constructor() {
+    super('Automation revoked')
+  }
+}
+
+export interface Automation {
+  id: string
+  instruction: string
+  latest?: { input: string; phase: string }
+}
+
 export class SessionConflict extends Error {
   constructor() {
     super('Native session already belongs to another conversation')
@@ -83,24 +95,31 @@ const currentResult = `EXISTS (
   AND x.audit_id=json_extract(r.metadata,'$.audits[#-1].id')
   AND json_extract(r.metadata,'$.audits[#-1].state')='pass'
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
-const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})`
-const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result') AND ${eligible}`
+const currentAutomation = `EXISTS (
+  SELECT 1 FROM automations rule JOIN conversations target ON target.id=rule.conversation_id
+  WHERE rule.id=i.automation_id AND rule.conversation_id=i.conversation_id AND rule.revoked=0
+  AND target.work_mode='workers' AND target.permissions='ask')`
+const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})
+ AND (i.kind!='automation' OR ${currentAutomation})`
+const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
+const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
-  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
-  FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
+  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,rule.instruction,i.body) AS body
+  FROM conversation_items i LEFT JOIN automations rule ON rule.id=i.automation_id
+  LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
   LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id
   LEFT JOIN conversation_attempts a ON a.id=i.attempt_id`
 
 export interface ConversationItem {
   id: string
   createdAt: string
-  from: 'user' | 'agent' | 'work' | 'leader' | 'result'
+  from: 'user' | 'agent' | 'work' | 'leader' | 'result' | 'automation'
+  automation?: string
   body?: string
   images?: number[]
   proposal?: true
@@ -163,7 +182,7 @@ function spent(db: DatabaseSync, owner: string, request: string) {
   )
   return db
     .prepare(
-      'SELECT id,conversation_id,kind,body,run_id,message_id,image_count FROM conversation_items WHERE caller=? AND request_id=?',
+      'SELECT id,conversation_id,kind,body,run_id,message_id,image_count,automation_id FROM conversation_items WHERE caller=? AND request_id=?',
     )
     .get(owner, request)
 }
@@ -455,6 +474,92 @@ export function conversations(
     })
   }
 
+  // The target owns the fixed route, native scope, timeout and audience.
+  function automationTarget(db: DatabaseSync, conversation: string, start = true) {
+    checkWorkspace()
+    const target = recipient(db, conversation, start)
+    need(
+      ws.repository && native && target.workMode === 'workers' && target.permissions === 'ask',
+      'Automation requires a Workers conversation',
+    )
+  }
+
+  function automations(conversation: string): Automation[] {
+    return (
+      query((db) => {
+        automationTarget(db, conversation, false)
+        return db
+          .prepare(`SELECT a.id,a.instruction,i.id AS input,t.phase FROM automations a
+        LEFT JOIN conversation_items i ON i.sequence=(SELECT max(sequence) FROM conversation_items WHERE automation_id=a.id)
+        LEFT JOIN conversation_attempts t ON t.id=i.attempt_id
+        WHERE a.conversation_id=? AND a.revoked=0 ORDER BY a.rowid DESC`)
+          .all(conversation)
+          .map((row) => ({
+            id: String(row.id),
+            instruction: String(row.instruction),
+            ...(row.input ? { latest: { input: String(row.input), phase: String(row.phase ?? 'queued') } } : {}),
+          }))
+      }) ?? []
+    )
+  }
+
+  function saveAutomation(conversation: string, instruction: string) {
+    need(
+      text(instruction) && instruction.isWellFormed() && instruction.length <= 4000,
+      'Expected a single instruction of 1–4000 characters',
+    )
+    return transaction((db) => {
+      automationTarget(db, conversation)
+      const prior = db
+        .prepare('SELECT id FROM automations WHERE conversation_id=? AND instruction=? AND revoked=0')
+        .get(conversation, instruction)
+      if (prior) return String(prior.id)
+      const id = generateId('automation')
+      db.prepare('INSERT INTO automations(id,conversation_id,instruction) VALUES(?,?,?)').run(
+        id,
+        conversation,
+        instruction,
+      )
+      return id
+    })
+  }
+
+  function revokeAutomation(conversation: string, id: string) {
+    transaction((db) => {
+      automationTarget(db, conversation, false)
+      need(
+        db.prepare('UPDATE automations SET revoked=1 WHERE conversation_id=? AND id=?').run(conversation, id).changes,
+        'Unknown automation',
+      )
+    })
+  }
+
+  // The input is the occurrence and the receipt. Its attempt and reply are
+  // the execution and delivery records, including after a lost RPC response.
+  function runAutomation(conversation: string, id: string, request: string) {
+    need(text(request) && request.isWellFormed(), 'Missing request ID')
+    return transaction((db) => {
+      automationTarget(db, conversation, false)
+      const prior = spent(db, owner, request)
+      if (prior) {
+        need(
+          prior.kind === 'automation' && prior.automation_id === id && prior.conversation_id === conversation,
+          'Request changed',
+        )
+        return { conversation, input: String(prior.id) }
+      }
+      chatAccess(db, conversation, true)
+      need(
+        db.prepare('SELECT 1 FROM automations WHERE conversation_id=? AND id=? AND revoked=0').get(conversation, id),
+        'Unknown or revoked automation',
+      )
+      const input = generateId('input')
+      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,automation_id,body,caller,request_id)
+        VALUES(?,?,'automation',?,'',?,?)`).run(input, conversation, id, owner, request)
+      return { conversation, input }
+    })
+  }
+
   // An unclaimed input is a durable wake. A running turn blocks another claim
   // even when its controller has disappeared. Reconcile it before retrying.
   function work() {
@@ -502,6 +607,7 @@ export function conversations(
         attempt,
         input: String(item.id),
         body: String(item.body),
+        ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
         session,
         source,
         workMode,
@@ -791,6 +897,14 @@ export function conversations(
             run = row.run_id === null ? null : String(row.run_id)
           // An input reports how far its turn got. A queued input has none yet.
           const phase = row.phase === null ? undefined : String(row.phase)
+          if (row.kind === 'automation')
+            return {
+              ...item,
+              from: 'automation',
+              automation: String(row.automation_id),
+              body,
+              phase: phase ?? (row.revoked ? 'cancelled' : undefined),
+            }
           if (row.kind === 'work') return { ...item, from: 'work', run }
           if (row.kind === 'question')
             return {
@@ -828,6 +942,10 @@ export function conversations(
 
   return {
     send,
+    automations,
+    saveAutomation,
+    runAutomation,
+    revokeAutomation,
     images,
     rename(conversation: string, value: string) {
       checkWorkspace()
@@ -880,10 +998,11 @@ export function conversations(
       checkWorkspace()
       transaction((db) => {
         const input = advance(db, turn, 'claimed', 'submitting')
-        need(
-          db.prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND ${eligible}`).get(input),
-          'Work input removed or stale',
-        )
+        const item = db
+          .prepare(`SELECT kind,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`)
+          .get(input)
+        if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
+        need(item?.eligible, 'Work input removed or stale')
         // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
           if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')

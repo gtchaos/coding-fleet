@@ -26,14 +26,25 @@ CREATE TABLE conversations (
 ) STRICT;
 CREATE INDEX conversations_by_owner ON conversations(workspace,owner);
 
+-- A manual rule is immutable. Replacing a revoked rule always gets a fresh ID.
+CREATE TABLE automations (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  instruction TEXT NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+  UNIQUE(conversation_id,id)
+) STRICT;
+CREATE UNIQUE INDEX active_automation ON automations(conversation_id,instruction) WHERE revoked=0;
+
 -- For one text recipient the input is also its queue entry and immutable send receipt.
 -- The first send targets a blank chat; a retry targeting the resulting ID is not the same request.
 CREATE TABLE conversation_items (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question','result')),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question','result','automation')),
   -- Deletion removes the destination, not the caller's spent request key.
+  automation_id TEXT,
   message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
   run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE SET NULL,
   body TEXT NOT NULL,
@@ -45,6 +56,8 @@ CREATE TABLE conversation_items (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(caller,request_id),
   UNIQUE(conversation_id,id),
+  FOREIGN KEY(conversation_id,automation_id) REFERENCES automations(conversation_id,id),
+  CHECK((kind='automation')=(automation_id IS NOT NULL)),
   FOREIGN KEY(conversation_id,caller) REFERENCES conversations(id,owner),
   FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
   CHECK((kind IN ('reply','question','result'))=(caller IS NULL)),
@@ -55,7 +68,8 @@ CREATE TABLE conversation_items (
   CHECK(kind NOT IN ('work','follow') OR attempt_id IS NULL)
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
-CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result');
+CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result','automation');
+CREATE INDEX automation_history ON conversation_items(automation_id,sequence) WHERE automation_id IS NOT NULL;
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
 -- Keep bytes out of history and receipt reads. Marker numbers need not be in paste order.

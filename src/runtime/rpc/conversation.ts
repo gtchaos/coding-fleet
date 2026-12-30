@@ -29,7 +29,11 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
     } catch (error) {
       // These mutations have durable caller-wide receipts. Reconcile a lost
       // response once with the identical request, including the approved base.
-      if (!(error instanceof UncertainDelivery) || (args.op !== 'startWork' && args.op !== 'followWork')) throw error
+      if (
+        !(error instanceof UncertainDelivery) ||
+        (args.op !== 'startWork' && args.op !== 'followWork' && args.op !== 'runAutomation')
+      )
+        throw error
       return (await submit()).value
     }
   }
@@ -53,6 +57,29 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
     list,
     async mode(mode: import('../../store/settings.ts').WorkMode, agent?: Route) {
       await call({ op: 'mode', mode, agent })
+    },
+    async automations(conversation: string) {
+      return (await call({ op: 'automations', conversation, storage: await storage(conversation) })) as ReturnType<
+        Store['automations']
+      >
+    },
+    async saveAutomation(conversation: string, instruction: string) {
+      return (await call({
+        op: 'saveAutomation',
+        conversation,
+        instruction,
+        vendors,
+        storage: await storage(conversation),
+      })) as string
+    },
+    async runAutomation(conversation: string, automation: string, request: string = randomUUID()) {
+      return (await call(
+        { op: 'runAutomation', conversation, automation, request, vendors, storage: await storage(conversation) },
+        cleanEnv(),
+      )) as Receipt
+    },
+    async revokeAutomation(conversation: string, automation: string) {
+      await call({ op: 'revokeAutomation', conversation, automation, storage: await storage(conversation) })
     },
     async workPlan(conversation: string, request: string = randomUUID()) {
       const { base, agent } = (await call({

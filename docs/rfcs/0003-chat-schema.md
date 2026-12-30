@@ -8,6 +8,8 @@
 
 **Keep everything needed to execute and settle a turn in `orchestration.db`.** This revises the [two-file proposal](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8186455460). The [unread-input race](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8188932508) is a reason to put the queue and the attempt in one transaction, not to introduce a second verdict on a worker's pass.
 
+**Manual automation in schema v8.** Use a fresh profile. Refuse earlier databases before writing and keep snapshots with their matching version. The `automations` table stores each immutable instruction once with its Conversation and revocation flag. One `conversation_items` row records an admitted occurrence, its request key and its position in the ordinary queue. A composite foreign key fixes the destination. The existing attempt and reply record the outcome. Restore pauses Conversations and revokes every saved rule in the same transaction, so an older snapshot cannot reauthorize a rule.
+
 **Work modes in schema v7.** Store the profile preference and pin the expected Self or Workers mode in the transaction accepting the first input. Record a structured proposal with its reply. A proposal has no launch authority. Refuse older databases and snapshots without modifying them.
 
 **Conversation settings in schema v6.** The first input pins its permission policy and timeout. Save an explicit change to the profile default in that transaction. Reject a stale default before accepting input. A title can change without changing the opening message or its receipt. Use a fresh profile and leave all older databases and snapshots untouched.
@@ -101,8 +103,9 @@ Two Linux trials used the Xeon host and software above, first alongside the offl
 | v3, suite stopped | 2.18 ms | 20.45 ms | 21.33 ms | 532,912 |
 | v4, suite stopped | 2.38 ms | 6.21 ms | 2.44 ms | 12,866 |
 | [55c169a](https://github.com/gtchaos/coding-fleet/commit/55c169a) · v7, suite stopped | 2.38 ms | 10.31 ms | 4.14 ms | 15,242 |
+| v8, suite stopped | 2.30 ms | 6.13 ms | 2.44 ms | 12,866 |
 
-Linux `wchar` includes IPC and other writes by the writer process. It does not measure physical disk traffic. The trials ran sequentially under changing load. In the v7 repeat, all 50 sends overlapped a leader edit. Send p95 during task edits was 9.72 ms with pending mail and 10.91 ms with all mail. All three cases met the 100 ms target.
+Linux `wchar` includes IPC and other writes by the writer process. It does not measure physical disk traffic. The trials ran sequentially under changing load. In both v7 and v8, all 50 sends overlapped a leader edit. For task edits with pending mail and all mail respectively, send p95 was 9.72 ms and 10.91 ms on v7, then 7.91 ms and 6.09 ms on v8. All cases met the 100 ms target.
 
 ### Schema v7 workload
 
@@ -139,6 +142,14 @@ All three repeats passed on the same machine with the same workload and threshol
 | Reopen, compiled JavaScript | 24.41 | 245.39 | 279.19 | 10.06 | 24.26 | 12.19 | 8.05 | 26.83 | 130.11 |
 
 The TypeScript restart trial verified 360 host exits against one Runtime. The first host starts with an empty cache. These results cover repeated host startup and do not establish a latency bound for the first launch of Fleet.
+
+### Schema v8 repeat
+
+The TypeScript restart workload passed on the same machine with the offline suite stopped. The existing workload measures ordinary messages. It verified 1,363 settled turns, 360 host exits and 20 Stops.
+
+| Repeat | Send | Dispatch | First callback | Reconnect | Settle | History | Poll | Stop | New client |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reopen, TypeScript, v8 | 29.62 | 282.88 | 317.71 | 26.87 | 37.24 | 17.87 | 14.05 | 26.51 | 255.76 |
 
 The callback measures delivery to a client. A fresh client reads saved history without restarting the Runtime. The [terminal tests](../../tests/live.test.ts) separately check startup, streaming, scrolling and completion. These trials do not measure real provider latency, a full host machine restart or a sustained deployment.
 

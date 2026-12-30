@@ -15,6 +15,11 @@ const specs = {
   new: { description: 'Start a new objective', argumentHint: '[goal]', aliases: ['clear'] },
   attach: { description: 'Reconnect, observe or resume a session' },
   mode: { description: 'Choose who edits in new chats', argumentHint: '[self | workers]' },
+  automation: {
+    description: 'Save or run a manual rule in this Workers chat',
+    argumentHint: '[instruction]',
+    unrecalled: true,
+  },
   work: { description: 'Start work or show linked Runs', argumentHint: '[goal]', unrecalled: true },
   follow: { description: 'Choose a linked leader for a follow-up', argumentHint: 'message', unrecalled: true },
   answer: { description: 'Choose a leader question to answer', argumentHint: 'message', unrecalled: true },
