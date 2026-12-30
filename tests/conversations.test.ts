@@ -78,6 +78,13 @@ test('only explicitly reading an incoming item advances the owner across restart
   )
 })
 
+function emptyStage() {
+  const db = databaseFile()
+  for (const suffix of ['', '-wal', '-shm'])
+    if (fs.existsSync(db + suffix)) fs.renameSync(db + suffix, db + '.original' + suffix)
+  transaction((db) => db.exec(conversationTables))
+}
+
 test('restore a text snapshot into empty staging with pending input and receipt history paused', async (t) => {
   const { ws } = setup(t)
   const native = { route: 'test', storage: 'test' }
@@ -91,6 +98,7 @@ test('restore a text snapshot into empty staging with pending input and receipt 
   chat.markRead(conversation, reply)
   const pending = { request: 'pending', conversation, body: 'Do not replay' }
   const queued = chat.send(pending)
+  transaction((db) => db.exec("UPDATE sqlite_sequence SET seq=1000 WHERE name='conversation_items'"))
   const saved = await snapshot('manual')
   assert.ok(saved && !saved.historyOnly)
   const later = { request: 'later', conversation, body: 'Do not rewind' }
@@ -98,11 +106,10 @@ test('restore a text snapshot into empty staging with pending input and receipt 
   const signal = new AbortController().signal
   await assert.rejects(restore(saved.id, signal), /empty conversation storage/)
   assert.deepEqual(chat.send(later), extra)
-  fs.renameSync(databaseFile(), databaseFile() + '.original')
+  emptyStage()
   transaction((db) =>
     db.exec(
-      conversationTables +
-        `CREATE TABLE user_settings(id INTEGER PRIMARY KEY,chat_permissions TEXT,notify TEXT); INSERT INTO user_settings VALUES(1,'ask',NULL)`,
+      `CREATE TABLE user_settings(id INTEGER PRIMARY KEY,chat_permissions TEXT,notify TEXT); INSERT INTO user_settings VALUES(1,'ask',NULL)`,
     ),
   )
   await assert.rejects(restore(saved.id, signal), /text-only profile/)
@@ -110,8 +117,20 @@ test('restore a text snapshot into empty staging with pending input and receipt 
     query((db) => db.prepare('SELECT chat_permissions FROM user_settings').get()?.chat_permissions),
     'ask',
   )
-  transaction((db) => db.exec('DROP TABLE user_settings'))
-  await restore(saved.id, signal)
+  transaction((db) =>
+    db.exec(`DROP TABLE user_settings;CREATE TRIGGER unexpected AFTER INSERT ON conversations BEGIN SELECT 1; END`),
+  )
+  await assert.rejects(restore(saved.id, signal), /Unexpected trigger/)
+  transaction((db) => db.exec('DROP TRIGGER unexpected'))
+  assert.deepEqual(await restore(saved.id, signal), { restored: saved.id, staged: true })
+  assert.equal(
+    query((db) => db.prepare('SELECT session FROM conversations').get()?.session),
+    null,
+  )
+  assert.equal(
+    query((db) => db.prepare("SELECT seq FROM sqlite_sequence WHERE name='conversation_items'").get()?.seq),
+    1000,
+  )
   const restored = conversations(ws, 'owner', native)
   assert.deepEqual(restored.send(first), receipt)
   assert.deepEqual(restored.send(pending), queued)
@@ -333,6 +352,17 @@ test('gate withdrawal or source deletion after claim fences the result before su
   assert.equal(chat.history(conversation)?.filter((x) => x.from === 'result').length, 1)
   const next = chat.claim(conversation)!
   assert.equal(next.input, input.input)
+  // Simulate loss of the referenced result after claim, independent of the
+  // earlier safety check that now prevents normal deletion during a turn.
+  const result = transaction((db) =>
+    db.prepare('DELETE FROM conversation_results WHERE item_id=? RETURNING *').get(next.input),
+  )!
+  assert.throws(() => chat.submitting(next), /removed or stale/)
+  transaction((db) =>
+    db
+      .prepare('INSERT INTO conversation_results(item_id,run_id,audit_id,body,rationale,passive) VALUES(?,?,?,?,?,?)')
+      .run(result.item_id, result.run_id, result.audit_id, result.body, result.rationale, result.passive),
+  )
   const signal = new AbortController().signal
   await storage(ws, { action: 'archive', target }, signal)
   assert.throws(() => chat.submitting(next), /stale/)
@@ -461,6 +491,10 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   const question = callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which API?', 'ask')).id
   assert.throws(() => reply(dir, question, 'v2'), /from its conversation/)
   const input = chat.claim(conversation)!
+  // Simulate the same null reference as ON DELETE SET NULL before dispatch.
+  transaction((db) => db.prepare('UPDATE conversation_items SET message_id=NULL WHERE id=?').run(input.input))
+  assert.throws(() => chat.submitting(input), /removed or stale/)
+  transaction((db) => db.prepare('UPDATE conversation_items SET message_id=? WHERE id=?').run(question, input.input))
   for (const flag of ['gate', 'userStopped']) {
     edit(dir, (s) => {
       s.leader[flag] = true
@@ -538,8 +572,7 @@ test('archiving fences new follow-ups, deleting a Run retires the launch and fol
   const retired = await snapshot('manual')
   assert.ok(linked && retired)
   assert.throws(() => send('fix'), /Unknown work item/)
-  fs.renameSync(databaseFile(), databaseFile() + '.original')
-  transaction((db) => db.exec(conversationTables))
+  emptyStage()
   await assert.rejects(restore(linked.id, signal), /offline reconciliation/)
   await restore(retired.id, signal)
   assert.throws(() => send('fix'), /Unknown work item/)

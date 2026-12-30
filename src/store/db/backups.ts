@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { need } from '../../governance/git.ts'
 import { databaseFile, query, checkVersion, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
@@ -206,7 +207,7 @@ function checkSettled(db: DatabaseSync) {
   checkChatIdle(db, 'main')
 }
 
-function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved') {
+export function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved') {
   if (table(db, 'conversation_attempts', schema))
     need(
       !db.prepare(`SELECT 1 FROM ${schema}.conversation_attempts WHERE phase NOT IN ('released','settled')`).get(),
@@ -225,8 +226,20 @@ function stageConversations(db: DatabaseSync) {
     need(!db.prepare('SELECT 1 FROM main.' + name).get(), 'Restore requires empty conversation storage')
   }
   checkChatIdle(db, 'saved')
-  for (const schema of ['main', 'saved'])
+  const indexes = (schema: string) =>
+    db
+      .prepare(
+        `SELECT name,sql FROM ${schema}.sqlite_schema WHERE type='index' AND tbl_name IN (?,?,?,?) ORDER BY name`,
+      )
+      .all(...names)
+  need(isDeepStrictEqual(indexes('main'), indexes('saved')), 'Conversation indexes changed')
+  for (const schema of ['main', 'saved']) {
+    need(
+      !db.prepare(`SELECT 1 FROM ${schema}.sqlite_schema WHERE type='trigger'`).get(),
+      'Unexpected trigger in conversation staging',
+    )
     need(!db.prepare('SELECT 1 FROM ' + schema + '.runs').get(), 'Linked work requires offline reconciliation')
+  }
   return names
 }
 export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers = true) {
@@ -393,12 +406,22 @@ export async function restore(id: string, signal: AbortSignal) {
         )
       }
       if (chat.length) {
-        db.exec('UPDATE conversations SET paused=1')
+        // Keep the original route for receipt matching, never its native session.
+        db.exec(`UPDATE conversations SET paused=1,session=NULL;
+          INSERT INTO main.sqlite_sequence(name,seq)
+            SELECT name,seq FROM saved.sqlite_sequence WHERE name='conversation_items'
+            AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name='conversation_items');
+          UPDATE main.sqlite_sequence SET seq=max(seq,coalesce((SELECT seq FROM saved.sqlite_sequence
+            WHERE name='conversation_items'),0)) WHERE name='conversation_items'`)
         need(!db.prepare('PRAGMA main.foreign_key_check').get(), 'Invalid restored conversation references')
       }
       db.exec(`DELETE FROM deleted_launches WHERE (home,launch_key) IN (SELECT home,launch_key FROM runs WHERE launch_key IS NOT NULL);
         DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts)`)
       db.exec('UPDATE runs SET revision=max(revision,coalesce((SELECT max(revision) FROM retired_revisions),0))+1')
+      // Staging has no previous conversation history to roll back to. Failed
+      // imports roll back here; discard a successful rehearsal offline, never
+      // erase newly restored receipts by applying the empty safety snapshot.
+      if (chat.length) return { restored: id, staged: true }
       return { restored: id, safety: safety?.id }
     })
   } finally {
