@@ -965,3 +965,119 @@ test('an unsupported image between text messages preserves the live ACP session 
     ['settled', 'abandoned', 'settled'],
   )
 })
+
+test('a CLI-only conversation claims its own session and resumes it once per queued prompt', async (t) => {
+  const { r, client, finish, turns, prompts, started, saved } = setup(t)
+  r.stub(
+    'gemini',
+    `
+    const fs=require('fs'),args=process.argv
+    if(process.env.FLEET_ROLE!==':chat'||process.env.FLEET_RUN||!process.env.FLEET_TURN||args.includes('--acp'))process.exit(5)
+    const prompt=args.at(-1)
+    const old=args.includes('--resume')?args[args.indexOf('--resume')+1]:undefined
+    const id=old||require('crypto').randomUUID()
+    if(prompt==='First')fs.writeFileSync(${JSON.stringify(finish)},id)
+    else if(!old||old!==fs.readFileSync(${JSON.stringify(finish)},'utf8')) process.exit(6)
+    const send=x=>console.log(JSON.stringify(x))
+    fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid,prompt})+'\\n')
+    send({type:'init',session_id:prompt==='Wrong'?require('crypto').randomUUID():id})
+    if(prompt==='Wait')setInterval(()=>{},1000)
+    else {
+      send({type:'message',role:'assistant',content:'Answer '+prompt})
+      send({type:'result',status:'success',stats:{total_tokens:23}})
+    }
+  `,
+  )
+  const agent = route({ tool: 'gemini' })
+  const { conversation } = await client.send('First', { agent }, 'first')
+  await client.send('Second', { conversation }, 'second')
+  await until(
+    () => saved.history(conversation)?.at(-1)?.body === 'Answer Second' || saved.held().length,
+    'the CLI replies',
+  )
+  assert.deepEqual(saved.held(), [])
+  assert.deepEqual(prompts(), ['First', 'Second'])
+  assert.notEqual(started()[0].pid, started()[1].pid)
+  assert.equal(
+    query((db) => db.prepare('SELECT sum(tokens) AS n FROM conversation_attempts').get()?.n),
+    46,
+  )
+  const view = await client.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await client.send('Wait', { conversation }, 'wait')
+  await until(() => prompts().length === 3 && view.stream.turnId, 'a running CLI')
+  await client.send('Next', { conversation }, 'next')
+  assert.ok(await client.stop(conversation, view.stream.turnId!))
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'Answer Next', 'the queued CLI')
+  assert.equal(saved.history(conversation)?.[4].phase, 'abandoned')
+  await client.send('Wrong', { conversation }, 'wrong')
+  await until(() => saved.held().length, 'the mismatched native ID')
+  assert.equal(saved.held()[0].phase, 'mismatch')
+  assert.equal(saved.history(conversation)?.at(-1)?.body, 'Wrong')
+  assert.deepEqual(prompts(), ['First', 'Second', 'Wait', 'Next', 'Wrong'])
+})
+
+test('a Pi conversation checks both its assigned session and model before accepting the answer', async (t) => {
+  const { r, client, saved } = setup(t)
+  r.stub(
+    'pi',
+    `
+    const args=process.argv
+    if(args.at(-1).startsWith('@'))process.exit(5)
+    const id=args[args.indexOf(args.includes('--session')?'--session':'--session-id')+1]
+    console.log(JSON.stringify({type:'session',id}))
+    console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:'example',model:args.at(-1).trim()==='@README.md'?'model':'different',stopReason:'stop',content:[{type:'text',text:id}]}}))
+  `,
+  )
+  const agent = route({ tool: 'pi', provider: 'example', model: 'model' })
+  const { conversation } = await client.send('@README.md', { agent }, 'first')
+  await until(() => saved.history(conversation)?.length === 2 || saved.held().length, 'a Pi reply')
+  assert.deepEqual(saved.held(), [])
+  assert.match(saved.history(conversation)?.at(-1)?.body ?? '', /^[a-f0-9-]{36}$/)
+  await client.send('Second', { conversation }, 'second')
+  await until(() => saved.held().length, 'the unconfirmed model')
+  assert.equal(saved.held()[0].phase, 'uncertain')
+  assert.equal(saved.history(conversation)?.length, 3)
+})
+
+test('a CLI session collision is held and an incomplete OpenCode response cannot settle', async (t) => {
+  const { r, client, saved } = setup(t)
+  r.stub(
+    'opencode',
+    `
+    const empty=process.argv.at(-1)==='Empty'
+    console.log(JSON.stringify({type:empty?'step_start':'text',sessionID:empty?'ses_empty':'ses_shared',part:{text:'done'}}))
+  `,
+  )
+  const agent = route({ tool: 'opencode', provider: 'example', model: 'model' })
+  const first = await client.send('First', { agent }, 'first')
+  await until(() => saved.history(first.conversation)?.at(-1)?.body === 'done', 'the first session')
+  const other = await client.send('Other', { agent }, 'second')
+  await until(() => saved.held().length, 'the conflicting session')
+  const [conflict] = saved.held()
+  assert.equal(conflict.conversation, other.conversation)
+  assert.equal(conflict.phase, 'mismatch')
+  await client.abandon(other.conversation, conflict.attempt)
+  const empty = await client.send('Empty', { agent }, 'third')
+  await until(() => saved.held().length, 'the incomplete turn')
+  assert.equal(saved.held()[0].conversation, empty.conversation)
+  assert.equal(saved.held()[0].phase, 'uncertain')
+})
+
+test('a CLI process cannot outlive a killed conversation host', async (t) => {
+  const { r, client, turns, started, saved } = setup(t)
+  r.stub(
+    'gemini',
+    `
+    require('fs').writeFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid}))
+    setInterval(()=>{},1000)`,
+  )
+  const agent = route({ tool: 'gemini' })
+  await client.send('Wait', { agent }, 'first')
+  await until(() => started().length, 'a CLI')
+  const [{ host, pid }] = started()
+  process.kill(host, 'SIGKILL')
+  await until(() => !alive(pid), 'the guard to end the CLI', Boolean, 8000)
+  await until(() => saved.held().length, 'the orphaned turn')
+  assert.equal(saved.held()[0].phase, 'uncertain')
+})

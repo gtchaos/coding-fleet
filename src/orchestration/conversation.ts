@@ -2,11 +2,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { cleanEnv, identified, witness } from '../agents/agents.ts'
+import { cleanEnv, execute, identified, invocation, observe, witness } from '../agents/agents.ts'
 import { type LiveHooks, stopGrace } from '../agents/stream.ts'
-import { openLiveSession, type LiveSession } from '../agents/live.ts'
+import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
 import { need } from '../governance/git.ts'
-import { conversations } from '../store/db/conversations.ts'
+import { conversations, SessionConflict } from '../store/db/conversations.ts'
 import { databaseFile } from '../store/db/orchestration-connection.ts'
 import type { workspace } from '../store/workspace.ts'
 import type { Attempt, Route } from '../types.ts'
@@ -43,8 +43,7 @@ function running(pid: number) {
   }
 }
 
-// Phase 0, local text only. This controller belongs to the host, not to a
-// viewer. Closing a subscription must neither close it nor release its writer.
+// The host owns this controller. A viewer leaving cannot release its native session or writer.
 export function conversationHost(ws: ReturnType<typeof workspace>, owner: string, selected: Route) {
   const agent = { ...selected }
   const storage = () => conversationBinding(agent).storage
@@ -55,6 +54,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
   const sessions = new Map<string, { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>> }>()
 
   const previews = new Map<string, ReturnType<typeof previewWriter>>()
+  const background = new Map<string, AbortController>()
   const opening = new Map<string, AbortController>()
   // The process of a session this controller closed. It keeps the session until it is gone.
   const leaving = new Map<string, number>()
@@ -70,6 +70,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     }
   }
   function close(id: string) {
+    background.get(id)?.abort()
     opening.get(id)?.abort()
     const session = sessions.get(id)
     if (!session) return
@@ -172,7 +173,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     if (save) return save()
     const claim = store.claim(conversation)
     if (!claim) return
-    let live: LiveSession | undefined
+    let live: Pick<LiveSession, 'interrupt' | 'close'> | undefined
     let stopped = false
     let pressing: NodeJS.Timeout | undefined
     stops.set(conversation, {
@@ -202,6 +203,13 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       } catch {
         // A lost viewer cannot strand a claim.
       }
+      if (!supportsLive(agent)) {
+        const controller = new AbortController()
+        const abort = () => controller.abort()
+        background.set(conversation, controller)
+        live = { interrupt: abort, close: abort }
+        return await runCli(claim, controller.signal, () => stopped)
+      }
       return await run(
         claim,
         view,
@@ -209,8 +217,85 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
         () => stopped,
       )
     } finally {
+      background.delete(conversation)
       clearInterval(pressing)
       stops.delete(conversation)
+    }
+  }
+
+  // A route with no live protocol runs one supervised CLI per prompt. A failed live handshake
+  // must never fall through to this path. Only a confirmed result binds a new CLI session.
+  async function runCli(
+    claim: NonNullable<ReturnType<typeof store.claim>>,
+    signal: AbortSignal,
+    stopped: () => boolean,
+  ) {
+    const { conversation, session } = claim
+    const file = log(claim.attempt)
+    let writer: ReturnType<typeof claimSession>
+    let submitted = false
+    const attempt: Attempt = { id: claim.attempt, log: file }
+    try {
+      need(!stopped() && !signal.aborted, 'Chat session closed')
+      need(scope === storage(), 'Native storage changed')
+      if (store.images(claim).length) throw new UnsupportedImages()
+      const previous = session ? { session, evidence: 'observed' as const } : undefined
+      const start = invocation(agent, previous, false, false, !ws.repository)
+      Object.assign(attempt, start)
+      releases.get(conversation)?.()
+      releases.delete(conversation)
+      writer = claimSession(conversation, 'chat', agent, start.session, { fresh: !session })
+      fs.mkdirSync(logs, { recursive: true, mode: 0o700 })
+      const prompt = conversationPrompt(claim)
+      // Positional prompts must never be interpreted as CLI flags.
+      // Pi also reads @ arguments as files, even after an end-of-options marker.
+      const positional = prompt.startsWith('-') || (agent.tool === 'pi' && prompt.startsWith('@'))
+      const input = positional ? ' ' + prompt : prompt
+      store.submitting(claim, session ?? null)
+      submitted = true
+      const outcome = await execute(
+        [...start.argv, input],
+        ws.root,
+        file,
+        900,
+        (pid) => writer?.track(pid),
+        { ...cleanEnv(), FLEET_ROLE: ':chat', FLEET_TURN: claim.attempt },
+        undefined,
+        undefined,
+        signal,
+      )
+      const answer = observe(agent.tool, attempt)
+      need(
+        outcome.state === 'passed' &&
+          (attempt.success === true || (attempt.success === undefined && !!answer.trim())) &&
+          identified(attempt) &&
+          attempt.session,
+        'Unconfirmed chat session',
+      )
+      writer ??= claimSession(conversation, 'chat', agent, attempt.session)
+      need(writer, 'Missing session writer')
+      return settle(claim, { answer, tokens: attempt.tokens }, attempt.session)
+    } catch (error) {
+      if (pending.has(conversation) || error instanceof SessionConflict) throw error
+      if (attempt.evidence === 'mismatch') failed(conversation, () => store.hold(claim, 'mismatch'), error)
+      if (stopped())
+        failed(conversation, () => store.stop(claim, submitted ? 'submitting' : 'claimed'), new TurnStopped())
+      if (error instanceof UnsupportedImages) failed(conversation, () => store.stop(claim, 'claimed'), error)
+      if (submitted) failed(conversation, () => store.hold(claim, 'uncertain'), error)
+      failed(conversation, () => store.release(claim), error)
+    } finally {
+      if (writer) release(conversation, writer)
+      if (submitted) removeLogs(claim.attempt)
+    }
+  }
+
+  function removeLogs(attempt: string) {
+    for (const suffix of ['', '.err', '.stop']) {
+      try {
+        fs.unlinkSync(log(attempt) + suffix)
+      } catch {
+        /* Cleanup cannot change delivery. */
+      }
     }
   }
 
@@ -299,13 +384,28 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     }
     // A completed reply stands, but an interrupt may already have signalled the process to exit.
     if (stopped()) close(conversation)
+    return settle(claim, result)
+  }
+
+  function settle(
+    claim: NonNullable<ReturnType<typeof store.claim>>,
+    result: { answer: string; tokens?: number },
+    confirmed?: string,
+  ) {
+    const { conversation } = claim
     const body = result.answer.toWellFormed().replaceAll('\0', '�')
     const tokens =
       result.tokens !== undefined && Number.isSafeInteger(result.tokens) && result.tokens >= 0
         ? result.tokens
         : undefined
     const persist = () => {
-      const reply = store.settle(claim, body, tokens)
+      let reply
+      try {
+        reply = store.settle(claim, body, tokens, confirmed)
+      } catch (error) {
+        if (error instanceof SessionConflict) failed(conversation, () => store.hold(claim, 'mismatch'), error)
+        throw error
+      }
       previews.delete(claim.attempt)
       pending.delete(conversation)
       return reply
@@ -329,11 +429,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       const attempts = store.recover()
       for (const attempt of attempts) {
         if (!/^attempt_[0-9a-f]{24}$/.test(attempt)) continue
-        try {
-          fs.unlinkSync(log(attempt))
-        } catch {
-          /* Recovery does not depend on a preview. */
-        }
+        removeLogs(attempt)
       }
       return attempts.length
     },
