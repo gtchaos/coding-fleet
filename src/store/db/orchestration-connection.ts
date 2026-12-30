@@ -3,16 +3,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { need } from '../../governance/git.ts'
-import { activityTables } from './schema/create-activity-tables-sql.ts'
-import { coreTables } from './schema/create-core-tables-sql.ts'
-import { conversationTables } from './schema/create-conversation-tables-sql.ts'
-import { graphTables } from './schema/create-graph-tables-sql.ts'
+import { application, checkVersion, createTables, schemaVersion, upgradeOnOpen } from './schema/upgrade.ts'
+export { checkVersion, schemaVersion } from './schema/upgrade.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
 
 export const databaseFile = () => path.join(os.homedir(), '.coding-fleet', 'orchestration.db')
-export const schemaVersion = 13
-const application = 0x464c4554
 
 // Concurrent launches can race on a new profile. Publish a complete, closed
 // database without replacing the winner or exposing an unversioned schema.
@@ -25,7 +21,7 @@ function initialize(file: string) {
   try {
     const db = new DatabaseSync(tmp)
     try {
-      db.exec(coreTables + graphTables + activityTables + conversationTables)
+      db.exec(createTables)
       db.exec(`PRAGMA application_id=${application}; PRAGMA user_version=${schemaVersion}; PRAGMA journal_mode=WAL`)
     } finally {
       db.close()
@@ -50,6 +46,17 @@ export function retainConnections() {
     retained = undefined
   }
 }
+function connect(file: string, readOnly: boolean) {
+  const db = new DatabaseSync(file, { readOnly, enableForeignKeyConstraints: true })
+  try {
+    db.exec('PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF')
+    if (readOnly) upgradeOnOpen(db, () => connect(file, false))
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
 function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T {
   const file = databaseFile()
   if (mode === 'write' && !fs.existsSync(file)) initialize(file)
@@ -64,11 +71,9 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
   // Even a rolled-back writer can checkpoint an old WAL on close. Refuse
   // incompatible profiles read-only first, then recheck inside the edit.
   if (mode === 'write' && !retained?.has(mode)) withDatabase('read', () => {})
-  const db =
-    retained?.get(mode)?.db ?? new DatabaseSync(file, { readOnly: mode === 'read', enableForeignKeyConstraints: true })
+  const db = retained?.get(mode)?.db ?? connect(file, mode === 'read')
   try {
     if (!retained?.has(mode)) {
-      db.exec('PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF')
       retained?.set(mode, { file, ino: stat.ino, dev: stat.dev, db })
     }
     return runLifecycleWriteTransaction(
@@ -93,14 +98,4 @@ export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
 // Keep Git work, process startup and observers outside the global write lock.
 export function transaction<T>(fn: (db: DatabaseSync) => T): T {
   return withDatabase('write', fn)
-}
-
-export function checkVersion(db: DatabaseSync) {
-  const { v, app } = db
-    .prepare('SELECT user_version AS v, application_id AS app FROM pragma_user_version, pragma_application_id')
-    .get()!
-  need(
-    app === application && v === schemaVersion,
-    `Unknown Fleet database version. Expected schema ${schemaVersion}. Open this profile with its matching Fleet version.`,
-  )
 }
