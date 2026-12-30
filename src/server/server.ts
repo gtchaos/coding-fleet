@@ -449,6 +449,7 @@ export function gateway(
   }
   return {
     server,
+    disconnect,
     recover() {
       const grant = devices.list().find((g) => permits(g, 'chat'))
       if (!grant) return

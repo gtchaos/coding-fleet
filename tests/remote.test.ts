@@ -946,7 +946,35 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     await value(token, '/terminals/' + s.terminalId + '/stop', { daemonEpoch: s.daemonEpoch })
   }
   await again()
-  assert.ok(pair('devices').includes(grant.id))
-  pair('revoke', grant.id)
+  const listing = pair('devices')
+  assert.match(listing, /Fleet Server offline/)
+  assert.doesNotMatch(listing, /PID/)
+  assert.ok(listing.includes(grant.id))
+  assert.match(pair('revoke', grant.id), /revoked.*cleanup pending/)
   assert.ok(!pair('devices').includes(grant.id))
+})
+
+test('offline administration waits for Server handover and never starts a listener', async (t) => {
+  const r = repo(t)
+  const origin = 'https://offline.example'
+  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(deviceDirectory(), scope(workspace(r.cwd), origin), origin)
+  const token = devices.exchange(devices.invite(['terminal']))!
+  const id = devices.identify(token)!
+  const release = acquire(deviceDirectory(), 'serving', false)!
+  const child = spawn(process.execPath, [cli, 'pair', 'revoke', id], { cwd: r.cwd, env: r.env })
+  const closed = once(child, 'close')
+  t.after(() => {
+    child.kill()
+  })
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    assert.equal(devices.identify(token), id)
+    assert.equal(child.exitCode, null)
+  } finally {
+    release()
+  }
+  assert.equal((await closed)[0], 0)
+  assert.equal(devices.identify(token), undefined)
+  assert.match(r.invoke('pair', 'devices').stdout, /Fleet Server offline/)
 })

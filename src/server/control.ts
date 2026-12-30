@@ -10,6 +10,7 @@ import { conversationGrants } from '../shared/protocol/actions.ts'
 import path from 'node:path'
 import net from 'node:net'
 import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { need } from '../governance/git.ts'
 import { acquire } from '../store/lock.ts'
 import { callRuntime } from '../runtime/rpc/client.ts'
@@ -28,6 +29,58 @@ function privateDir(dir: string) {
   need(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o077), 'Unsafe remote directory')
   return dir
 }
+function administer(dir: string, action: 'devices' | 'revoke', id?: string) {
+  const repo = grantRepository(dir)
+  if (action === 'revoke') {
+    need(id, 'Missing device ID')
+    const device = repo.revoke(id)
+    return device.allow.includes('terminal') ? 'Device revoked. Shell cleanup pending verification.' : 'Device revoked.'
+  }
+  const list = fs.existsSync(path.join(dir, 'grants.json')) ? repo.list() : []
+  return (
+    list
+      .map((d) =>
+        [
+          d.id,
+          d.allow.join(' ') || 'Status only',
+          d.policy ? 'agent-policy ' + d.policy.mode + ' ' + d.policy.permissions : '',
+          new Date(d.expires).toISOString(),
+          d.workspace.slice(0, 12),
+          d.origin,
+        ]
+          .filter(Boolean)
+          .join('  '),
+      )
+      .join('\n') || 'No paired devices'
+  )
+}
+
+async function devicesCommand(dir: string, socket: string, action: 'devices' | 'revoke', id?: string) {
+  // The serving lock covers both ends of a handover. A missing socket
+  // alone cannot distinguish an offline Host from a starting Server.
+  const deadline = performance.now() + 10000
+  for (;;) {
+    const release = acquire(dir, 'serving', false)
+    if (release) {
+      try {
+        if (action === 'devices') console.log('Fleet Server offline')
+        console.log(administer(dir, action, id))
+        return
+      } finally {
+        release()
+      }
+    }
+    try {
+      return await command(socket, action, id)
+    } catch (error) {
+      if (!(error instanceof Unavailable) || performance.now() >= deadline) throw error
+      await sleep(80)
+    }
+  }
+}
+
+class Unavailable extends Error {}
+
 async function command(
   socket: string,
   action: string,
@@ -56,8 +109,9 @@ async function command(
   try {
     for await (const chunk of peer) text += chunk
   } catch {
-    throw Error('Cannot reach Fleet Server. Start fleet serve first.')
+    throw new Unavailable('Cannot reach Fleet Server. Start fleet serve first.')
   }
+  if (!text) throw new Unavailable('Fleet Server unavailable')
   const reply = JSON.parse(text)
   need(typeof reply.result === 'string', reply.error ?? 'Remote command failed')
   console.log(reply.result)
@@ -122,34 +176,7 @@ export async function remote(action: string | undefined, id: string | undefined,
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
-  if (action === 'devices' || action === 'revoke') {
-    const repo = grantRepository(dir)
-    if (action === 'revoke') {
-      need(id, 'Missing device ID')
-      repo.revoke(id)
-      console.log('Device revoked')
-      return
-    }
-    await command(socket, 'status').catch(() => console.log('Fleet Server offline or unverified'))
-    const list = fs.existsSync(path.join(dir, 'grants.json')) ? repo.list() : []
-    console.log(
-      list
-        .map((d) =>
-          [
-            d.id,
-            d.allow.join(' ') || 'Status only',
-            d.policy ? 'agent-policy ' + d.policy.mode + ' ' + d.policy.permissions : '',
-            new Date(d.expires).toISOString(),
-            d.workspace.slice(0, 12),
-            d.origin,
-          ]
-            .filter(Boolean)
-            .join('  '),
-        )
-        .join('\n') || 'No paired devices',
-    )
-    return
-  }
+  if (action === 'devices' || action === 'revoke') return devicesCommand(dir, socket, action, id)
   if (action === 'pair') return command(socket, action, id, allow, a.origin, a.qr, a['agent-policy'], a.renew)
   need(action === 'serve', 'Unknown Server operation')
   if (a.managed && !manager) return supervise(a)
@@ -214,7 +241,7 @@ export async function remote(action: string | undefined, id: string | undefined,
         if (!frame.includes('\n') || peer.writableEnded) return
         peer.pause()
         try {
-          const { action, allow, origin: requested, qr, images, policy, renew } = JSON.parse(frame)
+          const { action, id, allow, origin: requested, qr, images, policy, renew } = JSON.parse(frame)
           let result: string
           switch (action) {
             case 'pair':
@@ -248,9 +275,18 @@ export async function remote(action: string | undefined, id: string | undefined,
               result = pairing(clean(target.ws.root), target.origin, access, code, qr === true, images, ceiling)
               break
             }
-            case 'status':
-              need(!manager || process.connected, 'Supervisor unavailable')
-              result = 'Fleet Server online · ' + (manager ? 'supervisor PID ' + process.ppid : 'PID ' + process.pid)
+            case 'devices': {
+              const status = manager
+                ? process.connected
+                  ? 'supervisor PID ' + process.ppid
+                  : 'supervisor unknown'
+                : 'PID ' + process.pid
+              result = 'Fleet Server online · ' + status + '\n' + administer(dir, action)
+              break
+            }
+            case 'revoke':
+              result = administer(dir, action, id)
+              for (const listener of listeners) listener.disconnect(id)
               break
             default:
               throw Error()
@@ -277,8 +313,8 @@ export async function remote(action: string | undefined, id: string | undefined,
         server.listen(port, '127.0.0.1')
         await once(server, 'listening')
       }
-      process.once('SIGINT', shutdown)
-      process.once('SIGTERM', shutdown)
+      process.on('SIGINT', shutdown)
+      process.on('SIGTERM', shutdown)
       await tail?.start(controller.signal, () => {
         lost = true
         shutdown()
