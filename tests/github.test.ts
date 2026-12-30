@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { leaderPrompt } from '../src/orchestration/leader.ts'
+import { edit, read } from '../src/store/store.ts'
+import { beginLeaderTurn, startWork, leaderPrompt } from '../src/orchestration/leader.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { repo, cli, sid, openScreen, typesKeys, task, until } from './helpers.ts'
 import { reviewAction, unwatched } from '../src/orchestration/follow-pr.ts'
@@ -483,6 +484,26 @@ for (const first of ['CLI', 'Conversation'] as const)
     const { conversation } = store.send({ request: 'message', body: 'test' })
     const origin = store.origin(conversation, 'work', r.base)
     transaction((db) => linkWork(db, origin, run))
+    let other
+    if (first === 'Conversation') {
+      const previous = process.env.PATH
+      process.env.PATH = r.env.PATH
+      try {
+        const b = await startWork(r.cwd, 'owner', {
+          conversation,
+          request: 'second',
+          base: r.head,
+          goal: 'Other work',
+          agent: 'codex',
+        })
+        const name = store.linked(conversation).runs!.find((row) => row.run === b.run)!.name
+        const dir = path.join(ws.home, name)
+        edit(dir, (s) => beginLeaderTurn(s, { id: 'busy', state: 'running' }, s.mail, 'rules'))
+        other = { dir, before: read(dir) }
+      } finally {
+        process.env.PATH = previous
+      }
+    }
     const fix = async () => {
       const { value } = await callRuntime({
         method: 'operation',
@@ -496,9 +517,9 @@ for (const first of ['CLI', 'Conversation'] as const)
       })
       return (value as { action: string }).action
     }
-    assert.equal(first === 'CLI' ? r.call('pr', 'fix').action : await fix(), 'queued')
+    assert.equal(first === 'CLI' ? r.call('pr', 'fix', '-f', 'demo').action : await fix(), 'queued')
     assert.equal(await fix(), 'already requested')
-    assert.equal(r.call('pr', 'fix').action, 'already requested')
+    assert.equal(r.call('pr', 'fix', '-f', 'demo').action, 'already requested')
     const idleAfter = (count: number) =>
       until(
         () => r.history().leader,
@@ -508,11 +529,12 @@ for (const first of ['CLI', 'Conversation'] as const)
     const c = await idleAfter(2)
     assert.equal(c.attempts[1].evidence, 'confirmed')
     if (first === 'CLI') {
-      assert.equal(r.call('pr', 'fix', '--retry').action, 'queued')
+      assert.equal(r.call('pr', 'fix', '-f', 'demo', '--retry').action, 'queued')
       await idleAfter(3)
-      assert.equal(r.call('pr', 'fix', '--retry').action, 'already requested')
+      assert.equal(r.call('pr', 'fix', '-f', 'demo', '--retry').action, 'already requested')
       assert.equal(r.history().leader.attempts.length, 3)
     }
+    if (other) assert.deepEqual(read(other.dir), other.before)
     assert.equal(r.calls().filter((a) => a[1] === 'create').length, 1)
   })
 

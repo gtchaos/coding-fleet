@@ -2,7 +2,7 @@
 
 [RFC status](README.md) · [Product scope](0001-fleet-bots.md) · [RFC 0002 · Coordinator ownership](0002-conversations.md#who-coordinates) · [Storage study](0001-storage.md)
 
-**B1 is the storage architecture.** Use one SQLite database plus private attempt logs. [Preliminary measurements](#offline-measurements) do not establish readiness for the default composer.
+**B1 is the storage architecture.** Use one SQLite database plus private attempt logs. See the [schema v7 workload](#schema-v7-workload) for measured costs and remaining checks.
 
 ## Source and scope
 
@@ -100,12 +100,39 @@ Two Linux trials used the Xeon host and software above, first alongside the offl
 | v4, suite running | 7.63 ms | 21.41 ms | 15.24 ms | 16,224 |
 | v3, suite stopped | 2.18 ms | 20.45 ms | 21.33 ms | 532,912 |
 | v4, suite stopped | 2.38 ms | 6.21 ms | 2.44 ms | 12,866 |
+| [55c169a](https://github.com/gtchaos/coding-fleet/commit/55c169a) · v7, suite stopped | 2.38 ms | 10.31 ms | 4.14 ms | 15,242 |
 
-Linux `wchar` includes IPC and other writes by the writer process. It does not measure physical disk traffic. The trials ran sequentially under changing load. Both met the 100 ms send target in this sample. Rendering, reconnect, Stop and sustained streams remain separate checks.
+Linux `wchar` includes IPC and other writes by the writer process. It does not measure physical disk traffic. The trials ran sequentially under changing load. In the v7 repeat, all 50 sends overlapped a leader edit. Send p95 during task edits was 9.72 ms with pending mail and 10.91 ms with all mail. All three cases met the 100 ms target.
+
+### Schema v7 workload
+
+Run the [Conversation diagnostic](../../scripts/conversation-load.ts) [separately from other tests](../development.md#test-locally). These local trials used the Linux Xeon host described above, Node 24.24.0, SQLite 3.54.1 and the runtime at `55c169a`. Only the agent protocol peer is simulated.
+
+- Seed one Conversation with 1,000 turns and three with one turn each. Before and after linking 24 Runs to the long Conversation, run 20 rounds each with one host and 1,024-character chunks, then four hosts and either 1,024- or 16-character chunks. With links, post and acknowledge worker mail in a separate Run during each round.
+- Each 8,192-character reply pauses at 4,096. Drop the viewer, open a new socket, verify the prefix beyond the 2,000-character preview, then verify the entire stream, saved text and retry receipt. Require exactly 1,363 settled attempts and replies, followed by 20 successful Stops. With `--reopen`, wait for the host process to exit after each reply. The Runtime stays up.
+- Measure from send until receipt, input at the simulated agent and first nonempty client callback. Measure settlement from the final agent event batch to the client's settlement notice. Time a 20-item history page, an unchanged linked-Run poll, a reconnect through prefix verification and a fresh client process verifying the last reply. The script checks both the long Conversation alone and all hosts together. The poll runs only on the long Conversation.
+
+Each cell gives the highest p95 in milliseconds across the six cases and both sample groups.
+
+| Trial | Send | Dispatch | First callback | Reconnect | Settle | History | Poll | Stop | New client |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Diagnostic target | 100 | 500 | 500 | 2,000 | 100 | 100 | 100 | 500 | 2,000 |
+| Continuous | 36.60 | 106.98 | 137.90 | 13.15 | 18.19 | 12.81 | 11.05 | 26.53 | 251.46 |
+| Reopen, TypeScript | 30.99 | **525.02** | **566.10** | 23.80 | 30.27 | 21.62 | 11.73 | 27.04 | 253.49 |
+| Reopen, temporary Node compile cache | 29.37 | 273.79 | 305.36 | 13.52 | 17.99 | 13.66 | 8.01 | 26.83 | 128.60 |
+| Reopen, compiled JavaScript | 27.45 | 258.19 | 292.13 | 10.32 | 21.06 | 13.09 | 8.90 | 27.16 | 130.72 |
+
+All four trials verified the full stream, history, receipts, counts and Stops. In the continuous trial the long Conversation alone reached 20.81 ms send p95. The main database ended at 24,547,328 bytes. Over the last 20 seed turns, 80 uncontended writes had p95 writer acquisition of 0.02 ms and hold time of 2.83 ms. Mean process `wchar` was 202,839 bytes per seeded turn. The separate long Run trial above measures contention.
+
+**The TypeScript restart case missed the target.** With four fresh hosts and 16-character chunks, the long Conversation's first callback took 566.10 ms p95 without links and 550.38 ms with 24 links. Dispatch alone exceeded 500 ms in both cases, before any reply text existed. The script reports these misses and exits with a failure. Keep this check open for the portable TypeScript build.
+
+The other restart trials used a fresh temporary `NODE_COMPILE_CACHE` directory or JavaScript emitted with the [npm compiler options](../../tsconfig.npm.json) including the diagnostic. Each restart trial checked for 20 or 80 distinct host PIDs per case and waited for 360 host exits in total. These measurements point to startup as the next place to investigate. They do not isolate a single cause. Fleet enables no new cache by default.
+
+The callback measures delivery to a client. A fresh client reads saved history without restarting the Runtime. The [terminal tests](../../tests/live.test.ts) separately check startup, streaming, scrolling and completion. These trials do not measure real provider latency, a full host machine restart or a sustained deployment.
 
 ## Proof before enabling writes
 
-**Remaining cutover checks.** Keep the [two-host regression](../../tests/conversations.test.ts): race a first send, settle, restart and retry with no Run. Require one input, one attempt, one final reply and the original receipt. Reject the same key with a different body.
+**Regression and release checks.** Keep the [two-host regression](../../tests/conversations.test.ts): race a first send, settle, restart and retry with no Run. Require one input, one attempt, one final reply and the original receipt. Reject the same key with a different body.
 
 1. **Publish the B1 workload before acceptance.** Record hardware, schema, profile size, concurrency, stream lengths, repetitions and thresholds for p95 latency, recovery time and history loss. Under the [coordinator rules](0002-conversations.md#who-coordinates), exercise a long chat without Runs, many linked Runs, concurrent streams from multiple processes, worker mail, Stop and reconnect. Include idle and competing load. Vary chunk size with identical final content. Record p95 send, dispatch, settlement, first visible text and reconnect times, writer waits, Runtime responsiveness, bytes written and missing or duplicated text.
 2. **Measure long Run contention.** Report chat send p95 against the 100 ms target with a long engineering Run idle and while another process updates it. Record leader attempt and message counts, writer lock duration and bytes rewritten. If [Run metadata or mail](0001-fleet-bots.md#delivery-plan-and-exit-criteria) dominates, narrow the reads and writes within B1 and repeat. Hold cutover until the targets pass.

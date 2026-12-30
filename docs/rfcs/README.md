@@ -14,7 +14,7 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 
 The [TUI composer](../../src/tui/dashboard/composer.ts) sends ordinary messages through the [Conversation client](../../src/runtime/rpc/conversation.ts). Use `/resume` to open saved Conversations and Runs, and `/new GOAL` for a separate Run. The [store](../../src/store/db/conversations.ts) and [host](../../src/orchestration/conversation.ts) support multiple linked Runs, directed follow-ups, questions, results and recovery.
 
-[Coordination across two Runs](0002-conversations.md#who-coordinates) has store and orchestration coverage. Delegating from an open Conversation, full [workload qualification](0003-chat-schema.md#proof-before-enabling-writes), Self and Workers preferences, Automation, Bots, Home and Rooms remain planned.
+Use [`/work`](../guide.md) to start and follow linked Runs. In a blank chat, `/mode` selects Self or, for the Claude CLI in a committed Git repository, Workers. See [client coverage and limits](0002-conversations.md#client-cutover) and the [B1 workload](0003-chat-schema.md#schema-v7-workload). Automation, Bots, Home and Rooms remain planned.
 
 ## Supporting studies
 

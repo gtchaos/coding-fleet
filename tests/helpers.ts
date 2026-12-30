@@ -1,4 +1,5 @@
 import type { NewRun, PullRequest, PullRequestFollowUp } from '../src/types.ts'
+import { cli } from '../src/paths.ts'
 import { edit, read } from '../src/store/store.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -11,7 +12,7 @@ import headless from '@xterm/headless'
 // No test may pop a notification on the developer's desktop. A test of notifications sets its own command.
 process.env.FLEET_NOTIFY = 'off'
 export const root = fileURLToPath(new URL('../', import.meta.url))
-export const cli = path.join(root, 'bin/fleet.ts')
+export { cli }
 // A busy fake must stay active until the test has actually queued its messages.
 export const waitForMail =
   "const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"
@@ -151,6 +152,15 @@ export function testFolder(t: Pick<import('node:test').TestContext, 'after'>) {
     fs.writeFileSync(path.join(bin, tool), '#!/usr/bin/env node\n' + prelude + code, { mode: 0o755 })
   }
   return { tmp, bin, cwd, env, git, invoke, call, fail, file, stub }
+}
+
+// Standalone load diagnostics also run Git directly in this process.
+export function diagnosticRepo(t: Parameters<typeof repo>[0]) {
+  // Git can redirect even an explicit working directory into another checkout.
+  for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name]
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+  process.env.GIT_CONFIG_GLOBAL = os.devNull
+  return repo(t)
 }
 
 export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
