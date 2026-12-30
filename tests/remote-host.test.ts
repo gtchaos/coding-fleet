@@ -153,76 +153,93 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
     assert.equal(result.status, 200, 'Expected a host status snapshot')
     return (await result.json()) as Fields
   }
-  const before = await status()
-  assert.equal(before.current, 'launcher')
-  const lease = await attachRuntime()
-  t.after(() => {
-    lease.destroy()
-  })
-  assert.equal((await status()).occupied, true)
-  const action = { action: 'restart', revision: before.revision, instance: before.instance, wait: true }
-  assert.equal((await post('maintenance', { ...action, pid: 1 })).status, 409)
-  assert.equal((await post('maintenance', action)).status, 200)
-  assert.equal((await post('maintenance', action)).status, 409)
-  assert.equal((await status()).instance, before.instance)
-  lease.destroy()
-  let after = await status(4)
-  for (let i = 0; i < 50 && after.busy; i++) {
-    await delay(160)
-    after = await status(4)
-  }
-  assert.equal(after.message, 'Runtime restarted')
-  assert.notEqual(after.instance, before.instance)
-  assert.equal((await post('maintenance', action)).status, 409)
-  const change = async (action: string, ready: (state: Fields) => boolean) => {
-    const { revision, instance } = await status()
-    assert.equal((await post('maintenance', { revision, instance, action, wait: true })).status, 200)
-    for (let i = 0; i < 150; i++) {
-      await delay(160)
-      const now = await status().catch(() => undefined)
-      if (now && !now.busy && ready(now)) return now
-    }
-    assert.fail('Did not finish ' + action + ' ' + JSON.stringify(await status()))
-  }
-  await change('check', (s) => s.latest === revision)
-  const installed = await change('update', (s) => s.current === revision)
-  assert.equal(installed.previous, 'launcher')
-  // The user can still have the original CLI open after a managed update.
-  // Both installations must agree before changing a shared CLI or account.
-  const { workspace } = await import('../src/store/workspace.ts')
-  const ws = workspace(r.cwd)
-  const candidate = await import(
-    pathToFileURL(r.tmp + '/.coding-fleet/remote/build-' + revision + '/src/runtime/rpc/client.ts').href
-  )
-  const listAgents = async () => (await (await post('agents')).json()) as Fields
-  const account = await listAgents()
-  const switchAccount = () => post('agentAction', { id: account.agents[0].actions[0].id, revision: account.revision })
-  const original = await attachRuntime()
-  await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
-  assert.equal((await switchAccount()).status, 409)
-  await releaseRuntime(original)
-  assert.equal((await switchAccount()).status, 200)
+  const { terminal } = await import('../src/runtime/terminal/service.ts')
+  const runShell = () =>
+    terminal(r.cwd, { op: 'create', requestId: crypto.randomUUID() }, { ...r.env, SHELL: '/bin/sh' })
+  const originalShell = await runShell()
+  assert.equal(originalShell.status, 'ready')
+  const handle = { terminalId: originalShell.terminalId, daemonEpoch: originalShell.daemonEpoch }
   try {
-    // Even replacing the managed Runtime cannot release the gateway's lock.
-    const retired = await candidate.callRuntime({
-      method: 'restartIdle',
-      workspace: ws,
-      args: { instance: installed.instance },
+    const before = await status()
+    assert.equal(before.terminals, 1)
+    assert.equal(before.current, 'launcher')
+    const lease = await attachRuntime()
+    t.after(() => {
+      lease.destroy()
     })
-    assert.equal(retired.value.retiring, true)
-    await assert.rejects(candidate.callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
-    await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
-    assert.ok((await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })).value)
+    assert.equal((await status()).occupied, true)
+    const action = { action: 'restart', revision: before.revision, instance: before.instance, wait: true }
+    assert.equal((await post('maintenance', { ...action, pid: 1 })).status, 409)
+    assert.equal((await post('maintenance', action)).status, 200)
+    assert.equal((await post('maintenance', action)).status, 409)
+    assert.equal((await status()).instance, before.instance)
+    lease.destroy()
+    let after = await status(4)
+    for (let i = 0; i < 50 && after.busy; i++) {
+      await delay(160)
+      after = await status(4)
+    }
+    assert.equal(after.message, 'Runtime restarted')
+    assert.notEqual(after.instance, before.instance)
+    assert.equal((await post('maintenance', action)).status, 409)
+    const change = async (action: string, ready: (state: Fields) => boolean) => {
+      const { revision, instance } = await status()
+      assert.equal((await post('maintenance', { revision, instance, action, wait: true })).status, 200)
+      for (let i = 0; i < 150; i++) {
+        await delay(160)
+        const now = await status().catch(() => undefined)
+        if (now && !now.busy && ready(now)) return now
+      }
+      assert.fail('Did not finish ' + action + ' ' + JSON.stringify(await status()))
+    }
+    await change('check', (s) => s.latest === revision)
+    const installed = await change('update', (s) => s.current === revision)
+    assert.equal(installed.terminals, 1)
+    assert.equal(installed.previous, 'launcher')
+    // The user can still have the original CLI open after a managed update.
+    // Both installations must agree before changing a shared CLI or account.
+    const { workspace } = await import('../src/store/workspace.ts')
+    const ws = workspace(r.cwd)
+    const candidate = await import(
+      pathToFileURL(r.tmp + '/.coding-fleet/remote/build-' + revision + '/src/runtime/rpc/client.ts').href
+    )
+    const listAgents = async () => (await (await post('agents')).json()) as Fields
+    const account = await listAgents()
+    const switchAccount = () => post('agentAction', { id: account.agents[0].actions[0].id, revision: account.revision })
+    const original = await attachRuntime()
+    await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
+    assert.equal((await switchAccount()).status, 409)
+    await releaseRuntime(original)
+    assert.equal((await switchAccount()).status, 200)
+    try {
+      // Even replacing the managed Runtime cannot release the gateway's lock.
+      const retired = await candidate.callRuntime({
+        method: 'restartIdle',
+        workspace: ws,
+        args: { instance: installed.instance },
+      })
+      assert.equal(retired.value.retiring, true)
+      await assert.rejects(candidate.callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
+      await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
+      assert.ok((await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })).value)
+    } finally {
+      fs.writeFileSync(finish, '')
+    }
+    for (let i = 0; i < 100 && (await listAgents()).busy; i++) await delay(80)
+    assert.ok(await callRuntime({ method: 'list', workspace: ws, args: {} }))
+    await change('rollback', (s) => s.current === 'launcher')
+    fs.writeFileSync(fixture, broken)
+    await change('check', (s) => s.latest === broken)
+    const recovered = await change('update', (s) => s.message?.includes('Restored'))
+    assert.equal(recovered.current, 'launcher')
+    assert.equal(recovered.terminals, 1)
+    assert.deepEqual(await terminal(r.cwd, { op: 'list' }, r.env), {
+      status: 'list',
+      items: [{ ...handle, pid: originalShell.pid, state: 'running' }],
+    })
   } finally {
-    fs.writeFileSync(finish, '')
+    await terminal(r.cwd, { op: 'stop', ...handle }, r.env)
   }
-  for (let i = 0; i < 100 && (await listAgents()).busy; i++) await delay(80)
-  assert.ok(await callRuntime({ method: 'list', workspace: ws, args: {} }))
-  await change('rollback', (s) => s.current === 'launcher')
-  fs.writeFileSync(fixture, broken)
-  await change('check', (s) => s.latest === broken)
-  const recovered = await change('update', (s) => s.message?.includes('Restored'))
-  assert.equal(recovered.current, 'launcher')
   const exited = once(child, 'exit')
   assert.match(r.invoke('pair', 'devices').stdout, new RegExp('supervisor PID ' + child.pid))
   child.kill('SIGTERM')

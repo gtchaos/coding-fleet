@@ -1879,11 +1879,12 @@ async function hostCard(card, retries = 4) {
   add(card, 'strong', 'Fleet ' + state.version + ' · ' + (state.current?.slice(0, 12) ?? 'Local'))
   add(card, 'p', state.message)
   const running = data.snapshot.runs.filter((r) => r.state === 'running')
-  if (state.terminals) add(card, 'p', state.terminals + ' remote shells open. Close before updating.')
+  if (state.terminals === null) add(card, 'p', 'Terminal inventory unavailable')
+  else if (state.terminals) add(card, 'p', state.terminals + ' shells open. Compatible updates preserve them.')
   add(card, 'p', state.occupied ? 'Host busy or dashboard attached' : 'Runtime idle')
   for (const r of running) add(card, 'p', r.title)
   async function perform(action) {
-    const wait = state.occupied
+    const wait = state.occupied || (action !== 'restart' && state.terminals !== 0)
     if (
       !['check', 'cancel'].includes(action) &&
       !window.confirm(

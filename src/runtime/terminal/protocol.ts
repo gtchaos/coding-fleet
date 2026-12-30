@@ -31,6 +31,7 @@ export interface Launch {
   env: Record<string, string>
 }
 export interface Request {
+  inventory?: true
   owner: string
   grant?: GrantRef
   call: TerminalCall
@@ -39,6 +40,7 @@ export interface Request {
 export type TerminalInfo = Handle & { pid: number; state: 'running' | 'stopping' | 'exited' }
 export type Screen = { revision: number; lines: string[]; next: number }
 export type Reply =
+  | { status: 'inventory'; active: number; grants: number }
   | { status: 'list'; items: TerminalInfo[] }
   | ({ status: 'ready' } & TerminalInfo)
   | { status: 'unknown' | 'failed' | 'exited' | 'stopping' | 'detached' | 'accepted' | 'refused' }

@@ -18,8 +18,10 @@ for (const file of [
   cpSync(file, stage + '/' + file, { recursive: true })
 }
 chmodSync(stage + '/bin/fleet.js', 0o755)
-const { name, version, license, type, engines, dependencies } = JSON.parse(readFileSync('package.json', 'utf8'))
-const manifest = { name, version, license, type, engines, dependencies, bin: { fleet: 'bin/fleet.js' } }
+const { name, version, license, type, engines, dependencies, fleetTerminal } = JSON.parse(
+  readFileSync('package.json', 'utf8'),
+)
+const manifest = { name, version, license, type, engines, dependencies, fleetTerminal, bin: { fleet: 'bin/fleet.js' } }
 writeFileSync(stage + '/package.json', JSON.stringify(manifest, null, 2) + '\n')
 // npm installs published shrinkwraps, but ignores package-lock.json in tarballs.
 const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
