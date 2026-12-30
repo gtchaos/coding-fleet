@@ -1,4 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import { npmBuild } from '../../../paths.ts'
+import { endpoint } from '../endpoint.ts'
 import type { Socket } from 'node:net'
 import { requireWorkers } from '../../../agents/live.ts'
 import { update } from '../../../store/settings.ts'
@@ -55,8 +58,36 @@ interface Hosted {
 }
 const hosts = new Map<string, Hosted>()
 
+let cacheDirectory: string | undefined
+function compileCache(env: NodeJS.ProcessEnv) {
+  if (npmBuild || env.NODE_COMPILE_CACHE !== undefined || env.NODE_DISABLE_COMPILE_CACHE) return
+  if (cacheDirectory) return cacheDirectory
+  // Reuse compilation only across this Runtime's TypeScript hosts. A new
+  // owner never trusts a directory left by a killed predecessor.
+  try {
+    const dir = fs.mkdtempSync(path.join(endpoint().dir, 'conversation-compile-'))
+    // Remove it before the Runtime releases its socket directory.
+    process.prependOnceListener('exit', () => {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true })
+      } catch {
+        /* Cache cleanup must not block shutdown. */
+      }
+    })
+    cacheDirectory = dir
+    return dir
+  } catch {
+    return
+  }
+}
+
 function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previous?: Hosted) {
-  const child = startHost('./orchestration/conversation-host', root, env, [root, localOwner, conversation])
+  const args = [root, localOwner, conversation]
+  const cache = compileCache(env)
+  // Keep the original caller environment for a successor after a host crash.
+  const hostEnv = cache ? { ...env, NODE_COMPILE_CACHE: cache } : env
+  if (cache) args.push('--runtime-compile-cache')
+  const child = startHost('./orchestration/conversation-host', root, hostEnv, args)
   const hosted: Hosted = {
     child,
     ready: false,

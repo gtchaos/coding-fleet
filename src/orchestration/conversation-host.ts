@@ -200,9 +200,11 @@ function host(root: string, owner: string, conversation: string) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [root, owner, conversation, cache] = process.argv.slice(2)
+  // Node has already opened this host's cache. The agent inherits only the caller's settings.
+  if (cache === '--runtime-compile-cache') delete process.env.NODE_COMPILE_CACHE
   const { attachRuntime } = await import('../runtime/rpc/client.ts')
   await attachRuntime()
-  const [root, owner, conversation] = process.argv.slice(2)
   try {
     host(root, owner, conversation)
   } catch (error) {
