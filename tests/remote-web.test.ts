@@ -1640,8 +1640,15 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   text.value = 'check this'
   text.oninput!()
   assert.ok(first.requests.every((r) => !r.body))
+  const stale = fresh()
+  await respond(stale, '/descriptor', info)
+  await respond(stale, '/conversations/agents', ['claude'])
   const sending = click(editor, 'Send')
   const request = JSON.parse(first.requests.at(-1)!.body!)
+  const staleDock = stale.element('#dock')
+  await click(staleDock, 'Send')
+  assert.match(staleDock.text, /another tab/)
+  assert.ok(stale.requests.every((r) => !r.body))
   assert.deepEqual(request, { agent: 'claude', body: 'check this', requestId: request.requestId })
   await respond(first, '/conversations', new Response(null, { status: 503 }))
   const receipt = '/conversations/receipts/' + request.requestId
@@ -1687,6 +1694,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
     },
   })
   assert.match(second.content(), /ongoing/)
+  assert.match(second.content(), /Attempt try1/)
   assert.match(second.content(), /Once/)
   assert.doesNotMatch(second.content(), /Always/)
   await emit({ last: 'a1', state: 'idle' })
