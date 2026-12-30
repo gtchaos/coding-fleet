@@ -6,12 +6,12 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { repo, sid, cli, task, until } from './helpers.ts'
+import { readManaged, repo, sid, cli, task, until } from './helpers.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { route } from '../src/agents/agents.ts'
 import { chatSendLeader, wake } from '../src/orchestration/leader.ts'
 import { control, launch } from '../src/orchestration/workers.ts'
-import { edit, read } from '../src/store/store.ts'
+import { managedLeader, edit, read } from '../src/store/store.ts'
 
 const other = '87654321-4321-4321-4321-cba987654321'
 const host = fileURLToPath(new URL('../src/orchestration/leader-host.ts', import.meta.url))
@@ -75,7 +75,7 @@ test('a live session that opens as another one takes no turn, and the leader wai
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
   await once(child, 'exit')
-  const { leader, mail } = read(dir),
+  const { leader, mail } = readManaged(dir),
     run = leader.attempts.at(-1)!
   assert.deepEqual(
     [leader.state, run.state, run.evidence, run.requested, run.session],
@@ -116,12 +116,12 @@ test('a Claude turn that answers under another session ID is not accepted', { ti
   )
   r.call('run', 'start goal', '--agent', 'claude', '-f', 'demo')
   const dir = path.join(r.cwd, '.git/fleet-node/demo'),
-    asked = read(dir).leader.attempts[0].session
+    asked = readManaged(dir).leader.attempts[0].session
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
   await once(child, 'exit')
-  const { leader, mail } = read(dir),
+  const { leader, mail } = readManaged(dir),
     run = leader.attempts.at(-1)!
   assert.deepEqual(
     [leader.state, run.state, run.evidence, run.requested, run.session],
@@ -158,12 +158,12 @@ test('a live ACP session that loads as another one takes no turn either', { time
   )
   r.call('run', 'start goal', '--agent', 'agy', '--transport', 'acp', '--model', 'Gemini High', '-f', 'demo')
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
-  assert.equal(read(dir).leader.attempts[0].session, 'first')
+  assert.equal(readManaged(dir).leader.attempts[0].session, 'first')
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
   await once(child, 'exit')
-  const { leader, mail } = read(dir),
+  const { leader, mail } = readManaged(dir),
     run = leader.attempts.at(-1)!
   assert.deepEqual(
     [leader.state, run.state, run.evidence, run.requested, run.session],
@@ -283,8 +283,11 @@ test('a leader host that dies takes its agent with it, and the leader can then b
   chatSendLeader(dir, 'build it')
   const first = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => first.kill('SIGKILL'))
-  await until(() => read(dir).leader.state === 'running' && read(dir).leader.attempts.at(-1)!.pid, 'the turn to start')
-  const { pid, id } = read(dir).leader.attempts.at(-1)!
+  await until(
+    () => readManaged(dir).leader.state === 'running' && readManaged(dir).leader.attempts.at(-1)!.pid,
+    'the turn to start',
+  )
+  const { pid, id } = readManaged(dir).leader.attempts.at(-1)!
   t.after(() => {
     try {
       process.kill(-pid!, 'SIGKILL')
@@ -299,15 +302,18 @@ test('a leader host that dies takes its agent with it, and the leader can then b
   const stopped = r.call('stop', 'leader')
   assert.deepEqual([stopped.state, stopped.attempt], ['blocked', id])
   assert.match(stopped.next, /fleet resume leader/)
-  assert.deepEqual([read(dir).leader.attempts.at(-1)!.state, read(dir).leader.userStopped], ['interrupted', true])
+  assert.deepEqual(
+    [readManaged(dir).leader.attempts.at(-1)!.state, readManaged(dir).leader.userStopped],
+    ['interrupted', true],
+  )
   // The session is free again. A person who types continues it.
   chatSendLeader(dir, 'go on')
   const second = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => second.kill('SIGKILL'))
-  await until(() => read(dir).leader.state === 'running', 'the next turn to start')
+  await until(() => readManaged(dir).leader.state === 'running', 'the next turn to start')
   fs.writeFileSync(go, '')
   await once(second, 'exit')
-  const { leader } = read(dir)
+  const { leader } = readManaged(dir)
   assert.deepEqual(
     [leader.state, leader.attempts.at(-1)!.state, leader.attempts.at(-1)!.answer],
     ['idle', 'passed', 'finished'],
@@ -324,10 +330,13 @@ test('a turn ended to release its session stays ended when the agent goes', { ti
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
-  await until(() => read(dir).leader.state === 'running' && read(dir).leader.attempts.at(-1)!.pid, 'the turn to start')
+  await until(
+    () => readManaged(dir).leader.state === 'running' && readManaged(dir).leader.attempts.at(-1)!.pid,
+    'the turn to start',
+  )
   child.kill('SIGTERM')
   await once(child, 'exit')
-  const { leader } = read(dir),
+  const { leader } = readManaged(dir),
     run = leader.attempts.at(-1)!
   // The agent's exit arrives after the turn was settled. It is not a second ending.
   assert.deepEqual([leader.state, run.state, run.error], ['idle', 'interrupted', 'Interrupted to release the session'])
@@ -409,18 +418,18 @@ test('two Runs that resume one session at the same moment get one writer', { tim
   t.after(() => {
     for (const { child } of runs) child.kill('SIGKILL')
   })
-  const state = (dir: string) => read(dir).leader.state
+  const state = (dir: string) => readManaged(dir).leader.state
   await until(
     () => runs.some((run) => state(run.dir) === 'blocked') && runs.some((run) => state(run.dir) === 'running'),
     'one turn and one refusal',
   )
   const loser = runs.find((run) => state(run.dir) === 'blocked')!,
     winner = runs.find((run) => run !== loser)!
-  assert.match(String(read(loser.dir).leader.error), /already controlled by Fleet/)
-  assert.equal(read(loser.dir).leader.attempts.length, 1)
+  assert.match(String(readManaged(loser.dir).leader.error), /already controlled by Fleet/)
+  assert.equal(readManaged(loser.dir).leader.attempts.length, 1)
   fs.writeFileSync(go, '')
   await until(() => state(winner.dir) === 'idle', 'the turn to finish')
-  assert.equal(read(winner.dir).leader.attempts.length, 2)
+  assert.equal(readManaged(winner.dir).leader.attempts.length, 2)
   // One CLI ever resumed the session.
   assert.equal(fs.readFileSync(resumed, 'utf8').trim().split('\n').length, 1)
 })
@@ -469,9 +478,9 @@ test('a session claimed for a change that was never saved is free for the next t
 
   chatSendLeader(lead, 'one more thing')
   await unsaved(() => wake(lead))
-  assert.deepEqual([read(lead).leader.attempts.length, writers(r)], [1, []])
+  assert.deepEqual([readManaged(lead).leader.attempts.length, writers(r)], [1, []])
   await wake(lead)
-  assert.deepEqual([read(lead).leader.state, read(lead).leader.attempts.length], ['idle', 2])
+  assert.deepEqual([readManaged(lead).leader.state, readManaged(lead).leader.attempts.length], ['idle', 2])
 })
 
 test('a stop that was asked for is kept when the record of it was lost', { timeout: 60000 }, async (t) => {
@@ -535,7 +544,7 @@ test('asking twice to stop the same attempt is one request', (t) => {
   ]) {
     const dir = path.join(home, run)
     edit(dir, (s) => {
-      const owner = name === 'leader' ? s.leader : s.tasks[0]
+      const owner = name === 'leader' ? managedLeader(s) : s.tasks[0]
       owner.state = 'running'
       owner.attempts.push({
         id: name + '-run',
@@ -551,7 +560,7 @@ test('asking twice to stop the same attempt is one request', (t) => {
     assert.equal(control(dir, name, {}, 'stop'), first)
     assert.ok(fs.existsSync(path.join(dir, name + '.log.stop')))
     const s = read(dir),
-      owner = name === 'leader' ? s.leader : s.tasks[0]
+      owner = name === 'leader' ? managedLeader(s) : s.tasks[0]
     assert.deepEqual([owner.userStopped, owner.state], [true, 'running'])
   }
 })

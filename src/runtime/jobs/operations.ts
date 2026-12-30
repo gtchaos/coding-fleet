@@ -2,7 +2,7 @@ import { actor, reportChecks, type Background } from '../../orchestration/protoc
 import { background } from './client.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
-import { leaderWork } from '../../store/rules.ts'
+import { activeTurn, leaderWork } from '../../store/rules.ts'
 import { claim, bind, launch, handoff, finish, cleanup } from '../../orchestration/workers.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
 import { deliverNotice } from '../../orchestration/notify.ts'
@@ -41,7 +41,9 @@ export async function perform(request: Operation, accept?: (receipt: Fields) => 
   if (role) {
     need(role === 'leader', 'Worker cannot coordinate')
     need(!['start', 'wake', 'approve'].includes(cmd), 'Recursive leader disabled')
-    need(!a.once && !a.permissions && !a.vendors && !a.publish, 'Only a user can set startup policy')
+    // Check raw input even when the typed caller cannot send these flags.
+    const flags: Record<string, unknown> = a
+    need(!flags.once && !flags.permissions && !flags.vendors && !flags.publish, 'Only a user can set startup policy')
     need(!run || (cmd === 'init' ? a.run === run : basename(dir) === run), 'Wrong Run')
   }
   if (role)
@@ -57,7 +59,7 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, name, args: a, sub } = request
   let dir = request.dir
   const { FLEET_ROLE: role, FLEET_TURN: turn } = process.env
-  const repo = a.repo ?? '.'
+  const repo = cmd === 'start' || cmd === 'init' ? (a.repo ?? '.') : '.'
   if (cmd === 'start') {
     need(typeof name === 'string', 'Missing goal')
     const { start } = await loadCommand(import('../../orchestration/leader.ts'))
@@ -140,7 +142,12 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     case 'audit':
       return audit(dir, a, watch)
     case 'gate':
-      return gate(dir)
+      if (a.auditId !== undefined || a.rationale !== undefined) {
+        need(text(a.auditId) && text(a.rationale), 'Supply --audit-id ID and --rationale TEXT together')
+        const { explainWork } = await loadCommand(import('../../orchestration/leader.ts'))
+        explainWork(dir, a.auditId, a.rationale)
+      }
+      return gate(dir, a.auditId)
     case 'wake': {
       const { wake } = await loadCommand(import('../../orchestration/leader.ts'))
       return wake(dir)
@@ -155,7 +162,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     const s = read(dir),
       target = name === 'leader' ? s.leader : task(s, name)
     need(
-      !target?.checking && !target?.dispatch && target?.state !== 'running',
+      !activeTurn(target),
       'Check fleet status ' +
         name +
         '. If the controller and process group exited, run fleet recover ' +
@@ -191,7 +198,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
       return handoff(dir, name, a)
     case 'resume':
     case 'dispatch': {
-      if (!a.dispatch) return launch(dir, name, a, cmd)
+      if (cmd === 'resume' || !a.dispatch) return launch(dir, name, a, cmd)
       const { dispatchedAttempt } = await loadCommand(import('../../orchestration/dispatch.ts'))
       return dispatchedAttempt(dir, name, a)
     }

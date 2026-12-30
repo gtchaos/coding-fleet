@@ -1,7 +1,7 @@
 import type { Fields, Run, Route } from '../types.ts'
 import { version } from '../paths.ts'
-import { rowDetail } from '../runtime/rpc/conversation.ts'
-import type { LiveStreamState } from '../orchestration/live-leader.ts'
+import { rowDetail } from '../runtime/rpc/run.ts'
+import type { LiveStreamState } from '../orchestration/live-stream.ts'
 import type { Block, Conversation } from './chat.ts'
 import { clean, fit, hung } from './format.ts'
 import { outcome, recap, lasted, transcript } from './thread.ts'
@@ -97,7 +97,8 @@ interface Progress {
 
 /** Update the transient progress area without rebuilding completed turns. */
 export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, live, tips, interruptible }: Progress) {
-  const owner = row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task)
+  const worker = row.task === 'leader' ? undefined : snapshot.tasks.find((t) => t.id === row.task)
+  const owner = row.task === 'leader' ? snapshot.leader : worker
   const attempt = owner?.attempts.at(-1)
   let tokenStats = attempt?.state === 'running' ? undefined : rowDetail(row)?.current?.stats
   // A warm leader can still be idle between accepting a message and claiming it.
@@ -108,13 +109,14 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
   if (!row.userStopped && (live?.streaming || pendingTurn || ['running', 'queued', 'checking'].includes(row.state))) {
     const start = live?.streaming
       ? live.startedAt
-      : Date.parse(owner?.checking?.startedAt ?? (attempt?.state === 'running' ? attempt.startedAt : ''))
+      : Date.parse(worker?.checking?.startedAt ?? (attempt?.state === 'running' ? (attempt.startedAt ?? '') : ''))
     const seconds = start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : 0
     const current = row.state === 'running' && attempt ? rowDetail(row)?.current : undefined
     if (current) tokenStats = current.stats
     const lines = live?.streaming ? rowDetail(row)?.tools : current?.lines
     const tools = lines?.length ? lines : live?.streaming ? live.tools : []
-    const expanded = !!attempt && talk.expanded.has(attempt.id)
+    const activeId = live?.turnId ?? attempt?.id
+    const expanded = !!activeId && talk.expanded.has(activeId)
     const phase = live?.streaming ? live.phase : pendingTurn ? 'queued' : row.state
     const action =
       phase && !['running', 'thinking'].includes(phase) ? phase[0].toUpperCase() + phase.slice(1) : 'Working'
@@ -122,13 +124,17 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
     const others = row.task === 'leader' ? tasks.filter((t) => t.type && t.state === 'running').length : 0
     const pending = talk.queued
     let shortcut: [string, string] | undefined
-    if (tips && !live?.text) {
+    if (tips && !live?.text && phase !== 'queued') {
       if (tools.length > 1) shortcut = ['Ctrl+O', expanded ? 'collapse tool details' : 'expand tool details']
       else if (seconds >= 8 && interruptible && !talk.shell.running)
         shortcut =
           talk.shell.history.length || talk.editor.getText()
             ? ['Ctrl+R', 'search previous prompts']
-            : row.task === 'leader' && !snapshot.title && owner.attempts.length % 2 === 0
+            : row.task === 'leader' &&
+                !snapshot.title &&
+                owner &&
+                owner.attempts.length > 0 &&
+                owner.attempts.length % 2 === 0
               ? ['/rename <name>', 'find this thread later']
               : ['!', 'run a local command, e.g. !ls']
     }

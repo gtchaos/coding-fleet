@@ -10,12 +10,28 @@ import { loadRun } from '../store/db/runs/run-store.ts'
 import { task } from '../store/store.ts'
 import { clean } from '../tui/format.ts'
 
+function logOwner(s: Run, name: string) {
+  if (name === 'review') {
+    const audit = s.audits.at(-1)
+    const attempt = audit?.reviewAttempt
+    return { attempt, id: audit?.id, running: audit?.state === 'running', pid: attempt?.owner ?? audit?.owner }
+  }
+  const owner = name === 'leader' ? s.leader : task(s, name)
+  const attempt = owner?.attempts.at(-1)
+  const dispatch = owner && 'dispatch' in owner ? owner.dispatch : undefined
+  return {
+    attempt,
+    dispatch,
+    id: dispatch?.id ?? attempt?.id,
+    running: owner?.state === 'running',
+    pid: attempt?.owner,
+  }
+}
+
 function logSource(dir: string, name: string) {
-  const s = loadRun(dir, 'none').state
-  const owner = name === 'review' ? s.audits.at(-1) : name === 'leader' ? s.leader : task(s, name)
-  const attempt: Attempt | undefined = name === 'review' ? owner?.reviewAttempt : owner?.attempts.at(-1)
+  const { attempt, running, pid } = logOwner(loadRun(dir, 'none').state, name)
   need(attempt?.log, 'No managed log')
-  return { attempt, running: owner.state === 'running', pid: attempt.owner ?? owner.owner }
+  return { attempt, running, pid }
 }
 
 function describe(line: string, attempt: Attempt) {
@@ -230,13 +246,11 @@ async function awaitSource(dir: string, name: string, a: Fields, signal?: AbortS
   let expected: string | undefined = a.attempt
   for (;;) {
     const s = loadRun(dir, 'none').state
-    const owner = name === 'review' ? s.audits.at(-1) : name === 'leader' ? s.leader : task(s, name)
-    const attempt = name === 'review' ? owner?.reviewAttempt : owner?.attempts.at(-1)
-    const id = owner?.dispatch?.id ?? (name === 'review' ? owner?.id : attempt?.id)
+    const { attempt, id, dispatch, running } = logOwner(s, name)
     need(id && (!expected || id === expected), 'No managed log or dispatch changed')
     expected = id
-    if (!owner.dispatch && attempt?.log && fs.existsSync(attempt.log + (a.stderr ? '.err' : ''))) return id
-    need(owner.dispatch || owner.state === 'running', 'No managed log')
+    if (!dispatch && attempt?.log && fs.existsSync(attempt.log + (a.stderr ? '.err' : ''))) return id
+    need(dispatch || running, 'No managed log')
     need(Date.now() < until, 'Log not ready. Check fleet status before retrying.')
     await wait(80, undefined, { signal })
   }

@@ -1,4 +1,15 @@
-import type { Adapter, Run, AttemptState, Fields, Route, Tool, AcpOptions, Attempt, Supervision } from '../types.ts'
+import {
+  isRecord,
+  type Adapter,
+  type Run,
+  type ProcessOutcome,
+  type Fields,
+  type Route,
+  type Tool,
+  type AcpOptions,
+  type Attempt,
+  type Supervision,
+} from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -264,7 +275,7 @@ export function attachArgs(agent: Route, id: string) {
 
 // Match only a provider failure envelope. Generic 429s and assistant text are ambiguous.
 function accessFailure(error: unknown) {
-  const e = error as Fields
+  const e = isRecord(error) ? error : undefined
   const detail =
     typeof error === 'string' ? error : [e?.code, e?.type, e?.message].filter((x) => typeof x === 'string').join(' ')
   return classifyFailure(detail)
@@ -322,7 +333,7 @@ function parse(tool: string, attempt: Partial<Attempt>) {
   const seen = new Set<string>()
   const acp = attempt.transport === 'acp',
     adapter = adapters[tool as Tool]
-  let total,
+  let total: number | undefined,
     answer = '',
     success: boolean | undefined,
     failed = false
@@ -331,25 +342,22 @@ function parse(tool: string, attempt: Partial<Attempt>) {
     .split('\n')
     .filter((line) => line.trim())
   for (const line of lines) {
-    let e
+    let e: unknown
     try {
       e = JSON.parse(line)
     } catch {
       continue
     }
-    if (!e || typeof e !== 'object') continue
+    if (!isRecord(e)) continue
     const event = acp ? e : e.type === 'session' && typeof e.sid === 'string' ? { sid: e.sid } : adapter.event?.(e)
     if (!event) continue
     const warned = acp && typeof event.delta === 'string' ? adapter.notice?.(event.delta) : undefined
     const { sid, usage, actual } = event,
       ok = warned ? false : event.ok
-    if (warned) {
-      event.error = warned
-      attempt.error ??= String((warned as Fields).message).slice(0, 500)
-    }
-    if (event.answer !== undefined) answer = event.answer
-    if (event.delta) answer += event.delta
-    if (actual) {
+    if (warned) attempt.error ??= String(isRecord(warned) ? warned.message : warned).slice(0, 500)
+    if (typeof event.answer === 'string') answer = event.answer
+    if (typeof event.delta === 'string') answer += event.delta
+    if (typeof actual === 'string' && actual) {
       attempt.actual = actual
       if (tool === 'pi' && actual !== attempt.agent?.provider + '/' + attempt.agent?.model)
         attempt.unexpectedModel ??= actual
@@ -357,7 +365,7 @@ function parse(tool: string, attempt: Partial<Attempt>) {
     }
     if (ok === false) {
       failed = true
-      const failure = accessFailure(event.error)
+      const failure = accessFailure(warned || event.error)
       if (failure && attempt.failure !== 'login_required') attempt.failure = failure
       if (
         failure === 'login_required' &&
@@ -368,18 +376,19 @@ function parse(tool: string, attempt: Partial<Attempt>) {
         !attempt.resuming &&
         !attempt.requested &&
         !acp &&
-        typeof event.error?.code === 'string' &&
+        isRecord(event.error) &&
+        typeof event.error.code === 'string' &&
         /^(login_expired|unauthenticated|authentication_error|invalid_grant)$/i.test(event.error.code)
       )
         attempt.authRejected = true
     }
-    if (ok !== undefined) success = ok
+    if (typeof ok === 'boolean') success = ok
     if (typeof sid === 'string' && (acp ? /^[^\s\x00-\x1f]{1,256}$/ : (adapter.session?.idPattern ?? uuid)).test(sid))
       seen.add(sid)
     const count = extractTokens(usage)
     if (count !== undefined) total = (total ?? 0) + count
   }
-  attempt.tokens = total
+  attempt.tokens = Number.isSafeInteger(total) ? total : undefined
   if (seen.size > 1) attempt.evidence = 'mismatch'
   else if (seen.size) witness(attempt, [...seen][0])
   else if (attempt.resuming) attempt.evidence = 'unverified'
@@ -402,16 +411,18 @@ export async function execute(
   env: NodeJS.ProcessEnv = process.env,
   acp?: AcpOptions,
   permit?: (request: Fields, signal: AbortSignal, pause: () => void) => Promise<string | undefined>,
+  signal?: AbortSignal,
+  maxLogBytes?: number,
 ) {
   const out = fs.openSync(log, 'wx', 0o600)
   let err,
     child: ReturnType<typeof spawn> | undefined,
     timer: NodeJS.Timeout | undefined,
     watch,
-    reason: AttemptState | undefined,
+    reason: ProcessOutcome | undefined,
     shutdown,
     keeper: ReturnType<typeof guard> | undefined
-  function stop(why: AttemptState) {
+  function stop(why: ProcessOutcome) {
     if (reason || !child?.pid) return
     reason = why
     try {
@@ -436,6 +447,7 @@ export async function execute(
     if (remaining <= 0) stop('timed_out')
   }
   try {
+    signal?.throwIfAborted()
     err = fs.openSync(log + '.err', 'wx', 0o600)
     // Codex strips custom env vars from shell subprocesses unless explicitly set via shell_environment_policy.
     const fleetEnv =
@@ -449,17 +461,41 @@ export async function execute(
       cwd,
       env: acp?.env ? { ...env, ...acp.env } : env,
       detached: true,
-      stdio: acp ? ['pipe', 'pipe', err] : ['ignore', out, err],
+      stdio: acp
+        ? ['pipe', 'pipe', err]
+        : maxLogBytes === undefined
+          ? ['ignore', out, err]
+          : ['ignore', 'pipe', 'pipe'],
     })
     child = spawned
-    const done = new Promise<{ code: number | null; state: AttemptState }>((resolve, reject) => {
+    if (!acp && maxLogBytes !== undefined) {
+      // Keep draining even after the private preview fills. Truncation must not affect the command's exit status.
+      for (const [pipe, fd] of [
+        [spawned.stdout!, out],
+        [spawned.stderr!, err],
+      ] as const) {
+        let remaining = maxLogBytes
+        pipe.on('data', (chunk: Buffer) => {
+          if (!remaining) return
+          try {
+            remaining -= fs.writeSync(fd, chunk, 0, Math.min(remaining, chunk.length))
+          } catch {
+            remaining = 0
+          }
+        })
+        pipe.on('error', () => stop('interrupted'))
+      }
+    }
+    const done = new Promise<{ code: number | null; state: ProcessOutcome }>((resolve, reject) => {
       spawned.once('error', reject)
       spawned.once('exit', (code) => resolve({ code, state: reason ?? (code === 0 ? 'passed' : 'failed') }))
     })
     if (spawned.pid) {
-      keeper = guard(spawned.pid, { log, seconds })
+      // A Conversation can continue without a viewer, never without the host that owns this turn.
+      keeper = guard(spawned.pid, env.FLEET_ROLE === ':chat' ? undefined : { log, seconds })
       onStart(spawned.pid, keeper.pid)
     }
+    signal?.addEventListener('abort', interrupt, { once: true })
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, interrupt)
     arm()
     watch = setInterval(() => {
@@ -498,7 +534,7 @@ export async function execute(
         shutdown = setTimeout(() => stop(error ? 'failed' : 'passed'), 500)
       }
       const result = await done
-      const state: AttemptState = reason ?? (error ? 'failed' : result.state)
+      const state: ProcessOutcome = reason ?? (error ? 'failed' : result.state)
       return { code: state === 'passed' ? 0 : 1, state, error }
     }
     return await done
@@ -506,6 +542,7 @@ export async function execute(
     interrupt()
     throw e
   } finally {
+    signal?.removeEventListener('abort', interrupt)
     waiting.abort()
     // What a worker or a check left running could still write to the checkout Fleet is about to record. A leader may have
     // started something for the user.
@@ -520,6 +557,10 @@ export async function execute(
     clearTimeout(timer)
     clearInterval(watch)
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(sig, interrupt)
+    if (maxLogBytes !== undefined) {
+      child?.stdout?.removeAllListeners('data')
+      child?.stderr?.removeAllListeners('data')
+    }
     fs.closeSync(out)
     if (err !== undefined) fs.closeSync(err)
   }

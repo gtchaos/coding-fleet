@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
+import { readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
 import { attachTarget } from '../src/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/orchestration/project.ts'
 import { registry, scope, deviceDirectory } from '../src/remote/devices.ts'
@@ -11,7 +11,7 @@ import { workspace } from '../src/store/workspace.ts'
 import { runId as identity } from '../src/store/db/runs/run-store.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { remoteCode } from '../src/orchestration/remote-code.ts'
-import { findRunById, selectRuns, read } from '../src/store/store.ts'
+import { managedLeader, findRunById, selectRuns, read } from '../src/store/store.ts'
 import { valid, validHostFields, type Capability } from '../src/remote/access.ts'
 import type { Fields } from '../src/types.ts'
 
@@ -74,6 +74,7 @@ test('one native conversation edits two isolated repositories and keeps its laun
   fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
   const devices = registry(deviceDirectory(), scope(ws, origin))
   const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  assert.ok(device)
   const runId = identity(dir)
   fs.renameSync(p.root, p.root + '-moved')
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
@@ -81,15 +82,15 @@ test('one native conversation edits two isolated repositories and keeps its laun
   const blocked = await until(
     () => read(dir),
     'missing task blocks the queued turn',
-    (s) => s.leader.state === 'blocked',
+    (s) => managedLeader(s).state === 'blocked',
     15000,
   )
-  assert.match(blocked.leader.error, /worktrees changed/)
-  assert.equal(blocked.leader.attempts.length, 1)
+  assert.match(managedLeader(blocked).error ?? '', /worktrees changed/)
+  assert.equal(managedLeader(blocked).attempts.length, 1)
   assert.ok(blocked.mail.some((m) => m.status === 'queued' && m.body === 'Continue'))
   fs.renameSync(p.root + '-moved', p.root)
   assert.equal(r.call('resume', 'leader', '-f', 'two').state, 'idle')
-  assert.equal(read(dir).leader.attempts.length, 2)
+  assert.equal(readManaged(dir).leader.attempts.length, 2)
   assert.equal(fs.readFileSync(r.cwd + '/api/file', 'utf8'), 'api')
 })
 test('task creation rejects invalid members and cleans up a partial checkout without discarding edits', async (t) => {
@@ -132,7 +133,7 @@ test('phone creation and per-repo review bind the project, device, selected memb
       await callRuntime({
         method: 'remote.create',
         workspace: ws,
-        args: { input: request, device: id, origin, agent: { tool: 'codex', vendor: 'openai' } },
+        args: { input: request, device: id, origin, agent: { tool: 'codex', vendor: 'openai', provider: 'openai' } },
       })
     ).value as Fields
   await assert.rejects(start(grant('chat', 'create')), /revoked/)
@@ -246,7 +247,7 @@ test('select repositories from a fresh chat and open the task folder in a local 
   const task = read(dir)
   r.git(task.root + '/web', 'switch', '-q', '--detach')
   screen.type('One more change\r')
-  await until(() => read(dir).leader.state === 'blocked', 'reject changed task worktree', Boolean, 15000)
+  await until(() => readManaged(dir).leader.state === 'blocked', 'reject changed task worktree', Boolean, 15000)
   assert.equal(fs.readFileSync(task.root + '/calls', 'utf8'), 'turn')
   assert.ok(read(dir).mail.some((m) => m.status === 'queued' && m.to === 'leader'))
   screen.type('/quit\r')
@@ -259,7 +260,12 @@ test('disconnect during a local project checkout cancels before saving or waking
   fs.writeFileSync(web + '/.git/info/attributes', 'file filter=slow\n')
   r.git(web, 'config', 'filter.slow.smudge', 'touch "$HOME/in-filter" && sleep 1 && cat')
   const controller = new AbortController()
-  const args = { agent: { tool: 'codex', vendor: 'openai' }, permissions: 'ask', members: 'web', message: 'Only once' }
+  const args = {
+    agent: { tool: 'codex', vendor: 'openai', provider: 'openai' },
+    permissions: 'ask',
+    members: 'web',
+    message: 'Only once',
+  } as const
   const request = callRuntime({ method: 'create', workspace: ws, args, wakeEnv: r.env }, undefined, controller.signal)
   await until(() => fs.existsSync(r.tmp + '/in-filter'), 'checkout filter')
   controller.abort()

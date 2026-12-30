@@ -1,3 +1,8 @@
+import { vendorList } from '../../agents/agents.ts'
+import { conversationScreen } from './conversations.ts'
+import type { conversationClient } from '../../runtime/rpc/conversation.ts'
+import type { ConversationSummary } from '../../store/db/conversations.ts'
+import { savedRoute } from '../../orchestration/conversation.ts'
 import type { Fields, Run, Route } from '../../types.ts'
 import type { view } from '../../store/view.ts'
 import { unreadMail, away, channel } from '../thread.ts'
@@ -13,6 +18,7 @@ import type { Board, Host, Monitor, Panes, Runtime } from './host.ts'
 
 interface Deps extends Pick<Host, 'draw' | 'refresh'> {
   runtime: Runtime
+  client: ReturnType<typeof conversationClient>
   monitor: Monitor
   panes: Panes
   board: Board
@@ -26,7 +32,7 @@ interface Deps extends Pick<Host, 'draw' | 'refresh'> {
 /** The Run on screen: joining and leaving it, its leader's live turn, and what a person asks of it. */
 export function runSession(
   ui: DashboardState,
-  { runtime, monitor, panes, board, work, nav, decisions, forking, draw, refresh }: Deps,
+  { runtime, client, monitor, panes, board, work, nav, decisions, forking, draw, refresh }: Deps,
 ) {
   // While a dashboard has the run open, nobody needs a notification about it.
   function watchRun(target: string) {
@@ -39,6 +45,8 @@ export function runSession(
     ui.absent = away(visit?.since, ui.snapshot)
   }
   function leave() {
+    ui.thread?.leave()
+    ui.thread = undefined
     if (visit) work.track(visit.leave())
     visit = undefined
     ui.absent = undefined
@@ -71,6 +79,7 @@ export function runSession(
     bindLive()
   }
   function decide({ id, from }: Decision, chosen: string) {
+    if (ui.thread) return ui.thread.decide(id, chosen)
     const destination = ui.dir
     work.queue(async () => {
       const wake = await runtime.decision(destination, id, chosen)
@@ -84,6 +93,12 @@ export function runSession(
   /** Whether a participant's latest attempt is still taking steps. */
   function liveFor(row: Fields) {
     if (row.task !== 'leader' || row.userStopped) return
+    if (ui.thread) {
+      const stream = ui.thread.stream
+      if (stream?.streaming && stream.phase === 'thinking' && !stream.progress && ui.thread.queued)
+        return { ...stream, phase: 'queued' }
+      return stream
+    }
     const live = monitor.leader?.stream
     // The persisted reply can arrive before the host's final stream update.
     if (live?.turnId) {
@@ -92,7 +107,7 @@ export function runSession(
     }
     return live
   }
-  const working = (row: Fields) => !!ui.dir && (row.state === 'running' || !!liveFor(row)?.streaming)
+  const working = (row: Fields) => !ui.blank && (row.state === 'running' || !!liveFor(row)?.streaming)
   function applyView(state: Run, next: ReturnType<typeof view>) {
     ui.unread = unreadMail(state.mail ?? [], runtime.positions(ui.dir))
     ui.snapshot = state
@@ -169,6 +184,28 @@ export function runSession(
     bindLive()
     applyView(state, nextView)
   }
+  async function openConversation(saved: ConversationSummary, draft?: Conversation) {
+    if (!saved.route) throw Error('Conversation has no agent')
+    const agent = savedRoute(saved.route)
+    const allowed = vendorList(ui.options.vendors)
+    if (allowed.length && !allowed.includes(agent.vendor)) throw Error('Agent outside authorized vendors')
+    const origin = ui.navigation
+    const thread = conversationScreen(ui, client, saved, work, draw)
+    await thread.reload()
+    if (origin !== ui.navigation || quitting) return
+    if ([...ui.conversations.values()].some((talk) => talk !== draft && talk.editor.getText()))
+      throw Error('Send or clear drafts before changing conversations')
+    clearRun(draft)
+    ui.dir = ''
+    setDraftAgent(agent)
+    delete ui.options.members
+    ui.thread = thread
+    ui.row.goal = thread.title
+    ui.row.state = thread.queued ? 'queued' : 'idle'
+    if (draft) ui.conversations.set(ui.chat, draft)
+    draw()
+    await thread.watch()
+  }
   function setDraftAgent(agent?: Route) {
     // Keep the blank editor and local shell jobs. Publication grants never follow a new selection.
     ui.options = { ...ui.options, publish: undefined, key: undefined }
@@ -188,12 +225,15 @@ export function runSession(
   }
   /** Whether the leader has a turn under way that a person can stop. One they already stopped is on its way out. */
   const leaderBusy = () =>
-    !!ui.dir &&
-    ui.data.tasks[0]?.task === 'leader' &&
-    !ui.data.tasks[0].userStopped &&
-    (!!monitor.leader?.stream.streaming || ui.data.tasks[0].state === 'running')
+    ui.thread
+      ? !!ui.thread.stream?.turnId
+      : !!ui.dir &&
+        ui.data.tasks[0]?.task === 'leader' &&
+        !ui.data.tasks[0].userStopped &&
+        (!!monitor.leader?.stream.streaming || ui.data.tasks[0].state === 'running')
   /** Stop one participant's running attempt. Its session stays, so a message or a resume continues it. */
   function stop(row: Fields, source: 'chat' | 'confirmed') {
+    if (ui.thread) return ui.thread.stop()
     // The stream can be a turn ahead of the dashboard snapshot. Address the
     // exact attempt now, even while a different worker is starting up.
     const stream = monitor.leader?.stream
@@ -226,6 +266,8 @@ export function runSession(
     bindLive,
     bindDeferredLeader,
     openRun,
+    openConversation,
+    client,
     resetComposer,
     setDraftAgent,
     liveFor,

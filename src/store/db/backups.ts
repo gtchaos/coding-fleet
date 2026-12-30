@@ -1,5 +1,6 @@
 import * as optional from './schema/optional.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
+import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
@@ -7,9 +8,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { need } from '../../governance/git.ts'
 import { databaseFile, query, checkVersion, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
+import { generateId } from './generated-id.ts'
 import { acquire } from '../lock.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
-import { alive } from '../../agents/agents.ts'
+import { alive, exited } from '../../agents/agents.ts'
 
 const root = () => path.join(path.dirname(databaseFile()), 'backups')
 const pattern = /^(auto|manual|safety)-\d{13}-[0-9a-f]{8}$/
@@ -57,6 +59,7 @@ function verify(db: DatabaseSync) {
   checkVersion(db)
   for (const name of [
     'runs',
+    'leader_history',
     'tasks',
     'messages',
     'deliveries',
@@ -64,8 +67,35 @@ function verify(db: DatabaseSync) {
     'task_claims',
     'worker_dispatches',
     'task_dependencies',
+    'conversations',
+    'automations',
+    'conversation_items',
+    'automation_schedules',
+    'automation_occurrences',
+    'automation_reports',
+    'conversation_images',
+    'conversation_results',
+    'conversation_attempts',
+    'retired_chat_requests',
   ])
     need(table(db, name), 'Incomplete Fleet snapshot')
+  need(
+    !db
+      .prepare(`SELECT 1 FROM conversation_items i WHERE
+    i.image_count != (SELECT count(*) FROM conversation_images x WHERE x.item_id=i.id)`)
+      .get(),
+    'Incomplete conversation images',
+  )
+  // Missing attempts can change idle limits and usage even with intact foreign keys.
+  need(
+    !db
+      .prepare(`SELECT 1 FROM runs r WHERE
+    r.history_count != (SELECT count(*) FROM leader_history h WHERE h.run_id=r.id)
+    OR EXISTS (SELECT 1 FROM leader_history h WHERE h.run_id=r.id AND h.position>=r.history_count)
+    OR (r.history_count>0 AND json_array_length(r.metadata,'$.leader.attempts') IS NOT 1)`)
+      .get(),
+    'Incomplete leader history',
+  )
   need(
     db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok' &&
       !db.prepare('PRAGMA foreign_key_check').get(),
@@ -90,7 +120,12 @@ export function openSnapshot(file: string) {
 }
 
 const day = 86400000
-export async function snapshot(kind: 'auto' | 'manual' | 'safety') {
+let automaticInFlight: Promise<void> | undefined
+export async function snapshot(kind: 'auto' | 'manual' | 'safety', signal?: AbortSignal) {
+  // A manual request can arrive during the Runtime's startup backup.
+  // Wait only for our own scheduled backup, then take a fresh copy under the normal lock.
+  if (kind === 'manual' && automaticInFlight) await automaticInFlight
+  signal?.throwIfAborted()
   need(
     query(() => true),
     'No Fleet database yet',
@@ -170,16 +205,20 @@ function due() {
 let nextCheck = 0
 let lastError = ''
 export function automaticBackup() {
-  if (Date.now() < nextCheck || !fs.existsSync(databaseFile())) return
+  if (automaticInFlight || Date.now() < nextCheck || !fs.existsSync(databaseFile())) return
   nextCheck = Date.now() + 60000
-  void snapshot('auto').then(
-    () => {
-      lastError = ''
-    },
-    (e) => {
-      lastError = String(e)
-    },
-  )
+  automaticInFlight = snapshot('auto')
+    .then(
+      () => {
+        lastError = ''
+      },
+      (e) => {
+        lastError = String(e)
+      },
+    )
+    .finally(() => {
+      automaticInFlight = undefined
+    })
 }
 export function backupStatus() {
   const list = backups()
@@ -196,7 +235,29 @@ export function table(db: DatabaseSync, name: string, schema = 'main') {
 }
 function checkSettled(db: DatabaseSync) {
   for (const row of db.prepare('SELECT id FROM runs').all()) idle(db, String(row.id), 'main', false)
+  checkChatIdle(db, 'main')
 }
+
+// A snapshot is a recovery point only when no chat turn is active anywhere.
+// Deleting one Run needs less: no active turn may be reading that Run.
+export function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved', run?: string) {
+  if (!table(db, 'conversation_attempts', schema)) return
+  if (!run && table(db, 'automation_occurrences', schema)) {
+    for (const row of db
+      .prepare(`SELECT supervision FROM ${schema}.automation_occurrences WHERE supervision IS NOT NULL`)
+      .all())
+      need(exited(JSON.parse(String(row.supervision))), 'Wait for the scheduled check to finish')
+  }
+  const reads = `EXISTS (SELECT 1 FROM ${schema}.conversation_items i
+    LEFT JOIN ${schema}.conversation_results x ON x.item_id=i.id
+    LEFT JOIN ${schema}.messages m ON m.id=i.message_id
+    WHERE i.id=a.input_id AND ? IN (x.run_id,m.run_id))`
+  const busy = db
+    .prepare(`SELECT 1 FROM ${schema}.conversation_attempts a WHERE ${activeTurn} AND (? IS NULL OR ${reads})`)
+    .get(run ?? null, run ?? null)
+  need(!busy, 'Finish or abandon active chat turns first')
+}
+
 export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers = true) {
   const row = db.prepare('SELECT metadata FROM ' + schema + '.runs WHERE id=?').get(id)
   need(row, 'Unknown Run')
@@ -283,13 +344,8 @@ export async function restore(id: string, signal: AbortSignal) {
   } finally {
     source.close()
   }
-  if (!fs.existsSync(databaseFile())) {
-    need(
-      !fs.existsSync(databaseFile() + '-wal') && !fs.existsSync(databaseFile() + '-shm'),
-      'Move orphaned WAL and SHM files aside with Fleet stopped',
-    )
-    transaction(() => {})
-  }
+  // Open a matching profile or initialize a fresh one before the safety snapshot.
+  transaction(() => {})
   const db = maintenance()
   try {
     const version = () => db.prepare('PRAGMA data_version').get()!.data_version
@@ -299,11 +355,15 @@ export async function restore(id: string, signal: AbortSignal) {
     signal.throwIfAborted()
     return runLifecycleWriteTransaction(db, 'restore', () => {
       need(before === version(), 'Profile changed during backup. Retry when idle.')
-      for (const schema of ['main', 'saved']) {
+      for (const schema of ['main', 'saved'] as const) {
         for (const row of db.prepare('SELECT id FROM ' + schema + '.runs').all()) idle(db, String(row.id), schema)
+        checkChatIdle(db, schema)
       }
+      // The whole profile returns to the snapshot: a Run and the conversation
+      // that started it come from the same moment, so nothing is merged.
       const names = [
         'runs',
+        'leader_history',
         'messages',
         'deliveries',
         'mutation_receipts',
@@ -325,7 +385,19 @@ export async function restore(id: string, signal: AbortSignal) {
         'deleted_launches',
         'discarded_requests',
         'retired_revisions',
+        'conversations',
+        'automations',
+        'conversation_items',
+        'automation_schedules',
+        'automation_occurrences',
+        'automation_reports',
+        'conversation_images',
+        'conversation_results',
+        'conversation_attempts',
+        'retired_chat_requests',
       ]
+      // What was removed stays removed, and a used request key stays used.
+      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions', 'retired_chat_requests'])
       for (const schema of ['main', 'saved']) {
         for (const row of db
           .prepare('SELECT name FROM ' + schema + ".sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -336,7 +408,15 @@ export async function restore(id: string, signal: AbortSignal) {
       if (!table(db, 'run_visits')) db.exec(activityTables)
       for (const sql of Object.values(optional)) db.exec(sql)
       rememberRemoved(db)
-      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions'])
+      db.exec(`INSERT OR IGNORE INTO retired_chat_requests
+        SELECT caller,request_id FROM main.conversation_items WHERE request_id IS NOT NULL`)
+      // An input that already had its turn must not run again from an older queue.
+      const hadTurn = table(db, 'conversation_items', 'saved')
+        ? db
+            .prepare(`SELECT s.id,s.conversation_id FROM saved.conversation_items s
+              JOIN main.conversation_items m ON m.id=s.id WHERE s.attempt_id IS NULL AND m.attempt_id IS NOT NULL`)
+            .all()
+        : []
       for (const name of names.slice().reverse()) if (!merge.has(name)) db.exec('DELETE FROM main.' + name)
       for (const name of names) {
         if (!table(db, name, 'saved') || name === 'run_viewers') continue
@@ -344,8 +424,36 @@ export async function restore(id: string, signal: AbortSignal) {
           (merge.has(name) ? 'INSERT OR IGNORE' : 'INSERT') + ' INTO main.' + name + ' SELECT * FROM saved.' + name,
         )
       }
+      // Keep the original route for receipt matching, never its native session:
+      // it may hold later turns than the snapshot. The owner resumes each one.
+      db.exec('UPDATE conversations SET paused=1,session=NULL')
+      // Neither resuming a chat nor restoring an older grant may reauthorize a rule.
+      db.exec('UPDATE automations SET revoked=1')
+      db.exec(`UPDATE automation_occurrences SET outcome='rejected',detail='restored',finished_at=unixepoch()*1000
+        WHERE outcome='checking'`)
+      // Item sequences order the timeline and the read position. Never reuse one.
+      if (table(db, 'conversation_items', 'saved'))
+        db.exec(`INSERT INTO main.sqlite_sequence(name,seq)
+            SELECT name,seq FROM saved.sqlite_sequence WHERE name='conversation_items'
+            AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name='conversation_items');
+          UPDATE main.sqlite_sequence SET seq=max(seq,coalesce((SELECT seq FROM saved.sqlite_sequence
+            WHERE name='conversation_items'),0)) WHERE name='conversation_items'`)
+      for (const input of hadTurn) {
+        const attempt = generateId('attempt')
+        db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
+          VALUES(?,?,?,?,?,'abandoned')`).run(
+          attempt,
+          input.conversation_id,
+          input.id,
+          process.pid,
+          new Date().toISOString(),
+        )
+        db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, input.id)
+      }
+      need(!db.prepare('PRAGMA main.foreign_key_check').get(), 'Invalid restored references')
       db.exec(`DELETE FROM deleted_launches WHERE (home,launch_key) IN (SELECT home,launch_key FROM runs WHERE launch_key IS NOT NULL);
-        DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts)`)
+        DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts);
+        DELETE FROM retired_chat_requests WHERE (caller,request_id) IN (SELECT caller,request_id FROM conversation_items)`)
       db.exec('UPDATE runs SET revision=max(revision,coalesce((SELECT max(revision) FROM retired_revisions),0))+1')
       return { restored: id, safety: safety?.id }
     })

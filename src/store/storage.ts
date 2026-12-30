@@ -12,6 +12,7 @@ import {
   rememberRemoved,
   restore,
   snapshot,
+  checkChatIdle,
   table,
 } from './db/backups.ts'
 import { databaseFile, query, transaction } from './db/orchestration-connection.ts'
@@ -87,6 +88,7 @@ function remove(db: DatabaseSync, id: string) {
     'Archive this conversation before deleting it',
   )
   idle(db, id)
+  checkChatIdle(db, 'main', id)
   rememberRemoved(db, id)
   for (const name of ['archived_runs', 'run_visits', 'run_viewers', 'thread_read_positions', 'deliveries']) {
     if (table(db, name)) db.prepare('DELETE FROM ' + name + ' WHERE run_id=?').run(id)
@@ -166,7 +168,7 @@ export async function storage(ws: Workspace, args: Fields, signal: AbortSignal) 
         ...backupStatus(),
       }
     case 'backup':
-      return snapshot('manual')
+      return snapshot('manual', signal)
     case 'backups':
       return backups()
     case 'restore':

@@ -1,14 +1,14 @@
 import fs from 'node:fs'
 import { databaseFile, query } from '../src/store/db/orchestration-connection.ts'
 import { folderHome, workspace } from '../src/store/workspace.ts'
-import { conversationClient } from '../src/runtime/rpc/conversation.ts'
-import { edit, save as saveRun } from '../src/store/store.ts'
+import { runClient } from '../src/runtime/rpc/run.ts'
+import { managedLeader, edit, save as saveRun } from '../src/store/store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { visibleWidth } from '@earendil-works/pi-tui'
-import { repo, testFolder } from './helpers.ts'
+import { emptyRun, repo, testFolder } from './helpers.ts'
 import { workspaceUsage } from '../src/store/usage.ts'
 import { usageHistory } from '../src/tui/usage-history.ts'
 
@@ -16,9 +16,18 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
   const { tmp } = testFolder(t)
   const ws = { root: tmp, home: tmp, repository: false }
   const date = (day: number) => new Date(2026, 2, day, 0, 5).toISOString()
-  const agent = { tool: 'codex', model: 'default' }
+  const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai', model: 'default' }
   const attempt = { agent, actual: 'gpt', startedAt: date(10), tokens: 300 }
-  const state = { updated: date(10), tasks: [], audits: [], leader: { agent, attempts: [attempt] } }
+  const state = {
+    ...emptyRun(tmp, 'demo'),
+    leader: {
+      id: 'leader' as const,
+      goal: 'Coordinate',
+      state: 'idle' as const,
+      agent,
+      attempts: [{ id: 'turn', ...attempt }],
+    },
+  }
   function save(name: string, fields: object) {
     const dir = path.join(tmp, name)
     saveRun(dir, { ...state, name, ...fields })
@@ -132,20 +141,23 @@ test('project and global history isolate same-named Runs, refresh changed attemp
   const other = path.join(tmp, 'other', 'repo')
   fs.mkdirSync(other, { recursive: true })
   const second = workspace(other)
-  const client = conversationClient(ws)
+  const client = runClient(ws)
   assert.deepEqual(await client.usage('global'), { samples: [], skipped: 0 })
   assert.equal(fs.existsSync(databaseFile()), false)
   const startedAt = new Date().toISOString()
-  const agent = { tool: 'codex', provider: 'openai' }
+  const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
   function add(home: typeof ws, tokens: number) {
     const dir = path.join(home.home, 'demo')
     fs.mkdirSync(home.home, { recursive: true })
     saveRun(dir, {
-      name: 'demo',
-      root: home.root,
-      tasks: [],
-      audits: [],
-      leader: { agent, attempts: [{ agent, startedAt, tokens, id: 'turn' }] },
+      ...emptyRun(home.root, 'demo'),
+      leader: {
+        id: 'leader',
+        goal: 'Coordinate',
+        state: 'idle',
+        agent,
+        attempts: [{ agent, startedAt, tokens, id: 'turn' }],
+      },
     })
     return dir
   }
@@ -175,6 +187,7 @@ test('project and global history isolate same-named Runs, refresh changed attemp
   page.handle('s')
   assert.match(page.render(100)!, /Project · 365d · 120/)
   edit(dir, (s) => {
+    assert.ok(s.leader)
     const first = s.leader.attempts[0]
     first.tokens = 130
     s.leader.attempts.push({ ...first, id: 'retry', tokens: 5 })
@@ -191,7 +204,7 @@ test('project and global history isolate same-named Runs, refresh changed attemp
     0,
   )
   edit(dir, (s) => {
-    s.leader.attempts[0].evidence = 'mismatch'
+    managedLeader(s).attempts[0].evidence = 'mismatch'
   })
   assert.deepEqual(
     workspaceUsage(ws).samples.map((r) => r.tokens),
@@ -236,16 +249,19 @@ test('linked worktrees share one project while same-named folder and Git Runs st
   git(cwd, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
   const worktree = workspace(linked)
   assert.equal(worktree.home, ws.home)
-  const agent = { tool: 'codex' }
+  const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
   const startedAt = new Date().toISOString()
   function add(home: string, root: string, name: string) {
     fs.mkdirSync(home, { recursive: true })
     saveRun(path.join(home, name), {
-      root,
-      name,
-      tasks: [],
-      audits: [],
-      leader: { agent, attempts: [{ agent, tokens: 10, startedAt }] },
+      ...emptyRun(root, name),
+      leader: {
+        id: 'leader',
+        goal: 'Coordinate',
+        state: 'idle',
+        agent,
+        attempts: [{ id: 'turn', agent, tokens: 10, startedAt }],
+      },
     })
   }
   add(worktree.home, worktree.root, 'branch')
@@ -303,7 +319,7 @@ test('native history counts responses once across Fleet, archive copies, partial
   const { tmp, cwd } = repo(t)
   const { zstdCompressSync } = await import('node:zlib')
   const ws = workspace(cwd),
-    client = conversationClient(ws)
+    client = runClient(ws)
   const timestamp = new Date().toISOString()
   const sessions = path.join(tmp, '.codex', 'sessions')
   const archived = path.join(tmp, '.codex', 'archived_sessions')
@@ -332,14 +348,17 @@ test('native history counts responses once across Fleet, archive copies, partial
     path.join(archived, 'rollout-2.jsonl.zst'),
     zstdCompressSync(start('two') + call('resp') + call('new')),
   )
-  const agent = { tool: 'codex', provider: 'openai' }
+  const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
   fs.mkdirSync(ws.home, { recursive: true })
   saveRun(path.join(ws.home, 'demo'), {
-    root: cwd,
-    name: 'demo',
-    tasks: [],
-    audits: [],
-    leader: { agent, attempts: [{ agent, id: 'a', session: 'one', tokens: 500, startedAt: timestamp }] },
+    ...emptyRun(cwd, 'demo'),
+    leader: {
+      id: 'leader',
+      goal: 'Coordinate',
+      state: 'idle',
+      agent,
+      attempts: [{ agent, id: 'a', session: 'one', tokens: 500, startedAt: timestamp }],
+    },
   })
   const total = async () => (await client.usage()).samples.reduce((n, r) => n + r.tokens, 0)
   assert.equal(await total(), 30)
@@ -347,7 +366,7 @@ test('native history counts responses once across Fleet, archive copies, partial
   assert.deepEqual(first.samples.map((s) => s.role).sort(), ['External', 'Leader'])
   assert.ok(first.samples.every((s) => s.model === 'actual'))
   edit(path.join(ws.home, 'demo'), (s) => {
-    s.leader.attempts[0].agent = { tool: 'native', provider: 'openai', vendor: 'openai' }
+    managedLeader(s).attempts[0].agent = { tool: 'native', provider: 'openai', vendor: 'openai' }
   })
   assert.equal(await total(), 30)
   const cache = path.join(tmp, '.coding-fleet', 'usage-v1.json')
@@ -406,7 +425,7 @@ test('external Claude, Pi and OpenCode data use native accounting and project bo
   fs.mkdirSync(child, { recursive: true })
   const other = path.join(tmp, 'another')
   fs.mkdirSync(other)
-  const client = conversationClient(workspace(cwd))
+  const client = runClient(workspace(cwd))
   const write = (dir: string, rows: object[]) => {
     const folder = path.join(tmp, dir)
     fs.mkdirSync(folder, { recursive: true })

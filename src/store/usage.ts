@@ -1,8 +1,9 @@
+import { runMetadata, type RunHistoryRow } from './db/runs/leader-attempts.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Fields, Run, Attempt } from '../types.ts'
+import type { Run, Attempt } from '../types.ts'
 import { query } from './db/orchestration-connection.ts'
 import { loadTasks } from './db/tasks/task-store.ts'
 import type { nativeUsage, NativeReport } from './native-usage.ts'
@@ -102,7 +103,9 @@ export function workspaceUsage(
   // Never add Fleet's receipt on top of the same native session.
   query((db) => {
     const homes = projects(db, ws)
-    for (const row of db.prepare('SELECT id,home,directory,name,metadata FROM runs').iterate() as Iterable<Fields>) {
+    for (const row of db
+      .prepare('SELECT id,home,directory,name,metadata,history_count FROM runs')
+      .iterate() as Iterable<RunHistoryRow & { home: string; directory: string; name: string }>) {
       const home = homes.get(row.home)
       let local = false
       if (home) {
@@ -113,9 +116,9 @@ export function workspaceUsage(
         }
         if (!local && !global) skipped++
       }
-      let state: Run
+      let state: Pick<Run, 'root' | 'audits' | 'leader' | 'tasks'>
       try {
-        state = { ...JSON.parse(row.metadata), tasks: loadTasks(db, row.id) }
+        state = { ...runMetadata(db, row), tasks: loadTasks(db, row.id) }
         if (
           !Array.isArray(state.audits) ||
           state.audits.some((a) => !a?.id) ||

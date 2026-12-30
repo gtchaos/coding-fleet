@@ -1,3 +1,4 @@
+import type { conversationScreen } from './conversations.ts'
 import type { Input } from '@earendil-works/pi-tui'
 import type { TokenUsage } from '../../agents/usage.ts'
 import { chatReadOnly } from '../../orchestration/leader.ts'
@@ -36,7 +37,7 @@ export const emptyView = (agent?: Route): View => ({
       effort: agent?.effort ? '~' + agent.effort : '?',
       state: 'ready',
       tokens: '?',
-      goal: 'Enter a message to start a new Run',
+      goal: 'Enter a message to start a conversation',
     },
   ],
 })
@@ -61,7 +62,8 @@ interface Start {
   cmd: string
   dir: string
   options: Fields
-  catalog: Partial<Pick<Catalog, 'permissions'>> & Pick<Catalog, 'names' | 'prior' | 'access'>
+  catalog: Partial<Pick<Catalog, 'workMode' | 'permissions' | 'hasConversations'>> &
+    Pick<Catalog, 'names' | 'prior' | 'access'>
   draftAgent?: Route
   saved?: { state: Run; next: View }
 }
@@ -74,7 +76,7 @@ export class DashboardState {
   readonly repo: string
   readonly cmd: string
 
-  // The Run on screen. A blank chat has no directory yet.
+  // Only a Run has a directory. A saved Conversation has a thread instead.
   dir: string
   options: Fields
   catalog: Start['catalog']
@@ -86,6 +88,13 @@ export class DashboardState {
 
   // The selected participant and the conversation open for it. No conversation means the roster.
   index = 0
+  thread?: ReturnType<typeof conversationScreen>
+  get blank() {
+    return !this.dir && !this.thread
+  }
+  get startsConversation() {
+    return this.blank && !this.options.members && !this.options.publish
+  }
   chat = ''
   conversations = new Map<string, Conversation>()
   activeChat: Conversation | undefined
@@ -108,7 +117,7 @@ export class DashboardState {
   navigation = 0
   /** Counts key presses, for work that any later key makes unwanted. */
   inputSequence = 0
-  /** The navigation a first message was sent from, until its Run opens. */
+  /** The navigation a first message was sent from, until its thread opens. */
   opening: number | undefined
   /** A native CLI has the terminal. */
   attaching = false

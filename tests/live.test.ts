@@ -1,3 +1,4 @@
+import { conversations } from '../src/store/db/conversations.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -6,18 +7,17 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
-import { chatHost } from '../src/orchestration/chat.ts'
+import { readManaged, repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
+import { conversationHost } from '../src/orchestration/conversation.ts'
 import { claimSession } from '../src/orchestration/session.ts'
 import { workspace } from '../src/store/workspace.ts'
-import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { version } from '../src/paths.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { observe, route } from '../src/agents/agents.ts'
 import { leaderPrompt, chatSendLeader, leaderBlockReason, send, wake } from '../src/orchestration/leader.ts'
 import { connectLeader } from '../src/orchestration/leader-host.ts'
 import { control } from '../src/orchestration/workers.ts'
-import { edit, read } from '../src/store/store.ts'
+import { managedLeader, edit, read } from '../src/store/store.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
 import { updateActivity } from '../src/store/db/runs/activity.ts'
@@ -285,6 +285,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   fs.writeFileSync(liveLog, JSON.stringify({ type: 'session', sid }) + '\n')
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid!
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'running'
     s.leader.attempts.push({
       id: 'stale-run',
@@ -308,9 +309,9 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   // 2. Stopping a stale leader marks userStopped + blocked; autonomous send/wake stay refused,
   //    while human chatSendLeader unblocks and resumes cleanly.
   control(dir, 'leader', { attempt: 'stale-run' }, 'stop')
-  assert.equal(read(dir).leader.state, 'blocked')
-  assert.equal(read(dir).leader.userStopped, true)
-  assert.equal(read(dir).leader.attempts.at(-1).evidence, 'confirmed')
+  assert.equal(readManaged(dir).leader.state, 'blocked')
+  assert.equal(readManaged(dir).leader.userStopped, true)
+  assert.equal(readManaged(dir).leader.attempts.at(-1)!.evidence, 'confirmed')
   assert.equal(leaderBlockReason(view(dir, 'leader').tasks[0]), undefined)
   assert.throws(() => send(dir, 'leader', 'blocked cli'), /Leader paused/)
 
@@ -326,7 +327,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
 
   // Even if an older persisted run had `evidence:'unverified'`, chatSendLeader + wake resumes the prior confirmed session.
   edit(dir, (s) => {
-    s.leader.attempts.at(-1).evidence = 'unverified'
+    managedLeader(s).attempts.at(-1)!.evidence = 'unverified'
   })
   const prevPath = process.env.PATH
   process.env.PATH = r.env.PATH
@@ -334,17 +335,18 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
     process.env.PATH = prevPath
   })
   chatSendLeader(dir, 'keep going')
-  assert.equal(read(dir).leader.state, 'idle')
-  assert.equal(read(dir).leader.userStopped, undefined)
+  assert.equal(readManaged(dir).leader.state, 'idle')
+  assert.equal(readManaged(dir).leader.userStopped, undefined)
   const woken = await wake(dir)
   assert.equal(woken.lastTurn, 'passed')
-  assert.equal(read(dir).leader.attempts.at(-1).session, sid)
+  assert.equal(readManaged(dir).leader.attempts.at(-1)!.session, sid)
 
   // 3. Stale leader can be continued directly from chat without manual `s -> y` first.
   const deadPid2 = spawnSync(process.execPath, ['-e', '']).pid!
   const staleLog2 = path.join(dir, 'live-stale-2.log')
   fs.writeFileSync(staleLog2, JSON.stringify({ type: 'session', sid }) + '\n')
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'running'
     s.leader.attempts.push({
       id: 'stale-run-2',
@@ -364,35 +366,22 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   assert.equal(view(dir, 'leader').tasks[0].state, 'stale')
   assert.equal(leaderBlockReason(view(dir, 'leader').tasks[0]), undefined)
   chatSendLeader(dir, 'recover directly')
-  assert.equal(read(dir).leader.state, 'idle')
-  assert.equal(read(dir).leader.attempts.at(-1).state, 'interrupted')
+  assert.equal(readManaged(dir).leader.state, 'idle')
+  assert.equal(readManaged(dir).leader.attempts.at(-1)!.state, 'interrupted')
 
   // 4. Hard blocks (login_required, quota_exhausted, mismatch) remain strictly read-only and refused.
-  for (const [patch, pattern] of [
-    [
-      (s: any) => {
-        s.leader.state = 'blocked'
-        s.leader.attempts.at(-1).failure = 'login_required'
-      },
-      /Sign in locally/,
-    ],
-    [
-      (s: any) => {
-        s.leader.state = 'blocked'
-        s.leader.attempts.at(-1).failure = 'quota_exhausted'
-      },
-      /Quota exhausted/,
-    ],
-    [
-      (s: any) => {
-        s.leader.state = 'blocked'
-        s.leader.attempts.at(-1).failure = undefined
-        s.leader.attempts.at(-1).evidence = 'mismatch'
-      },
-      /Session conflict/,
-    ],
+  for (const [failure, pattern] of [
+    ['login_required', /Sign in locally/],
+    ['quota_exhausted', /Quota exhausted/],
+    ['mismatch', /Session conflict/],
   ] as const) {
-    edit(dir, patch)
+    edit(dir, (s) => {
+      const leader = managedLeader(s)
+      leader.state = 'blocked'
+      const attempt = leader.attempts.at(-1)!
+      attempt.failure = failure === 'mismatch' ? undefined : failure
+      if (failure === 'mismatch') attempt.evidence = 'mismatch'
+    })
     assert.match(leaderBlockReason(view(dir, 'leader').tasks[0]) ?? '', pattern)
     assert.throws(() => chatSendLeader(dir, 'should fail'), pattern)
   }
@@ -430,6 +419,7 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
   r.call('run', 'first step', '--agent', 'codex', '-f', 'demo')
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'blocked'
     s.leader.userStopped = true
     s.leader.error = 'user_stopped'
@@ -463,10 +453,10 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
     })
   })
   assert.equal(step, 2)
-  const final = read(dir)
+  const final = readManaged(dir)
   assert.equal(final.leader.state, 'idle')
   assert.equal(final.leader.userStopped, undefined)
-  assert.equal(final.leader.attempts.at(-1).session, sid)
+  assert.equal(final.leader.attempts.at(-1)!.session, sid)
 })
 
 // Holds each turn open until the test creates a file, like a leader that is still thinking.
@@ -506,7 +496,8 @@ const slowCodex = (
     const answer=${JSON.stringify(answer)}
     const item={type:'agentMessage',phase:answer?'final_answer':'commentary',id:'progress'}
     send({method:'item/started',params:{turnId:id,item}})
-    send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:answer||'working on it'}})
+    for (const delta of answer ? [answer.slice(0,2000),answer.slice(2000)].filter(Boolean) : ['working on it'])
+      send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta}})
     if(!answer) send({method:'item/completed',params:{turnId:id,item:{...item,text:'working on it'}}})
     const timer=setInterval(()=>{
       if(!fs.existsSync(${JSON.stringify(go)})) return
@@ -522,7 +513,6 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   t.after(() => {
     process.env.PATH = previous
   })
-  transaction((db) => db.exec(conversationTables))
   const starts = path.join(r.tmp, 'starts'),
     go = path.join(r.tmp, 'go')
   const answer = 'First ' + '蓝'.repeat(10000) + ' last'
@@ -533,19 +523,21 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   )
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
-  const a = chatHost(ws, 'owner', agent),
-    b = chatHost(ws, 'owner', agent)
+  const a = conversationHost(ws, 'owner', agent),
+    b = conversationHost(ws, 'owner', agent)
   const { conversation } = a.send({ request: 'first', body: 'Hello' })
   try {
     let visible = ''
-    const reply = a.turn(conversation, (text) => {
-      visible += text
-      throw Error('viewer disconnected')
+    const reply = a.turn(conversation, {
+      onDelta(text) {
+        visible += text
+        throw Error('viewer disconnected')
+      },
     })
-    await until(() => b.preview(conversation), 'preview')
+    await until(() => visible === answer, 'complete stream')
+    assert.equal(a.preview(conversation), answer)
     assert.equal(b.preview(conversation), answer.slice(0, 2000))
-    assert.equal(visible, answer)
-    assert.equal(chatHost(ws, 'other', agent).preview(conversation), undefined)
+    assert.equal(conversationHost(ws, 'other', agent).preview(conversation), undefined)
     assert.equal(await b.turn(conversation), undefined)
     const pid = Number(fs.readFileSync(starts, 'utf8'))
     fs.writeFileSync(go, '')
@@ -555,7 +547,7 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
     assert.throws(() => claimSession(r.tmp, 'leader', agent, sid), /already controlled/)
     const next = { conversation, request: 'second', body: 'Again' }
     a.send(next)
-    assert.throws(() => chatHost(ws, 'owner', { ...agent, model: 'other' }).send(next), /route changed/)
+    assert.throws(() => conversationHost(ws, 'owner', { ...agent, model: 'other' }).send(next), /route changed/)
     await assert.rejects(b.turn(conversation), /already controlled/)
     const logs = path.join(r.tmp, '.coding-fleet', 'chat-logs')
     assert.deepEqual(fs.readdirSync(logs), [])
@@ -566,9 +558,12 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
       BEGIN SELECT RAISE(ABORT,'no space'); END`),
     )
     await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(a.preview(conversation), answer)
+    assert.equal(b.preview(conversation), undefined)
     assert.equal(await b.turn(conversation), undefined)
     transaction((db) => db.exec('DROP TRIGGER full'))
     await a.turn(conversation)
+    assert.equal(a.preview(conversation), undefined)
     assert.equal(a.history(conversation)?.at(-1)?.body, answer)
     assert.equal(fs.readFileSync(starts, 'utf8'), `${pid}\n${pid}\n`)
     a.close(conversation)
@@ -595,6 +590,84 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   }
 })
 
+test('host death releases only a pre-submit claim; a submitted chat stays fenced after restart', {
+  timeout: 45000,
+}, async (t) => {
+  const r = testFolder(t)
+  const starts = path.join(r.tmp, 'starts'),
+    ready = path.join(r.tmp, 'ready'),
+    go = path.join(r.tmp, 'go')
+  r.stub('codex', slowCodex(starts, go, ready, 'partial reply'))
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  const ws = workspace(r.cwd),
+    agent = route({ tool: 'codex' })
+  const host = conversationHost(ws, 'owner', agent)
+  const first = { request: 'first', body: 'Send only once' }
+  const receipt = host.send(first)
+  const { conversation } = receipt
+  host.send({ conversation, request: 'second', body: 'Next' })
+  const code = `import {conversationHost} from '${new URL('../src/orchestration/conversation.ts', import.meta.url)}'
+    import {workspace} from '${new URL('../src/store/workspace.ts', import.meta.url)}'
+    const host=conversationHost(workspace(process.cwd()),'owner',${JSON.stringify(agent)})
+    await host.turn(${JSON.stringify(conversation)})`
+  async function crash(phase: string) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: r.cwd,
+      env: r.env,
+      stdio: 'ignore',
+    })
+    const exited = once(child, 'exit')
+    try {
+      await until(() => host.work()[0]?.phase === phase, 'chat phase ' + phase)
+      if (phase === 'submitting') await until(() => host.preview(conversation) === 'partial reply', 'preview')
+      assert.equal(host.recover(), 0)
+      assert.equal(await host.turn(conversation), undefined)
+    } finally {
+      child.kill('SIGKILL')
+      await exited
+    }
+    assert.equal(conversationHost(ws, 'other', agent).recover(), 0)
+    assert.equal(host.work()[0]?.phase, phase)
+  }
+  await crash('claimed')
+  transaction((db) =>
+    db.exec(`UPDATE conversations SET paused=1;
+    CREATE TRIGGER full BEFORE UPDATE OF attempt_id ON conversation_items
+    BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  assert.throws(() => host.recover(), /no space/)
+  assert.equal(host.work()[0]?.phase, 'claimed')
+  transaction((db) => db.exec('DROP TRIGGER full'))
+  // A dead controller is recorded whichever model the owner selects now.
+  const otherModel = conversationHost(ws, 'owner', { ...agent, model: 'other' })
+  assert.equal(otherModel.recover(), 1)
+  assert.equal(host.recover(), 0)
+  assert.deepEqual(host.work(), [])
+  transaction((db) => db.exec('UPDATE conversations SET paused=0'))
+  assert.equal(host.work()[0]?.phase, 'queued')
+  assert.equal(fs.existsSync(starts + '.prompts'), false)
+  fs.writeFileSync(ready, '')
+  await crash('submitting')
+  const restarted = conversationHost(ws, 'owner', agent)
+  assert.deepEqual(restarted.send(first), receipt)
+  assert.equal(otherModel.recover(), 1)
+  assert.equal(restarted.recover(), 0)
+  assert.equal(restarted.work()[0]?.phase, 'uncertain')
+  assert.deepEqual(otherModel.work(), [])
+  assert.deepEqual(otherModel.held(), restarted.held())
+  assert.equal(restarted.preview(conversation), undefined)
+  assert.equal(await restarted.turn(conversation), undefined)
+  assert.equal(restarted.history(conversation)?.length, 2)
+  assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"Send only once"\n')
+  assert.deepEqual(fs.readdirSync(path.join(r.tmp, '.coding-fleet', 'chat-logs')), [])
+  otherModel.abandon(otherModel.held()[0])
+  assert.equal(restarted.work()[0]?.phase, 'queued')
+})
+
 test('a live chat never repeats an uncertain submission or silently continues on a replacement thread', async (t) => {
   const r = testFolder(t)
   const previous = process.env.PATH
@@ -602,14 +675,14 @@ test('a live chat never repeats an uncertain submission or silently continues on
   t.after(() => {
     process.env.PATH = previous
   })
-  transaction((db) => db.exec(conversationTables))
   const starts = path.join(r.tmp, 'starts'),
     go = path.join(r.tmp, 'go')
   const stub = slowCodex(starts, go)
   r.stub('codex', stub)
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
-  const a = chatHost(ws, 'owner', agent)
+  const a = conversationHost(ws, 'owner', agent)
+  let held: ReturnType<typeof conversationHost> | undefined
   const { conversation } = a.send({ request: 'first', body: 'One' })
   try {
     fs.writeFileSync(go, '')
@@ -623,18 +696,48 @@ test('a live chat never repeats an uncertain submission or silently continues on
       `require('fs').writeFileSync(${JSON.stringify(wrong)},String(process.pid));` +
         slowCodex(starts, go, '', '', { session: '12345678-1234-1234-1234-123456789abd' }),
     )
+    // A failed cleanup write must remain retryable even while this controller is alive.
+    function blockCleanup() {
+      transaction((db) =>
+        db.exec(`CREATE TRIGGER full BEFORE UPDATE OF phase ON conversation_attempts
+        WHEN NEW.phase IN ('released','uncertain')
+        BEGIN SELECT RAISE(ABORT,'no space'); END`),
+      )
+    }
+    blockCleanup()
+    await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(a.work()[0].phase, 'claimed')
+    transaction((db) => db.exec('DROP TRIGGER full'))
     await assert.rejects(a.turn(conversation), /Unconfirmed chat session/)
+    assert.equal(a.work()[0].phase, 'queued')
     await until(() => !running(Number(fs.readFileSync(wrong, 'utf8'))), 'mismatched child to exit')
     assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n')
     r.stub('codex', slowCodex(starts, go, '', '', { loseReply: true }))
-    await assert.rejects(a.turn(conversation), /reconciliation/)
-    const b = chatHost(ws, 'owner', agent)
+    blockCleanup()
+    await assert.rejects(a.turn(conversation), /no space/)
+    assert.equal(a.work()[0].phase, 'submitting')
+    await assert.rejects(a.turn(conversation), /no space/)
+    transaction((db) => db.exec('DROP TRIGGER full'))
+    await assert.rejects(a.turn(conversation), /unconfirmed/)
+    const b = conversationHost(ws, 'owner', agent)
+    held = b
     assert.equal(b.work()[0]?.phase, 'uncertain')
     assert.equal(await b.turn(conversation), undefined)
     assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n"Two"\n')
     assert.equal(b.history(conversation)?.length, 3)
+    // Once the owner abandons the turn, the same session answers the next input only.
+    b.send({ conversation, request: 'third', body: 'Three' })
+    b.abandon({ conversation, attempt: b.work()[0].attempt! })
+    r.stub('codex', stub)
+    await b.turn(conversation)
+    assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"One"\n"Two"\n"Three"\n')
+    assert.deepEqual(
+      b.history(conversation)?.map((item) => item.phase ?? item.from),
+      ['settled', 'agent', 'abandoned', 'settled', 'agent'],
+    )
   } finally {
     a.close(conversation)
+    held?.close(conversation)
   }
 })
 
@@ -647,19 +750,20 @@ const running = (pid: number) => {
   }
 }
 
-test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace removes a marker', {
-  skip: !typesKeys,
-  timeout: 30000,
-}, async (t) => {
-  const r = repo(t),
-    go = path.join(r.tmp, 'go'),
-    starts = path.join(r.tmp, 'starts')
-  r.stub('codex', slowCodex(starts, go))
-  const mock = path.join(r.tmp, 'mock.mjs')
-  // Replace only Pi's native clipboard in the TUI process. Never touch the developer's clipboard.
-  fs.writeFileSync(
-    mock,
-    `
+for (const mode of ['Run', 'Conversation'])
+  test(mode + ' Ctrl+V attaches screenshots to only their own Codex turn and Backspace removes a marker', {
+    skip: !typesKeys,
+    timeout: 30000,
+  }, async (t) => {
+    const r = repo(t),
+      go = path.join(r.tmp, 'go'),
+      starts = path.join(r.tmp, 'starts')
+    r.stub('codex', slowCodex(starts, go))
+    const mock = path.join(r.tmp, 'mock.mjs')
+    // Replace only Pi's native clipboard in the TUI process. Never touch the developer's clipboard.
+    fs.writeFileSync(
+      mock,
+      `
     import {registerHooks} from 'node:module'
     const source="let reads=0; export const getNativeClipboard=()=>({getImage:async()=>++reads<=4?Buffer.from('${png}','base64'):null,getText:async()=>'literal [Image #1]'})"
     registerHooks({resolve(name,ctx,next){
@@ -667,62 +771,75 @@ test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace rem
         return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(source)}
       return next(name,ctx)
     }})`,
-  )
-  const s = openScreen('node --import "' + mock + '" "' + cli + '"', 120, 24, {
-    cwd: r.cwd,
-    env: { ...r.env, TERM: 'xterm' },
+    )
+    const s = openScreen('node --import "' + mock + '" "' + cli + '"', 120, 24, {
+      cwd: r.cwd,
+      env: { ...r.env, TERM: 'xterm' },
+    })
+    t.after(() => s.child.kill())
+    await s.see('Ask a question')
+    s.type((mode === 'Run' ? '@leader ' : '') + '\x16\x16')
+    await s.see('[Image #2]')
+    s.type('\x7f')
+    await s.see(/^(?![\s\S]*Image #2)[\s\S]*\[Image #1\]/)
+    assert.deepEqual(r.call('list'), [])
+    s.type(' 对比\x16')
+    await s.see('对比[Image #2]')
+    s.type('\r')
+    await s.see('Agent permissions for new chats')
+    s.type('\x1b')
+    await s.see('对比[Image #2]')
+    s.type('\r')
+    await s.see('Enter save and send')
+    s.type('\x1b[B\r')
+    await s.see('working on it')
+    const turns = () =>
+      fs
+        .readFileSync(starts + '.inputs', 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    const [prompt, ...images] = turns()[0]
+    assert.match(prompt.text, /\[Image #1\] 对比\[Image #2\]/)
+    assert.equal(images.length, 2)
+    for (const image of images) {
+      if (mode === 'Run') {
+        assert.equal(image.type, 'localImage')
+        assert.equal(fs.readFileSync(image.path, 'base64'), png)
+        assert.equal(fs.statSync(image.path).mode & 0o077, 0)
+      } else assert.deepEqual(image, { type: 'image', url: 'data:image/png;base64,' + png })
+    }
+    if (mode === 'Run') assert.notEqual(images[0].path, images[1].path)
+    s.type('@leader\x16')
+    await s.see('@leader [Image #1]')
+    s.type('\t')
+    await s.see('You · waiting')
+    fs.writeFileSync(go, '')
+    await s.see('finished turn-2')
+    assert.equal(turns()[1].length, 2)
+    if (mode === 'Run') assert.notEqual(turns()[1][1].path, images[0].path)
+    else assert.deepEqual(turns()[1][1], images[0])
+    s.type('\x16')
+    await s.see('literal [Image #1]')
+    s.type('\r')
+    await s.see('finished turn-3')
+    assert.equal(turns()[2].length, 1)
+    s.type('\x04')
+    assert.equal(await s.exited, 0)
+    if (mode === 'Run') {
+      const state = r.call('history')
+      assert.doesNotMatch(JSON.stringify(state), new RegExp(png.slice(0, 15)))
+      assert.equal(state.mail[0].body, '[Image #1] 对比[Image #2]')
+      return
+    }
+    const chat = conversations(workspace(r.cwd), 'owner')
+    const messages = chat.history(chat.list()[0].conversation)!
+    assert.doesNotMatch(JSON.stringify(messages), new RegExp(png.slice(0, 15)))
+    assert.equal(messages[0].body, '[Image #1] 对比[Image #2]')
+    assert.deepEqual(messages[0].images, [1, 2])
+    assert.equal(chat.list().length, 1)
+    assert.deepEqual(r.call('list'), [])
   })
-  t.after(() => s.child.kill())
-  await s.see('Ask a question')
-  s.type('\x16\x16')
-  await s.see('[Image #2]')
-  s.type('\x7f')
-  await s.see(/^(?![\s\S]*Image #2)[\s\S]*\[Image #1\]/)
-  assert.deepEqual(r.call('list'), [])
-  s.type(' 对比\x16')
-  await s.see('对比[Image #2]')
-  s.type('\r')
-  await s.see('Agent permissions for new chats')
-  s.type('\x1b')
-  await s.see('对比[Image #2]')
-  s.type('\r')
-  await s.see('Enter save and send')
-  s.type('\x1b[B\r')
-  await s.see('working on it')
-  const turns = () =>
-    fs
-      .readFileSync(starts + '.inputs', 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line))
-  const [prompt, ...images] = turns()[0]
-  assert.match(prompt.text, /\[Image #1\] 对比\[Image #2\]/)
-  assert.equal(images.length, 2)
-  for (const image of images) {
-    assert.equal(image.type, 'localImage')
-    assert.equal(fs.readFileSync(image.path, 'base64'), png)
-    assert.equal(fs.statSync(image.path).mode & 0o077, 0)
-  }
-  assert.notEqual(images[0].path, images[1].path)
-  s.type('@leader\x16')
-  await s.see('@leader [Image #1]')
-  s.type('\t')
-  await s.see('You · waiting')
-  fs.writeFileSync(go, '')
-  await s.see('finished turn-2')
-  assert.equal(turns()[1].length, 2)
-  assert.notEqual(turns()[1][1].path, images[0].path)
-  s.type('\x16')
-  await s.see('literal [Image #1]')
-  s.type('\r')
-  await s.see('finished turn-3')
-  assert.equal(turns()[2].length, 1)
-  s.type('\x04')
-  assert.equal(await s.exited, 0)
-  const state = r.call('history')
-  assert.doesNotMatch(JSON.stringify(state), new RegExp(png.slice(0, 15)))
-  assert.equal(state.mail[0].body, '[Image #1] 对比[Image #2]')
-})
 
 test('a cold start keeps the first message above progress on the same row through completion', {
   skip: !typesKeys,
@@ -952,7 +1069,7 @@ test('local shell Tab, /ps and Ctrl+C leave a live leader turn and its mailbox a
   })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
-  screen.type('ordinary request\r')
+  screen.type('@leader ordinary request\r')
   await screen.see('working on it')
   screen.type('!printf "private_%s\\n" output; sleep 15\t')
   const draft = await screen.see('Shell · Enter run locally')
@@ -1034,7 +1151,8 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   screen.type('草稿')
   await screen.see('草稿')
   fs.writeFileSync(go, '')
-  const done = await screen.see('  finished turn-2')
+  // The final text can reach the terminal before the turn settles and releases its controls.
+  const done = await screen.see(/^(?![\s\S]*• Streaming)[\s\S]*  finished turn-2/)
   assert.match(done, /❯ hello[\s\S]*finished turn-1[\s\S]*❯ follow up[\s\S]*finished turn-2[\s\S]*草稿/)
   assert.equal(done.match(/follow up/g)?.length, 1)
   assert.doesNotMatch(done, /You · waiting|Tab to queue|F2 to view/)
@@ -1079,15 +1197,16 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const first = open()
   t.after(() => first.child.kill())
   await first.see('Ask a question')
-  first.type('build it\r')
+  first.type('@leader build it\r')
   assert.match(await first.see('working on it'), /· working on it/)
   first.type('\x04')
   assert.equal(await first.exited, 0)
   assert.match(first.raw(), /The leader keeps working/)
   const name = r.call('list')[0].run,
     dir = path.join(r.cwd, '.git/fleet-node', name)
-  const { owner, pid, id } = read(dir).leader.attempts[0]
-  assert.equal(read(dir).leader.state, 'running')
+  const { owner, pid, id } = readManaged(dir).leader.attempts[0]
+  assert.ok(owner && pid)
+  assert.equal(readManaged(dir).leader.state, 'running')
 
   // A new dashboard must not claim the running turn until the user resumes it.
   assert.ok(first.raw().includes('fleet --resume ' + name + ' to return'))
@@ -1096,7 +1215,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const blank = await second.see('Ask a question')
   assert.doesNotMatch(blank, /build it|working on it|Working \(/)
   assert.equal(r.call('list').length, 1)
-  assert.equal(read(dir).leader.attempts[0].owner, owner)
+  assert.equal(readManaged(dir).leader.attempts[0].owner, owner)
   second.type('/resume\r')
   await second.see('Open a run')
   second.type('\r')
@@ -1109,14 +1228,14 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.doesNotMatch(busy, /no plan yet/)
   second.type('\x04')
   assert.equal(await second.exited, 0)
-  assert.deepEqual([read(dir).leader.state, read(dir).leader.attempts.length], ['running', 1])
+  assert.deepEqual([readManaged(dir).leader.state, readManaged(dir).leader.attempts.length], ['running', 1])
 
   fs.writeFileSync(go, '')
-  await until(() => read(dir).leader.attempts.length === 2 && read(dir).leader.state === 'idle')
-  const s = read(dir)
+  await until(() => readManaged(dir).leader.attempts.length === 2 && readManaged(dir).leader.state === 'idle')
+  const s = readManaged(dir)
   assert.equal(s.leader.attempts[0].id, id)
   assert.deepEqual(
-    s.leader.attempts.map((run: { state: string }) => run.state),
+    s.leader.attempts.map((run) => run.state),
     ['passed', 'passed'],
   )
   assert.deepEqual(
@@ -1162,7 +1281,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.match(done, /Nothing is running\. Your move\./)
   third.type('\x04')
   assert.equal(await third.exited, 0)
-  assert.equal(read(dir).leader.attempts.length, 2)
+  assert.equal(readManaged(dir).leader.attempts.length, 2)
   assert.equal(
     fs
       .readFileSync(starts + '.prompts', 'utf8')
@@ -1185,19 +1304,20 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('build it\r')
+  s.type('@leader build it\r')
   await s.see('working on it')
   s.type('\x04')
   await s.exited
   const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
-  const { owner } = read(dir).leader.attempts[0]
+  const { owner } = readManaged(dir).leader.attempts[0]
+  assert.ok(owner)
   r.call('stop', 'leader')
-  await until(() => read(dir).leader.state === 'blocked' && !running(owner))
-  const { leader } = read(dir)
+  await until(() => readManaged(dir).leader.state === 'blocked' && !running(owner))
+  const { leader } = readManaged(dir)
   assert.equal(leader.userStopped, true)
   assert.equal(leader.attempts[0].state, 'interrupted')
   r.call('wake')
-  assert.equal(read(dir).leader.attempts.length, 1)
+  assert.equal(readManaged(dir).leader.attempts.length, 1)
 })
 
 test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next message', {
@@ -1213,7 +1333,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('build it\r')
+  s.type('@leader build it\r')
   const first = await s.see('working on it')
   assert.match(first, /Working \((?:[1-9]\d*s · )?esc to interrupt\)/)
   const cursor = s.cursor()
@@ -1234,29 +1354,32 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   assert.match(stopped, /Local · Running/)
   s.type('\x03')
   await s.see('Local · Interrupted')
-  await until(() => read(dir).leader.state === 'blocked')
-  assert.deepEqual([read(dir).leader.userStopped, read(dir).leader.attempts[0].state], [true, 'interrupted'])
+  await until(() => readManaged(dir).leader.state === 'blocked')
+  assert.deepEqual(
+    [readManaged(dir).leader.userStopped, readManaged(dir).leader.attempts[0].state],
+    [true, 'interrupted'],
+  )
   // Esc with nothing running does nothing, and the next message continues the same session.
   s.type('\x1b')
   await wait(200) // Typed at once, Esc and a letter would read as Alt and that letter.
   s.type('go on\r')
   await s.see('❯ go on')
-  await until(() => read(dir).leader.attempts.length === 2 && read(dir).leader.state === 'running')
+  await until(() => readManaged(dir).leader.attempts.length === 2 && readManaged(dir).leader.state === 'running')
   await until(() => fs.readFileSync(starts, 'utf8').trim().split('\n').length === 2)
   s.type('half a thought')
   await s.see('half a thought')
   // Ctrl+C backs out one step at a time: the draft, then the turn, then the dashboard.
   s.type('\x03')
   await s.see('Ask Fleet anything')
-  assert.equal(read(dir).leader.state, 'running')
+  assert.equal(readManaged(dir).leader.state, 'running')
   s.type('\x03')
   await s.see('Interrupted · send a message to continue')
-  await until(() => read(dir).leader.state === 'blocked')
+  await until(() => readManaged(dir).leader.state === 'blocked')
   s.type('\x03')
   await s.see('Press Ctrl+C again to quit')
   s.type('\x03')
   assert.equal(await s.exited, 0)
-  assert.equal(read(dir).leader.attempts[1].session, read(dir).leader.attempts[0].session)
+  assert.equal(readManaged(dir).leader.attempts[1].session, readManaged(dir).leader.attempts[0].session)
 })
 
 test('attach observes the current turn and leaves its only writer running', {
@@ -1271,10 +1394,11 @@ test('attach observes the current turn and leaves its only writer running', {
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('build it\r')
+  s.type('@leader build it\r')
   await s.see('working on it')
   const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
-  const { owner, pid } = read(dir).leader.attempts[0]
+  const { owner, pid } = readManaged(dir).leader.attempts[0]
+  assert.ok(owner && pid)
   s.type('/attach\r')
   await s.see('Observing leader')
   const observer = openScreen('node "' + cli + '" attach', 110, 20, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
@@ -1284,7 +1408,7 @@ test('attach observes the current turn and leaves its only writer running', {
   fs.writeFileSync(path.join(r.tmp, 'go'), '')
   await s.see('finished turn-1')
   assert.equal(await observer.exited, 0)
-  const { leader } = read(dir)
+  const { leader } = readManaged(dir)
   assert.deepEqual([leader.attempts[0].state, leader.attachment], ['passed', undefined])
   assert.match(r.invoke('attach').stderr, /already controlled/)
   s.type('\x04')
@@ -1565,25 +1689,27 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
   })
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
-  s.type('first\r')
+  s.type('@leader first\r')
   await s.see('Allow once')
   s.type('\x18as')
   await s.see('stop leader? y confirm / n cancel')
-  const first = read(dir).leader.gate
+  const first = readManaged(dir).leader.gate
+  assert.ok(first)
   // A queued turn starts when another dashboard answers the first request.
   chatSendLeader(dir, 'second')
   r.call('gates', 'resolve', first, '--message', 'Reject')
   const second = await until(
-    () => read(dir).leader.gate,
+    () => readManaged(dir).leader.gate,
     'next permission request',
     (gate) => !!gate && gate !== first,
     10000,
   )
   s.type('y')
   await s.see('Attempt changed. Refresh first')
-  assert.equal(read(dir).leader.gate, second)
+  assert.ok(second)
+  assert.equal(readManaged(dir).leader.gate, second)
   r.call('gates', 'resolve', second, '--message', 'Reject')
-  await until(() => read(dir).leader.state === 'idle')
+  await until(() => readManaged(dir).leader.state === 'idle')
   s.type('\x1b')
   await s.see('Ask Fleet anything')
   s.type('\x04')
@@ -1614,11 +1740,11 @@ test('under --permissions ask a live leader waits for the decision a person reco
     )
     assert.equal(r.call('status', 'leader').tasks[0].state, 'input_required')
     // The limit covers the agent's work. A person may take longer than the whole turn.
-    assert.equal(read(dir).leader.attempts.at(-1).state, 'running')
+    assert.equal(readManaged(dir).leader.attempts.at(-1)!.state, 'running')
     r.call('gates', 'resolve', gate.id, '--message', choice)
     await exited
-    const { leader, mail } = read(dir),
-      run = leader.attempts.at(-1)
+    const { leader, mail } = readManaged(dir),
+      run = leader.attempts.at(-1)!
     assert.deepEqual(
       [leader.state, leader.gate, run.state, run.answer],
       ['idle', undefined, 'passed', 'the person said ' + decision],
@@ -1657,64 +1783,80 @@ test('a session is handed over only while its leader is idle, and the answer nev
     () => {},
   )
   t.after(() => leader.detach())
-  await until(() => read(dir).leader.state === 'running' && leader.stream.progress, 'the turn to start')
-  const { owner, pid } = read(dir).leader.attempts.at(-1)
+  await until(() => readManaged(dir).leader.state === 'running' && leader.stream.progress, 'the turn to start')
+  const { owner, pid } = readManaged(dir).leader.attempts.at(-1)!
+  assert.ok(owner && pid)
   // The turn keeps its only writer. The caller hears so at once and goes on watching.
   const asked = Date.now()
   assert.equal(await leader.release(), false)
   assert.ok(Date.now() - asked < 3000)
   assert.ok(leader.connected && running(owner) && running(pid))
   fs.writeFileSync(go, '')
-  await until(() => read(dir).leader.state === 'idle', 'the turn to finish')
-  assert.equal(read(dir).leader.attempts.at(-1).answer, 'finished turn-1')
+  // The Runtime commits idle before the host receives the reply and closes the stream.
+  await until(() => !leader.stream.streaming && readManaged(dir).leader.state === 'idle', 'the host to finish the turn')
+  assert.equal(readManaged(dir).leader.attempts.at(-1)!.answer, 'finished turn-1')
   assert.equal(await leader.release(), true)
   assert.equal(leader.connected, false)
   await until(() => !running(owner) && !running(pid), 'the host and its agent to exit')
 })
 
-test('/new keeps the blank chat and draft when an earlier creation finishes late', {
-  skip: !typesKeys,
-  timeout: 30000,
-}, async (t) => {
-  const r = repo(t)
-  r.init()
-  r.stub(
-    'codex',
-    `
+for (const mode of ['Run', 'Conversation'])
+  test('/new keeps the blank chat and draft when creation finishes late for a ' + mode, {
+    skip: !typesKeys,
+    timeout: 30000,
+  }, async (t) => {
+    const r = repo(t)
+    r.init()
+    if (mode === 'Conversation') {
+      const go = path.join(r.tmp, 'go')
+      fs.writeFileSync(go, '')
+      r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
+    } else
+      r.stub(
+        'codex',
+        `
     console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
     console.log(JSON.stringify({type:'turn.completed'}))
   `,
-  )
-  const screen = openScreen(autoChat, 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
-  t.after(() => screen.child.kill())
-  await screen.see('Ask a question')
-  const db = new DatabaseSync(databaseFile())
-  try {
-    db.exec('BEGIN IMMEDIATE')
-    screen.type('start earlier work\r')
-    assert.doesNotMatch(await screen.see('Sending…'), /Queued/)
-    screen.type('/new\rkeep latest draft')
-    assert.doesNotMatch(await screen.see('keep latest draft'), /Sending…|Queued/)
-  } finally {
-    db.close()
-  }
-  const home = path.join(r.cwd, '.git/fleet-node')
-  await until(
-    () => {
-      const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
-      if (!name) return false
-      try {
-        const run = read(path.join(home, name)).leader
-        return run.attempts.length === 1 && run.state === 'idle'
-      } catch {
-        return false
-      }
-    },
-    'background turn',
-    Boolean,
-    15000,
-  )
-  assert.match(await screen.see('keep latest draft'), /Ask a question/)
-  screen.type('\x03\x04')
-  assert.equal(await screen.exited, 0)
-})
+      )
+    const screen = openScreen(autoChat, 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+    t.after(() => screen.child.kill())
+    await screen.see('Ask a question')
+    const db = new DatabaseSync(databaseFile())
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      screen.type((mode === 'Run' ? '@leader ' : '') + 'start earlier work\r')
+      assert.doesNotMatch(await screen.see('Sending…'), /Queued/)
+      screen.type('/new\rkeep latest draft')
+      assert.doesNotMatch(await screen.see('keep latest draft'), /Sending…|Queued/)
+    } finally {
+      db.close()
+    }
+    if (mode === 'Conversation') {
+      const saved = conversations(workspace(r.cwd), 'owner')
+      await until(() => saved.list()[0]?.state === 'idle', 'background reply')
+      const messages = saved.history(saved.list()[0].conversation)!
+      assert.equal(messages[0].body, 'start earlier work')
+      assert.equal(messages[1].from, 'agent')
+    } else {
+      const home = path.join(r.cwd, '.git/fleet-node')
+      await until(
+        () => {
+          const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
+          if (!name) return false
+          try {
+            const run = readManaged(path.join(home, name)).leader
+            return run.attempts.length === 1 && run.state === 'idle'
+          } catch {
+            return false
+          }
+        },
+        'background turn',
+        Boolean,
+        15000,
+      )
+    }
+    assert.match(await screen.see('keep latest draft'), /Ask a question/)
+    screen.type('\x03\x04')
+    assert.equal(await screen.exited, 0)
+  })

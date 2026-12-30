@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import {
   killGroup,
   startAgent,
+  imageData,
   classifyFailure,
   extractTokens,
   permissionQueue,
@@ -13,7 +14,7 @@ import {
   type LiveHooks,
   type OpenLive,
 } from './stream.ts'
-import fs, { readFileSync } from 'node:fs'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -56,6 +57,26 @@ export function toolLabel(name: string, input: Fields | undefined) {
   return label.length > 100 ? label.slice(0, 99) + '…' : label
 }
 
+// Tool availability is fixed at process startup, including resume. A structured reply
+// is only a proposal. No tool request can widen this set or authorize a Run.
+const workersArgs = [
+  '--tools',
+  'Read,Grep,Glob',
+  '--strict-mcp-config',
+  '--disable-slash-commands',
+  '--setting-sources',
+  '',
+  '--append-system-prompt',
+  'Answer questions with kind answer. For requested code changes, propose one self-contained objective with kind work and end your turn. Clarify ambiguity first. Never execute work.',
+  '--json-schema',
+  JSON.stringify({
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind', 'body'],
+    properties: { kind: { type: 'string', enum: ['answer', 'work'] }, body: { type: 'string', minLength: 1 } },
+  }),
+]
+
 const allowOnce = 'allow'
 
 const openLive: OpenLive = async (agent, cwd, env, opts) => {
@@ -69,13 +90,14 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     'stream-json',
     '--verbose',
     '--include-partial-messages',
+    ...(opts.workers ? workersArgs : []),
     ...(agent.model ? ['--model', agent.model] : []),
     ...(agent.effort ? ['--effort', agent.effort] : []),
     // Without the bypass the CLI sends what it would prompt for to its host, as it does for the Agent SDK.
     ...(opts.auto ? ['--permission-mode', 'bypassPermissions'] : ['--permission-prompt-tool', 'stdio']),
     ...(opts.old ? ['--resume', opts.old] : ['--session-id', requested]),
   ]
-  const { child, end } = startAgent(binary, args, cwd, env, opts.signal)
+  const { child, end } = startAgent(binary, args, cwd, env, opts)
   let closed = false,
     sessionId: string | undefined = opts.old
   let activeTurn:
@@ -206,14 +228,22 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     } else if (msg.type === 'result') {
       const done = endTurn()
       const tokens = extractTokens(claudeUsage(msg.usage))
-      const ok = !msg.is_error
+      const structured = opts.workers ? msg.structured_output : undefined
+      const valid =
+        structured &&
+        (structured.kind === 'answer' || structured.kind === 'work') &&
+        typeof structured.body === 'string' &&
+        structured.body.trim() &&
+        (structured.kind !== 'work' || structured.body.length <= 4000)
+      const ok = !msg.is_error && (!opts.workers || !!valid)
       // On failure the result is the CLI's error notice, not the model's reply.
       const answer = ok && typeof msg.result === 'string' && msg.result ? msg.result : done.streamed
       const detail = ok ? '' : String(msg.result ?? msg.error ?? 'Claude turn failed')
       done.resolve({
         ok,
         session: sessionId ?? requested,
-        answer,
+        answer: ok && opts.workers ? structured.body : answer,
+        ...(ok && structured?.kind === 'work' ? { proposal: true as const } : {}),
         tokens,
         error: ok ? undefined : detail,
         failure: ok ? undefined : classifyFailure(detail),
@@ -239,6 +269,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
   return {
     tool: 'claude',
     token: opts.token,
+    acceptsImages: true,
     requestedId: requested,
     get sessionId() {
       return sessionId
@@ -256,7 +287,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
             { type: 'text', text: prompt },
             ...images.map((image) => ({
               type: 'image',
-              source: { type: 'base64', media_type: image.mimeType, data: readFileSync(image.path, 'base64') },
+              source: { type: 'base64', media_type: image.mimeType, data: imageData(image) },
             })),
           ]
         : prompt

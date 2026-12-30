@@ -10,7 +10,7 @@ import { binding } from '../store/db/runs/binding.ts'
 import { retainConnections } from '../store/db/orchestration-connection.ts'
 import { acquire } from '../store/lock.ts'
 import { acquireAgentAccess } from './agent-access.ts'
-import { holding, onJobsIdle } from './jobs/hold.ts'
+import { holding, onJobsIdle, scheduled } from './jobs/hold.ts'
 
 // A profile's host outlives individual commands. Hold the election lock until
 // the listener has drained and its socket and database handles are closed.
@@ -46,9 +46,12 @@ export async function serve(idleMs = 60000) {
     }
   }
   // Other exit listeners can immediately reserve a follow-up or recovery.
-  onJobsIdle(() => queueMicrotask(releaseIdle))
-  function useAgents(peer: Socket) {
+  function reserveAgents() {
     releaseAgents ??= acquireAgentAccess('shared')
+  }
+  onJobsIdle(() => queueMicrotask(releaseIdle), reserveAgents)
+  function useAgents(peer: Socket) {
+    reserveAgents()
     users.add(peer)
   }
   const clients = new Set<Socket>()
@@ -58,7 +61,7 @@ export async function serve(idleMs = 60000) {
   function schedule() {
     if (clients.size || stopping) return
     clearTimeout(idle)
-    idle = setTimeout(() => (holding() || inFlight ? schedule() : stop()), idleMs)
+    idle = setTimeout(() => (holding() || scheduled() || inFlight ? schedule() : stop()), idleMs)
   }
   function stop() {
     if (stopping) return
@@ -97,6 +100,12 @@ export async function serve(idleMs = 60000) {
       if (frame === 'attach\n') {
         try {
           useAgents(peer)
+          // Release the dashboard lease before the socket acknowledges EOF.
+          // The client may request exclusive agent access before 'close' runs.
+          peer.once('end', () => {
+            users.delete(peer)
+            releaseIdle()
+          })
           peer.setTimeout(0)
         } catch {
           peer.destroy()
@@ -119,7 +128,9 @@ export async function serve(idleMs = 60000) {
           return
         }
         if (!(parsed.request.method === 'inspect' && parsed.request.args.op === 'observe')) useAgents(peer)
-        const streaming = parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
+        const watchesConversation = parsed.request.method === 'conversationStream'
+        const streaming =
+          watchesConversation || parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
         peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()
         peer.once('close', () => disconnected.abort())
@@ -127,6 +138,11 @@ export async function serve(idleMs = 60000) {
         const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
         // A dashboard lease needs only the listener. Load the relevant handler on the first request.
         const invoke = async () => {
+          if (watchesConversation) {
+            const { serveConversation } = await import('./rpc/methods/conversation.ts')
+            signal.throwIfAborted()
+            return serveConversation(parsed.request, peer, id, signal)
+          }
           if (streaming) {
             const { serveSession } = await import('./rpc/methods/sessions.ts')
             signal.throwIfAborted()

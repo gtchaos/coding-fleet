@@ -1,8 +1,10 @@
-import { requirePlan } from '../store/workspace.ts'
-import type { Fields, Run } from '../types.ts'
+import { type FollowUp, conversations } from '../store/db/conversations.ts'
+import { runId } from '../store/db/runs/run-store.ts'
+import { workspace, requirePlan } from '../store/workspace.ts'
+import type { Fields, Run, Publication, PullRequest } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { github, checks } from '../integrations/github.ts'
-import { commit, git, need, text } from '../governance/git.ts'
+import { github, checks, publicationRepo } from '../integrations/github.ts'
+import { planRef, commit, git, need, text } from '../governance/git.ts'
 import { gate, requireDetached } from '../governance/audit.ts'
 import { reviewAction } from './follow-pr.ts'
 import { quiet, repairsLeft } from '../store/rules.ts'
@@ -21,6 +23,17 @@ export function sameMonitor(current: Monitor, expected: Monitor) {
   return current.pid === expected.pid && current.startedAt === expected.startedAt
 }
 
+// Standing publication authority comes from the saved rule. Personal one-off
+// approvals remain bound to their own exact audit and target.
+export function checkRulePublication(state: Run, repo?: string) {
+  const rule = state.startRequest?.automation
+  if (!rule) return
+  need(state.autoPublish === rule.publication?.mode, 'Automation publication policy changed')
+  if (!rule.publication) return
+  need(rule.active, 'Automation publication revoked')
+  need((repo ?? publicationRepo(state.root)) === rule.publication.repo, 'Publication repository changed')
+}
+
 function checkMonitor(s: Run, monitor?: Monitor) {
   if (monitor)
     need(
@@ -33,15 +46,18 @@ function checkMonitor(s: Run, monitor?: Monitor) {
 // leader must be woken. Publishing says on whose authority it goes out, which no later reader of the Run can tell.
 function authorize(
   dir: string,
-  grant: Fields,
+  grant: Publication,
   allow: boolean,
   monitor?: Monitor,
-  confirm?: (grant: Fields, state: Run) => void,
+  confirm?: (grant: Publication, state: Run) => void,
 ): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     checkMonitor(s, monitor)
+    checkRulePublication(s, grant.repo)
     need(
-      commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
+      commit(s.root, planRef(s)) === grant.head &&
+        s.audits.at(-1)?.id === grant.audit &&
+        s.audits.at(-1)!.state === 'pass',
       'Audit or branch changed',
     )
     requireDetached(s)
@@ -101,7 +117,7 @@ export function delivery(
   action: string,
   a: Fields,
   monitor?: Monitor,
-  confirm?: (grant: Fields, state: Run) => void,
+  confirm?: (grant: Publication, state: Run) => void,
 ) {
   const s = read(dir),
     allow = action === 'allow',
@@ -112,10 +128,31 @@ export function delivery(
   const automatic = s.autoPublish === 'merge'
   if (automatic) need(!allow && action !== 'fix', 'Automatic follow-up owns PR repair and publication')
   const head = commit(s.root, s.ref)
+  let follow: FollowUp | undefined
+  if (a.linked) {
+    const target = a.linked
+    need(action === 'fix' && target.run === runId(dir), 'Work item changed')
+    const store = conversations(workspace(s.root), 'owner')
+    const request = 'pr-fix:' + target.run + ':' + head
+    need(store.list(target.conversation)[0]?.paused === false, 'Conversation paused')
+    const { target: origin } = store.follow(target.conversation, target.run, request)
+    follow = { ...origin, repair: { number: target.number, head } }
+    const link = store.linked(target.conversation).runs?.find((r) => r.run === target.run)
+    need(
+      link &&
+        !link.archived &&
+        link.transferId === target.transferId &&
+        link.pr?.head === head &&
+        target.head === head &&
+        link.pr.number === target.number,
+      'Work or PR changed. Reopen repair.',
+    )
+  }
   function verify() {
     const g = gate(dir)
     const state = read(dir)
     checkMonitor(state, monitor)
+    checkRulePublication(state)
     need(
       g.state === 'pass' && g.commit === head && state.audits.at(-1)?.id === s.audits.at(-1)?.id,
       'Require a passing gate for this commit',
@@ -143,6 +180,7 @@ export function delivery(
   }
   if (row) validate(row)
   if (create) {
+    if (s.startRequest?.automation?.publication) need(base === primary, 'Automation requires the default branch')
     if (automatic) {
       need(
         s.leader && !a.draft && base === primary && !row?.isDraft,
@@ -177,17 +215,19 @@ export function delivery(
       if (automatic && s.follow)
         edit(dir, (state) => {
           checkMonitor(state, monitor)
-          state.follow!.pushing = head
+          need(state.follow, 'PR monitor changed')
+          state.follow.pushing = head
         })
       client.push(head)
     }
     need(remote() === head, 'Remote SHA changed')
     verify()
+    let created: string | undefined
     if (!row) {
       try {
         // Unless the caller wrote one, the PR opens with the evidence the gate just verified for this commit.
         const report = { ...deliveryReport(read(dir), head), publication: authority! }
-        client.create(base, title, a.body ?? reportMarkdown(report), a.draft)
+        created = client.create(base, title, a.body ?? reportMarkdown(report), a.draft)
       } catch (error) {
         if (!(error instanceof Error)) throw error
         // An interrupted gh request may already have committed on GitHub.
@@ -197,6 +237,13 @@ export function delivery(
     }
     row = lookup()
     validate(row)
+    // A different caller can open a PR on the same head between lookup
+    // and create. Its existence cannot substitute for our creation receipt.
+    if (automatic && !s.follow)
+      need(
+        created?.toLowerCase() === row.url.toLowerCase(),
+        'PR creation unconfirmed. Check GitHub. Automatic merge was not started.',
+      )
     need(
       row.state === 'OPEN' && row.headRefOid === head && (!a.draft || row.isDraft),
       'Verify PR state and SHA on GitHub',
@@ -204,7 +251,7 @@ export function delivery(
     verify()
   }
   need(row, 'No associated PR. Run fleet pr create when authorized.')
-  const result: Fields = {
+  const result: PullRequest & { action?: string } = {
     repo,
     number: row.number,
     url: row.url,
@@ -220,14 +267,15 @@ export function delivery(
   }
   const start = edit(dir, (state) => {
     checkMonitor(state, monitor)
+    if (create) checkRulePublication(state, repo)
     need(
-      commit(state.root, state.ref) === head && (!state.pr || state.pr.url === row.url),
+      commit(state.root, planRef(state)) === head && (!state.pr || state.pr.url === row.url),
       'Delivery changed. Refresh fleet pr.',
     )
     state.pr = result
     if (!automatic || !create) return false
     const first = !state.follow
-    need(first || state.follow.phase === 'repairing', 'Follow-up paused or changed')
+    need(first || state.follow?.phase === 'repairing', 'Follow-up paused or changed')
     state.follow = {
       ...(state.follow ?? { startRepairs: state.repairs ?? 0, rounds: [] }),
       repo,
@@ -239,7 +287,7 @@ export function delivery(
       url: result.url,
       phase: 'review',
     }
-    delete state.follow!.pushing
+    delete state.follow.pushing
     return first
   })
   if (start) background(dir, 'follow')
@@ -260,7 +308,13 @@ export function delivery(
         const prior = s.mail?.find((m) => m.from === 'user' && m.key === key)
         need(prior?.turn && s.leader.state === 'idle', 'Wait for the original repair request to finish')
       }
-      const m = send(dir, 'leader', body, { key: key + (a.retry ? '-retry' : '') })
+      const m = send(
+        dir,
+        'leader',
+        body,
+        { key: key + (a.retry ? '-retry' : ''), transferId: a.linked?.transferId },
+        follow,
+      )
       if (!m.duplicate) background(dir, 'wake')
       result.action = m.duplicate ? 'already requested' : 'queued'
     } else result.action = 'Give this to the original host: ' + body
@@ -301,7 +355,7 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   }
   const s = eligible()
   checkGate()
-  const client = github(s.root, s.ref)
+  const client = github(s.root, planRef(s))
   need(client.repo === repo && client.branch === branch && client.defaultBranch() === base, 'Repository changed')
   client.checkBase(base, s.base)
   const inspect = () => {
@@ -330,7 +384,7 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   locked(dir, () => {
     const current = eligible()
     requireDetached(current)
-    need(current.gated === audit && commit(current.root, current.ref) === head, 'Gate changed')
+    need(current.gated === audit && commit(current.root, planRef(current)) === head, 'Gate changed')
     authorizeDevice()
   })
   try {
@@ -340,6 +394,6 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   }
   need(inspect().state === 'MERGED', 'Confirm the merge on GitHub')
   edit(dir, (state) => {
-    if (state.pr?.number === number && state.pr?.head === head) state.pr.state = 'MERGED'
+    if (state.pr && state.pr.number === number && state.pr.head === head) state.pr.state = 'MERGED'
   })
 }

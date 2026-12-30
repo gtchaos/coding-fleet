@@ -20,6 +20,31 @@ FLEET_TEST_STARTUP_TIMINGS=1 node --test --test-name-pattern='a cold start keeps
 
 The test measures launch to the first observed draft frame, then the Enter write to the first visible feedback (`Sending…` or `Queued`) and to the first observed `Queued` frame. The harness polls the screen about every 20 ms, so repeat runs and compare medians on the same idle machine. It uses an isolated profile and a simulated agent; it does not measure provider latency. The durations are diagnostics, not pass/fail thresholds.
 
+Run the [B1 diagnostics](rfcs/0003-chat-schema.md#schema-v7-workload) one at a time on an otherwise idle machine. Each uses a fresh temporary profile. The Conversation workload uses a simulated Codex process, verifies each streamed and stored reply and fails on missed p95 targets. `--reopen` waits for host exit between replies. The portable TypeScript build shares compiled modules across fresh Conversation hosts of the same Runtime. To measure startup without that cache, prefix the last command with `NODE_DISABLE_COMPILE_CACHE=1`.
+
+```sh
+node scripts/long-run.ts
+node scripts/conversation-load.ts
+node scripts/conversation-load.ts --reopen
+```
+
+To repeat the JavaScript comparison, compile the same workload with the npm settings in a separate output directory. This leaves the release package untouched.
+
+```sh
+mkdir -p dist
+cat > dist/tsconfig.load.json <<'JSON'
+{
+  "extends": "../tsconfig.npm.json",
+  "include": ["../bin/**/*.ts", "../src/**/*.ts", "../scripts/conversation-load.ts"],
+  "compilerOptions": { "outDir": "./load" }
+}
+JSON
+node node_modules/typescript/bin/tsc -p dist/tsconfig.load.json
+cp package.json dist/load/
+cp -R skills dist/load/
+node dist/load/scripts/conversation-load.js --reopen
+```
+
 ## Architecture diagram
 
 Edit the [text diagram](design.md) directly in Markdown. Keep it aligned in a monospace font. For the [README](../README.md#how-it-works), edit the [Graphviz source](images/architecture.dot) and render the PNG from the repository root.
@@ -46,6 +71,16 @@ node scripts/smoke.ts --live --agent agy --model "$GEMINI_MODEL" --transport acp
 ```
 
 For Antigravity, set `GEMINI_MODEL` to a model reported by `fleet discover --models --agent agy --transport acp`.
+
+To check only a Conversation, the [two-turn test](../scripts/smoke-conversation.ts) uses a temporary Fleet profile and project. It sends a random identifier and checks recall. With `--workers`, it also checks for a structured proposal without a Run or a file change. Each invocation can consume up to two paid prompts. The selected CLI may retain its native session. Use a configured account and run only with permission. This test does not qualify an adapter for a support tier.
+
+```sh
+node scripts/smoke-conversation.ts --live --agent claude --workers
+node scripts/smoke-conversation.ts --live --agent pi --provider "$PI_PROVIDER" --model "$PI_MODEL"
+node scripts/smoke-conversation.ts --live --agent agy --transport acp --model "$GEMINI_MODEL"
+```
+
+For agy, choose the model from ACP discovery. A name listed by `agy models` may be absent from ACP. If agy locates its login through `HOME`, use a temporary launcher named `agy` first on `PATH` that restores the original `HOME` only for the native CLI and executes its absolute path. Leave Fleet's temporary home in place and keep credentials out of the fixture.
 
 ## Release
 

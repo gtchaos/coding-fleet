@@ -1,5 +1,9 @@
 // External JSON and optional provider-specific fields are validated at their use sites.
 export type Fields = Record<string, any>
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 export type Checks = Record<string, string[]>
 export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
@@ -82,9 +86,11 @@ export interface Adapter {
   // A reply chunk that is the agent's own failure notice, not model prose.
   notice?(text: string): unknown
 }
-/** How one attempt ended. */
-export type AttemptOutcome =
-  'passed' | 'failed' | 'interrupted' | 'timed_out' | 'no_output' | 'inspection_required' | 'modified' | 'mismatch'
+/** What a host can report before Fleet checks the session and checkout. */
+export const processOutcomes = ['passed', 'failed', 'interrupted', 'timed_out'] as const
+export type ProcessOutcome = (typeof processOutcomes)[number]
+export const attemptOutcomes = [...processOutcomes, 'no_output', 'inspection_required', 'modified', 'mismatch'] as const
+export type AttemptOutcome = (typeof attemptOutcomes)[number]
 /** Where one attempt stands: still going, or how it ended. */
 export type AttemptState = 'running' | AttemptOutcome
 /**
@@ -103,7 +109,18 @@ export interface Supervision {
   startedAt?: string
 }
 /** Why a provider turned an attempt away. `unavailable` is an outage: the same request may work in a while. */
-export type Failure = 'login_required' | 'quota_exhausted' | 'unavailable'
+export const failures = ['login_required', 'quota_exhausted', 'unavailable'] as const
+export type Failure = (typeof failures)[number]
+export const sessionEvidence = [
+  'unknown',
+  'requested',
+  'observed',
+  'confirmed',
+  'unverified',
+  'mismatch',
+  'host',
+  'ephemeral',
+] as const
 /** One attempt by one agent: how it was started, what its log proves and how it ended. */
 export interface Attempt extends Supervision, Isolated {
   id: string
@@ -122,7 +139,7 @@ export interface Attempt extends Supervision, Isolated {
   session?: string | null
   requested?: string | null
   resuming?: boolean
-  evidence?: 'unknown' | 'requested' | 'observed' | 'confirmed' | 'unverified' | 'mismatch' | 'host' | 'ephemeral'
+  evidence?: (typeof sessionEvidence)[number]
   actual?: string
   actualEffort?: string
   unexpectedModel?: string
@@ -217,6 +234,8 @@ export interface ImageFile {
 }
 /** One durable event between participants. Every kind shares the routing fields, and a kind adds its own. */
 export interface Message {
+  /** Set by the Runtime on a rule's opening objective. */
+  automation?: string
   subject?: string
   priority?: 'normal' | 'high' | 'urgent'
   threadId?: string
@@ -274,7 +293,7 @@ export interface Message {
   fromVendor?: string
   toVendor?: string
   // publication_allowed
-  grant?: Fields
+  grant?: Publication
 }
 /** Work done in a checkout of its own, which is removed afterwards unless the code in it was changed. */
 export interface Isolated {
@@ -311,6 +330,7 @@ export interface Audit extends CheckRecord {
 /** The agent that plans and coordinates a Run: its objective and every turn it took. */
 export interface Leader {
   id: 'leader'
+  attachment?: Task['attachment']
   agent: Route
   goal: string
   state: LeaderState
@@ -325,22 +345,115 @@ export interface Leader {
   gate?: string
   error?: string
   userStopped?: boolean
+  /** Explicit owner-facing explanation for one reviewed change, never a transcript. */
+  rationale?: { audit: string; body: string }
   /** The turn a wake was already retried for. */
   preflight?: string
 }
-/** One collaboration on one objective: its conversation, leader, tasks, reviews and delivery. */
-export interface Run extends Fields {
-  project?: import('./orchestration/project.ts').ProjectTask
+/** Permission to publish one audited commit to a specific branch. */
+export interface Publication {
+  repo: string
+  branch: string
+  base: string
+  head: string
+  audit: string
+  draft: boolean
+}
+
+export interface PullRequest extends Omit<Publication, 'audit'> {
+  number: number
+  url: string
+  state: 'OPEN' | 'CLOSED' | 'MERGED'
+  review: string
+  ci: 'unknown' | 'none' | 'failed' | 'pending' | 'passed'
+  checks: { name: string; state: string }[]
+  stale: boolean
+  updated: string
+}
+
+export interface PullRequestFollowUp extends Omit<Publication, 'draft'> {
+  number: number
+  url: string
+  startRepairs: number
+  rounds: string[]
+  phase:
+    | 'review'
+    | 'checks'
+    | 'blocked'
+    | 'conflict'
+    | 'unresolved'
+    | 'repairing'
+    | 'merging'
+    | 'paused'
+    | 'merged'
+    | 'closed'
+    | 'exhausted'
+    | 'failed'
+  notification?: 'sent' | 'unconfirmed'
+  pushing?: string
+  pid?: number
+  startedAt?: string
+  error?: string
+}
+
+/** The origin links the new Run to the conversation in the launch transaction. */
+export interface WorkPublication {
+  mode: NonNullable<Run['autoPublish']>
+  repo: string
+}
+
+export type StartRequest = { key: string; request: string; origin?: import('./store/db/conversations.ts').WorkOrigin }
+
+/** A pinned plan supplies the checkout, authorized routes and evidence requirements together. */
+interface RunPlan {
+  ref: string
+  workspace: string
+  routes: Route[]
+  reviewer: Route
+  checks: Checks
+  setup?: Checks
+  complexity?: 'small' | 'standard' | 'complex'
+  design?: string
+  cross?: boolean
+  detected?: string[]
+  singleVendorReason?: string
+}
+
+/** One collaboration on one objective. A conversation can precede the plan, and a plan can run without a leader. */
+export interface Run extends Partial<RunPlan> {
   name: string
   title?: string
   root: string
   base: string
+  updated: string
+  startRequest?: Omit<StartRequest, 'origin'> & {
+    linked?: true
+    automation?: { id: string; active: boolean; publication?: WorkPublication }
+  }
+  project?: import('./orchestration/project.ts').ProjectTask
+  remoteTeam?: string
+
+  // Startup policy belongs to the user who started the Run.
+  vendors: string[]
+  permissions: 'ask' | 'auto'
+  autoPublish?: 'draft' | 'ready' | 'merge'
+
+  leader?: Leader
   limit: number
   tasks: Task[]
-  routes: Route[]
-  reviewer: Route
-  setup?: Checks
-  checks: Checks
-  audits: Audit[]
   mail: Message[]
+
+  audits: Audit[]
+  reviewerChanges?: { previous: Route; summary?: string; at: string }[]
+  designApproval?: string
+  owner?: { commit: string; record: string }
+  gated?: string
+  repairs?: number
+  publication?: Publication
+  pr?: PullRequest
+  follow?: PullRequestFollowUp
 }
+
+/** The store assigns the update time on the first write. */
+export type NewRun = Omit<Run, 'updated' | 'startRequest'> & { startRequest?: StartRequest }
+export type PlannedRun = Run & RunPlan

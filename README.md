@@ -25,11 +25,13 @@ The installer links the [Fleet skill](skills/fleet/SKILL.md) into each installed
 
 The installer tracks the [stable release](https://github.com/gtchaos/coding-fleet/releases/latest). **Upgrading from v0.5.0 or earlier?** Finish active Runs first. Fleet now uses SQLite and does not import old JSON Runs.
 
-**Permissions.** Agents can run commands, edit files and use paid quota. Fleet asks you to choose **Ask me** or **Auto** before sending your first chat message. Use trusted code and agents. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
+**Permissions.** Agents can run commands, edit files and use paid quota. Fleet asks you to choose **Ask me** or **Auto** before sending your first chat message. Use trusted code and agents. [Automated work](docs/guide.md#automate-work) starts independent Runs in Auto mode after you save the objective and choose to run or schedule it. See [permissions](docs/guide.md#permissions) and [what Fleet can enforce](docs/design.md#what-does-fleet-trust).
 
 ### Install with npm
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
+
+**Development branch:** Schema v13 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz
@@ -48,10 +50,13 @@ To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm 
 
 | In Fleet | What happens |
 | --- | --- |
+| Type a question | Start a Conversation with the selected agent. |
+| `/work Fix checkout retries` | Review the goal and base, then follow the new Run from your current Conversation. |
+| `/new Fix checkout retries` | Start a managed Run with a fresh leader. |
 | Press **←** at an empty prompt | Browse the team. Press **→** to return or **Enter** to open an agent. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
 | `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
-| `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
+| `/resume` | Reopen a Conversation or Run. Managed tasks can keep running while Fleet is closed. |
 | `/usage` | Check [reported limits and token history](docs/guide.md#usage) for this project or across local projects. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 

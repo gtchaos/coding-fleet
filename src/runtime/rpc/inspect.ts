@@ -1,3 +1,4 @@
+import type { Inspection } from './arguments.ts'
 import type { Fields } from '../../types.ts'
 import { basename } from 'node:path'
 import { workspace } from '../../store/workspace.ts'
@@ -5,21 +6,16 @@ import { callRuntime } from './client.ts'
 
 export function inspector(repo: string, run?: string) {
   let ws: ReturnType<typeof workspace> | undefined
-  return async function inspect<T = Fields>(
-    op: string,
-    name?: string,
-    options: Fields = {},
-    emit?: (line: string) => void,
-  ) {
+  return async function inspect<T = Fields>(args: Inspection, name?: string, emit?: (line: string) => void) {
     const { value } = await callRuntime(
       {
         method: 'inspect',
         workspace: (ws ??= workspace(repo)),
-        run: options.dir ? basename(options.dir) : run,
+        run: 'dir' in args && args.dir ? basename(args.dir) : run,
         name,
         role: process.env.FLEET_ROLE,
         turn: process.env.FLEET_TURN,
-        args: { ...options, op },
+        args,
       },
       emit,
     )

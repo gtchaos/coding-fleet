@@ -1,3 +1,5 @@
+import { linkedCommands } from './linked.ts'
+import { savedRoute } from '../../orchestration/conversation.ts'
 import { projectMembers, selectMembers } from '../../orchestration/project.ts'
 import { sessionActions, type newFork } from '../../orchestration/attach.ts'
 import { type CommandName, slashCommands, type CommandHandlers, runCommand } from '../commands.ts'
@@ -23,7 +25,7 @@ import type { pendingWork } from './work.ts'
 import type { DashboardState } from './state.ts'
 import type { Board, Host, Panes, Runtime } from './host.ts'
 
-interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth'> {
+interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth' | 'rows'> {
   folder: boolean
   runtime: Runtime
   panes: Panes
@@ -58,6 +60,7 @@ export function commandHandlers(
     refresh,
     show,
     chatWidth,
+    rows,
   }: Deps,
 ) {
   // A lost terminal directory or unreadable history must not disable the rest of completion.
@@ -74,10 +77,17 @@ export function commandHandlers(
     const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
     const jobs =
       chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
-    const resume = ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
+    const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
-      project: ui.dir ? !!ui.snapshot.project : hasMembers || !!ui.options.members,
-      rename: !!ui.dir,
+      mode: ui.startsConversation,
+      automation: ui.thread?.workMode === 'workers' && !ui.thread.disconnected,
+      schedule: ui.thread?.workMode === 'workers' && !ui.thread.disconnected,
+      work: !!ui.thread,
+      follow: !!ui.thread,
+      answer: !!ui.thread,
+      fix: !!ui.thread,
+      project: ui.dir ? !!ui.snapshot.project : ui.blank && (hasMembers || !!ui.options.members),
+      rename: !ui.blank,
       attach: !!session?.attach,
       fork: !!session?.fork,
       diff: !!ui.snapshot.project || canDiff(ui.currentWorker()),
@@ -85,8 +95,8 @@ export function commandHandlers(
       resume,
       ps: jobs,
       login: tools.installed.length > 0,
-      model: !ui.dir && !!ui.draftAgent,
-      permissions: !ui.dir && !ui.options.permissions && !!ui.catalog.permissions,
+      model: ui.blank && !!ui.draftAgent,
+      permissions: ui.blank && !ui.options.permissions && !!ui.catalog.permissions,
       agents: !!ui.dir || tools.eligible().length > 0,
     }
     const commands = slashCommands.filter((c) => ready[c.name] !== false)
@@ -132,12 +142,12 @@ export function commandHandlers(
       const agent = choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: tool, provider, model, effort })
       if (tools.allowed.length && !tools.allowed.includes(agent.vendor))
         throw Error('Provider outside authorized vendors')
-      if (!ui.dir) return session.setDraftAgent(agent)
+      if (ui.blank) return session.setDraftAgent(agent)
       chats.requireNoDrafts()
       confirmAction(
         show,
         'Start a new chat?',
-        'The current run keeps its agent and can be reopened with /resume.',
+        'The current thread keeps its agent and can be reopened with /resume.',
         'Use ' + agent.tool + ' · ' + (model ?? 'default'),
         () => session.resetComposer(agent),
       )
@@ -180,7 +190,40 @@ export function commandHandlers(
   }
   /** What each chat command does here. The registry requires an entry for every command it declares. */
   const handlers: CommandHandlers = {
+    mode(arg) {
+      if (!ui.blank) throw Error('Mode fixed for this session. Use /new then /mode.')
+      if (!ui.startsConversation)
+        throw Error('This prompt starts a managed Run. Choose /mode in an ordinary blank chat.')
+      if (!arg) {
+        show({
+          id: 'mode',
+          title: 'Who edits in new chats?',
+          detail: 'Applies across projects. Existing sessions keep their settings.',
+          hint: 'Enter save · Esc cancel',
+          requireEnter: true,
+          current: ui.catalog.workMode ?? 'self',
+          items: [
+            { value: 'self', label: 'Self', description: 'Your agent edits under its permissions' },
+            { value: 'workers', label: 'Workers', description: 'Claude inspects and proposes work for confirmation' },
+          ],
+          pick: (value) => handlers.mode(value),
+        })
+        return
+      }
+      if (arg !== 'self' && arg !== 'workers') throw Error('Use /mode self or /mode workers')
+      const agent =
+        arg === 'workers' ? (ui.draftAgent ?? choose(ui.repo, { ...ui.options, catalog: ui.catalog })) : undefined
+      work.queue(async () => {
+        await session.client.mode(arg, agent)
+        ui.catalog.workMode = arg
+        ui.notice =
+          arg === 'workers' ? 'Workers · confirm proposals with /work' : 'Self · agent uses its own permissions'
+        draw()
+      })
+    },
+    ...linkedCommands(ui, session, runtime, work, { show, draw, rows, chatWidth }),
     project(arg) {
+      if (ui.thread) throw Error('Select repositories in a new chat with /project')
       const task = ui.snapshot.project
       if (ui.dir) {
         if (!task || arg) throw Error('Select repositories in a new chat with /project')
@@ -230,8 +273,8 @@ export function commandHandlers(
       )
     },
     model() {
-      if (ui.dir) {
-        ui.notice = 'Model fixed for this run · use /new then /model'
+      if (!ui.blank) {
+        ui.notice = 'Model fixed for this ' + (ui.thread ? 'conversation' : 'run') + ' · use /new then /model'
         return
       }
       if (!ui.draftAgent || ui.draftAgent.tool === 'native') {
@@ -241,7 +284,9 @@ export function commandHandlers(
       selectAgentTool(ui.draftAgent.tool, true)
     },
     permissions() {
-      if (ui.dir) ui.notice = 'Permissions fixed for this run · use /new then /permissions'
+      if (!ui.blank)
+        ui.notice =
+          'Permissions fixed for this ' + (ui.thread ? 'conversation' : 'run') + ' · use /new then /permissions'
       else if (ui.options.permissions) ui.notice = 'Restart without --permissions to change the saved choice'
       else {
         compose.askPermissions()
@@ -275,10 +320,21 @@ export function commandHandlers(
     },
     ps: terminalMenu,
     rename(arg) {
-      if (!ui.dir) throw Error('Start or resume a thread before renaming it')
+      if (ui.blank) throw Error('Start or resume a thread before renaming it')
       const save = (value: string) => {
         const destination = ui.dir
+        const thread = ui.thread
         work.queue(async () => {
+          if (thread) {
+            const title = await session.client.rename(thread.id, value)
+            if (thread === ui.thread) {
+              thread.title = title
+              ui.row.goal = title
+              ui.notice = 'Renamed thread to ' + title
+              refresh()
+            }
+            return
+          }
           const title = await runtime.rename(destination, value)
           if (ui.dir === destination) {
             ui.noticeOnRefresh = 'Renamed thread to ' + title
@@ -294,7 +350,11 @@ export function commandHandlers(
           items: [],
           hint: 'Enter save · Esc cancel',
           initial: clean(
-            ui.snapshot.title ?? ui.snapshot.leader?.goal ?? ui.snapshot.tasks[0]?.goal ?? ui.data.run,
+            ui.thread?.title ??
+              ui.snapshot.title ??
+              ui.snapshot.leader?.goal ??
+              ui.snapshot.tasks[0]?.goal ??
+              ui.data.run,
           ).trim(),
           pick: save,
         })
@@ -309,11 +369,7 @@ export function commandHandlers(
         ticket = ui.navigation
       work.queue(async () => {
         const fork = await operate<ReturnType<typeof newFork>>(
-          'fork',
-          origin,
-          { attempt },
-          target,
-          undefined,
+          { op: 'fork', dir: origin, args: { attempt }, name: target },
           runtime.runId(origin),
         )
         if (ticket === ui.navigation && ui.dir === origin) panes.enter(fork.name, undefined, fork.attempt)
@@ -327,7 +383,7 @@ export function commandHandlers(
       function run(words: string[], revision?: string) {
         const request = ui.inputSequence
         ui.notice = 'Notifications · working…'
-        void operate<string>('notify', '', { words, chat: true, revision }).then(
+        void operate<string>({ op: 'notify', dir: '', args: { words, chat: true, revision } }).then(
           (text) => report(text),
           (error) => report(clean(error)),
         )
@@ -341,7 +397,7 @@ export function commandHandlers(
       else {
         const ticket = ui.inputSequence
         work.queue(async () => {
-          const active = await operate<NotificationView>('notify', '', { preview: true })
+          const active = await operate<NotificationView>({ op: 'notify', dir: '', args: { preview: true } })
           if (ticket === ui.inputSequence) {
             notificationPicker(show, run, active)
             draw()
@@ -379,28 +435,48 @@ export function commandHandlers(
     resume() {
       const ticket = ui.inputSequence
       work.queue(async () => {
-        const runs = await runtime.list()
+        const [runs, saved] = await Promise.all([runtime.list(), session.client.list()])
         if (ticket !== ui.inputSequence) return
+        const threads = saved.conversations.filter(
+          (item) => item.route && (item.conversation !== ui.thread?.id || ui.thread.disconnected),
+        )
         const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.run !== ui.data.run))
-        if (!available.length) throw Error('No other runs in this repository')
+        if (!available.length && !threads.length) throw Error('No other conversations or Runs in this workspace')
         show({
           id: 'resume',
-          title: 'Open a run',
-          search: 'Search runs',
+          title: threads.length ? 'Open a conversation or Run' : 'Open a run',
+          search: threads.length ? 'Search conversations and Runs' : 'Search runs',
           hint: '↑↓ choose · Enter open · Esc cancel',
-          items: available.map((r) => ({
-            value: r.run,
-            label: clean(r.title ?? r.objective ?? r.run),
-            description: [
-              nextLabel(r.state),
-              r.tasks ? r.done + '/' + r.tasks + ' done' : '',
-              r.run,
-              r.title && r.objective ? clean(r.objective) : '',
-            ]
-              .filter(Boolean)
-              .join(' · '),
-          })),
-          pick: (name) => work.queue(() => session.openRun(available.find((r) => r.run === name)!.dir)),
+          items: [
+            ...threads.map((item) => ({
+              value: 'conversation:' + item.conversation,
+              label: clean(item.title),
+              description: ['Conversation', item.state, item.updatedAt].join(' · '),
+            })),
+            ...available.map((r) => ({
+              value: r.run,
+              label: clean(r.title ?? r.objective ?? r.run),
+              description: [
+                threads.length ? 'Run' : '',
+                nextLabel(r.state),
+                r.tasks ? r.done + '/' + r.tasks + ' done' : '',
+                r.run,
+                r.title && r.objective ? clean(r.objective) : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            })),
+          ],
+          pick: (name) =>
+            work.queue(async () => {
+              const thread = threads.find((item) => 'conversation:' + item.conversation === name)
+              if (!thread) return session.openRun(available.find((r) => r.run === name)!.dir)
+              if (tools.allowed.length && !tools.allowed.includes(savedRoute(thread.route!).vendor))
+                throw Error('Provider outside authorized vendors')
+              if (thread.conversation === ui.thread?.id) return ui.thread.watch()
+              chats.requireNoDrafts()
+              await session.openConversation(thread)
+            }),
         })
         draw()
       })

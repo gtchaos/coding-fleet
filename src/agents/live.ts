@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import type { Fields, Route, Tool } from '../types.ts'
 import { createInterface } from 'node:readline'
 import { adapters } from './adapters.ts'
@@ -8,6 +7,7 @@ import { contextUpdate, namedSession, permissionReply } from './acp.ts'
 import {
   killGroup,
   startAgent,
+  imageData,
   classifyFailure,
   extractTokens,
   permissionQueue,
@@ -20,6 +20,13 @@ import {
 } from './stream.ts'
 export type { LiveSession } from './stream.ts'
 
+export function requireWorkers(agent: Route | undefined): asserts agent is Route & { tool: 'claude' } {
+  need(
+    agent?.tool === 'claude' && agent.transport !== 'acp',
+    'Workers requires Claude CLI. Choose /mode self or select Claude.',
+  )
+}
+
 export function supportsLive(agent?: Route) {
   return !!agent && (!!adapters[agent.tool as Tool]?.openLive || agent.transport === 'acp')
 }
@@ -28,13 +35,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   const adapter = adapters[agent.tool as Tool],
     binary = discover()[agent.tool]
   need(binary && adapter?.acp && (!agent.binary || binary === agent.binary), 'ACP CLI unavailable')
-  const { child, end } = startAgent(
-    binary,
-    adapter.acp,
-    cwd,
-    adapter.env ? { ...env, ...adapter.env } : env,
-    opts.signal,
-  )
+  const { child, end } = startAgent(binary, adapter.acp, cwd, adapter.env ? { ...env, ...adapter.env } : env, opts)
   let closed = false,
     seq = 0,
     sessionId: string | undefined,
@@ -167,6 +168,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   return {
     tool: agent.tool,
     token: opts.token,
+    acceptsImages,
     get sessionId() {
       return sessionId
     },
@@ -203,7 +205,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
           ? images.map((image) => ({
               type: 'image',
               mimeType: image.mimeType,
-              data: readFileSync(image.path, 'base64'),
+              data: imageData(image),
             }))
           : []
         const res = await request(
@@ -253,6 +255,10 @@ export async function openLiveSession(
   env: NodeJS.ProcessEnv,
   opts: LiveOptions,
 ): Promise<LiveSession> {
+  if (opts.workers) {
+    requireWorkers(agent)
+    need(!opts.auto, 'Workers cannot use automatic approval')
+  }
   if (agent.transport === 'acp') return openAcpLive(agent, cwd, env, opts)
   const open = adapters[agent.tool as Tool]?.openLive
   need(open, 'Live session unsupported for ' + agent.tool)

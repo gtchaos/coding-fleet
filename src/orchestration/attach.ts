@@ -1,4 +1,5 @@
 import { taskRoot } from './project.ts'
+import { activeTurn } from '../store/rules.ts'
 import { requireGitRun } from '../store/workspace.ts'
 import { loadPty } from '../terminal/pty.ts'
 import { randomUUID } from 'node:crypto'
@@ -25,8 +26,9 @@ function participant(s: Run, name: string) {
 // A disappearing terminal must never silently turn a reconnect into a resume.
 export function attachMode(s: Run, name: string) {
   const owner = participant(s, name)
-  const attempt = owner.dispatch?.id ?? owner.attempts.at(-1)?.id ?? null
-  const mode = attached(owner) ? 'reconnect' : owner.state === 'running' || owner.dispatch ? 'observe' : 'resume'
+  const dispatch = 'dispatch' in owner ? owner.dispatch : undefined
+  const attempt = dispatch?.id ?? owner.attempts.at(-1)?.id ?? null
+  const mode = attached(owner) ? 'reconnect' : owner.state === 'running' || dispatch ? 'observe' : 'resume'
   return { mode, attempt }
 }
 
@@ -39,32 +41,36 @@ function confirmed(owner: ReturnType<typeof participant>, target: string, s: Run
       !['claimed', 'pending', 'dispatch_failed'].includes(owner.state),
     'Assignment changed. Wait for a confirmed session.',
   )
-  const cwd = target === 'leader' ? taskRoot(s) : owner.worktree
-  need(cwd && !owner.cleaned && existsSync(cwd), 'Session worktree unavailable')
+  const cwd = target === 'leader' ? taskRoot(s) : 'worktree' in owner && !owner.cleaned && owner.worktree
+  need(cwd && existsSync(cwd), 'Session worktree unavailable')
   return { attempt, cwd, session: attempt.session }
 }
 
-export function attachTarget(s: Run, target: string, expected?: string | null) {
+function attachSession(s: Run, target: string, expected?: string | null) {
   const owner = participant(s, target)
   need(!attached(owner), 'Session already attached')
   need(
-    !owner.checking && !owner.dispatch && !['running', 'queued', 'dispatching'].includes(owner.state),
+    !activeTurn(owner) && !['queued', 'dispatching'].includes(owner.state),
     'Wait for the active turn to finish or recover it first',
   )
   const { session, cwd } = confirmed(owner, target, s, expected)
-  return { task: target, tool: owner.agent.tool, cwd, argv: attachArgs(owner.agent, session) }
+  const spec = { task: target, tool: owner.agent.tool, cwd, argv: attachArgs(owner.agent, session) }
+  return { owner, session, spec }
+}
+
+export function attachTarget(s: Run, target: string, expected?: string | null) {
+  return attachSession(s, target, expected).spec
 }
 
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
 export function reserve(dir: string, name: string, expected?: string | null, embedded = false) {
   const id = randomUUID()
   const { spec, writer } = claiming(dir, (s, claim) => {
-    const spec = attachTarget(s, name, expected)
-    const owner = name === 'leader' ? s.leader : task(s, name)
+    const { owner, session, spec } = attachSession(s, name, expected)
     if (embedded) {
       need(!owner.gate && owner.state !== 'done', 'Select a confirmed, unfinished worker session')
     }
-    const writer = claim(name, owner.agent, owner.attempts.at(-1).session)
+    const writer = claim(name, owner.agent, session)
     owner.attachment = { id, pid: process.pid, startedAt: new Date().toISOString() }
     return { spec, writer }
   })
@@ -74,20 +80,22 @@ export function reserve(dir: string, name: string, expected?: string | null, emb
     release() {
       writer?.release()
       const wake = edit(dir, (s) => {
-        const owner = name === 'leader' ? s.leader : task(s, name)
-        if (owner.attachment?.id !== id) return
+        const worker = name === 'leader' ? undefined : task(s, name)
+        const owner = worker ?? s.leader
+        if (owner?.attachment?.id !== id) return
         delete owner.attachment
-        if (name === 'leader') return owner.state === 'idle' && waiting(s, Infinity).length > 0
+        if (!worker) return owner.state === 'idle' && waiting(s, Infinity).length > 0
         // Interactive edits are not evidence from a managed turn.
-        if (owner.state === 'done') return
-        const attempt = owner.attempts.at(-1)
+        if (worker.state === 'done') return
+        const attempt = worker.attempts.at(-1)
+        need(attempt, 'No confirmed session')
         try {
-          const { tree, head } = snapshot(task(s, name))
+          const { tree, head } = snapshot(worker)
           if (tree === attempt.tree && head === attempt.head) return
         } catch {
           /* A missing or conflicted checkout also needs inspection. */
         }
-        owner.state = 'inspection_required'
+        worker.state = 'inspection_required'
         attempt.error = 'Checkout changed during attach. Inspect the diff before handoff.'
       })
       if (wake) background(dir, 'wake')
@@ -165,7 +173,7 @@ function forkSource(s: Run, target: string, expected?: string) {
 
 function forkSession(s: Run, target: string, expected?: string) {
   const owner = participant(s, target)
-  need(!owner.dispatch, 'Wait for a confirmed session')
+  need(!('dispatch' in owner && owner.dispatch), 'Wait for a confirmed session')
   const { attempt, cwd, session } = confirmed(owner, target, s, expected)
   return { ...forkArgs(owner.agent, session), attempt: attempt.id, cwd }
 }

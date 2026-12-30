@@ -1,15 +1,23 @@
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
+import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
 import { checkBinding } from './binding.ts'
 import { directory, homeKey } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
-import type { Fields, Run } from '../../../types.ts'
+import type { Run, NewRun } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
-import { checkFollowUp, linkWork, recordFollowUp } from '../conversations.ts'
+import {
+  checkFollowUp,
+  linkedConversation,
+  workAutomation,
+  linkWork,
+  recordFollowUp,
+  recordWorkResult,
+} from '../conversations.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
-import { saveMessages } from '../messages/message-insert.ts'
+import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
 export function runNames(home: string, only?: string, visibleOnly = false) {
@@ -44,25 +52,39 @@ export function runIdentity(db: DatabaseSync, dir: string) {
   return { id: String(row.id), version: String(row.id) + '/' + row.revision }
 }
 
+type RunRow = RunHistoryRow & {
+  name: string
+  directory: string
+  updated_at: string
+  revision: number
+} & ({ launch_key: null; launch_request: null } | { launch_key: string; launch_request: string })
+
 type Projection = 'all' | 'none' | MailFilter
 export function snapshot(db: DatabaseSync, dir: string, mail: Projection, request?: RequestIdentity) {
-  const row: Fields | undefined = db
+  const row = db
     .prepare('SELECT * FROM runs WHERE home=? AND name=?')
-    .get(homeKey(db, path.dirname(dir)), path.basename(dir))
+    .get(homeKey(db, path.dirname(dir)), path.basename(dir)) as RunRow | undefined
   need(row, 'Unknown Run')
   need(row.directory === directory(dir), 'Run directory changed')
   checkBinding(dir, row.id)
-  const state: Run = {
-    ...JSON.parse(row.metadata),
-    name: row.name,
-    updated: row.updated_at,
-    tasks: loadTasks(db, row.id),
-  }
-  if (row.launch_key !== null) state.startRequest = { key: row.launch_key, request: row.launch_request }
   const replay = request && findReceipt(db, row.id, request)
   if (request?.follow) checkFollowUp(db, request.follow, row.id, replay)
   const filter = replay ? { id: replay } : mail === 'all' || mail === 'none' ? undefined : mail
-  state.mail = mail === 'none' ? [] : loadMessages(db, row.id, filter)
+  const state: Run = {
+    ...runMetadata(db, row),
+    name: row.name,
+    updated: row.updated_at,
+    tasks: loadTasks(db, row.id),
+    mail: mail === 'none' ? [] : loadMessages(db, row.id, filter),
+  }
+  if (row.launch_key !== null) {
+    state.startRequest = { key: row.launch_key, request: row.launch_request }
+    if (row.launch_key.startsWith('work:') && linkedConversation(db, row.id)) {
+      state.startRequest.linked = true
+      const automation = workAutomation(db, row.id)
+      if (automation) state.startRequest.automation = automation
+    }
+  }
   if (replay) need(state.mail.length === 1 && state.mail[0].key === request?.key, 'Receipt result unavailable')
   return { id: String(row.id), state, revision: Number(row.revision), replay, follow: request?.follow }
 }
@@ -72,35 +94,61 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
   return result
 }
 
-export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeof loadRun>) {
+export function writeRun(dir: string, state: NewRun & { updated: string }, previous?: ReturnType<typeof loadRun>) {
   const { name, tasks, mail, updated, startRequest, ...rest } = state
   need(name === path.basename(dir), 'Run identity changed')
-  const metadata = JSON.stringify(rest)
+  const changes = messageChanges(mail ?? [], previous?.state.mail ?? [])
+  const { metadata, historyCount, saveHistory } = prepareRun(rest, previous?.state.leader?.attempts)
   const run = previous?.id ?? generateId('run')
   const binding = directory(dir)
   transaction((db) => {
     if (previous) {
+      // A rule can be revoked without advancing the Run revision. Check
+      // authority inside the same transaction that claims the external action.
+      if (
+        previous.state.startRequest?.automation &&
+        state.follow?.phase === 'merging' &&
+        previous.state.follow?.phase !== 'merging'
+      ) {
+        const rule = workAutomation(db, run)
+        need(
+          rule?.active &&
+            rule.publication?.mode === 'merge' &&
+            rule.publication.repo === state.follow.repo &&
+            state.autoPublish === 'merge',
+          'Automation merge authorization changed',
+        )
+      }
+      if (
+        previous.state.startRequest?.automation &&
+        !previous.state.leader?.attempts.length &&
+        state.leader?.attempts.length
+      )
+        need(workAutomation(db, run)?.active, 'Automation stopped before launch')
       const result = db
-        .prepare(`UPDATE runs SET metadata=?,updated_at=?,revision=revision+1
+        .prepare(`UPDATE runs SET metadata=?,history_count=?,updated_at=?,revision=revision+1
         WHERE id=? AND revision=? AND directory=?`)
-        .run(metadata, updated, run, previous.revision, binding)
+        .run(metadata, historyCount, updated, run, previous.revision, binding)
       need(result.changes === 1, 'Run changed during update. Refresh first.')
     } else {
-      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,updated_at,launch_key,launch_request)
-        VALUES(?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(
         run,
         homeKey(db, path.dirname(dir)),
         name,
         binding,
         metadata,
+        historyCount,
         updated,
         startRequest?.key ?? null,
         startRequest?.request ?? null,
       )
-      if (startRequest?.origin) linkWork(db, startRequest.origin, run)
+      if (startRequest?.origin) linkWork(db, startRequest.origin, run, state)
     }
+    saveHistory(db, run)
     saveTasks(db, run, tasks, previous?.state.tasks ?? [])
-    saveMessages(db, run, mail ?? [], previous?.state.mail ?? [])
+    saveMessages(db, run, changes)
+    if (previous && state.gated && state.gated !== previous.state.gated) recordWorkResult(db, run, state)
     if (previous?.follow) {
       const next = mail[previous.state.mail.length]
       need(

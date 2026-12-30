@@ -1,3 +1,5 @@
+import type { NewRun, PullRequest, PullRequestFollowUp } from '../src/types.ts'
+import { cli } from '../src/paths.ts'
 import { edit, read } from '../src/store/store.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,7 +12,7 @@ import headless from '@xterm/headless'
 // No test may pop a notification on the developer's desktop. A test of notifications sets its own command.
 process.env.FLEET_NOTIFY = 'off'
 export const root = fileURLToPath(new URL('../', import.meta.url))
-export const cli = path.join(root, 'bin/fleet.ts')
+export { cli }
 // A busy fake must stay active until the test has actually queued its messages.
 export const waitForMail =
   "const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"
@@ -152,6 +154,15 @@ export function testFolder(t: Pick<import('node:test').TestContext, 'after'>) {
   return { tmp, bin, cwd, env, git, invoke, call, fail, file, stub }
 }
 
+// Standalone load diagnostics also run Git directly in this process.
+export function diagnosticRepo(t: Parameters<typeof repo>[0]) {
+  // Git can redirect even an explicit working directory into another checkout.
+  for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name]
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+  process.env.GIT_CONFIG_GLOBAL = os.devNull
+  return repo(t)
+}
+
 export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
   const folder = testFolder(t)
   const { tmp, cwd, git, call, file } = folder
@@ -249,4 +260,34 @@ export function guardClient(r: ReturnType<typeof repo>) {
  }`,
   )
   r.env.NODE_OPTIONS = '--require "' + guard + '"'
+}
+
+export function emptyRun(root: string, name: string): NewRun {
+  return { root, name, base: '', vendors: [], limit: 0, permissions: 'auto', tasks: [], audits: [], mail: [] }
+}
+export function readManaged(dir: string) {
+  const state = read(dir)
+  assert.ok(state.leader, 'Expected a managed leader')
+  return { ...state, leader: state.leader }
+}
+export function pullRequest(overrides: Partial<PullRequest> = {}): PullRequest {
+  return {
+    repo: 'test/project',
+    branch: 'integration',
+    base: 'main',
+    head: 'abc',
+    number: 1,
+    url: 'https://github.com/test/project/pull/1',
+    draft: false,
+    state: 'OPEN',
+    review: 'none',
+    ci: 'none',
+    checks: [],
+    stale: false,
+    updated: new Date().toISOString(),
+    ...overrides,
+  }
+}
+export function followPR({ repo, branch, base, head, number, url }: PullRequest): PullRequestFollowUp {
+  return { repo, branch, base, head, number, url, audit: 'a1', startRepairs: 0, phase: 'review', rounds: [] }
 }

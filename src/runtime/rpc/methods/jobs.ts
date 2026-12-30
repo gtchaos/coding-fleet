@@ -6,10 +6,12 @@ import { edit } from '../../../store/store.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { dispatchWorker } from './worker/dispatch.ts'
 import type { Attempt } from '../../../types.ts'
-import { leaderResult, type HostRequest, type RuntimeResult } from '../protocol.ts'
+import { leaderResult, workerResult } from '../completion.ts'
+import type { HostRequest, RuntimeResult } from '../protocol.ts'
 import { captureNotice } from './messaging/mailbox.ts'
 
 export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResult | Promise<RuntimeResult> {
+  need(!('env' in req) || req.env.FLEET_ROLE !== ':chat', 'Conversation agents cannot operate on Runs')
   if (req.method === 'operation') return foreground(req, signal)
   need(text(req.dir), 'Missing Run directory')
   if (req.method === 'terminal') {
@@ -33,8 +35,12 @@ export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResul
     need(text(req.name) && (req.command === 'stop' || req.command === 'recover'), 'Invalid task control')
     return dispatchWorker(dir, req)
   }
-  if (req.method === 'finishWorker') return dispatchWorker(dir, req)
+  if (req.method === 'finishWorker') {
+    need(text(req.name) && text(req.attempt), 'Invalid worker completion')
+    return dispatchWorker(dir, { ...req, result: workerResult(req.result) })
+  }
   need(req.method === 'finishLeader', 'Unknown host request')
+  const attempt = leaderResult(req.attempt)
   return withWriteSlot(
     dir,
     () =>
@@ -42,18 +48,17 @@ export function hostRequest(req: HostRequest, signal: AbortSignal): RuntimeResul
         const value = edit(dir, (s) => {
           const current = s.leader?.attempts.at(-1)
           // A repeated report, after a reply was lost. The turn has ended once.
-          const settled = s.leader?.attempts.find((r: Attempt) => r.id === req.attempt.id)
-          if (settled?.owner === pid && settled.state !== 'running') return !req.attempt.live
-          if (req.attempt.live && (current?.id !== req.attempt.id || current.state !== 'running')) return false
+          const settled = s.leader?.attempts.find((r: Attempt) => r.id === attempt.id)
+          if (settled?.owner === pid && settled.state !== 'running') return !attempt.live
+          if (attempt.live && (current?.id !== attempt.id || current.state !== 'running')) return false
+          need(current?.id === attempt.id && current.owner === pid && current.live === attempt.live, 'Leader changed')
+          const expected = current.requested ?? current.session
           need(
-            current?.id === req.attempt.id && current.owner === pid && current.live === req.attempt.live,
-            'Leader changed',
+            !expected || attempt.session === expected || (attempt.state !== 'passed' && !attempt.session),
+            'Leader session changed',
           )
-          need(
-            ['passed', 'failed', 'timed_out', 'interrupted'].includes(req.attempt.state ?? ''),
-            'Invalid leader outcome',
-          )
-          finishLeaderTurn(s, { ...current, ...leaderResult(req.attempt) })
+          need(attempt.state !== 'passed' || attempt.evidence !== 'mismatch', 'Leader session changed')
+          finishLeaderTurn(s, { ...current, ...attempt, session: attempt.session ?? current.session })
           return true
         })
         return { value }

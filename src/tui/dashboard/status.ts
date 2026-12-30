@@ -27,7 +27,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   // Use the same target for the right-hand hint and F2. F2 only browses to it: the open thread stays open.
   const quietFooter = (talk: Conversation) => side.focused || !!talk.asked || talk.field.isShowingAutocomplete()
   function footerTarget() {
-    if (!ui.dir) return
+    if (ui.blank) return
     const pending = ui.data.tasks.filter(attention)
     if (pending.length) return { row: pending[0], pending: true, label: '! Needs You ' + pending.length }
     const active = sidebarRows().filter((t) => sidebarStatus(t) === 'Working')
@@ -70,7 +70,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
           : ui.snapshot.base === ''
             ? 'Folder mode'
             : (ui.snapshot.ref?.replace(/^refs\/heads\//, '') ?? branch)),
-      title: ui.dir ? clean(ui.snapshot.title ?? row.goal ?? '').trim() : '',
+      title: ui.thread ? clean(ui.thread.title) : ui.dir ? clean(ui.snapshot.title ?? row.goal ?? '').trim() : '',
       small: rows() < 18,
       tokenStats: ui.tokenStats,
       target: quiet ? undefined : footerTarget(),
@@ -79,7 +79,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
       attention: row.attention && ui.locked() && !decisions.choice() ? row.attention : undefined,
       state: mode() || (quiet ? '' : talk.inlineStatus),
       shell: talk.shell.running ? 'running' : talk.editor.shellMode ? 'editing' : undefined,
-      hint: !ui.dir || talk.field.getText() ? (canQueue(talk) ? 'queue' : '') : 'keys',
+      hint: ui.blank || talk.field.getText() ? (canQueue(talk) ? 'queue' : '') : 'keys',
       jobs: talk.showingLoader ? 0 : backgroundCount(),
     }).map((line) => '  ' + line)
   }
@@ -97,7 +97,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   function mode() {
     const row = ui.row
     return !ui.dir
-      ? ui.opening === ui.navigation
+      ? ui.blank && ui.opening === ui.navigation
         ? 'Sending…'
         : ''
       : ui.changed()
@@ -124,7 +124,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   }
   function sidebarRows(): Fields[] {
     // The empty leader's onboarding hint is not an assignment.
-    const participants = ui.dir ? [...ui.data.tasks] : [{ ...ui.data.tasks[0], goal: undefined }]
+    const participants = !ui.blank ? [...ui.data.tasks] : [{ ...ui.data.tasks[0], goal: undefined }]
     const leader = participants[0]
     if (leader?.task === 'leader' && leader.state === 'idle' && run.liveFor(leader)?.streaming)
       participants[0] = { ...leader, state: 'running' }

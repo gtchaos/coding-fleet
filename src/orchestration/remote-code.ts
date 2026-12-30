@@ -208,6 +208,6 @@ export function remoteCode({ origin, device, ws, input, action }: Fields) {
         'Publication changed',
       )
     })
-    return { status: result.allowed ? 'allowed' : 'unknown' }
+    return { status: 'allowed' in result && result.allowed ? 'allowed' : 'unknown' }
   })
 }

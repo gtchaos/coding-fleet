@@ -105,6 +105,23 @@ function validUploads(files: unknown): files is Upload[] {
   }
   return true
 }
+// The field allowlist also describes what a successful check has established.
+type ActionRequest = {
+  [K in Action]: {
+    action: K
+    input: Record<(typeof methods)[K]['fields'][number], string> &
+      (K extends 'create' ? { members?: string; team?: string } : unknown) &
+      (K extends 'create' | 'chat' ? { attachments?: Upload[] } : unknown)
+  }
+}[Action]
+
+export function validRequest(request: {
+  action: Action | undefined
+  input: Record<string, unknown>
+}): request is ActionRequest {
+  return request.action !== undefined && valid(request.action, request.input)
+}
+
 export function valid(action: Action, a: Record<string, unknown>) {
   const keys = methods[action].fields
   const multi = action === 'create' && a && Object.hasOwn(a, 'members')

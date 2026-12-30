@@ -88,13 +88,13 @@ export async function screen(dir: string, known?: string, gitPath?: string) {
 }
 
 export async function inspect(
-  { workspace, args: a, name, run, role, turn }: RuntimeRequest,
+  { workspace, args: a, name, run, role, turn }: RuntimeRequest<'inspect'>,
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
   const ws = selectRuns(
     workspace,
-    a.op === 'list' || a.resume ? undefined : run,
+    a.op === 'list' || (a.op === 'locate' && a.resume) ? undefined : run,
     ['list', 'observe', 'chatHistory'].includes(a.op),
   )
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
@@ -139,7 +139,7 @@ export async function inspect(
       callers.run({ role, turn }, () => actor(state))
     }
   }
-  if (a.dir) need(dir === a.dir, 'Conversation changed. Reopen the Run.')
+  if ('dir' in a && a.dir) need(dir === a.dir, 'Conversation changed. Reopen the Run.')
   switch (a.op) {
     case 'history':
       return read(dir)
@@ -164,7 +164,8 @@ export async function inspect(
       const state = loadRun(dir, 'none').state
       const turn = state.leader?.attempts.at(-1)
       const steps = turn && Number.isSafeInteger(a.offset) ? progressSteps(turn) : []
-      const offset = turn?.id === a.after && a.offset >= 0 && a.offset <= steps.length ? a.offset : 0
+      const offset =
+        turn?.id === a.after && a.offset !== undefined && a.offset >= 0 && a.offset <= steps.length ? a.offset : 0
       return {
         name: state.name,
         pr: state.pr,

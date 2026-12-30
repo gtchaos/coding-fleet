@@ -1,4 +1,4 @@
-import type { Fields, Run, Launched } from '../types.ts'
+import type { Fields, Run, Launched, Leader } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -11,29 +11,21 @@ import { attached, cleanEnv, identified, stranded, witness } from '../agents/age
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
 import { replyPreviewLimit } from './logs.ts'
 import { background } from '../runtime/jobs/client.ts'
-import { leaderResult } from '../runtime/rpc/protocol.ts'
+import { leaderResult } from '../runtime/rpc/completion.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { taskRoot } from './project.ts'
 import {
   leaderTurnRoot,
   checkTurnBudget,
   beginLeaderTurn,
+  verifyWorkStart,
   finishLeaderTurn,
   loseTurn,
   remindUnfinished,
 } from './leader.ts'
+import { coalesced, type LiveStreamState, restingStream, streamHooks } from './live-stream.ts'
 import { claimSession, SessionBusy } from './session.ts'
 import { waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
-
-export interface LiveStreamState {
-  streaming: boolean
-  turnId?: string
-  progress?: string
-  phase: string
-  startedAt: number
-  text: string
-  tools: string[]
-}
 
 export interface LiveLeaderController {
   readonly stream: LiveStreamState
@@ -67,21 +59,10 @@ export function createLiveLeader(
     lastTurn: string | undefined
   let loop: Promise<void> | undefined
   const lifecycle = new AbortController()
-  const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
-  let flushTimer: NodeJS.Timeout | undefined, tickTimer: NodeJS.Timeout | undefined
-  const notifyStream = (immediate = false) => {
-    if (immediate) {
-      clearTimeout(flushTimer)
-      flushTimer = undefined
-      onStream()
-      return
-    }
-    if (!flushTimer)
-      flushTimer = setTimeout(() => {
-        flushTimer = undefined
-        onStream()
-      }, 30)
-  }
+  const stream = restingStream()
+  let tickTimer: NodeJS.Timeout | undefined
+  const notifyStream = coalesced(onStream)
+  const show = streamHooks(stream, notifyStream)
   const setStreaming = (active: boolean, phase = '') => {
     stream.streaming = active
     stream.turnId = active ? activeTurnId : ''
@@ -110,7 +91,7 @@ export function createLiveLeader(
     sessionKey = ''
   }
 
-  function latestSession(c: Fields): string | undefined {
+  function latestSession(c: Leader): string | undefined {
     for (let i = c.attempts.length - 1; i >= 0; i--) {
       const r = c.attempts[i]
       if (r.agent && (r.agent.tool !== c.agent.tool || r.agent.vendor !== c.agent.vendor)) break
@@ -266,6 +247,7 @@ export function createLiveLeader(
             attempt,
             batch,
             timeout: (leader.timeout ?? 900) * 1000,
+            state: s,
             input: beginLeaderTurn(s, attempt, batch, rules),
           }
         }
@@ -326,6 +308,7 @@ export function createLiveLeader(
         }, 300)
         let result
         try {
+          verifyWorkStart(claimed.state)
           result = await live.turn(
             input,
             {
@@ -337,32 +320,19 @@ export function createLiveLeader(
                   live.close()
                 }
               },
-              onPhase(phase) {
-                if (!stream.text) {
-                  stream.phase = phase
-                  notifyStream(true)
-                }
-              },
-              onProgress(text) {
-                stream.progress = text.slice(0, 512)
-                notifyStream(false)
-              },
+              onPhase: show.onPhase,
+              onProgress: show.onProgress,
               onDelta(chunk) {
-                stream.progress = ''
-                stream.phase = 'streaming'
                 const previewRoom = replyPreviewLimit - stream.text.length
-                stream.text += chunk
                 if (previewRoom > 0) writeLog({ type: 'fleet.reply_delta', text: chunk.slice(0, previewRoom) })
-                notifyStream(false)
+                show.onDelta(chunk)
               },
               onTool(label, id) {
-                stream.phase = 'running tool'
-                stream.tools = [...stream.tools.slice(-5), label]
                 writeLog({
                   type: 'item.started',
                   item: { type: 'command_execution', id, command: label.replace(/^\$\s*/, '') },
                 })
-                notifyStream(true)
+                show.onTool(label)
               },
               onLog(ev) {
                 writeLog(ev)
@@ -386,15 +356,17 @@ export function createLiveLeader(
             fs.closeSync(fd)
           } catch {}
         }
-        if (result.session && !witness(attempt, result.session)) attempt.error ??= sessionConflict(result.session)
+        if (typeof result.session === 'string' && result.session && !witness(attempt, result.session))
+          attempt.error ??= sessionConflict(result.session)
         if (attempt.evidence === 'mismatch')
           result = { ok: false, answer: '', tokens: result.tokens, error: attempt.error }
         attempt.state = result.ok ? 'passed' : result.timedOut ? 'timed_out' : 'failed'
         attempt.success = result.ok
-        if (result.tokens !== undefined) attempt.tokens = result.tokens
+        if (result.tokens !== undefined && Number.isSafeInteger(result.tokens) && result.tokens >= 0)
+          attempt.tokens = result.tokens
         if (result.failure) attempt.failure = result.failure
-        if (result.error) attempt.error = result.error
-        if (result.answer) attempt.answer = result.answer.slice(-8000)
+        if (typeof result.error === 'string' && result.error) attempt.error = result.error
+        if (typeof result.answer === 'string' && result.answer) attempt.answer = result.answer.slice(-8000)
         if (attempt.evidence === 'mismatch') live.close()
         if (!result.ok && live.closed) dropSession()
         await callHost({ method: 'finishLeader', dir, pid: process.pid, attempt: leaderResult(attempt) })
@@ -438,7 +410,7 @@ export function createLiveLeader(
       if (closed) return
       closed = true
       lifecycle.abort()
-      clearTimeout(flushTimer)
+      notifyStream.cancel()
       clearInterval(tickTimer)
       // The host drains its native child before exiting.
       if (writer) process.once('exit', writer.release)

@@ -10,6 +10,7 @@ CREATE TABLE runs (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL,
   metadata TEXT NOT NULL,
+  history_count INTEGER NOT NULL DEFAULT 0 CHECK(history_count>=0),
   launch_key TEXT,
   launch_request TEXT,
   UNIQUE(home,name),
@@ -77,4 +78,13 @@ CREATE TABLE mutation_receipts (
   created_at TEXT NOT NULL,
   PRIMARY KEY(caller_fingerprint,request_id)
 ) STRICT;
+
+CREATE TABLE leader_history (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK(position>=0),
+  data TEXT NOT NULL,
+  PRIMARY KEY(run_id,position)
+) STRICT;
+CREATE INDEX latest_leader_handoff ON leader_history(run_id,position DESC)
+  WHERE json_extract(data,'$.handoff') IS NOT NULL;
 `

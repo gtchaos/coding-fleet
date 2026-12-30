@@ -1,49 +1,35 @@
-import { hold } from '../../jobs/hold.ts'
-import { remoteAction } from '../../../remote/access.ts'
+import { ensureWake } from '../../jobs/wake.ts'
+import { remoteAction, type RemoteMethod } from '../../../remote/access.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { need, text } from '../../../governance/git.ts'
-import { binding } from '../../../store/db/runs/binding.ts'
-import { loadRun } from '../../../store/db/runs/run-store.ts'
 import { selectRuns } from '../../../store/store.ts'
-import { isMailboxMethod, type HostRequest, type RuntimeRequest, type RuntimeResult } from '../protocol.ts'
+import {
+  isMailboxMethod,
+  type RpcRequest,
+  type RuntimeRequest,
+  type MailboxMethod,
+  type RuntimeResult,
+} from '../protocol.ts'
 
-// Give the live subscription first chance to stream the turn. A closed
-// dashboard may never receive the new directory or send its pump command.
-// Only retry a wake for the same Run with pending work, never the mutation.
-const pending = new Map<string, { timer: NodeJS.Timeout; live: boolean; release: () => void }>()
-function ensureWake(dir: string, id: string, env: NodeJS.ProcessEnv, live = false) {
-  const earlier = pending.get(id)
-  clearTimeout(earlier?.timer)
-  earlier?.release()
-  const release = hold()
-  live ||= !!earlier?.live
-  const wake = async () => {
-    pending.delete(id)
-    try {
-      const { scheduleJob } = await import('../../jobs/scheduler.ts')
-      const current = loadRun(dir, { recipient: 'leader', queued: true, limit: 1 })
-      if (current.state.mail.length)
-        await scheduleJob(dir, { kind: 'wake', live: live && current.state.permissions === 'ask' }, env)
-    } catch {
-      // A removed Run cannot be resumed. Otherwise the event remains durable.
-    } finally {
-      release()
-    }
-  }
-  pending.set(id, { release, live, timer: setTimeout(() => binding.run({ dir, id }, wake), 2000) })
+function isRemote(req: RpcRequest): req is RuntimeRequest<RemoteMethod> {
+  return 'workspace' in req && !!remoteAction(req.method)
+}
+function isMailbox(req: RpcRequest): req is RuntimeRequest<MailboxMethod> {
+  return isMailboxMethod(req.method)
 }
 
 // Once a write commits the sender may have already disconnected. Submit the
 // resulting wake here so the host's exit or a failed notification cannot lose it.
 export async function dispatch(
-  req: RuntimeRequest | HostRequest,
+  req: RpcRequest,
   signal: AbortSignal,
   shutdown: AbortSignal,
   emit: (line: string) => void | Promise<void> = () => {},
 ): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
-  if ('workspace' in req && remoteAction(req.method)) {
+  need(!('role' in req) || req.role !== ':chat', 'Only a user or a Run participant may use this operation')
+  if (isRemote(req)) {
     const { remoteRequest } = await import('./runs/remote.ts')
     shutdown.throwIfAborted()
     const result = await remoteRequest(req, signal)
@@ -55,6 +41,14 @@ export async function dispatch(
     const { inspect } = await import('./runs/inspect.ts')
     shutdown.throwIfAborted()
     return { value: await inspect(req, signal, emit) }
+  }
+  if (req.method === 'conversation') {
+    need(req.role === undefined && !req.turn, 'Only a user can use a conversation')
+    const { conversationRequest } = await import('./conversation.ts')
+    shutdown.throwIfAborted()
+    const result = await conversationRequest(req, shutdown, wakeEnv)
+    if (result.wake && result.runId && wakeEnv) ensureWake(result.wake, result.runId, wakeEnv, true)
+    return { value: result.value }
   }
   const result: RuntimeResult = await route(req, signal, shutdown)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {
@@ -80,7 +74,11 @@ export async function dispatch(
   return result
 }
 
-async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shutdown: AbortSignal) {
+async function route(
+  req: Exclude<RpcRequest, RuntimeRequest<RemoteMethod | 'inspect' | 'conversation'>>,
+  signal: AbortSignal,
+  shutdown: AbortSignal,
+) {
   // Do not admit new work after shutdown, even if it began during a cold import.
   // A disconnected caller alone does not cancel mutations that own durable receipts.
   if ('dir' in req) {
@@ -94,16 +92,16 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shu
       (role === undefined && !turn) || (method === 'dispatch' && role === 'leader'),
       'Only a user can control the dashboard',
     )
-    if (method === 'storage') {
-      const { storage } = await import('../../../store/storage.ts')
-      shutdown.throwIfAborted()
-      return { value: await storage(workspace, req.args, signal) }
-    }
-    if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
-      const { workspaceRequest } = await import('./runs/conversation.ts')
-      shutdown.throwIfAborted()
-      return workspaceRequest(req, signal)
-    }
+  }
+  if (method === 'storage') {
+    const { storage } = await import('../../../store/storage.ts')
+    shutdown.throwIfAborted()
+    return { value: await storage(workspace, req.args, signal) }
+  }
+  if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
+    const { workspaceRequest } = await import('./runs/dashboard.ts')
+    shutdown.throwIfAborted()
+    return workspaceRequest(req, signal)
   }
   need(role === undefined || (text(role) && text(turn) && text(run)), 'Invalid Fleet caller')
   const { list, runDir } = selectRuns(workspace, run)
@@ -119,19 +117,21 @@ async function route(req: RuntimeRequest | HostRequest, signal: AbortSignal, shu
     shutdown.throwIfAborted()
     return waitForAnswer(dir, req, signal)
   }
-  if (!isMailboxMethod(method)) {
-    need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
+  need(method !== 'runtimeStatus' && method !== 'restartIdle', 'Unknown runtime method')
+  const mailbox = isMailbox(req)
+  if (!mailbox) need(req.args.dir === dir, 'Conversation changed. Reopen the Run.')
+  if (method === 'dispatch') {
+    const { dispatchWorker } = await import('./worker/dispatch.ts')
+    shutdown.throwIfAborted()
+    return dispatchWorker(dir, req)
+  }
+  if (!mailbox) {
     if (method === 'screen') {
       const { screen } = await import('./runs/inspect.ts')
       shutdown.throwIfAborted()
       return { value: await screen(dir, req.args.version, req.args.gitPath) }
     }
-    if (method === 'dispatch') {
-      const { dispatchWorker } = await import('./worker/dispatch.ts')
-      shutdown.throwIfAborted()
-      return dispatchWorker(dir, req)
-    }
-    const { dashboardRequest } = await import('./runs/conversation.ts')
+    const { dashboardRequest } = await import('./runs/dashboard.ts')
     shutdown.throwIfAborted()
     const invoke = () => dashboardRequest(dir, req, signal)
     // Viewer activity has separate rows. Never wait for a worktree checkout.

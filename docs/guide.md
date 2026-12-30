@@ -16,22 +16,76 @@ Try a question first.
 
 > Why can clicking Pay twice create two orders? Explain only.
 
-Your main agent is the **leader**. In folder mode, return to the same directory and use `/resume` or `fleet --resume ID` to continue a chat.
+A plain message starts a **Conversation** with the selected agent. Return to the same directory and use `/resume` to continue it, even after `git init`. The Conversation keeps its agent, permission policy and turn timeout.
 
-For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new`. Earlier chats remain available as conversations.
+To delegate from an existing Conversation, use `/work GOAL`. Review the checkout, commit and exact goal. **Cancel** is selected first. The new Run receives just that goal and starts its own leader with permission prompts. It has no publication grant. Keep chatting or start another objective. Type `/work` to open a linked Run for decisions and return with `/resume`. Ordinary replies stay in the Conversation.
 
-> Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
+In a blank chat, `/mode self` lets the native agent work under its own permissions. This is the default. With the Claude CLI selected in a committed Git repository, `/mode workers` limits the chat agent to inspection and structured proposals. Review the latest proposal with `/work`. Only a confirmed objective starts a Run. Other adapters and plain folders require an explicit switch to Self. Fleet saves the mode across projects and pins it on the first send. Changing it leaves existing sessions alone. Native terminals remain independent.
 
-A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. The first message creates a Run. Each new Run starts fresh agent sessions, even if you reuse a name like `@backend`.
+### Manual automation
+
+In a Workers chat, enter `/automation Summarize the project structure`. Choose where each invocation will run, review the instruction and choose **Save rule**. Saving starts no turn.
+
+- **This chat** queues a turn behind the current reply. Claude can use the full session. The answer appears here.
+- **New chat each time** opens a fresh Claude session for each confirmed request. It receives the instruction without the source chat's history or linked Runs. The reply stays in that new chat. Use `/resume` and match the eight characters shown after **Automation** to open it.
+
+Choose **New chat and send result** or **This chat and send result** to share the full answer with a specific Workers chat in the same project and native account scope. Review the destination ID before saving. The original answer stays in the execution chat. The extra card is read-only. It never enters an agent prompt or starts another turn. To deliver pending cards after a failure, open `/automation` and choose **Retry results**. Each confirmation retries up to 50 results without running the rule again. Revocation prevents further sharing.
+
+Both choices allow project file reads. The Workers turn cannot start a Run, edit files or publish changes. To run it, enter `/automation` in the original chat, choose the rule and review **Run once**. The default is **Cancel**. A retry of the same request returns its original destination.
+
+The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A submitted turn can finish. To interrupt it, open the chat where it is running and press Esc there. Restoring a snapshot disables all saved rules. Save a new rule to use it again.
+
+### Automate work
+
+In a Workers chat, enter `/automation Fix the parser and test malformed inputs` and choose **Start work**. Review the objective and Git commit once. Save the rule, then use **Run once** or set a timer. Each occurrence starts an independent Run with a fresh leader. The leader receives the objective without chat history. In **Auto**, the agent can run commands, edit files and delegate as your OS user without asking about each tool. Use trusted objectives and repositories. The ordinary review, audit and gate still apply. Automatic publication is off by default.
+
+**Start work** tracks the Run here. **Start work in a new chat** gives each Run a separate Workers chat and returns a passive gate result to the original chat. Use `/work` in the execution chat to inspect progress and handle decisions. The card contains the objective, checked commit and check count. It cannot start a turn. A changed Git HEAD blocks new work until you save a rule for the new commit. Revoking a rule prevents new starts, further result deliveries and new uses of its automatic publication grant. A Run that already started has its own stop controls. An external action already accepted may still finish.
+
+To grant publication when you save the rule, include `--publish` before the goal. For example, enter `/automation --publish ready Fix the parser and test malformed inputs`. The review shows the GitHub repository and publication mode. The fetch and push URLs must identify the same repository. Fleet targets its default branch.
+
+| Mode | What Fleet may do after the gate passes |
+| --- | --- |
+| No flag | Keep the work local unless you separately authorize publication. |
+| `draft` | Publish a draft PR. |
+| `ready` | Publish a PR for review. |
+| `merge` | Publish a ready PR and monitor it for an automatic squash merge. |
+
+Automatic merge requires a confirmed PR creation receipt, independent approval of the current head and successful checks. If the receipt is missing, inspect GitHub before acting. Fleet will not take over a matching PR. For a rule-created Run, failed checks or requested changes pause the monitor for review. External feedback cannot start a new coding task. A result card reports the gate outcome. Check the PR for publication and merge status.
+
+### Scheduled automation
+
+Save a read-only or work rule in a Workers chat first. Enter `/schedule 60`, pick the rule and review **Enable timer** to run it hourly. The interval can be 1–10,080 minutes. The first occurrence is due one interval after confirmation. **Cancel** is selected first. Each scheduled occurrence can incur model charges.
+
+The local Runtime stays available after you close Fleet. In the original chat, open `/automation` to see the next due time, latest outcome and last admission. **Pause timer** prevents further scheduled turns while leaving manual runs and already queued turns available. **Revoke rule** also cancels waiting turns. To change an interval or check, revoke the rule and save a replacement.
+
+If the Runtime exits or the machine restarts, the timer shows **Offline here**. Another Fleet installation may still be running the timer. **Pause timer** stops further scheduling across installations. Choose **Resume timer** to reconnect using the current environment. Reopening the source or execution chat recovers an admitted Run that never received its first wake. Resuming a timer recovers committed work, records missed intervals as skipped and resumes on the original cadence. It never runs a backlog of missed checks.
+
+An optional check can prevent an unnecessary model call. For example, to run only when the tracked working tree has no unstaged changes, enter
+
+```text
+/schedule 60 {"clean":["git","diff","--quiet"]}
+```
+
+Review the exact command and Git commit. Use one named array of arguments. Fleet runs the command directly in the project as your OS user, without a Fleet identity, with a 30-second timeout. **The command can modify files and access your environment.** Choose a trusted program and keep credentials out of the arguments and output. Only exit code 0 admits the scheduled action. A failure or timeout records a skip. A changed commit blocks the checked turn. The check pins HEAD, while files in the working tree can still change. **Run once** skips this check.
+
+The prompt never includes command output. Fleet retains the latest private stdout and stderr previews per rule under `~/.coding-fleet/automation-logs/`, up to 64 KiB each. Wait for running checks to finish before restoring a snapshot.
+
+### Team tasks
+
+For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new GOAL`. Earlier chats remain available as conversations.
+
+> /new Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
+
+A **Run** gives one objective to a **leader** who can assign and review tasks. Use `/new GOAL` to start one, or `/new` alone to open a blank chat. From a blank chat, an addressed instruction such as `@leader Fix checkout` or `@claude Fix checkout` also starts a Run. Selecting a multi-repo project or requesting publication routes the first message to a Run. Each new Run starts fresh agent sessions, even if you reuse a name like `@backend`.
 
 ### Permissions
 
-Before sending your first message in a new chat, Fleet asks you to choose how to handle agent permission requests. Use **↑↓** and **Enter** to save and send. **Esc** returns to your draft without starting a Run. Agents can edit files, run commands and spend quota.
+Before sending your first message in a new chat, Fleet asks you to choose how to handle agent permission requests. Use **↑↓** and **Enter** to save and send. **Esc** returns to your draft before anything is sent. Agents can edit files, run commands and spend quota.
 
-- **Ask me** is selected first. The leader's permission requests appear as decisions in chat and in `fleet gates`. Choose **Allow once** or **Reject**. The turn timer pauses while you decide. Live Codex, Claude Code and ACP support this flow. Fleet handles the leader’s own plain Fleet commands automatically. Codex wraps commands in a shell, so it asks about each one. A background turn that cannot ask refuses the request.
+- **Ask me** is selected first. Review permission requests in chat. For a Run, leader requests also appear in `fleet gates`. Choose **Allow once** or **Reject**. The turn timer pauses while you decide. Live Codex, Claude Code and ACP support this flow. Fleet handles the leader’s own plain Fleet commands automatically. Codex wraps commands in a shell, so it asks about each one. A background turn that cannot ask refuses the request.
 - **Auto** allows agents to act without waiting for your approval. Managed Codex has full access and headless Claude bypasses permission prompts. Use this only with trusted agents and code. [Trust boundaries](design.md#what-does-fleet-trust)
 
-Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
+Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Conversations and Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
 
 ### Agent support
 
@@ -67,10 +121,17 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 
 | Conversation | What it does |
 | --- | --- |
-| `/new` or `/new Fix checkout retries` | Open a blank chat or start a new goal. `/clear` also starts fresh and keeps the previous Run available in `/resume`. |
+| `/new` or `/new Fix checkout retries` | Open a blank chat or start a Run with the given goal. `/clear` also starts fresh and keeps previous work available in `/resume`. |
 | `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
-| `/resume` | Search this repository’s saved Runs by title, goal or ID. |
+| `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
+| `/schedule minutes [check JSON]` | Set a recurring timer for a saved Workers rule. |
+| `/automation [--publish MODE] [instruction]` | Save a read-only rule or start work in an independent Run. Review, run once or revoke a rule. |
+| `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
+| `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
+| `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |
+| `/fix` | Choose a linked PR and request repair after Fleet checks its head, review, CI and remaining repair budget. |
+| `/resume` | Search saved Conversations by title and Runs by title, goal or ID in this workspace. |
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
@@ -160,12 +221,12 @@ Exit the CLI or use `/ps` and press **s** to close a terminal. To stop a managed
 | **←** at an empty prompt, or **Ctrl+X** then **A** | Focus the agent list. **Enter** opens a conversation. **→** or **Esc** returns to your draft. |
 | **Ctrl+G** in the list | Group tasks by status or agent. |
 | **F2** when shown | See who needs an answer or who's working. Use `/decide` to reopen a question. |
-| **Tab** while busy | When the leader is working, type a follow-up. Press **Tab** when **Tab to queue message** appears. The message waits for the next turn. |
+| **Tab** while busy | While the agent is working, type a follow-up. Press **Tab** when **Tab to queue message** appears. The message waits for the next turn. |
 | **Ctrl+O** | Expand or collapse tool details. |
 | **Ctrl+R** | Search previous prompts and shell commands. |
 | **Ctrl+V** | Paste a screenshot. **Backspace** after `[Image #1]` removes it. |
 | `!git status` | Run a local command. Its output stays out of the model's context. |
-| **Esc** when prompted | Interrupt the leader. Workers keep running. |
+| **Esc** when prompted | Interrupt the current reply. In a Conversation the next queued message starts automatically. Run workers keep running. |
 | **Ctrl+T** | Open the transcript. Use **F3** to search. |
 | **?** at an empty prompt | See more shortcuts. |
 
@@ -289,7 +350,7 @@ Delete requires an archived name or an imported `SAVED-ID`. Let work settle acro
 
 ## Leave and return
 
-Name the thread with `/rename Parser cleanup` before leaving. Use `/quit` to leave managed work running. A new `fleet` opens a blank chat. Type `/resume` to pick a saved Run, or use `fleet list` and `fleet --resume ID` from the shell.
+Name the thread with `/rename Parser cleanup` before leaving. Use `/quit` to leave managed work running. A new `fleet` opens a blank chat. Type `/resume` to pick a saved Conversation or Run. For Runs you can also use `fleet list` and `fleet --resume ID` from the shell.
 
 Windows using the same installation and profile [share a Runtime](design.md#how-windows-share-a-runtime). Each window keeps its own drafts and selection. If you lose the connection after sending a message, check the saved conversation before sending it again. The Runtime may already have accepted it.
 
@@ -428,7 +489,9 @@ On a signed-in Tailscale host, run `fleet remote serve --tailscale` in your proj
 | `fleet inbox --take` | Claim eligible messages by priority (urgent, high, normal), oldest first within each priority. |
 | `fleet ack ID [ID ...]` | Acknowledge processed events together. Questions need a reply. |
 | `fleet inbox --take --ack ID1 --ack ID2` | Confirm processed messages and claim up to 50 more in one transaction. |
-| `fleet ask "Retry once?"` | Worker only. Wait for the leader or add `--human` to ask the user. |
+| `fleet ask "Retry once?"` | A worker waits for the leader or adds `--human` to ask the user. |
+| `fleet ask --owner --key api "Which API?"` | A linked leader can leave a question in the Conversation before planning and end its turn. |
+| `fleet gate --audit-id ID --rationale TEXT` | A linked leader can include a short explanation with a passing code audit. The explanation is for display only. |
 | `fleet reply ID --message "Retry once"` | Answer a worker’s question. |
 | `fleet gates` | List human decisions. |
 | `fleet gates create backend --message "Keep compatibility?"` | Request a decision. Repeat `--option LABEL` to offer choices. |

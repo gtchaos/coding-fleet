@@ -9,7 +9,7 @@ import {
   type Component,
 } from '@earendil-works/pi-tui'
 import type { Fields, Run } from '../types.ts'
-import { rowDetail } from '../runtime/rpc/conversation.ts'
+import { rowDetail } from '../runtime/rpc/run.ts'
 import { panel, tint } from './chat.ts'
 import { commandHelp } from './commands.ts'
 import { teamHelp as teamKeys } from './keyboard.ts'

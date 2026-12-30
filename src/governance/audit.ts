@@ -1,6 +1,6 @@
 import { requirePlan } from '../store/workspace.ts'
 import type { Background } from '../orchestration/protocol.ts'
-import type { Launched, AcpOptions, Task, Fields, Audit, CheckRecord, Isolated, Run } from '../types.ts'
+import type { Launched, AcpOptions, Task, Fields, Audit, CheckRecord, Isolated, Run, PlannedRun } from '../types.ts'
 import { designInput, instructions, nativeBrief, reviewGoals } from './brief.ts'
 import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
@@ -10,6 +10,7 @@ import {
   safeWorkspace,
   git,
   gitResult,
+  planRef,
   commit,
   ancestor,
   inside,
@@ -37,7 +38,7 @@ import { attached, piArgs, identified, invocation, execute, observe, cleanEnv } 
 
 const writeScopes = (tasks: Task[]) => tasks.filter((t) => t.type === 'implement').flatMap((t) => t.paths)
 
-function inspect(s: Run, head: string) {
+function inspect(s: PlannedRun, head: string) {
   need(
     s.tasks.every((t) => t.state !== 'done' || t.agent.tool === 'native' || identified(t.attempts.at(-1))),
     'Worker session identity unconfirmed',
@@ -117,7 +118,7 @@ function verdict(reply: string): Fields {
 export function requireSeparateSession(s: Run, session: string, role: 'worker' | 'reviewer', native: boolean) {
   for (const turn of s.leader?.attempts ?? []) {
     const observed = { ...turn }
-    if (turn.state === 'running' && turn.log) observe(s.leader.agent.tool, observed)
+    if (s.leader && turn.state === 'running' && turn.log) observe(s.leader.agent.tool, observed)
     need(
       ![turn.session, turn.requested, observed.session].includes(session),
       role === 'reviewer' ? 'Leader session cannot review' : 'Leader session cannot bind as a delegated worker',
@@ -127,7 +128,7 @@ export function requireSeparateSession(s: Run, session: string, role: 'worker' |
   }
 }
 
-function validate(s: Run, a: Audit, review: Fields | undefined) {
+function validate(s: PlannedRun, a: Audit, review: Fields | undefined) {
   const authors = s.tasks.flatMap((t) => t.attempts.map((r) => r.session)).filter(Boolean)
   need(
     review?.commit === a.commit &&
@@ -173,7 +174,7 @@ type Launch = (argv: string[], cwd: string, log: string, env: NodeJS.ProcessEnv)
 /** Run the pinned commands against one commit in a checkout of its own: first what prepares it, then the checks.
  *  A pinned command is the project's program, not a participant in this Run. It runs without Fleet's identity, so a
  *  project that itself uses Fleet does not take the audit for one of its agents. */
-export async function runChecks(dir: string, s: Run, a: CheckRecord, launch: Launch) {
+export async function runChecks(dir: string, s: PlannedRun, a: CheckRecord, launch: Launch) {
   const env = cleanEnv()
   await isolated(s, a, a.commit, async (cwd) => {
     const step = (name: string, argv: string[]) => ({ name, argv, log: path.join(dir, randomUUID() + '.log') })
@@ -195,7 +196,7 @@ export async function runChecks(dir: string, s: Run, a: CheckRecord, launch: Lau
   })
 }
 
-function validChecks(s: Run, a: CheckRecord | undefined) {
+function validChecks(s: PlannedRun, a: CheckRecord | undefined) {
   return (
     a?.state === 'pass' &&
     a.checks.length === Object.keys(s.checks).length &&
@@ -386,11 +387,12 @@ export function requireDetached(s: Run) {
   need(!(s.leader && attached(s.leader)) && !s.tasks.some(attached), 'Release attached sessions before delivery')
 }
 
-export function gate(dir: string) {
+export function gate(dir: string, expectedAudit?: string) {
   const s = read(dir)
   requirePlan(s)
   const head = commit(s.root, s.ref),
     a = s.audits.at(-1)
+  need(expectedAudit === undefined || expectedAudit === a?.id, 'Audit changed')
   need(!a?.plan, 'Require independent code review after design review')
   const protectedChange = inspect(s, head)
   need(a?.commit === head && validChecks(s, a), 'Missing, stale or failed audit')
@@ -417,7 +419,7 @@ export function gate(dir: string) {
     edit(dir, (current) => {
       const latest = current.audits.at(-1)
       need(
-        latest?.id === a.id && latest.state === 'pass' && commit(current.root, current.ref) === head,
+        latest?.id === a.id && latest.state === 'pass' && commit(current.root, planRef(current)) === head,
         'Audit changed',
       )
       current.gated = a.id

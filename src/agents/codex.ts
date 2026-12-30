@@ -4,6 +4,7 @@ import {
   turnEnv,
   killGroup,
   startAgent,
+  imageData,
   classifyFailure,
   extractTokens,
   permissionQueue,
@@ -82,7 +83,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     ...turnEnv.flatMap((k) => (env[k] ? ['-c', `shell_environment_policy.set.${k}=${JSON.stringify(env[k])}`] : [])),
     ...(agent.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(agent.effort)] : []),
   ]
-  const { child, end } = startAgent(binary, args, cwd, env, opts.signal)
+  const { child, end } = startAgent(binary, args, cwd, env, opts)
   let closed = false,
     seq = 0,
     threadId: string | undefined,
@@ -329,6 +330,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
   return {
     tool: 'codex',
     token: opts.token,
+    acceptsImages: true,
     get sessionId() {
       return threadId
     },
@@ -357,7 +359,14 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
           'turn/start',
           {
             threadId,
-            input: [{ type: 'text', text: prompt }, ...images.map(({ path }) => ({ type: 'localImage', path }))],
+            input: [
+              { type: 'text', text: prompt },
+              ...images.map((image) =>
+                'path' in image
+                  ? { type: 'localImage', path: image.path }
+                  : { type: 'image', url: 'data:' + image.mimeType + ';base64,' + imageData(image) },
+              ),
+            ],
           },
           15000,
           (res) => {

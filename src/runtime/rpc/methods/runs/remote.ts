@@ -5,7 +5,7 @@ import { need } from '../../../../governance/git.ts'
 import { start, send } from '../../../../orchestration/leader.ts'
 import { control } from '../../../../orchestration/workers.ts'
 import { resolveGate } from '../../../../orchestration/protocol.ts'
-import { remoteAction, methods, valid } from '../../../../remote/access.ts'
+import { remoteAction, methods, validRequest, type RemoteMethod } from '../../../../remote/access.ts'
 import { registry, scope, deviceDirectory } from '../../../../remote/devices.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import { binding } from '../../../../store/db/runs/binding.ts'
@@ -34,18 +34,19 @@ function uploads(input?: { name: string; bytes: string }[]) {
   return { digest: hash.digest('hex'), files }
 }
 
-export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): Promise<RuntimeResult> {
-  const action = remoteAction(req.method)
-  const { input: a, device, origin } = req.args
+export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: AbortSignal): Promise<RuntimeResult> {
+  const { input, device, origin } = req.args
+  const request = { action: remoteAction(req.method), input }
   need(
-    !req.role && !req.turn && action && !Object.hasOwn(req.args, 'action') && valid(action, a) && req.runId === a.runId,
+    !req.role && !req.turn && !Object.hasOwn(req.args, 'action') && validRequest(request) && req.runId === input.runId,
     'Invalid remote request',
   )
+  const { action, input: a } = request
   const authorize = () => {
     const devices = registry(deviceDirectory(), scope(req.workspace, origin))
     const permissions = devices.permissions(device)
     need(permissions.includes(methods[action].permission), 'Access revoked')
-    if (a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')
+    if ('members' in a && a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')
     return permissions.includes('approval')
   }
   const ws = selectRuns(req.workspace, undefined, true)
@@ -60,17 +61,18 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
       const name = existsSync(ws.home) ? lookupLaunch(ws.home, key) : undefined
       return { value: name ? { status: 'queued', runId: runId(ws.runDir(name)) } : { status: 'unknown' } }
     }
+    const { team, agent } = a
     // Recheck the room under the same launch lock as the keyed start. A tool
     // joins with a fresh session, never by attaching a similarly named Run.
     function admit() {
       authorize()
-      if (!a.team) return
+      if (!team) return
       const visible = selectRuns(req.workspace, undefined, true)
-      const root = findRunById(visible, a.team)
+      const root = findRunById(visible, team)
       need(root, 'Unknown Run')
       const owner = loadRun(root, 'none')
       need(
-        owner.id === a.team &&
+        owner.id === team &&
           !owner.state.remoteTeam &&
           !!owner.state.leader &&
           !owner.state.project &&
@@ -88,10 +90,10 @@ export async function remoteRequest(req: RuntimeRequest, signal: AbortSignal): P
             return []
           }
         })
-        .filter((r) => r.id === a.team || r.state.remoteTeam === a.team)
+        .filter((r) => r.id === team || r.state.remoteTeam === team)
       need(
         peers.length < 8 &&
-          !peers.some((r) => r.state.leader?.agent.tool === a.agent || r.state.tasks.some((t) => t.id === a.agent)),
+          !peers.some((r) => r.state.leader?.agent.tool === agent || r.state.tasks.some((t) => t.id === agent)),
         'Recipient changed',
       )
     }

@@ -1,5 +1,6 @@
 /** Optional GitHub.com delivery. Git and gh own authentication. */
 import { spawnSync, execFile } from 'node:child_process'
+import type { PullRequest } from '../types.ts'
 import { git, need, pollGit } from '../governance/git.ts'
 
 // Only metadata enters Fleet. Review text and log output are untrusted.
@@ -74,6 +75,12 @@ function origin(root: string, push = false) {
   return name
 }
 
+export function publicationRepo(root: string) {
+  const repo = origin(root)
+  need(origin(root, true) === repo, 'Push destination differs from origin')
+  return repo
+}
+
 // Status is advisory. Publication rechecks both URLs and the branch independently.
 export function hasGithubOrigin(root: string) {
   try {
@@ -92,7 +99,7 @@ export async function pollGithubOrigin(root: string, gitPath?: string) {
   }
 }
 
-export function checks(rollup: unknown) {
+export function checks(rollup: unknown): Pick<PullRequest, 'ci' | 'checks'> {
   if (!Array.isArray(rollup)) return { ci: 'unknown', checks: [] }
   const checks = rollup.map((c) => {
     const state = (c.conclusion || c.state || c.status || 'UNKNOWN').toUpperCase()

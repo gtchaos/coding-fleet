@@ -7,7 +7,7 @@ import { callHost } from '../runtime/jobs/actions.ts'
 import { UncertainDelivery } from '../runtime/rpc/client.ts'
 import { caller } from './caller.ts'
 import { need } from '../governance/git.ts'
-import { edit, task } from '../store/store.ts'
+import { edit, task, recordLeaderAction } from '../store/store.ts'
 import { actor, failedDispatch, post } from './protocol.ts'
 import { authorizeAttempt, available, ready, launch, reserveWorktree } from './workers.ts'
 
@@ -15,11 +15,17 @@ import { authorizeAttempt, available, ready, launch, reserveWorktree } from './w
 export const startsOnMessage = (t: Task) =>
   t.agent.tool !== 'native' && ['claimed', 'pending', 'dispatch_failed'].includes(t.state)
 
+// A queued instruction identifies the exact assignment shown when it was composed.
+export type Assignment = Pick<Task, 'id' | 'state' | 'agent'> & {
+  attempts: { id: string }[]
+  transfer?: Pick<NonNullable<Task['transfer']>, 'from'>
+}
+
 export function dispatch(
   dir: string,
   name: string,
   host: { pid: number; id: string; verifyOnly?: boolean; once?: boolean },
-  instruction?: { body: string; expected: Task; images?: DraftImage[] },
+  instruction?: { body: string; expected: Assignment; images?: DraftImage[] },
 ) {
   return edit(dir, (s) => {
     const { id, pid, once, verifyOnly } = host
@@ -56,7 +62,7 @@ export function dispatch(
     t.dispatch = { id, pid, startedAt: new Date().toISOString() }
     delete t.dispatchError
     t.state = 'dispatching'
-    if (caller().role === 'leader') s.leader.actions = (s.leader.actions ?? 0) + 1
+    if (caller().role === 'leader') recordLeaderAction(s)
     return { value: { task: name, pid, id } }
   })
 }

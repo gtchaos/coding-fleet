@@ -3,10 +3,17 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { openSnapshot, snapshot } from '../src/store/db/backups.ts'
 import { settings, update } from '../src/store/settings.ts'
-import { repo, task } from './helpers.ts'
-import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
-import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
+import { emptyRun, readManaged, repo, task } from './helpers.ts'
+import { managedLeader, edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
+import {
+  databaseFile,
+  query,
+  schemaVersion,
+  transaction,
+  retainConnections,
+} from '../src/store/db/orchestration-connection.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
 import { runLifecycleWriteTransaction } from '../src/store/db/lifecycle-transition.ts'
 import { post, reserve, transferMail, confirm, inbox, ack, readDelivery } from '../src/orchestration/protocol.ts'
@@ -16,11 +23,14 @@ function create(home: string, name = 'demo') {
   fs.mkdirSync(home, { recursive: true })
   const tasks = ['api', 'web'].map((id) => ({
     ...task(id),
-    state: 'pending',
+    agent: { tool: 'native' as const, provider: 'openai', vendor: 'openai' },
+    type: 'implement' as const,
+    contracts: [],
+    state: 'pending' as const,
     after: id === 'api' ? [] : ['api'],
     attempts: [],
   }))
-  save(dir, { name, root: home, base: '', tasks, audits: [], startRequest: { key: 'launch', request: 'build' } })
+  save(dir, { ...emptyRun(home, name), tasks, startRequest: { key: 'launch', request: 'build' } })
   return dir
 }
 
@@ -90,8 +100,65 @@ test('failed claims roll back tasks, mail and receipts together and never notify
     /UNIQUE/,
   )
   assert.equal(read(dir).mail.length, 1)
+  assert.throws(() => edit(dir, (s) => s.mail.pop()), /Cannot remove messages/)
+  assert.throws(
+    () =>
+      edit(dir, (s) => {
+        s.mail[0].body = 'different'
+      }),
+    /Cannot rewrite message content/,
+  )
+  assert.equal(read(dir).mail[0].body, 'go')
   db.exec('DELETE FROM mutation_receipts')
   assert.throws(() => read(dir), /Missing message receipt/)
+})
+
+test('leader edits write only changed attempts and roll back with the Run', async (t) => {
+  const dir = create(repo(t).tmp)
+  const attempts = Array.from({ length: 12 }, (_, i) => ({ id: 'turn-' + i, answer: '蓝'.repeat(4000) + i }))
+  edit(dir, (s) => {
+    s.leader = { id: 'leader', agent: s.tasks[0].agent, goal: 'Coordinate', state: 'idle', attempts }
+    post(s, 'user', 'api', 'original')
+  })
+  const stale = loadRun(dir)
+  transaction((db) =>
+    db.exec(`
+    CREATE TRIGGER unchanged BEFORE UPDATE ON leader_history
+    BEGIN SELECT RAISE(ABORT,'rewrote history'); END;
+    CREATE TRIGGER blocked BEFORE INSERT ON leader_history
+    BEGIN SELECT RAISE(ABORT,'history full'); END`),
+  )
+  edit(dir, (s) => {
+    managedLeader(s).attempts.at(-1)!.tokens = 42
+  })
+  const next = { id: 'next', answer: 'final' }
+  const append = () =>
+    edit(dir, (s) => {
+      managedLeader(s).attempts.push(next)
+      post(s, 'user', 'api', 'after')
+    })
+  const before = loadRun(dir)
+  assert.throws(append, /history full/)
+  assert.deepEqual(loadRun(dir), before)
+  transaction((db) => db.exec('DROP TRIGGER blocked'))
+  append()
+  assert.throws(() => writeRun(dir, stale.state, stale), /Run changed/)
+  assert.deepEqual(readManaged(dir).leader.attempts, [...managedLeader(before.state).attempts, next])
+  assert.deepEqual(
+    read(dir).mail.map((m) => m.body),
+    ['original', 'after'],
+  )
+  transaction((db) => db.exec('DROP TRIGGER unchanged'))
+  edit(dir, (s) => {
+    assert.ok(s.leader)
+    s.leader.attempts[0].answer = 'edited'
+    s.leader.attempts.length = 3
+  })
+  assert.deepEqual(readManaged(dir).leader.attempts, [{ ...attempts[0], answer: 'edited' }, ...attempts.slice(1, 3)])
+  // An interrupted or damaged history must never be renumbered by the next edit.
+  transaction((db) => db.exec('DELETE FROM leader_history WHERE position=0'))
+  assert.throws(append, /Incomplete leader history/)
+  await assert.rejects(snapshot('manual'), /Incomplete leader history/)
 })
 
 test('reassignment fences the former consumer and repeated ACK preserves its original receipt', (t) => {
@@ -241,7 +308,7 @@ test('simultaneous first writers publish one complete schema and preserve every 
 test('a rejected launch leaves its name free for retry', (t) => {
   const { tmp } = repo(t)
   const dir = path.join(tmp, 'retry')
-  const state = { name: 'retry', tasks: [], audits: [] }
+  const state = emptyRun(tmp, 'retry')
   transaction((db) =>
     db.exec("CREATE TRIGGER reject BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'reject launch'); END"),
   )
@@ -312,7 +379,13 @@ test('CLI batches receipts atomically and takes the next page in the same revisi
 test('live leader takes belong to the active turn, even when exchanging receipts', (t) => {
   const dir = create(repo(t).tmp)
   const [a, b] = edit(dir, (s) => {
-    s.leader = { state: 'running', attempts: [{ id: 'turn-one', live: 'session' }] }
+    s.leader = {
+      id: 'leader',
+      agent: s.tasks[0].agent,
+      goal: 'Coordinate',
+      state: 'running',
+      attempts: [{ id: 'turn-one', live: 'session' }],
+    }
     return ['first', 'next'].map((body) => post(s, 'api', 'leader', body).id)
   })
   const previous = { ...process.env }
@@ -321,7 +394,7 @@ test('live leader takes belong to the active turn, even when exchanging receipts
     process.env.FLEET_TURN = 'session'
     assert.equal(inbox(dir, { take: true, limit: 1 })[0].turn, 'turn-one')
     assert.equal(readDelivery(dir, a).body, 'first')
-    edit(dir, (s) => s.leader.attempts.push({ id: 'turn-two', live: 'session' }))
+    edit(dir, (s) => managedLeader(s).attempts.push({ id: 'turn-two', live: 'session' }))
     assert.equal(inbox(dir, { take: true, ack: [a] })[0].turn, 'turn-two')
     assert.equal(readDelivery(dir, b).body, 'next')
     assert.throws(() => readDelivery(dir, a), /foreign/)
@@ -357,7 +430,7 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   const home = path.join(repo(t).tmp, 'runs')
   fs.mkdirSync(home)
   const bad = path.join(home, 'aaa')
-  save(bad, { name: 'aaa', root: home, base: '', tasks: [], audits: [] })
+  save(bad, emptyRun(home, 'aaa'))
   const good = create(home)
   transaction((db) => db.prepare('UPDATE runs SET home=?').run(fs.realpathSync(home)))
   fs.rmdirSync(bad)
@@ -370,40 +443,51 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   assert.throws(() => read(bad), /Invalid Run directory/)
 })
 
-test('a version 1 database is upgraded once, on the first read, to the current names', (t) => {
+test('a retained reader and writer recheck the profile version at every transaction', (t) => {
   const { tmp } = repo(t)
   const dir = create(tmp)
-  edit(dir, (s) => {
-    s.audits.push(
-      { id: 'a1', commit: 'c', state: 'pass', checks: [] },
-      { id: 'a2', commit: 'c', state: 'fail', checks: [] },
-    )
-    s.tasks[0].goal = 'kept'
-  })
-  // Write what version 1 stored: the leader's turns as `runs`, a review's attempt as `run`, a task's `runLimit`.
-  const old = new DatabaseSync(databaseFile())
-  old.exec(`UPDATE runs SET metadata=json_set(metadata,
-      '$.leader',json('{"id":"leader","state":"idle","runs":[{"id":"t1","state":"passed"}]}'),
-      '$.audits[1].run',json('{"id":"a2","session":"s"}'));
-    UPDATE tasks SET data=json_set(data,'$.runLimit',4) WHERE name='api';
-    PRAGMA user_version=1`)
-  old.close()
-  const state = read(dir)
-  assert.deepEqual(state.leader, { id: 'leader', state: 'idle', attempts: [{ id: 't1', state: 'passed' }] })
-  assert.deepEqual(
-    state.audits.map((a) => [a.id, a.reviewAttempt, 'run' in a]),
-    [
-      ['a1', undefined, false],
-      ['a2', { id: 'a2', session: 's' }, false],
-    ],
-  )
-  assert.deepEqual([state.tasks[0].attemptLimit, state.tasks[0].goal, 'runLimit' in state.tasks[0]], [4, 'kept', false])
-  const db = new DatabaseSync(databaseFile())
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 2)
-  db.close()
-  // An unknown version is still refused.
+  const close = retainConnections()
   const other = new DatabaseSync(databaseFile())
-  other.exec('PRAGMA user_version=3')
-  other.close()
-  assert.throws(() => read(dir), /Unknown Fleet database version/)
+  try {
+    const inspect = () => read(dir).mail.map((m) => m.body)
+    const send = (body: string) => edit(dir, (s) => post(s, 'user', 'api', body))
+    const version = () => other.prepare('PRAGMA user_version').get()?.user_version
+    send('before')
+    assert.deepEqual(inspect(), ['before'])
+    assert.equal(version(), schemaVersion)
+    for (const unsupported of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 999]) {
+      other.exec('PRAGMA user_version=' + unsupported)
+      assert.throws(inspect, /Unknown Fleet database version/)
+      assert.throws(
+        () => transaction((db) => db.exec("UPDATE messages SET body='unsupported'")),
+        /Unknown Fleet database version/,
+      )
+      assert.equal(version(), unsupported)
+    }
+    other.exec('PRAGMA user_version=' + schemaVersion)
+    send('after')
+    assert.deepEqual(inspect(), ['before', 'after'])
+  } finally {
+    other.close()
+    close()
+  }
+})
+
+test('reject an old profile without checkpointing its outstanding WAL on first write', (t) => {
+  create(repo(t).tmp)
+  const file = databaseFile()
+  const wal = file + '-wal'
+  const db = new DatabaseSync(file)
+  db.exec('PRAGMA user_version=' + (schemaVersion - 1))
+  // Reproduce a stopped host with committed changes still in the WAL.
+  const original = fs.readFileSync(file)
+  const pending = fs.readFileSync(wal)
+  db.close()
+  fs.writeFileSync(file, original)
+  fs.writeFileSync(wal, pending, { mode: 0o600 })
+  assert.throws(() => transaction(() => assert.fail('unexpected write')), /Unknown Fleet database version/)
+  assert.throws(() => query(() => assert.fail('unexpected read')), /Unknown Fleet database version/)
+  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
+  assert.ok(fs.readFileSync(file).equals(original))
+  assert.ok(fs.readFileSync(wal).equals(pending))
 })

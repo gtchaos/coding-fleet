@@ -8,7 +8,7 @@ import type { CheckRecord, Fields, Attempt, Task, Message, Run } from '../types.
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { need, text } from '../governance/git.ts'
-import { edit, read, task } from '../store/store.ts'
+import { edit, read, task, recordLeaderAction, managedLeader } from '../store/store.ts'
 import { ownCommand, autoAllow, mobileCommand } from '../governance/approval.ts'
 import { exited, answering, stalled, stalledAudit, stopRequested } from '../agents/agents.ts'
 
@@ -107,7 +107,7 @@ export const report = (value: string) => value.replace(/\r\n?/g, '\n').replace(/
 
 /** CLI messages stay one line. The chat composer and agent reports may span several. */
 export function post(
-  s: Run,
+  s: Pick<Run, 'name' | 'tasks' | 'mail'>,
   from: string,
   to: string,
   body: string,
@@ -385,9 +385,9 @@ export function readDelivery(dir: string, id: string) {
   need(message, 'Unknown or foreign message')
   if (who !== 'user') {
     const owner = who === 'leader' ? state.leader : task(state, who)
-    need(message.to === who && message.turn === owner.attempts.at(-1)?.id, 'Unknown or foreign message')
+    need(owner && message.to === who && message.turn === owner.attempts.at(-1)?.id, 'Unknown or foreign message')
   }
-  return agentMessages([message], who === 'leader' && !!state.leader.attempts.at(-1)?.live)[0]
+  return agentMessages([message], who === 'leader' && !!state.leader?.attempts.at(-1)?.live)[0]
 }
 
 export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: Fields = {}) {
@@ -414,7 +414,7 @@ export function inbox(dir: string, { take, pending, limit, ack: ids, replyTo }: 
     need((who === 'user' && !take) || s.mail.every((m) => visible(m, who)), 'Foreign inbox')
     if (take) {
       // A live process token spans several turns. Settle mail on the active turn.
-      const turn = who === 'user' ? 'user' : (who === 'leader' ? s.leader : task(s, who)).attempts.at(-1)?.id
+      const turn = who === 'user' ? 'user' : (who === 'leader' ? managedLeader(s) : task(s, who)).attempts.at(-1)?.id
       need(turn, 'Missing inbox owner')
       reserve(s.mail, turn)
     }
@@ -487,7 +487,7 @@ export function openGate(
       approval,
     })
     t.gate = m.id
-    if (who === 'leader') s.leader.actions = (s.leader.actions ?? 0) + 1
+    if (who === 'leader') recordLeaderAction(s)
     return m
   })
 }
@@ -530,7 +530,7 @@ export function resolveGate(
       need(text(label), 'Review on host')
       body = label
     }
-    const t: Fields = q.task === 'leader' ? s.leader : task(s, q.task)
+    const t = q.task === 'leader' ? s.leader : task(s, q.task)
     need(t, 'Unknown decision')
     if (q.ack) {
       const prior = s.mail.find((m) => m.reply === id)
@@ -554,6 +554,7 @@ export function resolveGate(
     need(!q.options?.length || q.options.includes(body), 'Choose a listed decision option')
     delete t.gate
     if (q.approval) {
+      need('type' in t, 'Unknown approval task')
       if (body === 'reject') t.rejected = q.id
       else delete t.rejected
     }
@@ -622,6 +623,33 @@ export function guidance(s: Run, t: Task) {
   }
 }
 
+/** The same human-readable choices for a native tool in a Run or a Conversation. */
+export function permissionPrompt(request: Fields) {
+  const offered: Fields[] = (Array.isArray(request?.options) ? request.options : []).filter((o: Fields) =>
+    text(o?.optionId),
+  )
+  let labels: string[] = offered.map((o) => (text(o.name) ? o.name : o.optionId).slice(0, 128))
+  if (new Set(labels).size !== labels.length) labels = offered.map((o) => o.optionId.slice(0, 128))
+  if (!offered.length || offered.length > 12 || new Set(labels).size !== labels.length) return
+  const call = request.toolCall
+  // Some agents put only the tool's name in the title and the command itself in the input or the content.
+  const input = call?.rawInput,
+    shown = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined)
+  const line =
+    shown(input?.command) ?? shown(input?.commandLine) ?? shown(input?.command_line) ?? shown(input?.CommandLine)
+  const command =
+    line ??
+    (Array.isArray(call?.content)
+      ? call.content.map((c: Fields) => shown(c?.content?.text) ?? shown(c?.text)).find(Boolean)
+      : undefined)
+  const head = String(call?.title ?? call?.kind ?? 'tool call')
+  const description =
+    (command && !head.includes(command) ? head + ': ' + command : head).replace(/[\x00-\x1f\x7f]/g, ' ').trim() ||
+    'tool call'
+  const title = description.slice(0, 3000)
+  return { offered, labels, title, truncated: title !== description }
+}
+
 // An agent asked before acting. Only a human may answer, and only with a choice the agent offered.
 export async function permission(
   dir: string,
@@ -643,37 +671,17 @@ export async function permission(
   if (own) {
     // Keep a count beside the attempt so history shows how much ran without a human answer.
     const current = edit(dir, (state) => {
-      const t: Fields = name === 'leader' ? state.leader : task(state, name)
+      const t = name === 'leader' ? state.leader : task(state, name)
       const latest = t?.attempts.at(-1)
-      if (latest?.id !== attempt || t.state !== 'running' || t.userStopped) return false
+      if (!t || latest?.id !== attempt || t.state !== 'running' || t.userStopped) return false
       latest.autoApproved = (latest.autoApproved ?? 0) + 1
       return true
     })
     return current ? own : undefined
   }
-  const offered: Fields[] = (Array.isArray(request?.options) ? request.options : []).filter((o: Fields) =>
-    text(o?.optionId),
-  )
-  let labels: string[] = offered.map((o) => (text(o.name) ? o.name : o.optionId).slice(0, 128))
-  if (new Set(labels).size !== labels.length) labels = offered.map((o) => o.optionId.slice(0, 128))
-  if (!offered.length || offered.length > 12 || new Set(labels).size !== labels.length) return
-  const call = request.toolCall
-  // Some agents put only the tool's name in the title and the command itself in the input or the content.
-  const input = call?.rawInput,
-    shown = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined)
-  const line =
-    shown(input?.command) ?? shown(input?.commandLine) ?? shown(input?.command_line) ?? shown(input?.CommandLine)
-  const command =
-    line ??
-    (Array.isArray(call?.content)
-      ? call.content.map((c: Fields) => shown(c?.content?.text) ?? shown(c?.text)).find(Boolean)
-      : undefined)
-  const head = String(call?.title ?? call?.kind ?? 'tool call')
-  const title =
-    (command && !head.includes(command) ? head + ': ' + command : head)
-      .replace(/[\x00-\x1f\x7f]/g, ' ')
-      .trim()
-      .slice(0, 3000) || 'tool call'
+  const prompt = permissionPrompt(request)
+  if (!prompt) return
+  const { offered, labels, title } = prompt
   // Only native requests with an unambiguous one-time pair and a complete
   // command can be reviewed remotely. Never interpret provider labels as policy.
   const allow = offered.findIndex((o) => o.kind === 'allow_once')
@@ -715,7 +723,7 @@ export async function askPermission(
 ) {
   if (signal.aborted) return
   const gate = edit(dir, (s) => {
-    const t: Fields = name === 'leader' ? s.leader : task(s, name)
+    const t = name === 'leader' ? s.leader : task(s, name)
     if (t?.state !== 'running' || t.attempts.at(-1)?.id !== attempt || t.gate || t.userStopped) return
     if (key)
       need(
@@ -767,7 +775,7 @@ export async function askPermission(
     if (!answered)
       try {
         edit(dir, (state) => {
-          const t: Fields = name === 'leader' ? state.leader : task(state, name)
+          const t = name === 'leader' ? state.leader : task(state, name)
           if (t?.gate !== gate) return
           const q = state.mail.find((m) => m.id === gate)
           if (q) q.status = 'cancelled'

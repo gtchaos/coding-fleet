@@ -4,10 +4,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { repo, cli, openScreen, typesKeys } from './helpers.ts'
-import { backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
+import { settings, update } from '../src/store/settings.ts'
+import { automaticBackup, backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
 import { databaseFile, transaction } from '../src/store/db/orchestration-connection.ts'
 import { watch, leave } from '../src/store/presence.ts'
-import { edit } from '../src/store/store.ts'
+import { managedLeader, edit } from '../src/store/store.ts'
 import { send } from '../src/orchestration/leader.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
 import { post } from '../src/orchestration/protocol.ts'
@@ -17,7 +18,15 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
   r.init()
   const dir = r.cwd + '/.git/fleet-node/demo'
   r.call('send', 'api', '--message', 'First instruction')
+  const attempts = [
+    { id: 'one', answer: 'first' },
+    { id: 'two', answer: 'second' },
+  ]
+  edit(dir, (s) => {
+    s.leader = { id: 'leader', agent: s.tasks[0].agent, goal: 'Coordinate', state: 'idle', attempts }
+  })
   const saved = r.call('storage', 'backup')
+  edit(dir, (s) => managedLeader(s).attempts.push({ id: 'three', answer: 'third' }))
   assert.equal(fs.statSync(saved.file).mode & 0o777, 0o600)
   assert.equal(r.call('storage', 'status').messages, 1)
   send(dir, 'api', 'Second instruction', { key: 'late-request' })
@@ -35,11 +44,13 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
   assert.equal(r.call('list').length, 1)
   const restored = r.call('storage', 'restore', saved.id, '--confirm')
   assert.equal(r.history().mail.length, 1)
+  assert.deepEqual(r.history().leader.attempts, attempts)
   assert.throws(() => writeRun(dir, stale.state, stale), /changed during update/)
   assert.throws(() => send(dir, 'api', 'Second instruction', { key: 'late-request' }), /rolled back/)
   assert.equal(r.history().mail[0].body, 'First instruction')
   r.call('storage', 'restore', restored.safety, '--confirm')
   assert.equal(r.history().mail.length, 2)
+  assert.deepEqual(r.history().leader.attempts, [...attempts, { id: 'three', answer: 'third' }])
   assert.equal(send(dir, 'api', 'Second instruction', { key: 'late-request' }).duplicate, true)
   r.call('storage', 'archive', 'demo')
   r.fail('storage', 'delete', 'demo')
@@ -82,6 +93,22 @@ test('foreign SQLite imports are scoped read-only transcripts without decisions,
   dest.call('storage', 'delete', id, '--confirm')
   assert.deepEqual(dest.call('storage', 'imported'), [])
 })
+test('a manual backup during automatic maintenance still makes its own snapshot', async (t) => {
+  repo(t)
+  transaction(() => {})
+  automaticBackup()
+  const requested = snapshot('manual')
+  const cancel = new AbortController()
+  const waiting = snapshot('manual', cancel.signal)
+  cancel.abort()
+  const [manual] = await Promise.all([requested, assert.rejects(waiting, { name: 'AbortError' })])
+  assert.ok(manual)
+  assert.match(manual.id, /^manual-/)
+  const copies = backups()
+  assert.equal(copies.length, 2)
+  assert.ok(copies.some((b) => b.id.startsWith('auto-')))
+})
+
 test('daily backup rotation keeps seven generations plus manual copies and refuses foreign databases', async (t) => {
   repo(t)
   transaction(() => {})
@@ -135,11 +162,10 @@ test('storage picker writes a backup and lists it in a terminal', { skip: !types
 
 test('a missing database can be recovered from an idle local snapshot', async (t) => {
   repo(t)
-  transaction((db) =>
-    db.exec(
-      "CREATE TABLE user_settings (id INTEGER PRIMARY KEY,chat_permissions TEXT,notify TEXT); INSERT INTO user_settings VALUES(1,'ask',NULL)",
-    ),
-  )
+  update((profile) => {
+    profile.chatPermissions = 'ask'
+    profile.workMode = 'workers'
+  })
   const saved = await snapshot('manual')
   assert.ok(saved)
   const damaged = await snapshot('manual')
@@ -149,16 +175,13 @@ test('a missing database can be recovered from an idle local snapshot', async (t
   const signal = new AbortController().signal
   const wal = databaseFile() + '-wal'
   if (!fs.existsSync(wal)) fs.writeFileSync(wal, 'orphan')
-  await assert.rejects(restore(saved.id, signal), /orphaned WAL/)
+  await assert.rejects(restore(saved.id, signal), /orphaned/)
   for (const suffix of ['-wal', '-shm']) {
     const file = databaseFile() + suffix
     if (fs.existsSync(file)) fs.renameSync(file, file + '.aside')
   }
   await restore(saved.id, new AbortController().signal)
-  assert.equal(
-    transaction((db) => db.prepare('SELECT chat_permissions FROM user_settings').get()?.chat_permissions),
-    'ask',
-  )
+  assert.deepEqual(settings(), { chatPermissions: 'ask', workMode: 'workers' })
 })
 test('a backup from active work is readable but cannot restore a live owner or authorize deletion', async (t) => {
   const r = repo(t)

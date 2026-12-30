@@ -1,4 +1,6 @@
-import type { Failure, Fields, ImageFile, Installed } from '../types.ts'
+import { readFileSync } from 'node:fs'
+import type { DraftImage } from '../store/images.ts'
+import { isRecord, type Failure, type Fields, type ImageFile, type Installed } from '../types.ts'
 import { spawn } from 'node:child_process'
 import { guard } from './guard.ts'
 
@@ -8,7 +10,14 @@ export const turnEnv = ['FLEET_ROLE', 'FLEET_TURN', 'FLEET_RUN'] as const
 export const cleanEnv = () =>
   Object.fromEntries(Object.entries(process.env).filter(([k]) => !(turnEnv as readonly string[]).includes(k)))
 
-export type LiveOptions = { old?: string; auto: boolean; token: string; signal?: AbortSignal }
+export type LiveOptions = {
+  workers?: boolean
+  old?: string
+  auto: boolean
+  token: string
+  signal?: AbortSignal
+  onSpawn?: (pid: number) => void
+}
 export type OpenLive = (
   agent: Installed,
   cwd: string,
@@ -126,6 +135,7 @@ export function turnPermit(
 export const stopGrace = 2000
 
 export interface LiveTurnResult {
+  proposal?: true
   timedOut?: boolean
   ok: boolean
   session?: string
@@ -135,14 +145,21 @@ export interface LiveTurnResult {
   failure?: Failure
 }
 
+type TurnImage = ImageFile | DraftImage
+
+export function imageData(image: TurnImage) {
+  return 'bytes' in image ? Buffer.from(image.bytes).toString('base64') : readFileSync(image.path, 'base64')
+}
+
 export interface LiveSession {
+  readonly acceptsImages: boolean
   readonly tool: string
   readonly token: string
   readonly sessionId?: string
   readonly requestedId?: string
   readonly pid?: number
   readonly closed: boolean
-  turn(prompt: string, hooks: LiveHooks, timeoutMs: number, images?: ImageFile[]): Promise<LiveTurnResult>
+  turn(prompt: string, hooks: LiveHooks, timeoutMs: number, images?: TurnImage[]): Promise<LiveTurnResult>
   interrupt(): void
   close(): void
 }
@@ -170,15 +187,19 @@ export function classifyFailure(detail: string): Failure | undefined {
   if (outage(detail)) return 'unavailable'
 }
 
-export function extractTokens(usage: Fields | undefined) {
-  if (!usage || typeof usage !== 'object') return undefined
+function tokenCount(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+}
+
+export function extractTokens(usage: unknown): number | undefined {
+  if (!isRecord(usage)) return undefined
   const input = usage.input_tokens ?? usage.inputTokens ?? usage.input
   const output = usage.output_tokens ?? usage.outputTokens ?? usage.output
   const reported = usage.totalTokens ?? usage.total_tokens ?? usage.total
-  if (reported != null) return Number.isSafeInteger(reported) && reported >= 0 ? reported : undefined
+  if (reported != null) return tokenCount(reported) ? reported : undefined
   // Pi separates cache reads and writes. Codex cached_input_tokens is already in input.
   const parts = [input, output, usage.cacheRead ?? 0, usage.cacheWrite ?? 0]
-  if (!parts.every((n) => Number.isSafeInteger(n) && n >= 0)) return
+  if (!parts.every(tokenCount)) return
   const total = parts.reduce((sum, n) => sum + n, 0)
   return Number.isSafeInteger(total) ? total : undefined
 }
@@ -197,12 +218,24 @@ export function killGroup(pid?: number) {
 
 /** Start the agent of a protocol session in a process group of its own. This process alone reaches it, over
  *  its pipes, so a guard ends the group should this process die first. `end` ends it now. */
-export function startAgent(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+export function startAgent(
+  binary: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  { signal, onSpawn }: LiveOptions,
+) {
   const child = spawn(binary, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'ignore'] })
   const keeper = child.pid ? guard(child.pid) : undefined
   child.once('exit', () => keeper?.dismiss())
   const kill = () => killGroup(child.pid)
   signal?.addEventListener('abort', kill, { once: true })
+  try {
+    if (child.pid) onSpawn?.(child.pid)
+  } catch (error) {
+    kill()
+    throw error
+  }
   return {
     child,
     end() {

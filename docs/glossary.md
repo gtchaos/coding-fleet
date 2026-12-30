@@ -8,14 +8,19 @@ Each word has one meaning in code, messages and documentation. Use these words f
 
 | Word | Meaning | Defined in |
 | --- | --- | --- |
-| Run | One collaboration on one objective: the conversation, its leader, its tasks, its reviews and its delivery. The first message creates it. A Run has a global ID and a short name that `--run NAME` selects within a project. | [`Run`](../src/types.ts), table `runs` |
+| Chat | The view for reading and sending messages. A blank Chat can exist before anything is saved. | [TUI](../src/tui/chat.ts) |
+| Conversation | One recipient's durable messages, turns and links to zero or more Runs in a workspace. The first ordinary message in a blank Chat creates it. | [Conversation store](../src/store/db/conversations.ts), table `conversations` |
+| Self | The native agent handles a Conversation under its existing permissions. | [Work modes](rfcs/0002-conversations.md#who-edits) |
+| Workers | The chat agent can inspect and propose a goal. The owner confirms delegation to a fresh Run. | [Work modes](rfcs/0002-conversations.md#who-edits) |
+| Work item | A deliverable tracked in a Conversation, with a title, completion criteria, status, open questions and links to the Run and PR that deliver it. | [RFC 0002](rfcs/0002-conversations.md) |
+| Run | Managed work on one objective with its own leader, execution policy, mailbox, tasks, reviews and outcome. A Run has a global ID and a short name that `--run NAME` selects within a project. | [`Run`](../src/types.ts), table `runs` |
 | Leader | The agent that plans a Run and coordinates its workers. A Run has at most one. | [`Leader`](../src/types.ts) |
 | Task | One unit of delegated work, with its own assignment, worktree and attempts. | [`Task`](../src/types.ts), table `tasks` |
 | Worker | The agent assigned to a task. | [`workers.ts`](../src/orchestration/workers.ts) |
 | Attempt | One execution by one agent: a worker's try at a task, one turn of the leader or one review. It records how the agent was started, which session it used and how it ended. | [`Attempt`](../src/types.ts), table `worker_dispatches` for workers |
-| Turn | An attempt, seen from the agent inside it. `FLEET_TURN` carries its ID and a message's `turn` names the attempt that took it. The leader's attempts are called turns. | [`leader.ts`](../src/orchestration/leader.ts) |
-| Dispatch | Starting an attempt at a task. The host process first reserves the task, and the reservation's ID becomes the attempt's ID once the agent starts. A start that fails leaves a `dispatch_failed` message and no attempt. | [`dispatch.ts`](../src/orchestration/dispatch.ts), table `task_claims` |
-| Session | The native CLI's own conversation, named by that CLI's session ID. An attempt records the session it used and how far its log confirms it. One process writes to a session at a time, across Runs. | [`session.ts`](../src/orchestration/session.ts) |
+| Turn | One agent execution in a Conversation or Run. A Run leader's turn is an attempt. | [Conversation controller](../src/orchestration/conversation.ts), [leader](../src/orchestration/leader.ts) |
+| Dispatch | Starting an attempt at a task. The job process first reserves the task, and the reservation's ID becomes the attempt's ID once the agent starts. A start that fails leaves a `dispatch_failed` message and no attempt. | [`dispatch.ts`](../src/orchestration/dispatch.ts), table `task_claims` |
+| Session | Native context for a Conversation or assignment, identified by tool, storage scope and session ID. Only one process writes at a time. Each managed assignment starts fresh. | [`session.ts`](../src/orchestration/session.ts) |
 | Verification | One run of the project's required checks against a task's commit. | [`CheckRecord`](../src/types.ts) |
 | Audit | One independent review of a commit, or of a design before implementation: its checks, the reviewer's attempt and the verdict. | [`Audit`](../src/types.ts) |
 | Gate | A decision that waits for a person. A message cannot satisfy one. | [`protocol.ts`](../src/orchestration/protocol.ts) |
@@ -26,7 +31,7 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | --- | --- | --- |
 | Workspace | The folder Fleet was opened in: a Git repository or a plain folder. Its Runs are listed together. | [`workspace.ts`](../src/store/workspace.ts) |
 | Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/orchestration/workers.ts) |
-| Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a host process for each job. | [`runtime`](../src/runtime) |
+| Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
 ## States
 
@@ -37,3 +42,32 @@ A task, an attempt and the leader each have their own states. Fleet's checks dec
 | [`AttemptState`](../src/types.ts) | `running`, then one of `passed`, `failed`, `interrupted`, `timed_out`, `no_output`, `inspection_required`, `modified`, `mismatch` | Whether one attempt is still going, or how it ended. |
 | [`TaskState`](../src/types.ts) | `pending`, `claimed`, `dispatching`, `dispatch_failed`, `native`, an attempt state, `verification_failed`, `done` | Before work starts the task is waiting, reserved or starting. During and after an attempt it shows that attempt's state. `done` means the checks passed on its commit. |
 | [`LeaderState`](../src/types.ts) | `queued`, `idle`, `running`, `blocked` | Not started yet, free, in a turn, or stopped until someone acts. |
+
+## Architecture terms in [RFC 0001](rfcs/0001-fleet-bots.md#identity-and-scope)
+
+The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throughout Fleet. The following features are planned.
+
+| Word | Meaning |
+| --- | --- |
+| Self | Code-work preference for direct editing by the native chat agent under existing permissions, without a governed Run. |
+| Workers | Code-work preference for delegating an objective to a governed Run. It does not grant authority to start or publish work. |
+| Automation | A rule specifying a trigger, execution Chat, action and result destination. |
+| Result card | A passive reference to an authorized Automation result in a Chat. Reading it cannot launch work. |\n| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
+| Bot | A recurring teammate with a profile identity and separately granted workspace access. |
+| Home | The owner’s default conversation with one Bot in an authorized workspace. |
+| Room | A shared view of separate recipient conversations. Each recipient can have independent Runs. |
+| Binding | An explicit association of a Bot with a workspace or a recipient with a conversation. |
+| Generation | A counter that invalidates stale references after workspace rebinding, conversation reset or member replacement. Starting a Run leaves it unchanged. |
+
+## Proposed terms in [RFC 0004](rfcs/0004-fleet-server.md)
+
+| Word | Meaning |
+| --- | --- |
+| Host | The target machine. Use Conversation process, job process or pane process for a running program. |
+| Owner | The local user whose workspace, Conversations and native context Fleet uses. |
+| Device | One browser or app instance paired independently with a target. |
+| Grant | The Device's authority for a Host, workspace and origin, with capabilities, revision and expiry. |
+| Fleet Server | The optional network entry point on a Host. It serves Web, handles pairing and calls Runtime. |
+| Terminal Daemon | A detached process owned by Runtime that manages PTYs for one user profile. |
+| PTY session | A live pseudoterminal, its child process and screen state. Independent shells need no Run or native Agent Session. |
+| Attachment | A viewer's temporary connection to a PTY session. Releasing it leaves the child running. |

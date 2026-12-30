@@ -1,6 +1,7 @@
+import { threadTitle } from './title.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
-import type { Fields, Run, Message } from '../types.ts'
+import type { NewRun, Run, Message } from '../types.ts'
 import { attachFiles, discardAttachments, type DraftAttachment } from './images.ts'
 import fs from 'node:fs'
 import { locked } from './lock.ts'
@@ -10,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { loadRun, runId, runNames, writeRun } from './db/runs/run-store.ts'
 export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
-import { need, text } from '../governance/git.ts'
+import { need } from '../governance/git.ts'
 
 // Where a Run lives on disk, and the lock every writer takes. No rule about the work is decided here.
 export const id = (value: unknown) => {
@@ -71,12 +72,11 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
 
 export const receipt = (index: string, key: string) => path.join(index, createHash('sha256').update(key).digest('hex'))
 
-export function save(dir: string, state: Fields, first?: Message, attachments?: DraftAttachment[]) {
+export function save(dir: string, state: NewRun, first?: Message, attachments?: DraftAttachment[]) {
   fs.mkdirSync(dir, { mode: 0o700 })
   try {
     if (first) attachFiles(dir, first, attachments)
-    state.updated = new Date().toISOString()
-    writeRun(dir, state)
+    writeRun(dir, { ...state, updated: new Date().toISOString() })
   } catch (error) {
     // Remove only this launch's attachments. Never recursively remove a Run.
     try {
@@ -148,9 +148,18 @@ export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operati
 
 // A display title never changes the Run directory, task goals or native sessions.
 export function renameRun(dir: string, value: string) {
-  const title = value.trim()
-  need(text(title) && !/[\u0080-\u009f\u2028-\u202e\u2066-\u2069]/u.test(title), 'Use a nonempty, single-line title')
+  const title = threadTitle(value)
   return edit(dir, (s) => (s.title = title))
+}
+
+export function managedLeader(s: Run) {
+  need(s.leader, 'No managed leader')
+  return s.leader
+}
+
+export function recordLeaderAction(s: Run) {
+  const leader = managedLeader(s)
+  leader.actions = (leader.actions ?? 0) + 1
 }
 
 export function task(state: Run, name: string) {

@@ -1,4 +1,4 @@
-import type { Run } from '../types.ts'
+import type { Run, PlannedRun } from '../types.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -85,7 +85,7 @@ export function requireGitRun(s: Run) {
   requireVersion(s.root)
 }
 
-export function requirePlan(s: Run) {
+export function requirePlan(s: Run): asserts s is PlannedRun {
   requireGitRun(s)
-  need(s.ref, 'Initialize a plan first')
+  need(s.ref && s.workspace && s.routes && s.reviewer && s.checks, 'Initialize a plan first')
 }

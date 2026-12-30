@@ -1,165 +1,255 @@
-import type { participantDetails, screen } from './methods/runs/inspect.ts'
-import type { record } from '../../orchestration/logs.ts'
-import type { runCatalog } from '../../orchestration/leader.ts'
-import { cleanEnv } from '../../agents/stream.ts'
-import { startWorker } from '../jobs/client.ts'
-import type { changedRun } from '../../store/db/runs/activity.ts'
-import { basename } from 'node:path'
-import type { Fields, Run, Task, Route } from '../../types.ts'
-import { workspace } from '../../store/workspace.ts'
+import { encodeImages } from './protocol.ts'
 import type { DraftImage } from '../../store/images.ts'
-import type { summaries } from '../../store/view.ts'
-import type { UsageScope, workspaceUsage } from '../../store/usage.ts'
-import { startsOnMessage } from '../../orchestration/dispatch.ts'
-import { checkSandbox } from '../../agents/doctor.ts'
-import { callRuntime, watchRuntime } from './client.ts'
-import type { DashboardMethod } from './protocol.ts'
+import { randomUUID } from 'node:crypto'
+import { publicationRepo } from '../../integrations/github.ts'
+import { cleanEnv } from '../../agents/stream.ts'
+import { need } from '../../governance/git.ts'
+import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
+import type { AutomationDestination, conversations, ConversationOptions } from '../../store/db/conversations.ts'
+import { checkStart, checkSandbox } from '../../agents/doctor.ts'
+import { validateSchedule, type Schedule } from '../../store/db/automation-schedules.ts'
+import { workspace, workspaceHead } from '../../store/workspace.ts'
+import type { Fields, Route, WorkPublication } from '../../types.ts'
+import { UncertainDelivery, callRuntime } from './client.ts'
+import type { ConversationArgs } from './arguments.ts'
+import type { TurnEnd } from '../../orchestration/conversation-host.ts'
+import { applyUpdate, endTurn, type LiveStreamState, restingStream } from '../../orchestration/live-stream.ts'
+import type { ConversationUpdate } from './methods/conversation.ts'
+import { sessionChannel } from './session.ts'
 
-function encode(images: DraftImage[] = []) {
-  return images.map(({ bytes, ...fields }) => ({ ...fields, bytes: Buffer.from(bytes).toString('base64') }))
-}
-type Summary = ReturnType<typeof summaries>[number] & { dir: string }
+type Store = ReturnType<typeof conversations>
+type Receipt = ReturnType<Store['send']>
 
-type RowDetail = ReturnType<typeof participantDetails> & { history: Map<string, ReturnType<typeof record>> }
-const details = new WeakMap<Fields, RowDetail>()
-export const rowDetail = (row: Fields) => details.get(row)
-export function conversationClient(ws: ReturnType<typeof workspace>) {
-  const identities = new Map<string, string>()
-  const runId = (dir: string) => identities.get(dir)
-  function remember(dir: string, id: string) {
-    if (runId(dir) && runId(dir) !== id) throw Error('Run replaced. Reopen Fleet before continuing.')
-    identities.set(dir, id)
+/** A person's side of the conversations in one workspace. The Runtime owns their turns. */
+export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: string) {
+  const role = process.env.FLEET_ROLE
+  const turn = process.env.FLEET_TURN
+  async function call(args: ConversationArgs, wakeEnv?: NodeJS.ProcessEnv) {
+    const submit = () => callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args })
+    try {
+      return (await submit()).value
+    } catch (error) {
+      // These mutations have durable caller-wide receipts. Reconcile a lost
+      // response once with the identical request, including the approved base.
+      if (
+        !(error instanceof UncertainDelivery) ||
+        (args.op !== 'startWork' && args.op !== 'followWork' && args.op !== 'runAutomation')
+      )
+        throw error
+      return (await submit()).value
+    }
   }
-  let cache: { dir: string; state: Run; version: string; positions: Map<string, string> } | undefined
-  let sequence = 0
-  let frame: { dir: string; version: string; state: Run; forks: string[]; history: RowDetail['history'] } | undefined
-  function call(method: DashboardMethod, dir: string, args: Fields = {}, name?: string) {
-    const wakeEnv =
-      method === 'create' || method === 'decision' || (method === 'chat' && name === 'leader') ? cleanEnv() : undefined
-    return callRuntime({
-      method,
-      wakeEnv,
-      runId: runId(dir),
-      workspace: ws,
-      run: dir ? basename(dir) : undefined,
-      name,
-      args: { ...args, dir },
-    })
+  async function list() {
+    return (await call({ op: 'list' })) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
+  }
+  // A conversation never changes its agent. Where that agent keeps sessions depends on this process's
+  // environment, which the Runtime does not share, so each request that may start a turn says where.
+  const routes = new Map<string, string>()
+  async function storage(conversation: string) {
+    let route = routes.get(conversation)
+    if (!route) {
+      const saved = (await call({ op: 'binding', conversation })) as ReturnType<Store['binding']>
+      need(saved.route, 'Unknown conversation')
+      route = saved.route
+      routes.set(conversation, route)
+    }
+    return conversationBinding(savedRoute(route)).storage
   }
   return {
-    runId,
-    async screen(dir: string) {
-      const ticket = ++sequence
-      const prior = frame?.dir === dir ? frame : undefined
-      const { value } = await call('screen', dir, { version: prior?.version, gitPath: process.env.PATH })
-      const response = value as Awaited<ReturnType<typeof screen>>
-      const { version, positions, next } = response
-      remember(dir, version.split('/')[0])
-      const state = response.state ?? prior?.state
-      if (!state) throw Error('Missing conversation')
-      const history = response.history ? new Map(response.history) : prior!.history
-      for (const row of next.tasks) {
-        details.set(row, { ...row.details, history })
-        delete row.details
-      }
-      if (ticket === sequence) {
-        frame = { dir, version, state, history, forks: response.forks }
-        cache = { dir, state, version, positions: new Map(positions) }
-      }
-      return { state, next }
+    list,
+    async mode(mode: import('../../store/settings.ts').WorkMode, agent?: Route) {
+      await call({ op: 'mode', mode, agent })
     },
-    forks(dir: string) {
-      return frame?.dir === dir ? frame.forks : []
+    async automations(conversation: string) {
+      return (await call({ op: 'automations', conversation, storage: await storage(conversation) })) as ReturnType<
+        Store['automations']
+      >
     },
-    async snapshot(dir: string) {
-      const ticket = ++sequence
-      const previous = cache?.dir === dir ? cache : undefined
-      const { value } = await call('snapshot', dir, { version: previous?.version })
-      const { state = previous?.state, version, positions } = value as ReturnType<typeof changedRun>
-      remember(dir, version.split('/')[0])
-      if (!state) throw Error('Missing Run snapshot')
-      if (ticket === sequence) cache = { dir, state, version, positions: new Map(positions) }
-      return state
+    schedulePlan(minutes: number, check?: Schedule['check']): Schedule {
+      const spec = check === undefined ? { minutes } : { minutes, check, base: workspaceHead(ws) }
+      validateSchedule(spec)
+      return spec
     },
-    positions(dir: string) {
-      return dir === cache?.dir ? cache.positions : undefined
+    async scheduleAutomation(conversation: string, automation: string, schedule: Schedule, previous?: string) {
+      await call(
+        {
+          op: 'scheduleAutomation',
+          conversation,
+          automation,
+          schedule,
+          previous,
+          vendors,
+          storage: await storage(conversation),
+        },
+        cleanEnv(),
+      )
     },
-    async markRead(dir: string, sender: string, id: string) {
-      await call('markRead', dir, { id }, sender)
+    async pauseSchedule(conversation: string, automation: string, generation: string) {
+      await call({ op: 'pauseSchedule', conversation, automation, generation, storage: await storage(conversation) })
     },
-    watch(dir: string) {
-      return watchRuntime({ method: 'watch', runId: runId(dir), workspace: ws, run: basename(dir), args: { dir } })
+    async retryReports(conversation: string, automation: string) {
+      return (await call({
+        op: 'retryReports',
+        conversation,
+        automation,
+        storage: await storage(conversation),
+      })) as number
     },
-    async catalog() {
-      return (await call('catalog', '')).value as ReturnType<typeof runCatalog> & {
-        permissions?: 'ask' | 'auto'
-        access: string
-      }
-    },
-    async list() {
-      return (await call('list', '')).value as Summary[]
-    },
-    async usage(scope: UsageScope = 'project') {
-      return (await call('usage', '', { scope })).value as ReturnType<typeof workspaceUsage>
-    },
-    async create(message: string, agent: Route, a: Fields, files?: DraftImage[]) {
-      ws = workspace(ws.root)
-      checkSandbox(ws.root, agent, a.permissions !== 'ask')
-      const { permissions, timeout, publish, vendors } = a
-      const { value, runId: id } = await call('create', '', {
-        agent,
-        message,
-        permissions,
-        members: a.members,
-        remember: a.remember,
-        defaultPermissions: a.defaultPermissions,
-        timeout,
-        publish,
-        vendors,
-        images: encode(files),
-      })
-      const dir = value as string
-      if (id) remember(dir, id)
-      return dir
-    },
-    async rename(dir: string, title: string) {
-      return (await call('rename', dir, { title })).value as string
-    },
-    async decision(dir: string, id: string, message: string) {
-      return (await call('decision', dir, { id, message })).wake
-    },
-    async stop(dir: string, name: string, attempt: string) {
-      return (await call('stop', dir, { attempt }, name)).value as Fields | string
-    },
-    async send(
-      dir: string,
-      row: Fields,
-      message: string,
-      worker: Task | undefined,
-      timeout: number,
-      files: DraftImage[],
+    async saveAutomation(
+      conversation: string,
+      instruction: string,
+      destination: AutomationDestination,
+      resultChat?: string,
+      workBase?: string,
+      publication?: WorkPublication,
     ) {
-      const name = row.task
-      const images = encode(files)
-      if (worker && startsOnMessage(worker)) {
-        const assignment = {
-          id: worker.id,
-          state: worker.state,
-          agent: worker.agent,
-          attempts: worker.attempts.slice(-1).map((r) => ({ id: r.id })),
-          transfer: { from: worker.transfer?.from },
-        }
-        await startWorker({ dir, runId: runId(dir), name, workspace: ws, assignment, timeout, message, images })
-        return 'dispatching'
+      return (await call({
+        op: 'saveAutomation',
+        workBase,
+        publication,
+        resultChat,
+        conversation,
+        instruction,
+        destination,
+        vendors,
+        storage: await storage(conversation),
+      })) as string
+    },
+    publication(mode: WorkPublication['mode']) {
+      return { mode, repo: publicationRepo(ws.root) }
+    },
+    workBase() {
+      return workspaceHead(ws)
+    },
+    async runAutomation(conversation: string, automation: string, request: string = randomUUID()) {
+      return (await call(
+        { op: 'runAutomation', conversation, automation, request, vendors, storage: await storage(conversation) },
+        cleanEnv(),
+      )) as Receipt & { run?: string }
+    },
+    async revokeAutomation(conversation: string, automation: string) {
+      await call({ op: 'revokeAutomation', conversation, automation, storage: await storage(conversation) })
+    },
+    async workPlan(conversation: string, request: string = randomUUID()) {
+      const { base, agent } = (await call({
+        op: 'workPlan',
+        conversation,
+        request,
+        storage: await storage(conversation),
+      })) as { base: string; agent: Route }
+      checkStart(ws.root, agent, false)
+      return { base, request, agent, root: ws.root, conversation }
+    },
+    async startWork(
+      { conversation, base, request }: { conversation: string; base: string; request: string },
+      goal: string,
+    ) {
+      return (await call(
+        { op: 'startWork', conversation, base, request, goal, vendors, storage: await storage(conversation) },
+        cleanEnv(),
+      )) as { run: string; duplicate: boolean }
+    },
+    async linked(conversation: string, previous?: string) {
+      return (await call({ op: 'linked', conversation, previous, storage: await storage(conversation) })) as ReturnType<
+        Store['linked']
+      >
+    },
+    async followWork(
+      conversation: string,
+      target: { run: string; transferId: string | null },
+      body: string,
+      question?: string,
+      request: string = randomUUID(),
+    ) {
+      return (await call(
+        {
+          op: 'followWork',
+          conversation,
+          request,
+          run: target.run,
+          transferId: target.transferId,
+          body,
+          question,
+          storage: await storage(conversation),
+        },
+        cleanEnv(),
+      )) as { run: string; message: string }
+    },
+    async summary(conversation: string) {
+      return (await call({ op: 'summary', conversation })) as ReturnType<Store['list']>[number] | undefined
+    },
+    async rename(conversation: string, title: string) {
+      return (await call({ op: 'rename', conversation, title })) as string
+    },
+    async history(conversation: string, before?: string, limit?: number) {
+      return (await call({ op: 'history', conversation, before, limit })) as {
+        items: NonNullable<ReturnType<Store['history']>>
+        unread?: string
       }
-      const expected =
-        name === 'leader'
-          ? (row.transferId ?? null)
-          : worker && ['claimed', 'dispatching', 'dispatch_failed'].includes(worker.state)
-            ? null
-            : (row.attempt ?? null)
-      await call('chat', dir, { expected, message, images }, name)
-      return 'queued'
+    },
+    /** Send a message. Without a conversation it starts one with this agent. A lost reply is retried under the same request. */
+    async send(
+      body: string,
+      target: { conversation: string } | { agent: Route; options?: ConversationOptions },
+      request: string = randomUUID(),
+      images?: DraftImage[],
+    ) {
+      // Only a new conversation chooses a workspace. Follow-ups use its checked directory
+      // identity and native binding without running Git on the editor's event loop.
+      if ('agent' in target) {
+        const current = workspace(ws.root)
+        need(current.root === ws.root && current.home === ws.home, 'Workspace changed. Reopen Fleet before sending.')
+        checkSandbox(ws.root, target.agent, target.options?.permissions === 'auto')
+      }
+      const to =
+        'agent' in target
+          ? { binding: conversationBinding(target.agent), options: target.options }
+          : { ...target, storage: await storage(target.conversation) }
+      return (await call(
+        { op: 'send', vendors, ...to, request, body, images: encodeImages(images) },
+        cleanEnv(),
+      )) as Receipt
+    },
+    async markRead(conversation: string, item: string) {
+      await call({ op: 'markRead', conversation, item })
+    },
+    /** Give up a turn whose reply was never confirmed. Nothing is sent again. */
+    async abandon(conversation: string, attempt: string) {
+      await call({ op: 'abandon', conversation, attempt, storage: await storage(conversation) }, cleanEnv())
+    },
+    /** Stop the reply in progress. The turn ends without one, and what waits behind it starts. False if none ran. */
+    async stop(conversation: string, attempt: string) {
+      return (await call({ op: 'stop', conversation, attempt })) as boolean
+    },
+    /** True means forwarded to the host. A tool may still withdraw the request before it arrives. */
+    async answer(conversation: string, attempt: string, request: string, choice: number) {
+      return (await call({
+        op: 'answer',
+        conversation,
+        attempt,
+        request,
+        choice,
+        storage: await storage(conversation),
+      })) as boolean
+    },
+    /** Let a conversation that a restore paused run again. */
+    async resume(conversation: string) {
+      await call({ op: 'resume', conversation, storage: await storage(conversation) }, cleanEnv())
+    },
+    /** Follow the turn in progress. Detaching leaves the turn running. `gone` settles only if the host leaves first. */
+    async watch(conversation: string, onChange: (stream: LiveStreamState, ended?: TurnEnd) => void) {
+      const stream = restingStream()
+      const from = await storage(conversation)
+      const channel = sessionChannel(
+        { method: 'conversationStream', root: ws.root, conversation, storage: from, env: cleanEnv(), role, turn },
+        (update: Fields) => {
+          const event = update as ConversationUpdate
+          if ('stream' in event) applyUpdate(stream, event.stream)
+          else endTurn(stream)
+          onChange(stream, 'stream' in event ? undefined : event)
+        },
+      )
+      return { stream, admitted: channel.admitted, gone: channel.done, detach: channel.detach }
     },
   }
 }
