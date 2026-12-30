@@ -10,11 +10,11 @@ import { checkStart, parseCatalog } from '../agents/doctor.ts'
 import { capabilities, discover, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
 import { monitorRecovery } from './recovery.ts'
-import { resources, reference } from './resources.ts'
+import { resources, passiveProbe, reference } from './resources.ts'
 import { permits } from '../store/grants/repository.ts'
 import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
-import { callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
+import { callRuntime, previewRuns, UncertainDelivery } from '../runtime/rpc/client.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
 import type { workspace } from '../store/workspace.ts'
 import { agentManager } from './agents.ts'
@@ -102,7 +102,8 @@ export function gateway(
     },
     () => server.listening && !host?.switching(),
   )
-  const routes = resources(ws, recovery.track)
+  const probe = passiveProbe()
+  const routes = resources(ws, recovery.track, probe)
   function canRead(id: string) {
     if (!active(id)) return false
     const grant = devices.grant(id)
@@ -160,19 +161,24 @@ export function gateway(
     while (!signal.aborted) {
       if (!canRead(id) || devices.grant(id)?.revision !== revision) return res.end('event: expired\ndata: {}\n\n')
       if (host?.switching()) return res.end()
-      const { value } = await callRuntime(
-        {
-          method: 'inspect',
-          workspace: ws,
-          args: {
-            op: 'observe',
-            selected,
-            approval: { device: id, origin: origin.origin, revision },
-          },
-        },
-        undefined,
+      const result = await probe(
+        () =>
+          previewRuns(
+            ws,
+            { op: 'observe', selected, approval: { device: id, origin: origin.origin, revision } },
+            signal,
+          ),
         signal,
       )
+      if (!result) {
+        if (signal.aborted) return
+        if (!res.write(previous === 'stale' ? ': alive\n\n' : 'event: stale\ndata: {}\n\n'))
+          await once(res, 'drain', { signal })
+        previous = 'stale'
+        await delay(1000, undefined, { signal })
+        continue
+      }
+      const { value } = result
       if (signal.aborted || streams.get(res) !== id) return
       if (!canRead(id) || devices.grant(id)?.revision !== revision) return res.end('event: expired\ndata: {}\n\n')
       const { current, ...outline } = value as Awaited<ReturnType<typeof observe>>

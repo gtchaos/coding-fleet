@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import push from 'web-push'
 import { need } from '../governance/git.ts'
-import { callRuntime } from '../runtime/rpc/client.ts'
+import { previewRuns } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { deviceDirectory } from '../store/grants/devices.ts'
 import type { observe } from '../runtime/rpc/methods/runs/observe.ts'
@@ -66,7 +66,7 @@ export function notifications(
             save()
           }
         if (!subscriptions.size || switching()) return
-        const { value } = await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })
+        const { value } = await previewRuns(ws, { op: 'observe' })
         const current = (value as { runs: List }).runs
         const notice = changeNotice(previous ?? [], current)
         previous = current

@@ -172,6 +172,21 @@ export async function deviceActivity(
   return result.value
 }
 
+export async function previewRuns(
+  workspace: RuntimeRequest<'inspect'>['workspace'],
+  args: Extract<RuntimeRequest<'inspect'>['args'], { op: 'observe' }>,
+  signal?: AbortSignal,
+) {
+  const { result, socket } = await exchange(
+    { method: 'inspect', workspace, args: { ...args, passive: true } },
+    undefined,
+    signal,
+    true,
+  )
+  socket.end()
+  return result
+}
+
 // Passive Server observation must never start, retry or retain a Runtime.
 export async function previewConversation(
   workspace: RuntimeRequest<'conversation'>['workspace'],

@@ -1185,7 +1185,7 @@ test('maintenance blocks daemon election and retirement drains an admitted shell
 
 test('passive Device previews never start Runtime, acquire agent access or postpone retirement', async (t) => {
   const r = repo(t)
-  const { previewConversation } = await import('../src/runtime/rpc/client.ts')
+  const { previewConversation, previewRuns } = await import('../src/runtime/rpc/client.ts')
   const { scope } = await import('../src/store/grants/devices.ts')
   const { grantRepository } = await import('../src/store/grants/repository.ts')
   const { conversations } = await import('../src/store/db/conversations.ts')
@@ -1199,8 +1199,11 @@ test('passive Device previews never start Runtime, acquire agent access or postp
   const store = conversations(ws, 'owner')
   const { conversation, input } = store.send({ request: 'local', body: 'Local draft' })
   const peek = () => previewConversation(ws, grant, conversation)
+  const runs = () =>
+    previewRuns(ws, { op: 'observe', approval: { device: grant.id, origin, revision: grant.revision } })
   const { socket } = endpoint()
   await assert.rejects(peek())
+  await assert.rejects(runs())
   assert.ok(!fs.existsSync(socket))
   const url = new URL('../src/runtime/runtime.ts', import.meta.url).href
   const runtime = spawn(
@@ -1218,12 +1221,14 @@ test('passive Device previews never start Runtime, acquire agent access or postp
     const first = (await peek()) as { instance: string; snapshot: { last: string; state: string } }
     assert.equal(first.snapshot.last, input)
     assert.equal(first.snapshot.state, 'queued')
+    assert.deepEqual(((await runs()).value as { runs: unknown[] }).runs, [])
     for (let i = 0; i < 40 && runtime.exitCode === null; i++) {
       await delay(60)
-      await peek().catch(() => {})
+      await Promise.all([peek(), runs()]).catch(() => {})
     }
     assert.equal(runtime.exitCode, 0)
     await assert.rejects(peek())
+    await assert.rejects(runs())
     assert.ok(!fs.existsSync(socket))
     assert.equal(store.list()[0].state, 'queued')
   } finally {
