@@ -6,9 +6,11 @@
 
 **The Web Client manages Hosts. Each Gateway serves its own machine. Tailscale provides network connectivity.**
 
-Open one trusted Fleet Remote page on a phone. Add the Mac, AWS development machine and office machine, then pair with each separately. The page can show authorized agents and terminals grouped by Host. Select AWS, open two shells alongside an agent, switch to the office machine and return to the same live AWS shells without reloading the page.
+**Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Gateway restart, the user should return to the same live shell without pairing again while the grant is valid.
 
-The phone must reach each selected Host. Direct access means the browser contacts that Host’s Gateway. Tailscale chooses the underlying network path. The Hosts need no network access to each other. Gateway relay, delegated authorization, a central Fleet service and Fleet-managed network traversal are outside this proposal.
+Multi-host support repeats that workflow in one trusted page. Pair with each additional machine separately. Switching from AWS to the office machine and back changes the selected connection without reloading the page.
+
+The phone must reach each selected Host's Gateway. Tailscale chooses the network path. Hosts need no connections to one another.
 
 **PTY management belongs to Fleet core.** Runtime starts one detached Terminal Daemon per user profile on demand. Each managed shell or embedded agent has a separate PTY and child. Closing a view releases its input control. The Daemon can keep eligible sessions alive across Gateway and Runtime restarts. Runtime can manage independent shells with Remote disabled, without a Run or agent login.
 
@@ -124,14 +126,14 @@ A Pairing can have two tabs. Each view gets a distinct attachment when admitted.
 
 ## 5. Client-managed Hosts and direct access
 
-### Setup and identity
+### Pair one machine at a time
 
 1. **Reachability.** Run `fleet remote serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
 2. **One trusted page.** Open A's private HTTPS page. Opt into multi-host mode for that Web Client. On B and C the owner explicitly allows the exact Web Client origin of A. Keep same-origin access as the default. This setting authorizes browser requests from that origin only. It grants no Device permissions.
 3. **Add and pair.** In A's page, enter B's canonical HTTPS origin and a local alias. Use a pairing code issued by B and exchange it directly with B. Repeat for C. Each Host grants its own permissions. Never reuse A's token, invitation or approval on B.
 4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, including for observe-only clients. Bind the saved entry to that identity and check it before enabling actions. Require the expected Host and workspace on target-aware requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
 
-A **Host** is a Fleet profile with a stable private ID. A **target** is that Host plus the existing origin/workspace scope. Pair separately for different target origins on the same machine. A **Device** is the existing browser pairing record for one target. A connection is temporary. There is no Host-to-Host relationship to configure.
+Keep the existing Device pairing scope per Host, origin and workspace. Reconnecting reuses a valid pairing. Adding a different origin requires its own pairing.
 
 ### Browser state and request isolation
 
@@ -220,7 +222,7 @@ Daemon death can release the process lock while a child survives. Under exclusiv
 
 ## 8. Delivery and acceptance
 
-Keep these stages independently reviewable. Reuse the Node PTY and screen stack. No extra network service, new dependency or orchestration database migration is required.
+Ship P0–P2 as a complete single-host workflow. Start P3 only after the single-host checks below pass. P3 reuses the same connection, pairing and recovery code for each Host. It needs no new transport.
 
 | Stage | Deliverable | Acceptance |
 | --- | --- | --- |
@@ -232,7 +234,15 @@ Keep these stages independently reviewable. Reuse the Node PTY and screen stack.
 
 **Migration.** Drain legacy Gateway shells and per-pane hosts on their original paths before each cutover. Require client compatibility and one creator per path. Never adopt a live PTY in place, silently relaunch a provider or turn a legacy open into a takeover. Preserve Device records and native pane keys. Remove each old launch path after its cutover.
 
-### Verification matrix
+### Single-host checks required before P3
+
+Pair once. Run two shells with distinct working directories and environment markers alongside an active agent. On a real phone, background the browser beyond five minutes, switch between Wi-Fi and cellular with Tailscale enabled, then restart the Gateway and Runtime separately. Keep the Daemon running and the grant valid.
+
+- After each interruption verify the original PTY handles, child processes, shell state and current screen. No fresh pairing, extra shell, agent restart or manual SSH login.
+- Drop a create response and an input acknowledgement. Verify one child and at most one command execution. Show an unknown outcome when it cannot be confirmed. Never replay input to guess.
+- Repeat with an expired grant or dead Daemon. Report the actual state and require explicit recovery. Never substitute a fresh shell.
+
+### Additional verification
 
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
 - **Remote** — extend `tests/remote.test.ts`, `tests/remote-host.test.ts`, `tests/remote-web.test.ts` and `tests/remote-tailscale.test.ts`. Test two tabs sharing a grant, a dropped detach, lease expiry, stale detach, input and resize. Keep a phone offline past five minutes. Verify a successful same-ID renewal retains both children and rejects the old credential. Race renewal with revocation. Test replacement, expiry and invalid targets with the Gateway and Runtime absent. Exercise explicit stop, compatible rollback and drain cancellation.
