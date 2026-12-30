@@ -1,22 +1,37 @@
-# RFC — Fleet Remote direct multi-host access and shared PTYs
+# RFC — Fleet Server, direct multi-host access and shared PTYs
 
 **Proposed · 2026-12-30 · Design only**
 
 ## 1. Decision
 
-**Fleet Client manages direct connections to Hosts. Each Gateway serves its own machine. Tailscale provides network connectivity.**
+**Fleet Client manages direct connections to Hosts. Each Fleet Server serves its own machine. Tailscale provides network connectivity.**
 
-Fleet Client is the reusable part of Fleet Remote that runs on the user's device. Start inside the existing Web Client. A future iOS or Android app can use the same client and Web views. This decision adds no service, public SDK, mobile release or local TUI requirement.
+**Fleet Server** is the per-Host gateway previously called Fleet Remote. It serves **Fleet Web**, the browser UI. **Fleet Client** is the shared client code running on the user's device, first inside Fleet Web and later in the iOS or Android app. The rename adds no process or public SDK.
 
-**Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Gateway restart, the user should return to the same live shell without pairing again while the grant is valid.
+**Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Server restart, the user should return to the same live shell without pairing again while the grant is valid.
 
 Multi-host support repeats that workflow in one trusted page. Pair with each additional machine separately. Switching from AWS to the office machine and back changes the selected connection without reloading the page.
 
-The phone must reach each selected Host's Gateway. Tailscale chooses the network path. Hosts need no connections to one another.
+The phone must reach Fleet Server on every selected Host. Tailscale chooses the network path. Hosts need no connections to one another.
 
-**PTY management belongs to Fleet core.** Runtime starts one detached Terminal Daemon per user profile on demand. Each managed shell or embedded agent has a separate PTY and child. Closing a view releases its input control. The Daemon can keep eligible sessions alive across Gateway and Runtime restarts. Runtime can manage independent shells with Remote disabled, without a Run or agent login.
+**PTY management belongs to Fleet core.** Runtime starts one detached Terminal Daemon per user profile on demand. Each managed shell or embedded agent has a separate PTY and child. Closing a view releases its input control. The Daemon can keep eligible sessions alive across Server and Runtime restarts. Runtime can manage independent shells with Fleet Server disabled, without a Run or agent login.
 
-**Local interaction stays unchanged.** Ghostty and iTerm2 own ordinary local terminals. Fleet keeps its existing native agent panes. Only Remote adds a multi-shell interface. No new local terminal picker, tabs, splits or shell-management commands.
+**Local interaction stays unchanged.** Ghostty and iTerm2 own ordinary local terminals. Fleet keeps its existing native agent panes. Only Fleet Web adds a multi-shell interface. No new local terminal picker, tabs, splits or shell-management commands.
+
+### Start and manage Fleet Server
+
+| Command | Purpose |
+| --- | --- |
+| `fleet serve` | Start Fleet Server in the workspace with a loopback listener. |
+| `fleet serve --tailscale` | Start the same Server with private HTTPS and QR pairing for phone access. Terminal access still requires an explicit grant. |
+| `fleet server pair` | Issue a single-use pairing code. Add `--qr` for a configured HTTPS origin. |
+| `fleet server devices` | List paired Devices on this Host. |
+| `fleet server revoke DEVICE_ID` | Revoke one Device on this Host. |
+| `fleet server stop` | Close access and drain this Server's remote shells under §6. |
+
+Only `fleet serve` starts Fleet Server. Reserve `fleet server` for local administration. Bare `fleet` still opens the interactive TUI and `fleet stop TASK` targets a managed attempt.
+
+**Breaking change to command names only (P2).** Remove the entire `fleet remote` command group in one release. Reject old invocations as unknown commands. No aliases, automatic translation or deprecation window. Update the [command definitions][fleet-cli], help, generated commands, managed startup, documentation and tests together. Apply the [user-only checks][fleet-cli-main] to both entry points and reuse the [local control path][fleet-control]. The rename leaves configuration, stored grants and session recovery rules intact.
 
 ## 2. Architecture
 
@@ -24,25 +39,25 @@ The phone must reach each selected Host's Gateway. Tailscale chooses the network
 
 ```mermaid
 flowchart TD
-  Web["Phone · Remote Web UI loaded from Mac A"] --> Catalog["Fleet Client · saved Hosts and connections"]
+  Web["Phone · Fleet Web loaded from Mac A"] --> Catalog["Fleet Client · saved Hosts and connections"]
   Catalog --> CA["Connection to A"]
   Catalog --> CB["Connection to B"]
   Catalog --> CC["Connection to C"]
-  CA -->|HTTPS| A["Mac A · Gateway"]
-  CB -->|HTTPS| B["AWS B · Gateway"]
-  CC -->|HTTPS| C["Office C · Gateway"]
+  CA -->|HTTPS| A["Mac A · Fleet Server"]
+  CB -->|HTTPS| B["AWS B · Fleet Server"]
+  CC -->|HTTPS| C["Office C · Fleet Server"]
   A --> RA["Runtime A"]
   B --> RB["Runtime B"]
   C --> RC["Runtime C"]
 ```
 
-A serves the page and can also be a target. When the user selects B, the browser sends B's requests directly to B. No request for B passes through A's Gateway. A failure at B affects only B. If A goes offline after the page loads, the open page can still use B and C. Loading the page again requires its origin to be available.
+A serves the page and can also be a target. When the user selects B, the browser sends B's requests directly to B. No request for B passes through Fleet Server on A. A failure at B affects only B. If A goes offline after the page loads, the open page can still use B and C. Loading the page again requires its origin to be available.
 
 ### Inside one Host
 
 ```mermaid
 flowchart TD
-  Gateway["Fleet Remote Gateway"] -->|Authorized calls| Runtime["Fleet Runtime"]
+  Server["Fleet Server"] -->|Authorized calls| Runtime["Fleet Runtime"]
   Local["Local TUI and CLI"] -->|Private RPC| Runtime
   Runtime --> Work["Native Sessions and Runs"]
   Runtime -->|Independent shell| Provider["Runtime terminal provider"]
@@ -55,11 +70,11 @@ flowchart TD
 
 | Component | Responsibility |
 | --- | --- |
-| Remote Web UI | Render Hosts, chats and terminal screens. Collect explicit user intent. Keep focus, selection, scroll positions and editable drafts local to the view and target. |
+| Fleet Web | Render Hosts, chats and terminal screens. Collect explicit user intent. Keep focus, selection, scroll positions and editable drafts local to the view and target. |
 | Fleet Client | Manage saved Hosts and independent pairing, capabilities, subscriptions, receipts and reconnect state per target. Expose scoped operations and authorized snapshots to the UI. |
 | Browser or future app | Supply transport, storage, time and lifecycle events to Fleet Client. Keep credentials out of view models. |
 | Tailscale | Supply private reachability, DNS, HTTPS through Serve and network access policy. Fleet keeps application authorization. |
-| Fleet Remote Gateway | Serve the Web Client, authenticate requests and enforce the local [Device grants][fleet-devices] and [action allowlist][fleet-actions]. Never dial another Host or spawn a PTY. |
+| Fleet Server | Serve Fleet Web, authenticate requests and enforce the local [Device grants][fleet-devices] and [action allowlist][fleet-actions]. Never dial another Host or spawn a PTY. |
 | Fleet Runtime | Admit operations, validate workspace and attempt, own native reservations and reconcile state. Local TUI and CLI use private IPC per [project conventions][fleet-agents]. |
 | Runtime terminal provider | Discover the Daemon, negotiate compatibility, translate typed operations and rebuild authorized views. This is an internal adapter. |
 | Terminal Daemon | Own the sole live PTY inventory, children, screens, controller leases, limits and exit evidence. No network listener or orchestration. |
@@ -74,9 +89,9 @@ Code observations are pinned to Fleet [118cb93](https://github.com/gtchaos/codin
 | Oh My Term [holder][omt-holder] | Separate transport from live PTY ownership. Keep agent orchestration in Fleet Runtime. |
 | Orca [mobile profiles][orca-mobile-host], [credential storage][orca-mobile-store] and [multiple clients][orca-multi] | Keep one client context per saved target. The multi-host browser design is Fleet's proposal. Orca's [browser API][orca-web] retains one directly paired server. |
 | Orca [terminal creation][orca-launch], [listing][orca-list], [PTY registry][orca-pty] and [TerminalHost][orca-daemon] | Runtime presents authorized views from a shared persistent process. [Attach-only][orca-create-attach] never creates a missing PTY. [Runtime shutdown][orca-supervision] disconnects the provider. |
-| Fleet [native panes][fleet-jobs] use a [detached host][fleet-pane] per pane. [Remote actions][fleet-host] own [one shell per Device][fleet-shell] with a five-minute timeout. | Reuse the [PTY binding][fleet-pty] and screen parser. Move independent shells first and migrate native panes after ownership checks pass. |
+| Fleet [native panes][fleet-jobs] use a [detached host][fleet-pane] per pane. [Current actions][fleet-host] own [one shell per Device][fleet-shell] with a five-minute timeout. | Reuse the [PTY binding][fleet-pty] and screen parser. Move independent shells first and migrate native panes after ownership checks pass. |
 
-### Reuse Fleet Remote Web
+### Reuse Fleet Web
 
 Extract the shared behavior incrementally in `src/remote/web`. Keep the current JavaScript assets and loading path. In the browser, use one client per page and route existing fetch, storage and visibility hooks through it. Define the client contract with TypeScript types or checked JSDoc as behavior moves. Keep the DOM, browser globals and native frameworks outside the shared logic. No package split, new UI framework or transport change is required.
 
@@ -86,13 +101,13 @@ Extract the shared behavior incrementally in `src/remote/web`. Keep the current 
 | [inbox.js][fleet-inbox] | Draft editing, send consent and delivery indicators | Scope pending requests to the original grant, reuse the existing claim and withdrawal checks and reconcile uncertain delivery |
 | [workbench.js][fleet-workbench] | Host picker, shell screen, shortcut keys and stop confirmation | Resolve saved targets, manage terminal attachments, polling, input sequencing and lease renewal per §4 |
 
-Keep the [Gateway routes][fleet-server] for `/pair`, `/events`, `/history/…` and `/actions/…`. Extend the terminal action for §4. Reuse streamed events for Run updates and bounded reads for PTY screens. Introduce no second mobile API.
+Keep the [Server routes][fleet-server] for `/pair`, `/events`, `/history/…` and `/actions/…`. Extend the terminal action for §4. Reuse streamed events for Run updates and bounded reads for PTY screens. Introduce no second mobile API.
 
 ### Runtime integration
 
 1. Add typed workspace terminal operations to the [RPC contract][fleet-rpc] and [router][fleet-router] before Run selection. Preserve the internal native `terminal` request and [interactive attach checks][fleet-attach]. A standalone shell never triggers agent discovery, a Run lock, dispatch, provider resume or a leader wake-up. Reject agent-role callers for user shells.
 2. Preserve [Runtime][fleet-runtime] idle checks and existing job holds. The [scheduler][fleet-start] takes a [hold][fleet-hold] until child exit. For Daemon startup release it on verified readiness, failure or bounded handoff to recovery. A PTY alone never pins Runtime. Standalone shells skip agent access acquisition.
-3. Share one handler for local and remote shell operations. Trust the existing same-user local boundary. Derive remote identity from the local Gateway and repeat admission at execution as in [Remote Run admission][fleet-remote-rpc]. A browser can select an authorized workspace and send terminal input. Reject caller-supplied launch commands, arbitrary paths, environment, socket addresses, native handles and claims of local authority.
+3. Share one handler for local and remote shell operations. Trust the existing same-user local boundary. Derive remote identity from the local Server and repeat admission at execution as in [remote Run admission][fleet-remote-rpc]. A browser can select an authorized workspace and send terminal input. Reject caller-supplied launch commands, arbitrary paths, environment, socket addresses, native handles and claims of local authority.
 4. Supply per-launch argv, cwd, dimensions and environment. Recheck checkout identity and native role, attempt and reservation at launch. Never mutate process-wide state. The current [cleanEnv][fleet-env] strips turn markers only. Build shell environments from explicit host policy to avoid inheriting another session’s credentials or hooks.
 
 ## 4. Terminal contract and recovery
@@ -123,7 +138,7 @@ These operations define behavior, independent of CLI syntax or wire encoding.
 | Detach | Release only the matching attachment. Expire an abandoned writer after a short lease. Keep the PTY alive. |
 | Stop | Require authorization, explicit intent, exact ID and epoch. Confirm exit or report stopping or unknown. Repeated calls cannot signal a replacement. Native cancellation remains on the managed path. |
 
-Start with short typed Runtime calls and bounded screen snapshots for independent shells. Reuse Remote's 80×26 view initially. Skip obsolete frames for slow readers. Avoid replaying raw control sequences. The lease governs the controller only. Loss of the last viewer never implies shell exit.
+Start with short typed Runtime calls and bounded screen snapshots for independent shells. Reuse Fleet Web's 80×26 view initially. Skip obsolete frames for slow readers. Avoid replaying raw control sequences. The lease governs the controller only. Loss of the last viewer never implies shell exit.
 
 ### Writer ownership
 
@@ -146,14 +161,14 @@ A pairing can have two tabs. Each view gets a distinct attachment when admitted.
 
 The UI selects a saved target and requests a view bound to it. All calls and subscriptions on that view retain the verified Host, workspace and Device grant. Never resolve a pending action against the currently selected tab. The client keeps credential references, cursors and attachment handles private. The UI receives display data, allowed actions, outcomes and a way to unsubscribe.
 
-- **Agent work.** Observe a Run, page history, send an addressed message or look up its receipt through existing Remote operations. Preserve explicit offline chat consent and request IDs. Only drain an unsent message under its original verified grant. Check uncertain sends by receipt. Runtime delivers messages, enforces session ownership and recovers agent work.
+- **Agent work.** Observe a Run, page history, send an addressed message or look up its receipt through existing Fleet Server operations. Preserve explicit offline chat consent and request IDs. Only drain an unsent message under its original verified grant. Check uncertain sends by receipt. Runtime delivers messages, enforces session ownership and recovers agent work.
 - **Terminal work.** List shells, create explicitly or attach to an exact terminal. Keep the writer handle per view. Never send keys through the chat outbox. Closing a view cancels its reads and attempts detach. Require explicit confirmation for a user-initiated stop.
 - **Recovery.** Coalesce foreground and network signals into one reconnect attempt per affected connection. Invalidate superseded callbacks, recheck identity and access, then resubscribe or reattach under §4. Report busy, lost, unsupported and unknown outcomes to the UI. Never start a replacement session on reconnect.
 
 ### Pair one machine at a time
 
-1. **Reachability.** Run `fleet remote serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
-2. **One trusted page.** Open A's private HTTPS page. Opt into multi-host mode for that Web Client. On B and C the owner explicitly allows the exact Web Client origin of A. Keep same-origin access as the default. This setting authorizes browser requests from that origin only. It grants no Device permissions.
+1. **Reachability.** Run `fleet serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
+2. **One trusted page.** Open A's private HTTPS page. Opt into multi-host mode in Fleet Web. On B and C the owner explicitly allows the exact page origin of A. Keep same-origin access as the default. This setting authorizes browser requests from that origin only. It grants no Device permissions.
 3. **Add and pair.** In A's page, enter B's canonical HTTPS origin and a local alias. Use a pairing code issued by B and exchange it directly with B. Repeat for C. Each Host grants its own permissions. Never reuse A's token, invitation or approval on B.
 4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, including for observe-only clients. Bind the saved entry to that identity and check it before enabling actions. Require the expected Host and workspace on target-aware requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
 
@@ -161,7 +176,7 @@ Keep the existing Device pairing scope per Host, origin and workspace. Reconnect
 
 ### Browser state and request isolation
 
-Replace the [origin bookmark links][fleet-workbench] and [single global credential][fleet-app] with a saved list in this Web Client's browser storage and one client context per target. Keep a separate credential record for each exact origin and verified scope. Migrate the existing same-origin credential only to its original target. Bind legacy drafts and pending sends only to a verified matching Device and workspace. If ambiguous, keep text for manual recovery and disable automatic sending. Import older bookmarks as unpaired entries.
+Replace the [origin bookmark links][fleet-workbench] and [single global credential][fleet-app] with a saved list in browser storage for that page origin and one client context per target. Keep a separate credential record for each exact origin and verified scope. Migrate the existing same-origin credential only to its original target. Bind legacy drafts and pending sends only to a verified matching Device and workspace. If ambiguous, keep text for manual recovery and disable automatic sending. Import older bookmarks as unpaired entries.
 
 - **List.** Fetch authorized Agent and Terminal summaries directly from each target with bounded concurrency and independent timeouts. Group results by Host. Show offline, unpaired or unsupported separately from an empty list. Subscribe to detailed output only for the selected view.
 - **Switch.** Show Host and workspace above the input. Bind the destination, credential, request ID and resource handle when the action starts. Detach the old writer, cancel obsolete reads and discard late responses by connection generation. Scope drafts, tabs, receipts and live terminal handles to their target. Never retry on a different Host.
@@ -195,36 +210,36 @@ Pair the app independently with each target. Never copy browser grants, imperson
 
 These are API visibility rules. A [terminal grant][fleet-actions] permits commands with the host user's full OS privileges, including access outside a worktree. It remains separately granted and excluded from allow-all. Fleet cannot enforce application-level isolation against arbitrary shell commands by the same OS user. Keep publication, decision and approval checks independent.
 
-Fleet Remote alone mutates the local grant registry. Runtime rechecks the caller and target at execution. Pass `TerminalAccessBinding { scopeId, grantId, expiresAt }` only for remote shells. The Daemon receives no URL or browser token. A shared read-only check uses fresh persisted evidence before spawn, on protected operations, at expiry and periodically while detached. Reject stale grant revisions and admission generations. Fail closed on missing evidence.
+Fleet Server alone mutates the local grant registry. Runtime rechecks the caller and target at execution. Pass `TerminalAccessBinding { scopeId, grantId, expiresAt }` only for remote shells. The Daemon receives no URL or browser token. A shared read-only check uses fresh persisted evidence before spawn, on protected operations, at expiry and periodically while detached. Reject stale grant revisions and admission generations. Fail closed on missing evidence.
 
 | Event | Result on that Host |
 | --- | --- |
-| Client or Gateway disconnects | Expire the writer lease and retain the PTY while authorized. |
+| Client or Server disconnects | Expire the writer lease and retain the PTY while authorized. |
 | Explicit renewal before expiry | Require the current credential and owner approval for the same Device, origin, target and permissions. Rotate the credential and revision atomically. Fence old streams and reattach to the same shells. |
 | Replacement, expiry, revocation or loss of terminal access | Reject further access and stop only affected remote shells. A replacement Device inherits no shells. |
 
 Current grants expire after 30 days. Routine traffic never extends them. Serialize renewal with revocation and reject stale renewals. On uncertain rotation, check the outcome or recover with the owner. Never restore superseded credentials.
 
-Persist revocation before closing streams and requesting scoped stop. Test a bounded detection interval even when Runtime and Gateway are down. Distinguish denied access from confirmed PTY exit. Already accepted commands and independently detached descendants may continue.
+Persist revocation before closing streams and requesting scoped stop. Test a bounded detection interval even when Runtime and Server are down. Distinguish denied access from confirmed PTY exit. Already accepted commands and independently detached descendants may continue.
 
 ## 6. Shutdown and maintenance
 
 | Event | Scope and outcome |
 | --- | --- |
 | Switch Host, close the page or lose the network | Release the view or let the writer lease expire. Keep authorized sessions running. |
-| Gateway or Runtime restart | Reconnect to that Host and verify the surviving Daemon. Other Hosts continue independently. |
-| Explicit `fleet remote stop` | Close admission and drain independent remote shells on the stopped local scope. Preserve local shells, native panes and Runs. |
+| Server or Runtime restart | Reconnect to that Host and verify the surviving Daemon. Other Hosts continue independently. |
+| Explicit `fleet server stop` | Close admission and drain independent remote shells on the stopped local scope. Preserve local shells, native panes and Runs. |
 | Daemon loss or reboot | Invalidate old handles. Report lost PTYs and uncertain outcomes. Preserve durable work records. |
 
-For explicit stop, persist a scope-specific admission fence before counting shells. Reject stale creates, settle in-flight launches, stop matching shells through Runtime and recheck. Support local owner cleanup with the Gateway offline. Leave admission closed and report outstanding cleanup if Runtime is unavailable. Reopening requires explicit re-enable and a fresh generation.
+For explicit stop, persist a scope-specific admission fence before counting shells. Reject stale creates, settle in-flight launches, stop matching shells through Runtime and recheck. Support local owner cleanup with the Server offline. Leave admission closed and report outstanding cleanup if Runtime is unavailable. Reopening requires explicit re-enable and a fresh generation.
 
 ### Component compatibility
 
 | Change | Required action |
 | --- | --- |
 | Web assets | Refresh the view. Unsupported clients must refresh before new operations. Keep the PTYs. |
-| Gateway restart or compatible update | Reauthenticate and reconnect. Preserve valid grants and PTYs. |
-| Different Gateway versions | Check capabilities independently. Disable unsupported actions on that target without blocking other Hosts or falling back to another destination. |
+| Server restart or compatible update | Reauthenticate and reconnect. Preserve valid grants and PTYs. |
+| Different Server versions | Check capabilities independently. Disable unsupported actions on that target without blocking other Hosts or falling back to another destination. |
 | Runtime update or rollback | Honor existing job and client retirement checks. A compatible Runtime can reconnect to an older live Daemon after verifying protocol, binding formats and capabilities. |
 | Daemon replacement or incompatible change | Block new affected creates, wait for live, pending and unresolved PTYs to drain, then replace the Daemon. No live PTY migration in this release. |
 | Agent CLI update or account switch | Preserve the exclusive [agent maintenance check][fleet-updater] in §7. An ordinary shell alone cannot block it. |
@@ -259,16 +274,16 @@ Ship P0–P2 as a complete single-host workflow. Start P3 only after the single-
 | Stage | Deliverable | Acceptance |
 | --- | --- | --- |
 | P0 | Terminal Daemon | One Daemon, two shells in the same directory, separate children and snapshots, isolated stop and bounded output. |
-| P1 | Runtime terminal provider | With Remote disabled and zero Runs, retire Runtime and reattach to both original shells. Verify startup election, admission and maintenance. |
-| P2 | Single-host Fleet Client in Remote Web | Preserve same-origin pairing, chat and drafts. Exercise multiple shells, authorized agent views, leases, reconnect, renewal and revocation without new trust settings. |
+| P1 | Runtime terminal provider | With Fleet Server disabled and zero Runs, retire Runtime and reattach to both original shells. Verify startup election, admission and maintenance. |
+| P2 | Single-host Fleet Client in Fleet Web | Preserve same-origin pairing, chat and drafts. Exercise multiple shells, authorized agent views, leases, reconnect, renewal and revocation without new trust settings. |
 | P3 | Client-managed multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
 | P4 | Native pane migration | Pass the ownership and maintenance-lock tests before migrating embedded PTYs. Preserve current TUI and structured provider behavior. |
 
-**Migration.** Drain legacy Gateway shells and per-pane hosts on their original paths before each cutover. Require client compatibility and one creator per path. Never adopt a live PTY in place, silently relaunch a provider or turn a legacy open into a takeover. Preserve Device records and native pane keys. Remove each old launch path after its cutover.
+**Migration.** Drain legacy Server shells and per-pane hosts on their original paths before each cutover. Require client compatibility and one creator per path. Never adopt a live PTY in place, silently relaunch a provider or turn a legacy open into a takeover. Preserve Device records and native pane keys. Remove each old launch path after its cutover.
 
 ### Single-host checks required before P3
 
-Pair once. Run two shells with distinct working directories and environment markers alongside an active agent. On a real phone, background the browser beyond five minutes, switch between Wi-Fi and cellular with Tailscale enabled, then restart the Gateway and Runtime separately. Keep the Daemon running and the grant valid.
+Pair once. Run two shells with distinct working directories and environment markers alongside an active agent. On a real phone, background the browser beyond five minutes, switch between Wi-Fi and cellular with Tailscale enabled, then restart the Server and Runtime separately. Keep the Daemon running and the grant valid.
 
 - After each interruption verify the original PTY handles, child processes, shell state and current screen. No fresh pairing, extra shell, agent restart or manual SSH login.
 - Drop a create response and an input acknowledgement. Verify one child and at most one command execution. Show an unknown outcome when it cannot be confirmed. Never replay input to guess.
@@ -276,16 +291,17 @@ Pair once. Run two shells with distinct working directories and environment mark
 
 ### Additional verification
 
+- **Server CLI (P2)** — check local and Tailscale startup, managed restart and all four administration commands. Verify user-only restrictions and flag validation on both entry points. Reject every retired subcommand with a nonzero exit before opening a listener or changing state. Check that managed restart and pairing hints emit only the new commands. Verify that bare `fleet` still opens the TUI interactively and `fleet stop` still targets an attempt.
 - **Fleet Client (P2)** — exercise the same logic without a DOM using a fake transport, clock, store and lifecycle events. Run the [Web regression tests][fleet-web-tests] against the browser wiring. Race foreground signals with a stale stream. Verify one active subscription, no duplicate chat submission, no replayed keys and no stop on view disposal.
 - **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
-- **Remote** — extend `tests/remote.test.ts`, `tests/remote-host.test.ts`, `tests/remote-web.test.ts` and `tests/remote-tailscale.test.ts`. Test two tabs sharing a grant, a dropped detach, lease expiry, stale detach, input and resize. Keep a phone offline past five minutes. Verify a successful same-ID renewal retains both children and rejects the old credential. Race renewal with revocation. Test replacement, expiry and invalid targets with the Gateway and Runtime absent. Exercise explicit stop, compatible rollback and drain cancellation.
+- **Fleet Server** — extend `tests/remote.test.ts`, `tests/remote-host.test.ts`, `tests/remote-web.test.ts` and `tests/remote-tailscale.test.ts`. Test two tabs sharing a grant, a dropped detach, lease expiry, stale detach, input and resize. Keep a phone offline past five minutes. Verify a successful same-ID renewal retains both children and rejects the old credential. Race renewal with revocation. Test replacement, expiry and invalid targets with the Server and Runtime absent. Exercise explicit stop, compatible rollback and drain cancellation.
 - **Native migration** — extend `tests/session.test.ts`, `tests/terminal.test.ts` and `tests/runtime.test.ts`. Exit one agent while a sibling keeps the Daemon alive. Drop its exit event, retry cleanup and deliver a stale exit after a new attempt. Kill Runtime between reserve, spawn and binding. Verify exactly one writer, correct checkout inspection and safe reconciliation. Simulate Daemon loss with a surviving child. Block duplicate resume, dispatch and exclusive updates until resolved. Verify a pure shell permits maintenance and a managed pane prevents it across Runtime restarts.
 - **Compatibility** — keep `tests/conversations.test.ts` as regression coverage. Shell-only actions must leave an absent [orchestration database][fleet-store] absent, preserve existing schema versions and allow the first valid chat on both fresh and ordinary profiles. Keep [chat recovery][fleet-chat], Run ownership, review and publication checks unchanged.
 - **Multi-host browser** — use three distinct HTTPS origins. Test allowed and denied preflight, actual requests, pairing, event streams and credential expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. Verify one tab sends each token only to its intended origin. Check an existing single-host profile and unpaired bookmark migration. With colliding Run and Device IDs, verify an offline draft from B never drains on C.
 - **End to end** — load the page on A. With no A-to-B, A-to-C or B-to-C connectivity, create two shells on B alongside an agent. Switch to C with a colliding terminal label and delay B’s response. Verify input, output and drafts remain scoped. Disconnect B, keep using C, reconnect B and verify the original children. Revoke B and confirm A and C are unaffected. Take A offline and exercise C from the loaded page. Check reload behavior separately.
 
-Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [Remote guide][fleet-remote] for deployed behavior.
+Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [current CLI guide][fleet-remote] for deployed behavior.
 
 [fleet-remote]: https://github.com/gtchaos/coding-fleet/blob/118cb93249401ff0fd9079170b0cbb9e8ffa2649/docs/remote.md
 [fleet-design]: https://github.com/gtchaos/coding-fleet/blob/118cb93249401ff0fd9079170b0cbb9e8ffa2649/docs/design.md
@@ -349,3 +365,5 @@ Follow the project checks for each implementation change. This proposal makes no
 [orca-bridge]: https://github.com/stablyai/orca/blob/51deb24372eafd82921510cf9f7daebf14aa87af/mobile/src/transport/connection/client-context.web.tsx
 [orca-keychain]: https://github.com/stablyai/orca/blob/51deb24372eafd82921510cf9f7daebf14aa87af/mobile/src/host-credentials/pairing-keychain.ts
 [orca-mobile-build]: https://github.com/stablyai/orca/blob/51deb24372eafd82921510cf9f7daebf14aa87af/config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs
+[fleet-cli]: https://github.com/gtchaos/coding-fleet/blob/4e3f04256c42469c586e093217b51d328aa3cec5/src/cli/help.ts
+[fleet-cli-main]: https://github.com/gtchaos/coding-fleet/blob/4e3f04256c42469c586e093217b51d328aa3cec5/src/cli/main.ts
