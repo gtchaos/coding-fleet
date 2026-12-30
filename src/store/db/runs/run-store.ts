@@ -1,11 +1,11 @@
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import { prepareRun, runMetadata } from './leader-attempts.ts'
+import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
 import { checkBinding } from './binding.ts'
 import { directory, homeKey } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
-import type { Fields, Run } from '../../../types.ts'
+import type { Run, NewRun } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
 import { checkFollowUp, linkWork, recordFollowUp, recordWorkResult } from '../conversations.ts'
@@ -45,25 +45,32 @@ export function runIdentity(db: DatabaseSync, dir: string) {
   return { id: String(row.id), version: String(row.id) + '/' + row.revision }
 }
 
+type RunRow = RunHistoryRow & {
+  name: string
+  directory: string
+  updated_at: string
+  revision: number
+} & ({ launch_key: null; launch_request: null } | { launch_key: string; launch_request: string })
+
 type Projection = 'all' | 'none' | MailFilter
 export function snapshot(db: DatabaseSync, dir: string, mail: Projection, request?: RequestIdentity) {
-  const row: Fields | undefined = db
+  const row = db
     .prepare('SELECT * FROM runs WHERE home=? AND name=?')
-    .get(homeKey(db, path.dirname(dir)), path.basename(dir))
+    .get(homeKey(db, path.dirname(dir)), path.basename(dir)) as RunRow | undefined
   need(row, 'Unknown Run')
   need(row.directory === directory(dir), 'Run directory changed')
   checkBinding(dir, row.id)
+  const replay = request && findReceipt(db, row.id, request)
+  if (request?.follow) checkFollowUp(db, request.follow, row.id, replay)
+  const filter = replay ? { id: replay } : mail === 'all' || mail === 'none' ? undefined : mail
   const state: Run = {
     ...runMetadata(db, row),
     name: row.name,
     updated: row.updated_at,
     tasks: loadTasks(db, row.id),
+    mail: mail === 'none' ? [] : loadMessages(db, row.id, filter),
   }
   if (row.launch_key !== null) state.startRequest = { key: row.launch_key, request: row.launch_request }
-  const replay = request && findReceipt(db, row.id, request)
-  if (request?.follow) checkFollowUp(db, request.follow, row.id, replay)
-  const filter = replay ? { id: replay } : mail === 'all' || mail === 'none' ? undefined : mail
-  state.mail = mail === 'none' ? [] : loadMessages(db, row.id, filter)
   if (replay) need(state.mail.length === 1 && state.mail[0].key === request?.key, 'Receipt result unavailable')
   return { id: String(row.id), state, revision: Number(row.revision), replay, follow: request?.follow }
 }
@@ -73,7 +80,7 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
   return result
 }
 
-export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeof loadRun>) {
+export function writeRun(dir: string, state: NewRun & { updated: string }, previous?: ReturnType<typeof loadRun>) {
   const { name, tasks, mail, updated, startRequest, ...rest } = state
   need(name === path.basename(dir), 'Run identity changed')
   const changes = messageChanges(mail ?? [], previous?.state.mail ?? [])
@@ -105,7 +112,7 @@ export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeo
     saveHistory(db, run)
     saveTasks(db, run, tasks, previous?.state.tasks ?? [])
     saveMessages(db, run, changes)
-    if (previous && state.gated && state.gated !== previous.state.gated) recordWorkResult(db, run, state as Run)
+    if (previous && state.gated && state.gated !== previous.state.gated) recordWorkResult(db, run, state)
     if (previous?.follow) {
       const next = mail[previous.state.mail.length]
       need(

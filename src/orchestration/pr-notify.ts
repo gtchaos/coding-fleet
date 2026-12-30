@@ -43,7 +43,8 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     )
     if (!target)
       need(
-        s.pr.repo === client.repo &&
+        s.pr &&
+          s.pr.repo === client.repo &&
           s.pr.number === number &&
           s.pr.branch === row.headRefName &&
           s.pr.base === row.baseRefName &&
@@ -65,8 +66,9 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     ? prepareLocalNotice(channel, { title: summary, body: row.url }, s)
     : prepareGroup(channel, aliases, summary + '\n' + row.url)
   const result = { url: row.url, request, channel }
-  const attempt = sender === 'leader' ? s.leader.attempts.at(-1).id : undefined
+  const attempt = sender === 'leader' ? s.leader?.attempts.at(-1)?.id : undefined
   if (sender === 'leader') {
+    need(attempt, 'Leader changed')
     const preview = [channel, ...aliases.map((name) => '@' + name), row.url, summary].join(' · ')
     const answer = await askPermission(dir, 'leader', attempt, {
       title: preview,
@@ -87,8 +89,10 @@ export async function requestPrHelp(dir: string, target: string | undefined, a: 
     const active = latest.leader?.attempts.at(-1)
     need(
       actor(latest) === 'leader' &&
+        latest.leader &&
         !latest.leader.userStopped &&
-        active?.id === attempt &&
+        active &&
+        active.id === attempt &&
         !stopRequested(active) &&
         !exited(active) &&
         (target || latest.pr?.url === row.url),

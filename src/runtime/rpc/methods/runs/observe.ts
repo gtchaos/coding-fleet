@@ -164,7 +164,7 @@ export async function observe(
         : 0
       const project = allowProjects && !ws.repository && !!s.project
       const team = s.leader && !s.project && s.root === ws.root ? (s.remoteTeam ?? id) : undefined
-      if (team) {
+      if (team && s.leader) {
         const group = rooms.get(team) ?? []
         group.push({ id, dir, tool: s.leader.agent.tool, expected: remoteTargets('leader', s.leader).expected })
         rooms.set(team, group)

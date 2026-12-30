@@ -274,7 +274,7 @@ export interface Message {
   fromVendor?: string
   toVendor?: string
   // publication_allowed
-  grant?: Fields
+  grant?: Publication
 }
 /** Work done in a checkout of its own, which is removed afterwards unless the code in it was changed. */
 export interface Isolated {
@@ -311,6 +311,7 @@ export interface Audit extends CheckRecord {
 /** The agent that plans and coordinates a Run: its objective and every turn it took. */
 export interface Leader {
   id: 'leader'
+  attachment?: Task['attachment']
   agent: Route
   goal: string
   state: LeaderState
@@ -330,19 +331,102 @@ export interface Leader {
   /** The turn a wake was already retried for. */
   preflight?: string
 }
-/** One collaboration on one objective: its conversation, leader, tasks, reviews and delivery. */
-export interface Run extends Fields {
-  project?: import('./orchestration/project.ts').ProjectTask
+/** Permission to publish one audited commit to a specific branch. */
+export interface Publication {
+  repo: string
+  branch: string
+  base: string
+  head: string
+  audit: string
+  draft: boolean
+}
+
+export interface PullRequest extends Omit<Publication, 'audit'> {
+  number: number
+  url: string
+  state: 'OPEN' | 'CLOSED' | 'MERGED'
+  review: string
+  ci: 'unknown' | 'none' | 'failed' | 'pending' | 'passed'
+  checks: { name: string; state: string }[]
+  stale: boolean
+  updated: string
+}
+
+export interface PullRequestFollowUp extends Omit<Publication, 'draft'> {
+  number: number
+  url: string
+  startRepairs: number
+  rounds: string[]
+  phase:
+    | 'review'
+    | 'checks'
+    | 'blocked'
+    | 'conflict'
+    | 'unresolved'
+    | 'repairing'
+    | 'merging'
+    | 'paused'
+    | 'merged'
+    | 'closed'
+    | 'exhausted'
+    | 'failed'
+  notification?: 'sent' | 'unconfirmed'
+  pushing?: string
+  pid?: number
+  startedAt?: string
+  error?: string
+}
+
+/** The origin links the new Run to the conversation in the launch transaction. */
+export type StartRequest = { key: string; request: string; origin?: import('./store/db/conversations.ts').WorkOrigin }
+
+/** A pinned plan supplies the checkout, authorized routes and evidence requirements together. */
+interface RunPlan {
+  ref: string
+  workspace: string
+  routes: Route[]
+  reviewer: Route
+  checks: Checks
+  setup?: Checks
+  complexity?: 'small' | 'standard' | 'complex'
+  design?: string
+  cross?: boolean
+  detected?: string[]
+  singleVendorReason?: string
+}
+
+/** One collaboration on one objective. A conversation can precede the plan, and a plan can run without a leader. */
+export interface Run extends Partial<RunPlan> {
   name: string
   title?: string
   root: string
   base: string
+  updated: string
+  startRequest?: Omit<StartRequest, 'origin'>
+  project?: import('./orchestration/project.ts').ProjectTask
+  remoteTeam?: string
+
+  // Startup policy belongs to the user who started the Run.
+  vendors: string[]
+  permissions: 'ask' | 'auto'
+  autoPublish?: 'draft' | 'ready' | 'merge'
+
+  leader?: Leader
   limit: number
   tasks: Task[]
-  routes: Route[]
-  reviewer: Route
-  setup?: Checks
-  checks: Checks
-  audits: Audit[]
   mail: Message[]
+
+  audits: Audit[]
+  reviewerChanges?: { previous: Route; summary?: string; at: string }[]
+  designApproval?: string
+  owner?: { commit: string; record: string }
+  gated?: string
+  repairs?: number
+  publication?: Publication
+  pr?: PullRequest
+  follow?: PullRequestFollowUp
 }
+
+/** The store assigns the update time on the first write. */
+export type NewRun = Omit<Run, 'updated' | 'startRequest'> & { startRequest?: StartRequest }
+export type PlannedRun = Run & RunPlan

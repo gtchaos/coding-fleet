@@ -3,7 +3,7 @@ import { remoteTargets } from './remote.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../store/workspace.ts'
-import type { Fields, Route, AttemptState, Attempt, Launched, Task, Run } from '../types.ts'
+import type { Fields, Route, AttemptState, Attempt, Launched, Task, Leader, Run, PlannedRun } from '../types.ts'
 import { claiming } from './session.ts'
 import { instructions, nativeBrief, cliPrefix } from '../governance/brief.ts'
 import fs from 'node:fs'
@@ -15,6 +15,7 @@ import {
   git,
   gitResult,
   gitOutput,
+  planRef,
   commit,
   ancestor,
   need,
@@ -26,6 +27,7 @@ import {
   integrate,
 } from '../governance/git.ts'
 import {
+  isLeader,
   needsDesign,
   independent,
   attemptLimit,
@@ -95,13 +97,14 @@ function checkout(s: Run, t: Task, base: string, suffix = '') {
   }
   return Object.assign(t, { base, branch, worktree })
 }
-export function available(s: Run) {
+export function available(s: Run): asserts s is PlannedRun {
   requirePlan(s)
   need(s.audits.at(-1)?.state !== 'running', 'Audit in progress')
 }
 // Runs inside the caller's transaction, after the caller's own checks, so a refused command reserves nothing.
 export function reserveWorktree(s: Run, t: Task) {
-  const head = commit(s.root, s.ref)
+  need(s.workspace, 'Missing worktree parent')
+  const head = commit(s.root, planRef(s))
   need(t.state === 'pending' && slots(s) > 0, 'Already claimed or concurrency limit reached')
   need(ancestor(s.root, s.base, head) && !blockers(s, t, head).length, 'Dependencies not integrated')
   need(!originalHost(s, t.agent), 'Confirm a native handoff before claiming')
@@ -168,7 +171,7 @@ export function bind(dir: string, name: string, a: Fields) {
   })
 }
 
-function selected(t: Task, a: Fields) {
+function selected(t: Task | Leader, a: Fields) {
   const attempt = t.attempts.at(-1)
   need(attempt && (!a.attempt || a.attempt === attempt.id), 'Attempt changed. Refresh first')
   if (a.session) {
@@ -229,14 +232,14 @@ function collect(t: Task, attempt: Attempt, state: AttemptState, s: Run) {
   return report
 }
 
-function recovered(t: Fields, attempt: Attempt) {
+function recovered(t: Task | Leader, attempt: Attempt) {
   const name = t.id,
-    leader = name === 'leader'
+    leader = isLeader(t)
   const { canResume } = recovery(attempt, t.userStopped)
   const once = (leader ? idleTurns(t) >= turnLimit(t) : strikes(t) >= attemptLimit(t)) ? ' --once' : ''
   const check = leader ? 'fleet status leader' : 'fleet diff ' + name
   const next =
-    t.gate || t.rejected
+    t.gate || (!leader && t.rejected)
       ? 'Inspect fleet gates before continuing.'
       : attempt.failure === 'quota_exhausted'
         ? 'Inspect ' + check + ' and use fleet handoff ' + name + ' --help to choose an authorized route.'
@@ -522,7 +525,7 @@ export function finishWorker(dir: string, name: string, attempt: string, pid: nu
   })
 }
 
-function changeReviewer(s: Run, agent: Route, summary: string) {
+function changeReviewer(s: PlannedRun, agent: Route, summary: string) {
   need(
     !process.env.FLEET_ROLE || s.audits.at(-1)?.reviewAttempt?.failure !== 'login_required',
     'Wait for reviewer sign-in',
@@ -552,7 +555,7 @@ export function handoff(dir: string, name: string, a: Fields) {
       foreign &&
       agent.tool === 'native' &&
       !process.env.FLEET_ROLE &&
-      agent.vendor === s.leader.agent?.vendor &&
+      agent.vendor === s.leader?.agent.vendor &&
       !agent.model &&
       !agent.effort
     need(confirmHost || s.routes.some((r) => isDeepStrictEqual(r, agent)), 'Route not authorized in plan')
@@ -793,7 +796,7 @@ export function cleanup(dir: string, name: string, a: Fields = {}) {
   need(!a.retained || !process.env.FLEET_ROLE, 'Only a user can discard retained worktrees')
   return edit(dir, (s) => {
     const t = task(s, name)
-    need(t.state === 'done' && !!t.commit && ancestor(s.root, t.commit, commit(s.root, s.ref)), 'Integrate first')
+    need(t.state === 'done' && !!t.commit && ancestor(s.root, t.commit, commit(s.root, planRef(s))), 'Integrate first')
     need(!attached(t), 'Session already attached')
     need(!t.cleaned || t.retained?.length, 'Already cleaned')
     const removed: string[] = [],

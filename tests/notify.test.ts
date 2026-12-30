@@ -6,7 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { cli, openScreen, repo, testFolder, task, typesKeys, until } from './helpers.ts'
+import { pullRequest, followPR, cli, openScreen, repo, testFolder, task, typesKeys, until } from './helpers.ts'
 import { edit, read } from '../src/store/store.ts'
 import { leave, watch, watched } from '../src/store/presence.ts'
 import http from 'node:http'
@@ -186,7 +186,11 @@ test('a finished task is announced, and the user chooses which events are', (t) 
   assert.equal(news(before, failed)!.title, 'demo: api failed')
   const delivered = {
     ...before,
-    follow: { url: 'https://github.com/org/repo/pull/1', phase: 'exhausted', rounds: ['a', 'b', 'c'] },
+    follow: {
+      ...followPR(pullRequest({ url: 'https://github.com/org/repo/pull/1' })),
+      phase: 'exhausted' as const,
+      rounds: ['a', 'b', 'c'],
+    },
   }
   assert.equal(news(before, delivered)!.title, 'demo · PR exhausted')
   assert.equal(news(delivered, delivered), undefined)

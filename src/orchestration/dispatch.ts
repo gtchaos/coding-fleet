@@ -7,7 +7,7 @@ import { callHost } from '../runtime/jobs/actions.ts'
 import { UncertainDelivery } from '../runtime/rpc/client.ts'
 import { caller } from './caller.ts'
 import { need } from '../governance/git.ts'
-import { edit, task } from '../store/store.ts'
+import { edit, task, recordLeaderAction } from '../store/store.ts'
 import { actor, failedDispatch, post } from './protocol.ts'
 import { authorizeAttempt, available, ready, launch, reserveWorktree } from './workers.ts'
 
@@ -56,7 +56,7 @@ export function dispatch(
     t.dispatch = { id, pid, startedAt: new Date().toISOString() }
     delete t.dispatchError
     t.state = 'dispatching'
-    if (caller().role === 'leader') s.leader.actions = (s.leader.actions ?? 0) + 1
+    if (caller().role === 'leader') recordLeaderAction(s)
     return { value: { task: name, pid, id } }
   })
 }

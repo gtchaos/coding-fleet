@@ -1,9 +1,10 @@
-import type { Attempt, Fields, Task, Run, Message } from '../types.ts'
+import type { Attempt, Fields, Task, Run, Message, Leader } from '../types.ts'
 import { commit, need, pollCommit } from '../governance/git.ts'
 import { hasGithubOrigin, pollGithubOrigin } from '../integrations/github.ts'
 import { attached, observe, originalHost, recovery, stalled, stalledAudit } from '../agents/agents.ts'
 import { read, optionalRun, type location } from './store.ts'
 import {
+  isLeader,
   designExhausted,
   needsDesign,
   integrated,
@@ -27,13 +28,17 @@ const icons: Record<string, string> = {
   minimax: '🟣',
   bedrock: '☁',
 }
-export function verification(t: Fields) {
+export function verification(t: Task) {
   const v = t.verification
   if (!v || t.checking || !['done', 'verification_failed'].includes(t.state)) return
   if (v.attempt && v.attempt !== t.attempts.at(-1)?.id) return
   return v
 }
-function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'attempts'> & Fields): Fields {
+type ReviewRow = Pick<Task, 'agent' | 'goal' | 'attempts' | 'commit'> & { id: 'review'; state: string }
+
+function row(t: Task | Leader | ReviewRow): Fields {
+  const worker = 'type' in t ? t : undefined
+  const leader = isLeader(t) ? t : undefined
   const { tool, vendor, model, effort } = t.agent
   const last = t.attempts.at(-1)
   const attempt: Partial<Attempt> = { ...last }
@@ -55,19 +60,19 @@ function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'attempts'> & Fields): Fiel
     : attempt
   // Status never repairs state. It only says that nothing is running any more.
   const stale = stalled(t)
-  const limit = t.id === 'leader' ? turnLimit(t) : t.type ? attemptLimit(t) : undefined
-  const remaining =
-    limit === undefined ? undefined : Math.max(0, limit - (t.id === 'leader' ? idleTurns(t) : strikes(t)))
-  const exhausted = t.id === 'leader' ? remaining === 0 : budgetExhausted(t)
+  const limit = leader ? turnLimit(leader) : worker ? attemptLimit(worker) : undefined
+  const spent = leader ? idleTurns(leader) : worker ? strikes(worker) : 0
+  const remaining = limit === undefined ? undefined : Math.max(0, limit - spent)
+  const exhausted = worker ? budgetExhausted(worker) : remaining === 0
   return {
     task: t.id,
     limit,
     remaining,
     left: limit ? remaining + '/' + limit : '—',
     transport: t.agent.transport ?? (tool === 'native' ? 'host' : 'cli'),
-    type: t.type,
+    type: worker?.type,
     goal: t.goal,
-    state: stale ? 'stale' : t.checking ? 'checking' : t.state,
+    state: stale ? 'stale' : worker?.checking ? 'checking' : t.state,
     stale,
     vendor: (icons[vendor] ?? '•') + ' ' + vendor,
     tool,
@@ -81,25 +86,25 @@ function row(t: Pick<Task, 'agent' | 'id' | 'goal' | 'attempts'> & Fields): Fiel
     session: current.session ?? null,
     evidence: current.evidence,
     note: current.note,
-    userStopped: t.userStopped,
+    userStopped: 'userStopped' in t ? t.userStopped : undefined,
     budgetExhausted: exhausted,
     failure: current.failure,
     resumable:
       !exhausted &&
       recovery(current).canResume &&
-      ((t.preflight === current.id && !!current.id) ||
+      ((leader?.preflight === current.id && !!current.id) ||
         ['failed', 'timed_out', 'interrupted', 'no_output'].includes(current.state ?? '')),
     interactive: attached(t) || undefined,
     attempt: current.id,
-    dispatchId: t.dispatch?.id,
+    dispatchId: worker?.dispatch?.id,
     attempts: t.attempts.length,
-    worktree: t.worktree,
-    paths: t.paths,
-    after: t.after,
-    commit: t.commit,
+    worktree: worker?.worktree,
+    paths: worker?.paths,
+    after: worker?.after,
+    commit: 'commit' in t ? t.commit : undefined,
     error: stale
-      ? 'Process exited. Run fleet recover ' + t.id + (t.checking ? '' : ' or fleet stop ' + t.id)
-      : (t.dispatchError ?? verification(t)?.error ?? current.error),
+      ? 'Process exited. Run fleet recover ' + t.id + (worker?.checking ? '' : ' or fleet stop ' + t.id)
+      : (worker?.dispatchError ?? (worker && verification(worker)?.error) ?? current.error),
   }
 }
 // Derive progress from persisted facts. Never schedule a model call here.
@@ -265,9 +270,9 @@ function attention(
     const action = t.failure === 'quota_exhausted' ? 'fleet handoff leader' : 'fleet resume leader'
     return (t.error || 'Leader blocked') + ' · ' + action
   }
-  if (t.task === 'leader' && summary.nextAction === 'pr_exhausted')
+  if (s.pr && t.task === 'leader' && summary.nextAction === 'pr_exhausted')
     return 'PR #' + s.pr.number + ' · Review manually · Repair limit reached'
-  if (t.task === 'leader' && summary.nextAction === 'pr_conflict')
+  if (s.pr && t.task === 'leader' && summary.nextAction === 'pr_conflict')
     return 'PR #' + s.pr.number + ' · Merge conflict with ' + s.pr.base + ' · Resolve it manually'
   if (t.task === 'leader' && summary.nextAction === 'ready') return hint
   if (t.task === 'review' && summary.nextAction === 'approval_required') return 'Owner approval required'
@@ -335,7 +340,7 @@ function project(s: Run, head: string, hint: string | undefined, selected?: stri
       transferId: s.leader.attempts.findLast((r: Attempt) => r.handoff)?.id,
       error: s.leader.error,
     }
-    const q = s.leader.gate && s.mail.find((m) => m.id === s.leader.gate)
+    const q = s.leader.gate && s.mail.find((m) => m.id === s.leader?.gate)
     if (q && !(item.stale && q.permission))
       Object.assign(item, { gate: q.id, question: asked(q), phase: item.state, state: 'input_required' })
     rows.unshift(item)
@@ -406,7 +411,7 @@ export function summaries({ list, runDir }: Pick<ReturnType<typeof location>, 'l
         ...s.audits.flatMap((a) => (a.reviewAttempt ? [a.reviewAttempt] : [])),
       ]
       const counts = tokenCounts(runs)
-      let state = s.leader?.state
+      let state: string = s.leader?.state ?? 'unavailable'
       if (gone(s)) state = 'stale'
       if (!['running', 'blocked', 'queued'].includes(state)) {
         try {

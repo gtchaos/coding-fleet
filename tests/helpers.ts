@@ -1,3 +1,4 @@
+import type { NewRun, PullRequest, PullRequestFollowUp } from '../src/types.ts'
 import { edit, read } from '../src/store/store.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -249,4 +250,34 @@ export function guardClient(r: ReturnType<typeof repo>) {
  }`,
   )
   r.env.NODE_OPTIONS = '--require "' + guard + '"'
+}
+
+export function emptyRun(root: string, name: string): NewRun {
+  return { root, name, base: '', vendors: [], limit: 0, permissions: 'auto', tasks: [], audits: [], mail: [] }
+}
+export function readManaged(dir: string) {
+  const state = read(dir)
+  assert.ok(state.leader, 'Expected a managed leader')
+  return { ...state, leader: state.leader }
+}
+export function pullRequest(overrides: Partial<PullRequest> = {}): PullRequest {
+  return {
+    repo: 'test/project',
+    branch: 'integration',
+    base: 'main',
+    head: 'abc',
+    number: 1,
+    url: 'https://github.com/test/project/pull/1',
+    draft: false,
+    state: 'OPEN',
+    review: 'none',
+    ci: 'none',
+    checks: [],
+    stale: false,
+    updated: new Date().toISOString(),
+    ...overrides,
+  }
+}
+export function followPR({ repo, branch, base, head, number, url }: PullRequest): PullRequestFollowUp {
+  return { repo, branch, base, head, number, url, audit: 'a1', startRepairs: 0, phase: 'review', rounds: [] }
 }

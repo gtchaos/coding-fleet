@@ -5,8 +5,8 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openSnapshot, snapshot } from '../src/store/db/backups.ts'
 import { settings, update } from '../src/store/settings.ts'
-import { repo, task } from './helpers.ts'
-import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
+import { emptyRun, readManaged, repo, task } from './helpers.ts'
+import { managedLeader, edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
 import {
   databaseFile,
   query,
@@ -23,11 +23,14 @@ function create(home: string, name = 'demo') {
   fs.mkdirSync(home, { recursive: true })
   const tasks = ['api', 'web'].map((id) => ({
     ...task(id),
-    state: 'pending',
+    agent: { tool: 'native' as const, provider: 'openai', vendor: 'openai' },
+    type: 'implement' as const,
+    contracts: [],
+    state: 'pending' as const,
     after: id === 'api' ? [] : ['api'],
     attempts: [],
   }))
-  save(dir, { name, root: home, base: '', tasks, audits: [], startRequest: { key: 'launch', request: 'build' } })
+  save(dir, { ...emptyRun(home, name), tasks, startRequest: { key: 'launch', request: 'build' } })
   return dir
 }
 
@@ -114,7 +117,7 @@ test('leader edits write only changed attempts and roll back with the Run', asyn
   const dir = create(repo(t).tmp)
   const attempts = Array.from({ length: 12 }, (_, i) => ({ id: 'turn-' + i, answer: '蓝'.repeat(4000) + i }))
   edit(dir, (s) => {
-    s.leader = { state: 'idle', attempts }
+    s.leader = { id: 'leader', agent: s.tasks[0].agent, goal: 'Coordinate', state: 'idle', attempts }
     post(s, 'user', 'api', 'original')
   })
   const stale = loadRun(dir)
@@ -126,12 +129,12 @@ test('leader edits write only changed attempts and roll back with the Run', asyn
     BEGIN SELECT RAISE(ABORT,'history full'); END`),
   )
   edit(dir, (s) => {
-    s.leader.attempts.at(-1).tokens = 42
+    managedLeader(s).attempts.at(-1)!.tokens = 42
   })
   const next = { id: 'next', answer: 'final' }
   const append = () =>
     edit(dir, (s) => {
-      s.leader.attempts.push(next)
+      managedLeader(s).attempts.push(next)
       post(s, 'user', 'api', 'after')
     })
   const before = loadRun(dir)
@@ -140,17 +143,18 @@ test('leader edits write only changed attempts and roll back with the Run', asyn
   transaction((db) => db.exec('DROP TRIGGER blocked'))
   append()
   assert.throws(() => writeRun(dir, stale.state, stale), /Run changed/)
-  assert.deepEqual(read(dir).leader.attempts, [...before.state.leader.attempts, next])
+  assert.deepEqual(readManaged(dir).leader.attempts, [...managedLeader(before.state).attempts, next])
   assert.deepEqual(
     read(dir).mail.map((m) => m.body),
     ['original', 'after'],
   )
   transaction((db) => db.exec('DROP TRIGGER unchanged'))
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.attempts[0].answer = 'edited'
     s.leader.attempts.length = 3
   })
-  assert.deepEqual(read(dir).leader.attempts, [{ ...attempts[0], answer: 'edited' }, ...attempts.slice(1, 3)])
+  assert.deepEqual(readManaged(dir).leader.attempts, [{ ...attempts[0], answer: 'edited' }, ...attempts.slice(1, 3)])
   // An interrupted or damaged history must never be renumbered by the next edit.
   transaction((db) => db.exec('DELETE FROM leader_history WHERE position=0'))
   assert.throws(append, /Incomplete leader history/)
@@ -304,7 +308,7 @@ test('simultaneous first writers publish one complete schema and preserve every 
 test('a rejected launch leaves its name free for retry', (t) => {
   const { tmp } = repo(t)
   const dir = path.join(tmp, 'retry')
-  const state = { name: 'retry', tasks: [], audits: [] }
+  const state = emptyRun(tmp, 'retry')
   transaction((db) =>
     db.exec("CREATE TRIGGER reject BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'reject launch'); END"),
   )
@@ -375,7 +379,13 @@ test('CLI batches receipts atomically and takes the next page in the same revisi
 test('live leader takes belong to the active turn, even when exchanging receipts', (t) => {
   const dir = create(repo(t).tmp)
   const [a, b] = edit(dir, (s) => {
-    s.leader = { state: 'running', attempts: [{ id: 'turn-one', live: 'session' }] }
+    s.leader = {
+      id: 'leader',
+      agent: s.tasks[0].agent,
+      goal: 'Coordinate',
+      state: 'running',
+      attempts: [{ id: 'turn-one', live: 'session' }],
+    }
     return ['first', 'next'].map((body) => post(s, 'api', 'leader', body).id)
   })
   const previous = { ...process.env }
@@ -384,7 +394,7 @@ test('live leader takes belong to the active turn, even when exchanging receipts
     process.env.FLEET_TURN = 'session'
     assert.equal(inbox(dir, { take: true, limit: 1 })[0].turn, 'turn-one')
     assert.equal(readDelivery(dir, a).body, 'first')
-    edit(dir, (s) => s.leader.attempts.push({ id: 'turn-two', live: 'session' }))
+    edit(dir, (s) => managedLeader(s).attempts.push({ id: 'turn-two', live: 'session' }))
     assert.equal(inbox(dir, { take: true, ack: [a] })[0].turn, 'turn-two')
     assert.equal(readDelivery(dir, b).body, 'next')
     assert.throws(() => readDelivery(dir, a), /foreign/)
@@ -420,7 +430,7 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   const home = path.join(repo(t).tmp, 'runs')
   fs.mkdirSync(home)
   const bad = path.join(home, 'aaa')
-  save(bad, { name: 'aaa', root: home, base: '', tasks: [], audits: [] })
+  save(bad, emptyRun(home, 'aaa'))
   const good = create(home)
   transaction((db) => db.prepare('UPDATE runs SET home=?').run(fs.realpathSync(home)))
   fs.rmdirSync(bad)

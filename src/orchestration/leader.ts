@@ -6,7 +6,7 @@ import { readInbox } from '../store/db/messages/message-inbox.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { attachFiles, type DraftAttachment, type DraftImage } from '../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
-import type { Attempt, Launched, Fields, Leader, Message, Run, Tool, Route } from '../types.ts'
+import type { Attempt, Launched, Fields, Leader, Message, Run, NewRun, StartRequest, Tool, Route } from '../types.ts'
 import { instructions, cliPrefix } from '../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -37,7 +37,19 @@ import {
   noteStalled,
   resting,
 } from './protocol.ts'
-import { optionalRun, lookupLaunch, locked, id, location, read, edit, save, task } from '../store/store.ts'
+import {
+  optionalRun,
+  lookupLaunch,
+  locked,
+  id,
+  location,
+  read,
+  edit,
+  save,
+  task,
+  recordLeaderAction,
+  managedLeader,
+} from '../store/store.ts'
 import { workspace, workspaceHead, requireProject } from '../store/workspace.ts'
 import { conversations, type WorkOrigin, type FollowUp } from '../store/db/conversations.ts'
 import { binding } from '../store/db/runs/binding.ts'
@@ -222,7 +234,7 @@ export async function start(
     if (!name) return
     const dir = path.join(home, id(name))
     const prior = optionalRun(dir)?.startRequest
-    need(prior?.key === a.key, 'Launch receipt unavailable. Inspect the original run before retrying')
+    need(prior && prior.key === a.key, 'Launch receipt unavailable. Inspect the original run before retrying')
     need(prior.request === request, 'Start key already used for a different request')
     return { dir, duplicate: true }
   }
@@ -271,7 +283,7 @@ export async function createRun(
   a: Fields,
   goal: string,
   agent: Route,
-  startRequest?: { key: string; request: string; origin?: WorkOrigin },
+  startRequest?: StartRequest,
   images?: DraftAttachment[],
   expectedHome?: string,
   authorize: () => void = () => {},
@@ -287,8 +299,9 @@ export async function createRun(
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
   const leader: Leader = { id: 'leader', agent, goal, attempts: [], state: 'queued', timeout: a.timeout }
-  const state: Fields = {
+  const state: NewRun = {
     name,
+    mail: [],
     root,
     startRequest,
     ...(startRequest && a.team ? { remoteTeam: a.team } : {}),
@@ -307,7 +320,7 @@ export async function createRun(
     const current = conversations(ws, origin.owner).origin(origin.conversation, origin.request, origin.base)
     need(current.scope === origin.scope, 'Workspace changed')
   }
-  const first = post(state as Run, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
+  const first = post(state, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   if (a.members === undefined) save(dir, state, first, images)
   else {
@@ -420,7 +433,7 @@ export function explainWork(dir: string, audit: string, body: string) {
     'Expected a one-line explanation of up to 2000 characters',
   )
   return edit(dir, (s) => {
-    need(actor(s) === 'leader', 'Only a running leader can explain work')
+    need(actor(s) === 'leader' && s.leader, 'Only a running leader can explain work')
     const latest = s.audits.at(-1)
     need(
       latest && !latest.plan && latest.id === audit && latest.state === 'pass',
@@ -441,7 +454,7 @@ export function explainWork(dir: string, audit: string, body: string) {
 export function askOwner(dir: string, body: string, key: string) {
   validateKey(key)
   return editMessage(dir, key, (s, receipt) => {
-    need(actor(s) === 'leader', 'Only a running leader can ask the owner')
+    need(actor(s) === 'leader' && s.leader, 'Only a running leader can ask the owner')
     const attempt = s.leader.attempts.at(-1)!.id
     const prior = duplicate(receipt, 'leader', 'user', 'question', body)
     if (prior) {
@@ -557,7 +570,7 @@ export function send(
             'Unknown or answered leader question',
           )
           const last = s.leader?.attempts.at(-1)
-          need(last && last.id === question.attempt && !s.ref && !s.tasks.length, 'Stale leader question')
+          need(s.leader && last && last.id === question.attempt && !s.ref && !s.tasks.length, 'Stale leader question')
           need(!s.leader.gate && !s.leader.userStopped && !attached(s.leader), 'Leader unavailable')
         }
         if (answer) {
@@ -606,7 +619,7 @@ export function send(
         need(expected === undefined || expected === (attempt ?? null), 'Task attempt changed')
       }
       if (asking) need(!['user', 'leader'].includes(from), 'Only workers can ask')
-      if (from === 'leader' && to !== 'user') s.leader.actions = (s.leader.actions ?? 0) + 1
+      if (from === 'leader' && to !== 'user') recordLeaderAction(s)
       return attachFiles(
         dir,
         post(
@@ -636,8 +649,9 @@ export function reply(dir: string, question: string, body: string) {
 
 // Like Orca's short guide: a session that already holds the full brief gets only what changed.
 export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = false) {
-  const live = !!s.leader.attempts.at(-1)?.live
-  const events = promptEvents(batch, live || !!s.leader.attempts.at(-1)?.acp, live || s.base === '')
+  const leader = managedLeader(s)
+  const live = !!leader.attempts.at(-1)?.live
+  const events = promptEvents(batch, live || !!leader.attempts.at(-1)?.acp, live || s.base === '')
   const pointers = events.some((event) => 'read' in event)
   if (s.base === '') {
     return [
@@ -681,7 +695,7 @@ export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = 
       'Authorized vendors: ' +
         (s.vendors?.length
           ? s.vendors.join(', ')
-          : s.leader.agent.vendor +
+          : leader.agent.vendor +
             ', and the vendor of any agent the user names for the work. Ask before sharing with another') +
         '. Prefer independent vendors or record singleVendorReason.',
       'Before a task exists, ask the user in your reply and end the turn. No native ask tool reaches them.',
@@ -721,7 +735,7 @@ export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = 
 
 // Apply the budget to the current queue while holding the state lock.
 export function checkTurnBudget(s: Run, pending: Message[]) {
-  const leader = s.leader
+  const leader = managedLeader(s)
   if (mayTurn(leader, pending)) return true
   // Defer every admission until the pending audit can credit its turn, even if unrelated mail arrives.
   if (s.audits.at(-1)?.state === 'running' && !stalledAudit(s)) return false
@@ -733,7 +747,7 @@ export function checkTurnBudget(s: Run, pending: Message[]) {
 // Both transports enter and leave a turn under the store lock. Session startup,
 // handoff and process recovery stay with the transport that owns the process.
 export function beginLeaderTurn(s: Run, attempt: Attempt, batch: Message[], rules: string) {
-  const leader = s.leader,
+  const leader = managedLeader(s),
     previous = leader.attempts.at(-1)
   reserve(batch, attempt.id)
   attempt.asked = asked(batch) || undefined
@@ -760,7 +774,7 @@ export function finishLeaderTurn(s: Run, attempt: Attempt) {
     stored = leader?.attempts.at(-1)
   // An attempt ends once. Whoever released or recovered its session first has settled it, and a
   // live session's last word, arriving after that, changes nothing.
-  if (stored?.id !== attempt.id || stored.state !== 'running') {
+  if (!leader || stored?.id !== attempt.id || stored.state !== 'running') {
     if (attempt.live) return
     throw Error('Leader changed')
   }
@@ -789,10 +803,11 @@ export function finishLeaderTurn(s: Run, attempt: Attempt) {
 /** An outage says nothing about the work, so it needs no decision from a person. The confirmed session continues after
  *  a pause, a few times in a row at most. The event is saved with the Run, so any later wake can take it up. */
 function resumeLater(s: Run, attempt: Attempt) {
-  const pause = outagePause(s.leader)
-  if (s.leader.state !== 'blocked' || s.leader.userStopped || !pause || !recovery(attempt).canResume) return
-  s.leader.state = 'idle'
-  s.leader.error = (attempt.error ?? 'Agent unavailable').slice(0, 300) + ' · Fleet continues in ' + pause + 's'
+  const leader = managedLeader(s)
+  const pause = outagePause(leader)
+  if (leader.state !== 'blocked' || leader.userStopped || !pause || !recovery(attempt).canResume) return
+  leader.state = 'idle'
+  leader.error = (attempt.error ?? 'Agent unavailable').slice(0, 300) + ' · Fleet continues in ' + pause + 's'
   post(
     s,
     'user',
@@ -812,13 +827,13 @@ export function continueLostLeader(dir: string) {
     const turn = c.attempts.at(-1)!
     observe(c.agent.tool, turn)
     loseTurn(s, turn, 'The process running the leader exited')
-    return c.state === 'idle'
+    return s.leader?.state === 'idle'
   })
 }
 
 /** End a turn whose process went away in the middle of it. */
 export function loseTurn(s: Run, attempt: Attempt, reason: string) {
-  const c = s.leader
+  const c = managedLeader(s)
   attempt.state = 'interrupted'
   attempt.error = reason
   attempt.failure ??= 'unavailable'
@@ -854,9 +869,9 @@ export function remindUnfinished(dir: string) {
     // A missing branch shows in status. It must not cost the turn that just ended.
   }
 }
-const mayRemind = (s: Run) => !!s.ref && s.leader.state === 'idle' && !s.leader.userStopped && quiet(s)
+const mayRemind = (s: Run) => !!s.ref && s.leader?.state === 'idle' && !s.leader.userStopped && quiet(s)
 function unfinished(s: Run) {
-  if (!mayRemind(s)) return
+  if (!s.ref || !mayRemind(s)) return
   const { nextAction, stopped, input, login, ready, inspect, integrate } = progress(s)
   if (stopped.length || input.length || login.length) return
   const publish = nextAction === 'ready' && !!s.autoPublish
@@ -890,7 +905,7 @@ export function leaderTurnRoot(s: Run) {
   try {
     return taskRoot(s)
   } catch {
-    const leader = s.leader
+    const leader = managedLeader(s)
     leader.state = 'blocked'
     leader.error = 'Task worktrees changed. Restore the original checkouts before resuming.'
     const last = leader.attempts.at(-1)
@@ -910,7 +925,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   }
   const result = () => {
     const s = read(dir),
-      c = s.leader
+      c = managedLeader(s)
     const summary = progress(s)
     return {
       run: s.name,
@@ -933,8 +948,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   for (;;) {
     let rest = 0
     const turn = claiming(dir, (s, claim) => {
-      const c = s.leader
-      need(c, 'No managed leader')
+      const c = managedLeader(s)
       if (attached(c)) {
         need(!resume, 'Session already attached')
         return
@@ -1041,45 +1055,47 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
         writer = claim('leader', attempt.agent!, attempt.session, { fresh: !attempt.resuming })
         delete c.userStopped
         const batch = retryHandoff ?? promptBatch(pending, resume && !retryWake ? 7 : 8)
-        if (retryHandoff) {
-          for (const m of batch) (m.previousTurns ??= []).push(last.id)
-        } else if (retryStart) {
-          // Keep attachments and the original delivery identity on authentication recovery.
-          const objective = s.mail[0]
-          ;(objective.previousTurns ??= []).push(last.id)
-          if (!batch.includes(objective)) batch.unshift(objective)
-        } else if (resume && replacement) {
-          batch.unshift(
-            post(
-              s,
-              'user',
-              'leader',
-              'Continue the existing objective. Inspect status, history, gates and diffs. Preserve worker sessions and reconcile uncertain effects before acting.',
-              last.id,
-              'handoff',
-              {
-                goal: c.goal,
-                fromVendor: c.agent.vendor,
-                toVendor: replacement.vendor,
-                reason: resume.reason ?? last.failure,
-                summary: resume.summary,
-              },
-            ),
-          )
-          attempt.handoff = batch[0].id
-          c.agent = replacement
-          delete s.publication
-        } else if (resume && !retryWake)
-          batch.unshift(
-            post(
-              s,
-              'user',
-              'leader',
-              'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',
-              last.id,
-              'resume',
-            ),
-          )
+        if (resume && last) {
+          if (retryHandoff) {
+            for (const m of batch) (m.previousTurns ??= []).push(last.id)
+          } else if (retryStart) {
+            // Keep attachments and the original delivery identity on authentication recovery.
+            const objective = s.mail[0]
+            ;(objective.previousTurns ??= []).push(last.id)
+            if (!batch.includes(objective)) batch.unshift(objective)
+          } else if (replacement) {
+            batch.unshift(
+              post(
+                s,
+                'user',
+                'leader',
+                'Continue the existing objective. Inspect status, history, gates and diffs. Preserve worker sessions and reconcile uncertain effects before acting.',
+                last.id,
+                'handoff',
+                {
+                  goal: c.goal,
+                  fromVendor: c.agent.vendor,
+                  toVendor: replacement.vendor,
+                  reason: resume.reason ?? last.failure,
+                  summary: resume.summary,
+                },
+              ),
+            )
+            attempt.handoff = batch[0].id
+            c.agent = replacement
+            delete s.publication
+          } else if (!retryWake)
+            batch.unshift(
+              post(
+                s,
+                'user',
+                'leader',
+                'Continue the interrupted plan. Inspect history and the actual diff before acting. Never repeat uncertain effects.',
+                last.id,
+                'resume',
+              ),
+            )
+        }
         return { attempt, c, s, cwd, writer, input: beginLeaderTurn(s, attempt, batch, rules) }
       } catch (e) {
         // No turn starts, so nothing holds the session.
@@ -1109,11 +1125,13 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
           [...attempt.argv, input],
           turn.cwd,
           attempt.log,
-          c.timeout,
+          c.timeout ?? 900,
           (pid, guard) => {
             turn.writer?.track(pid)
             edit(dir, (state) => {
-              Object.assign(state.leader.attempts.at(-1), { pid, guard })
+              const active = state.leader?.attempts.at(-1)
+              need(active?.id === attempt.id, 'Leader changed')
+              Object.assign(active, { pid, guard })
             })
           },
           { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: attempt.id, FLEET_RUN: s.name },

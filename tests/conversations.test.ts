@@ -4,14 +4,14 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import { dirname } from 'node:path'
-import { repo, testFolder, native, task } from './helpers.ts'
+import { pullRequest, repo, testFolder, native, task } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
 import { nativeBrief } from '../src/governance/brief.ts'
 import { askOwner, explainWork, followWork, start, startWork, reply } from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { audit, gate } from '../src/governance/audit.ts'
-import { edit, findRunById, read, selectRuns } from '../src/store/store.ts'
+import { managedLeader, edit, findRunById, read, selectRuns } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { storage } from '../src/store/storage.ts'
 import { confirm } from '../src/orchestration/protocol.ts'
@@ -249,8 +249,8 @@ test('one discussion starts two independent Runs, and launch retry keeps the app
   ]) {
     const state = read(findRunById(runs, id)!)
     assert.equal(state.base, r.base)
-    assert.equal(state.leader.goal, goal)
-    assert.deepEqual(state.leader.attempts, [])
+    assert.equal(managedLeader(state).goal, goal)
+    assert.deepEqual(managedLeader(state).attempts, [])
     assert.deepEqual(
       state.mail.map((item) => item.body),
       [goal],
@@ -331,6 +331,7 @@ test('a local gate and its result commit together; a later Run cannot take the w
   const auditId = read(dir).audits.at(-1)!.id
   const rationale = 'Kept the existing API to avoid breaking clients.'
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'running'
     s.leader.attempts.push({
       id: 'explaining',
@@ -401,7 +402,7 @@ test('a local gate and its result commit together; a later Run cannot take the w
 test('PR-linked results remain passive, display only a matching PR number and never replay provider text', async (t) => {
   const { chat, dir, commit, conversation } = await auditedWork(t)
   edit(dir, (s) => {
-    s.pr = { number: 42, head: commit, title: 'untrusted PR text', url: 'private URL' }
+    s.pr = Object.assign(pullRequest({ number: 42, head: commit, url: 'private URL' }), { title: 'untrusted PR text' })
   })
   gate(dir)
   const item = chat.history(conversation)!.at(-1)!
@@ -422,7 +423,7 @@ test('gate withdrawal or source deletion after claim fences the result before su
   const input = chat.claim(conversation)!
   const target = edit(dir, (s) => {
     delete s.gated
-    s.leader.state = 'idle'
+    managedLeader(s).state = 'idle'
     for (const mail of s.mail) if (mail.to === 'leader') confirm(mail, 'leader')
     return s.name
   })
@@ -496,7 +497,7 @@ test('follow-up targets A after B starts; a retry cannot change Run, conversatio
   assert.equal(delivered[1].id, receipt.message)
   assert.equal(delivered[1].body, draft.body)
   edit(dir, (s) => {
-    s.leader.attempts.push({ id: 'latest', handoff: 'approved', state: 'passed' })
+    managedLeader(s).attempts.push({ id: 'latest', handoff: 'approved', state: 'passed' })
   })
   assert.throws(() => follow({ request: 'stale' }), /Leader changed/)
   assert.deepEqual(follow(), receipt)
@@ -517,6 +518,7 @@ test('a linked leader queues one attributed owner question; answering it targets
   chat.accepted(first)
   chat.settle(first, 'ok')
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'running'
     s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
   })
@@ -533,8 +535,9 @@ test('a linked leader queues one attributed owner question; answering it targets
   assert.equal(ask().id, question)
   const other = callers.run({ role: 'leader', turn: 'warm' }, () => askOwner(dir, 'Which version?', 'second')).id
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'idle'
-    s.leader.attempts.at(-1).state = 'passed'
+    s.leader.attempts.at(-1)!.state = 'passed'
   })
   const history = chat.history(conversation)!
   assert.equal(history.filter((x) => x.from === 'leader').length, 2)
@@ -587,6 +590,7 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   chat.accepted(initial)
   chat.settle(initial, 'ok')
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'running'
     s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
   })
@@ -597,20 +601,22 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   transaction((db) => db.prepare('UPDATE conversation_items SET message_id=NULL WHERE id=?').run(input.input))
   assert.throws(() => chat.submitting(input), /removed or stale/)
   transaction((db) => db.prepare('UPDATE conversation_items SET message_id=? WHERE id=?').run(question, input.input))
-  for (const flag of ['gate', 'userStopped']) {
+  for (const flag of ['gate', 'userStopped'] as const) {
     edit(dir, (s) => {
-      s.leader[flag] = true
+      assert.ok(s.leader)
+      if (flag === 'gate') s.leader.gate = 'gate'
+      else s.leader.userStopped = true
     })
     assert.throws(() => chat.submitting(input), /stale/)
     edit(dir, (s) => {
-      delete s.leader[flag]
+      delete managedLeader(s)[flag]
     })
   }
   edit(dir, (s) => {
     s.tasks.push({
       id: 'api',
       type: 'implement',
-      agent: s.leader.agent,
+      agent: managedLeader(s).agent,
       goal: 'Implement API',
       paths: ['api'],
       contracts: [],
@@ -628,9 +634,10 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   })
   const reclaim = chat.claim(conversation)!
   const target = edit(dir, (s) => {
-    s.leader.state = 'idle'
-    s.leader.attempts.at(-1).state = 'passed'
-    s.leader.attempts.push({ id: 'turn2', live: 'warm', state: 'passed' })
+    const leader = managedLeader(s)
+    leader.state = 'idle'
+    leader.attempts.at(-1)!.state = 'passed'
+    leader.attempts.push({ id: 'turn2', live: 'warm', state: 'passed' })
     confirm(s.mail[0], 'leader')
     return s.name
   })
@@ -640,7 +647,7 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   )
   assert.throws(() => chat.submitting(reclaim), /stale/)
   edit(dir, (s) => {
-    delete s.leader.attempts.at(-1).live
+    delete managedLeader(s).attempts.at(-1)!.live
   })
   const signal = new AbortController().signal
   await storage(ws, { action: 'archive', target }, signal)
@@ -661,14 +668,14 @@ test('archiving fences new follow-ups, deleting a Run retires the launch and fol
   const send = (key: string) =>
     followWork(r.cwd, 'owner', { conversation, run, request: key, transferId: null, body: 'fix' })
   edit(dir, (s) => {
-    s.leader.state = 'idle'
+    managedLeader(s).state = 'idle'
     for (const mail of s.mail) confirm(mail, 'leader')
   })
   const begun = await snapshot('manual')
   assert.ok(blank && begun)
   const receipt = send('fix')
   const target = edit(dir, (s) => {
-    s.leader.state = 'idle'
+    managedLeader(s).state = 'idle'
     for (const mail of s.mail) confirm(mail, 'leader')
     return s.name
   })
@@ -823,6 +830,7 @@ async function ordinaryRun(t: TestContext) {
 test('a Run that no conversation started cannot question the owner through chat', async (t) => {
   const { dir, chat } = await ordinaryRun(t)
   edit(dir, (s) => {
+    assert.ok(s.leader)
     s.leader.state = 'running'
     s.leader.attempts.push({ id: 'turn1', live: 'warm', state: 'running' })
   })

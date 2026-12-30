@@ -1,4 +1,4 @@
-import type { Fields, Task } from '../types.ts'
+import type { Fields, Task, Run, PlannedRun, Route } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -70,7 +70,7 @@ export function init(
   repo: string,
   plan: Fields,
   vendors: string[] = [],
-  policy: { permissions?: string; autoPublish?: string } = {},
+  policy: Partial<Pick<Run, 'permissions' | 'autoPublish'>> = {},
 ) {
   const { name, base, branch, limit = 3 } = plan
   const ws = location(repo, id(name))
@@ -106,7 +106,7 @@ export function init(
     )
   need(Number.isInteger(limit) && limit > 0 && limit <= 100, 'Invalid concurrency limit')
   const { checks, setup } = planCommands(root, sha, plan.checks, plan.setup)
-  const routes = [...tasks.map((t) => t.agent), reviewer, ...(plan.alternates ?? []).map(route)].map((r) =>
+  const routes: Route[] = [...tasks.map((t) => t.agent), reviewer, ...(plan.alternates ?? []).map(route)].map((r) =>
     JSON.parse(JSON.stringify(r)),
   )
   const cross = unique(routes.map((a) => a.vendor)).length > 1
@@ -119,7 +119,8 @@ export function init(
     'Only one native host vendor',
   )
   const found = discover()
-  const state: Fields = {
+  const state: Omit<PlannedRun, 'mail' | 'updated' | 'permissions'> = {
+    vendors,
     name,
     root,
     ref,
@@ -164,7 +165,7 @@ export function init(
             waiting.tasks.every((t) => t.state === 'pending') &&
             isDeepStrictEqual(waiting.checks, checks) &&
             isDeepStrictEqual(waiting.setup ?? {}, setup) &&
-            routes.every((r) => waiting.routes.some((old) => isDeepStrictEqual(old, r))) &&
+            routes.every((r) => waiting.routes?.some((old) => isDeepStrictEqual(old, r))) &&
             !policy.permissions &&
             !policy.autoPublish,
           'Revise the design within the original branch, checks and routes',
@@ -176,7 +177,7 @@ export function init(
             !waiting.ref &&
             waiting.root === root &&
             waiting.base === sha &&
-            routes.every((r) => r.tool !== 'native' || r.vendor === waiting.leader.agent.vendor),
+            routes.every((r) => r.tool !== 'native' || r.vendor === waiting.leader?.agent.vendor),
           'Fleet already initialized or bootstrap base changed',
         )
       authorize(waiting.vendors)
@@ -189,8 +190,7 @@ export function init(
     })
   } else {
     authorize(vendors)
-    Object.assign(state, { permissions: policy.permissions ?? 'auto', autoPublish: policy.autoPublish })
-    save(dir, state)
+    save(dir, { ...state, mail: [], permissions: policy.permissions ?? 'auto', autoPublish: policy.autoPublish })
   }
   return { run: name, base: sha, tasks: tasks.map((t) => t.id), ...(complex ? { next: 'fleet audit --design' } : {}) }
 }

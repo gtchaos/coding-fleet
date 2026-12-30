@@ -10,7 +10,7 @@ import test from 'node:test'
 import { confirm, post } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, retainConnections, schemaVersion } from '../src/store/db/orchestration-connection.ts'
-import { edit, read } from '../src/store/store.ts'
+import { managedLeader, edit, read } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { repo } from '../tests/helpers.ts'
 
@@ -46,7 +46,7 @@ function writer(dir: string) {
     edit(
       dir,
       (s) => {
-        if (mode === 'leader') s.leader.attempts.at(-1).tokens = i + 1
+        if (mode === 'leader') managedLeader(s).attempts.at(-1)!.tokens = i + 1
         else s.tasks[0].goal = 'Updated ' + i
       },
       mode === 'pending' ? 'pending' : undefined,
@@ -75,7 +75,9 @@ else
     edit(dir, (s) => {
       s.leader = {
         state: 'idle',
-        agent: { tool: 'codex' },
+        id: 'leader',
+        goal: 'Measure sends',
+        agent: { tool: 'codex', provider: 'openai', vendor: 'openai' },
         attempts: Array.from({ length: 1024 }, (_, i) => ({
           id: 'turn-' + i,
           state: 'passed',
@@ -128,8 +130,9 @@ else
         })
       }
       const state = read(dir)
+      assert.ok(state.leader)
       assert.equal(state.leader.attempts.length, 1024)
-      assert.equal(state.leader.attempts.at(-1).tokens, samples)
+      assert.equal(state.leader.attempts.at(-1)?.tokens, samples)
       assert.equal(state.mail.length, 1000)
       assert.equal(
         query((db) => db.prepare('SELECT count(*) n FROM conversation_items').get()?.n),

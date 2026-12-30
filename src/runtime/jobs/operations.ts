@@ -2,7 +2,7 @@ import { actor, reportChecks, type Background } from '../../orchestration/protoc
 import { background } from './client.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
-import { leaderWork } from '../../store/rules.ts'
+import { activeTurn, leaderWork } from '../../store/rules.ts'
 import { claim, bind, launch, handoff, finish, cleanup } from '../../orchestration/workers.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
 import { deliverNotice } from '../../orchestration/notify.ts'
@@ -155,7 +155,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     const s = read(dir),
       target = name === 'leader' ? s.leader : task(s, name)
     need(
-      !target?.checking && !target?.dispatch && target?.state !== 'running',
+      !activeTurn(target),
       'Check fleet status ' +
         name +
         '. If the controller and process group exited, run fleet recover ' +

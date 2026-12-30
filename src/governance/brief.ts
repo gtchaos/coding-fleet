@@ -6,7 +6,7 @@ import type { Task, Run } from '../types.ts'
 import { guidance } from '../orchestration/protocol.ts'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { commit, need } from './git.ts'
+import { planRef, commit, need } from './git.ts'
 
 // Resolve relative to the installed CLI, never the candidate worktree.
 export function instructions(role: string) {
@@ -82,7 +82,7 @@ export function nativeBrief(s: Run, t?: Task, rules?: string) {
   const context = review
     ? needsDesign(s)
       ? { phase: 'design', commit: s.base, plan: designInput(s) }
-      : { commit: commit(s.root, s.ref), base: s.base, ...reviewGoals(s) }
+      : { commit: commit(s.root, planRef(s)), base: s.base, ...reviewGoals(s) }
     : {
         task: t.id,
         goal: t.goal,

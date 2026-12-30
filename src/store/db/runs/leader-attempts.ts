@@ -1,12 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { need } from '../../../governance/git.ts'
-import type { Attempt, Fields } from '../../../types.ts'
+import type { Attempt, Run } from '../../../types.ts'
+
+type RunMetadata = Omit<Run, 'name' | 'tasks' | 'mail' | 'updated' | 'startRequest'>
+export type RunHistoryRow = { id: string; metadata: string; history_count: number }
 
 // The current attempt stays with the Run. Admission and backup checks need
 // its identity and live status without reading the leader's entire history.
-export function runMetadata(db: DatabaseSync, row: Fields) {
-  const state = JSON.parse(row.metadata)
+export function runMetadata(db: DatabaseSync, row: RunHistoryRow) {
+  const state: RunMetadata = JSON.parse(row.metadata)
   const history = db.prepare('SELECT position,data FROM leader_history WHERE run_id=? ORDER BY position').all(row.id)
   need(
     history.length === row.history_count && history.every((entry, i) => entry.position === i),
@@ -19,10 +22,10 @@ export function runMetadata(db: DatabaseSync, row: Fields) {
   return state
 }
 
-export function prepareRun(rest: Fields, previous: Attempt[] = []) {
+export function prepareRun(rest: RunMetadata, previous: Attempt[] = []) {
   const attempts: Attempt[] = rest.leader?.attempts ?? []
   const history = attempts.slice(0, -1)
-  if (history.length) rest.leader = { ...rest.leader, attempts: attempts.slice(-1) }
+  if (rest.leader && history.length) rest.leader = { ...rest.leader, attempts: attempts.slice(-1) }
   const metadata = JSON.stringify(rest)
   // Compare the snapshot and serialize changed rows before taking SQLite's
   // writer. The revision check in writeRun fences the entire prepared edit.
