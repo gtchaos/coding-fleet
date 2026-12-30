@@ -194,9 +194,23 @@ export function schedules(access: Access, enqueue: Enqueue) {
         return db
           .prepare(`SELECT DISTINCT i.conversation_id FROM automation_occurrences o
         JOIN conversation_items i ON i.id=o.input_id LEFT JOIN conversation_attempts t ON t.id=i.attempt_id
-        WHERE o.automation_id=? AND (i.attempt_id IS NULL OR t.phase IN ('claimed','submitting'))`)
+        WHERE o.automation_id=? AND i.kind='automation' AND (i.attempt_id IS NULL OR t.phase IN ('claimed','submitting'))`)
           .all(id)
           .map((row) => String(row.conversation_id))
+      }) ?? []
+    )
+  }
+  function pendingWork(id: string, generation: string) {
+    return (
+      query((db) => {
+        if (!active(db, id, generation)) return []
+        return db
+          .prepare(`SELECT r.name,r.id FROM automation_occurrences o JOIN conversation_items i ON i.id=o.input_id
+       JOIN runs r ON r.id=i.run_id WHERE o.automation_id=? AND o.outcome='admitted'
+       AND json_extract(r.metadata,'$.leader.state')='queued'
+       AND NOT EXISTS(SELECT 1 FROM archived_runs WHERE run_id=r.id)`)
+          .all(id)
+          .map((r) => ({ name: String(r.name), run: String(r.id) }))
       }) ?? []
     )
   }
@@ -215,5 +229,5 @@ export function schedules(access: Access, enqueue: Enqueue) {
       if (record) need(saved.changes, 'Scheduled check no longer active')
     })
   }
-  return { configure, pause, reserve, finish, pending, supervise }
+  return { configure, pause, reserve, finish, pending, pendingWork, supervise }
 }

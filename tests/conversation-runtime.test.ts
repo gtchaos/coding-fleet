@@ -1401,6 +1401,12 @@ async function workersRuntime(t: TestContext) {
     'claude',
     `const args=process.argv,send=v=>console.log(JSON.stringify(v))
  const session_id=args[args.indexOf(args.includes('--resume')?'--resume':'--session-id')+1]
+ if(process.env.FLEET_ROLE==='leader'){
+   require('fs').appendFileSync(${JSON.stringify(flags)}+'.leaders',JSON.stringify({args,session_id,run:process.env.FLEET_RUN})+'\\n')
+   send({type:'system',subtype:'init',session_id})
+   send({type:'result',session_id,is_error:false,result:'Done'})
+   process.exit(0)
+ }
  if(process.env.FLEET_ROLE!==':chat')process.exit(9)
  require('fs').writeFileSync(${JSON.stringify(flags)},JSON.stringify(args))
  require('readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -1470,6 +1476,69 @@ test('Workers pins a restricted chat across mode changes and only a structured r
   await client.send('Plain', { conversation })
   await until(() => saved.list()[0]?.state === 'uncertain', 'unstructured output held')
   assert.deepEqual((await client.linked(conversation)).runs, [])
+})
+
+test('manual and scheduled work use independent auto leaders without waking the chat', async (t) => {
+  const { client, claude, saved, flags, turns, ws } = await workersRuntime(t)
+  const { conversation } = await client.send('Hello', {
+    agent: claude,
+    options: { permissions: 'ask', workMode: 'workers' },
+  })
+  await until(() => saved.history(conversation)?.length === 2, 'opening reply')
+  const base = client.workBase()
+  await assert.rejects(
+    client.saveAutomation(conversation, 'Implement', 'current', undefined, 'a'.repeat(40)),
+    /base changed/,
+  )
+  const id = await client.saveAutomation(conversation, 'Implement', 'current', undefined, base)
+  t.after(async () => {
+    await client.revokeAutomation(conversation, id).catch(() => {})
+  })
+  await assert.rejects(conversationClient(ws, 'anthropic').runAutomation(conversation, id), /vendor policy/)
+  const first = await client.runAutomation(conversation, id, 'manual')
+  assert.ok(first.run)
+  assert.deepEqual(await client.runAutomation(conversation, id, 'manual'), first)
+  const plan = client.schedulePlan(10)
+  await client.scheduleAutomation(conversation, id, plan)
+  const status = async () => (await client.automations(conversation))[0].schedule!
+  await client.pauseSchedule(conversation, id, (await status()).generation)
+  transaction((db) =>
+    db.prepare('UPDATE automation_schedules SET next_at=? WHERE automation_id=?').run(Date.now() + 1500, id),
+  )
+  await client.scheduleAutomation(conversation, id, plan, (await status()).generation)
+  await until(() => saved.linked(conversation).runs?.length === 2, 'second work card', Boolean, 12000)
+  await until(
+    () => saved.linked(conversation).runs?.every((run) => run.state === 'idle'),
+    'two autonomous replies',
+    Boolean,
+    18000,
+  )
+  const launched = fs
+    .readFileSync(flags + '.leaders', 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.equal(launched.length, 2)
+  assert.notEqual(launched[0].session_id, launched[1].session_id)
+  for (const leader of launched) assert.ok(leader.args.includes('bypassPermissions'))
+  assert.equal(fs.readFileSync(turns, 'utf8').trim().split('\n').length, 1)
+  assert.equal((await status()).last?.outcome, 'admitted')
+  const pending = await client.runAutomation(conversation, id, 'before-revoke')
+  await client.revokeAutomation(conversation, id)
+  assert.deepEqual(await client.runAutomation(conversation, id, 'before-revoke'), pending)
+  await until(
+    () => saved.linked(conversation).runs?.find((r) => r.run === pending.run)?.state === 'blocked',
+    'revoked before first turn',
+    Boolean,
+    10000,
+  )
+  assert.equal(
+    fs
+      .readFileSync(flags + '.leaders', 'utf8')
+      .trim()
+      .split('\n').length,
+    2,
+  )
 })
 
 test('manual automation retries deliver one labelled Workers turn and no work proposal', async (t) => {
@@ -1770,7 +1839,7 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
 
   screen.type('/automation Summarize the repository\r')
   await screen.see('New chat each time')
-  screen.type('3\r')
+  screen.type('5\r')
   await screen.see('Who receives the full answer?')
   screen.type('\r')
   await screen.see('passive card')
@@ -1800,6 +1869,20 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   screen.type('2\r')
   await screen.see('Summarize the repository')
   await screen.see('Automation report')
+  screen.type('/automation Fix the parser\r')
+  await screen.see('Where should the rule run?')
+  screen.type('3\r')
+  await screen.see('Fresh Run at')
+  await screen.see('Auto · The agent can run commands')
+  screen.type('2\r')
+  await screen.see('Rule saved')
+  await choose()
+  screen.type('\r')
+  await screen.see('Run automation once?')
+  screen.type('2\r')
+  await screen.see('Run started')
+  await screen.see('Fix the parser')
+  await until(() => saved.linked(target).runs?.at(0)?.state === 'idle', 'autonomous Run')
 })
 
 test('the dashboard confirms a linked goal and stays on the original chat', {

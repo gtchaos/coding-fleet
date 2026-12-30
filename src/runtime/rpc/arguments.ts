@@ -38,6 +38,7 @@ export type ConversationArgs =
   | ({ op: 'retryReports'; automation: string } & Bound)
   | ({
       op: 'saveAutomation'
+      workBase?: string
       resultChat?: string
       instruction: string
       destination: AutomationDestination

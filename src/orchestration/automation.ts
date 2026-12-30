@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { requireWorkers } from '../agents/live.ts'
 import { execute } from '../agents/agents.ts'
 import { turnEnv } from '../agents/stream.ts'
 import { stateAccess } from '../agents/doctor.ts'
 import { need } from '../governance/git.ts'
 import { databaseFile } from '../store/db/orchestration-connection.ts'
-import type { conversations } from '../store/db/conversations.ts'
+import type { Automation, WorkTrigger, conversations } from '../store/db/conversations.ts'
 import type { ScheduledRule } from '../store/db/automation-schedules.ts'
 import { workspace, workspaceHead, requireProject } from '../store/workspace.ts'
 
@@ -19,6 +20,49 @@ export type TimerJob = {
   ws: ReturnType<typeof workspace>
   env: NodeJS.ProcessEnv
   wake(conversation: string): void
+  work?: {
+    base: string
+    launch(tick: { generation: string; slot: number }): Promise<void>
+    wake(name: string, run: string): void
+  }
+}
+
+// The same keyed launch serves manual requests and the Runtime timer.
+// Only the persisted objective, base and route may enter the leader.
+export async function launchWork(
+  store: Store,
+  ws: TimerJob['ws'],
+  owner: string,
+  conversation: string,
+  rule: Automation,
+  request: string,
+  tick?: WorkTrigger['tick'],
+) {
+  const prior = store.workReceipt(conversation, rule.id, request)
+  if (prior) return prior
+  const { route, storage } = store.binding(conversation)
+  need(rule.work && route && storage, 'Unknown work rule')
+  checkWorkspace(ws, rule.work.base)
+  const { savedRoute } = await import('./conversation.ts')
+  const agent = savedRoute(route)
+  requireWorkers(agent)
+  const { startWork } = await import('./leader.ts')
+  const base = rule.work.base
+  await startWork(
+    ws.root,
+    owner,
+    { conversation, request, base, goal: rule.instruction, agent: agent.tool },
+    {
+      home: ws.home,
+      agent,
+      vendors: rule.work.vendors,
+      authorize: () => checkWorkspace(ws, base),
+      automation: { id: rule.id, route, storage, tick },
+    },
+  )
+  const receipt = store.workReceipt(conversation, rule.id, request)
+  need(receipt, 'Missing work receipt')
+  return receipt
 }
 
 export function checkWorkspace(ws: TimerJob['ws'], base?: string) {
@@ -65,7 +109,7 @@ export async function checkFirst(
 
 function authorize(job: TimerJob) {
   const { store, ws, conversation, id, schedule } = job
-  checkWorkspace(ws, schedule.base)
+  checkWorkspace(ws, schedule.base ?? job.work?.base)
   const saved = store.automations(conversation).find((item) => item.id === id)?.schedule
   need(saved && !saved.paused && saved.generation === schedule.generation, 'Schedule changed')
 }
@@ -74,6 +118,10 @@ function authorize(job: TimerJob) {
 // The conversation controller alone decides whether a claim may be retried.
 export function recoverSchedule(job: TimerJob) {
   const { store, id, schedule } = job
+  if (job.work) {
+    for (const { name, run } of store.schedules.pendingWork(id, schedule.generation)) job.work.wake(name, run)
+    return
+  }
   for (const target of store.schedules.pending(id, schedule.generation)) {
     store.binding(target)
     job.wake(target)
@@ -104,6 +152,10 @@ export async function tick(job: TimerJob, signal: AbortSignal, now = Date.now())
       }
     }
     signal.throwIfAborted()
+    if (!refusal && job.work) {
+      await job.work.launch({ generation, slot: due.slot })
+      return due.next
+    }
   } catch {
     refusal = { outcome: 'rejected', detail: 'target or approval changed' }
   }

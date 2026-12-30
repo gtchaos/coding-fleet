@@ -8,7 +8,14 @@ import { need } from '../../../governance/git.ts'
 import type { Run, NewRun } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
-import { checkFollowUp, linkedConversation, linkWork, recordFollowUp, recordWorkResult } from '../conversations.ts'
+import {
+  checkFollowUp,
+  linkedConversation,
+  workAutomation,
+  linkWork,
+  recordFollowUp,
+  recordWorkResult,
+} from '../conversations.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
@@ -72,7 +79,11 @@ export function snapshot(db: DatabaseSync, dir: string, mail: Projection, reques
   }
   if (row.launch_key !== null) {
     state.startRequest = { key: row.launch_key, request: row.launch_request }
-    if (row.launch_key.startsWith('work:') && linkedConversation(db, row.id)) state.startRequest.linked = true
+    if (row.launch_key.startsWith('work:') && linkedConversation(db, row.id)) {
+      state.startRequest.linked = true
+      const automation = workAutomation(db, row.id)
+      if (automation) state.startRequest.automation = automation
+    }
   }
   if (replay) need(state.mail.length === 1 && state.mail[0].key === request?.key, 'Receipt result unavailable')
   return { id: String(row.id), state, revision: Number(row.revision), replay, follow: request?.follow }
@@ -92,6 +103,13 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
   const binding = directory(dir)
   transaction((db) => {
     if (previous) {
+      // Revocation may race the first wake after the host read its snapshot.
+      if (
+        previous.state.startRequest?.automation &&
+        !previous.state.leader?.attempts.length &&
+        state.leader?.attempts.length
+      )
+        need(workAutomation(db, run)?.active, 'Automation stopped before launch')
       const result = db
         .prepare(`UPDATE runs SET metadata=?,history_count=?,updated_at=?,revision=revision+1
         WHERE id=? AND revision=? AND directory=?`)
@@ -110,7 +128,7 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
         startRequest?.key ?? null,
         startRequest?.request ?? null,
       )
-      if (startRequest?.origin) linkWork(db, startRequest.origin, run)
+      if (startRequest?.origin) linkWork(db, startRequest.origin, run, state)
     }
     saveHistory(db, run)
     saveTasks(db, run, tasks, previous?.state.tasks ?? [])

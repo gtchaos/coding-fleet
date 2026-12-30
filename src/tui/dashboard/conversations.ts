@@ -84,7 +84,7 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
       body:
         item.from === 'work' && linked
           ? linked.objective + '\n' + progress(linked)
-          : item.from === 'result'
+          : item.from === 'result' || item.workResult
             ? resultText(item)
             : (item.body ?? ''),
       images: item.images,

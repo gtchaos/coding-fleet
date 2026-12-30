@@ -20,7 +20,7 @@ import {
 } from './stream.ts'
 export type { LiveSession } from './stream.ts'
 
-export function requireWorkers(agent: Route | undefined) {
+export function requireWorkers(agent: Route | undefined): asserts agent is Route & { tool: 'claude' } {
   need(
     agent?.tool === 'claude' && agent.transport !== 'acp',
     'Workers requires Claude CLI. Choose /mode self or select Claude.',

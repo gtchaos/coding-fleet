@@ -32,6 +32,7 @@ export function deliverReports(db: DatabaseSync, id: string, source?: string) {
  AND execution.workspace=origin.workspace AND execution.owner=origin.owner AND execution.paused=0
  AND execution.work_mode='workers' AND execution.permissions='ask'
  AND execution.route=origin.route AND execution.native_scope=origin.native_scope
+ AND (i.kind='reply' OR EXISTS (SELECT 1 FROM conversation_results WHERE item_id=i.id))
  AND rule.result_chat IS NOT NULL AND ${reportAllowed}
  ORDER BY i.sequence LIMIT 50`)
     .all(id, source ?? null, source ?? null)

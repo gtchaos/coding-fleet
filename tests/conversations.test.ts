@@ -8,7 +8,17 @@ import { pullRequest, repo, testFolder, native, task, until } from './helpers.ts
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
 import { nativeBrief } from '../src/governance/brief.ts'
-import { askOwner, explainWork, followWork, start, startWork, reply } from '../src/orchestration/leader.ts'
+import { asked } from '../src/store/rules.ts'
+import {
+  askOwner,
+  leaderTurnRoot,
+  verifyWorkStart,
+  explainWork,
+  followWork,
+  start,
+  startWork,
+  reply,
+} from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
 import { audit, gate } from '../src/governance/audit.ts'
 import { managedLeader, edit, findRunById, read, selectRuns } from '../src/store/store.ts'
@@ -19,7 +29,7 @@ import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, schemaVersion, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
-import { checkFirst, tick, recoverSchedule, type TimerJob } from '../src/orchestration/automation.ts'
+import { launchWork, checkFirst, tick, recoverSchedule, type TimerJob } from '../src/orchestration/automation.ts'
 import { conversationPrompt } from '../src/orchestration/conversation.ts'
 
 function setup(t: TestContext) {
@@ -82,7 +92,7 @@ function project(t: TestContext) {
 function workersChat(t: TestContext) {
   const r = stubbedRepo(t)
   const ws = workspace(r.cwd)
-  const native = { route: 'restricted', storage: 'local' }
+  const native = { route: JSON.stringify(['claude', null, 'anthropic', 'anthropic']), storage: 'local' }
   const chat = conversations(ws, 'owner', native)
   const self = chat.send(first)
   assert.throws(() => chat.saveAutomation(self.conversation, 'rule', 'current'), /Workers/)
@@ -100,6 +110,109 @@ function workersChat(t: TestContext) {
   const rule = chat.saveAutomation(conversation, 'Summarize', 'current')
   return { r, ws, native, chat, conversation, rule, open }
 }
+
+test('a work rule starts one autonomous Run per request and shares only its gated result', async (t) => {
+  const { chat, ws, r, conversation } = workersChat(t)
+  const id = chat.saveAutomation(conversation, 'Implement A', 'new', conversation, { base: r.base })
+  const rule = chat.automations(conversation)[0]
+  assert.equal(rule.id, id)
+  assert.throws(() => chat.runAutomation(conversation, id, 'chat'), /Unknown or revoked/)
+  const start = () => launchWork(chat, ws, 'owner', conversation, rule, 'work-once')
+  const receipt = await start()
+  assert.notEqual(receipt.conversation, conversation)
+  assert.deepEqual(await start(), receipt)
+  const dir = findRunById(selectRuns(ws), receipt.run)!
+  const run = read(dir)
+  assert.equal(run.permissions, 'auto')
+  assert.equal(asked(run.mail), false)
+  assert.equal(run.autoPublish, undefined)
+  assert.equal(run.leader?.goal, 'Implement A')
+  assert.equal(run.leader?.agent.tool, 'claude')
+  assert.equal(chat.list(receipt.conversation)[0].opening, 'Implement A')
+  assert.equal(chat.linked(receipt.conversation).runs?.at(0)?.run, receipt.run)
+  assert.equal(chat.claim(receipt.conversation), undefined)
+  const commit = await auditWork(r, dir)
+  assert.equal(gate(dir).state, 'pass')
+  assert.equal(gate(dir).state, 'pass')
+  const result = chat.history(receipt.conversation)!.at(-1)!
+  assert.equal(result.from, 'result')
+  assert.equal(result.passive, true)
+  const reports = chat.history(conversation)!.filter((i) => i.from === 'report')
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].workResult, true)
+  assert.equal(JSON.parse(reports[0].body!).commit, commit)
+  assert.doesNotMatch(reports[0].body!, /private review details/)
+  assert.equal(chat.claim(conversation), undefined)
+  assert.equal(chat.claim(receipt.conversation), undefined)
+  assert.deepEqual(await start(), receipt)
+  await assert.rejects(launchWork(chat, ws, 'owner', conversation, rule, 'changed'), /base changed/i)
+  const version = chat.linked(conversation).version
+  transaction((db) => db.prepare('DELETE FROM conversation_results WHERE run_id=?').run(receipt.run))
+  assert.notEqual(chat.linked(conversation).version, version)
+  assert.equal(chat.history(conversation)!.at(-1)?.body, 'Removed Run')
+  assert.equal(chat.retryReports(conversation, id), 0)
+})
+
+test('timer admission commits the work link with the Run and recovers the exact wake', async (t) => {
+  const { chat, ws, r, conversation } = workersChat(t)
+  const id = chat.saveAutomation(conversation, 'Implement A', 'current', undefined, { base: r.base })
+  const rule = chat.automations(conversation)[0]
+  const schedule = chat.schedules.configure(conversation, id, { minutes: 1 }, undefined, 0)
+  const calls: string[] = []
+  const job: TimerJob = {
+    store: chat,
+    ws,
+    conversation,
+    id,
+    env: r.env,
+    schedule,
+    wake: () => assert.fail(),
+    work: {
+      base: r.base,
+      launch: async (tick) => {
+        const receipt = await launchWork(chat, ws, 'owner', conversation, rule, 'slot', tick)
+        assert.equal(receipt.conversation, conversation)
+      },
+      wake: (_name, run) => calls.push(run),
+    },
+  }
+  const signal = new AbortController().signal
+  await tick(job, signal, 60000)
+  const run = chat.linked(conversation).runs?.at(0)?.run
+  assert.ok(run)
+  assert.equal(chat.automations(conversation)[0].schedule?.last?.outcome, 'admitted')
+  await tick(job, signal, 60000)
+  recoverSchedule(job)
+  assert.deepEqual(calls, [run])
+  const dir = findRunById(selectRuns(ws), run)!
+  const claimed = read(dir)
+  assert.equal(leaderTurnRoot(claimed), r.cwd)
+  claimed.leader!.attempts.push({
+    id: 'pending',
+    state: 'running',
+    startedAt: new Date().toISOString(),
+    log: 'pending',
+    argv: [],
+  })
+  fs.writeFileSync(r.cwd + '/change', 'later')
+  r.commit(r.cwd)
+  assert.equal(leaderTurnRoot(read(dir)), undefined)
+  assert.throws(() => verifyWorkStart(claimed), /commit changed/)
+  r.git(r.cwd, 'checkout', '-q', r.base)
+  assert.equal(leaderTurnRoot(read(dir)), r.cwd)
+  assert.equal(chat.schedules.pending(id, schedule.generation).length, 0)
+  assert.ok(chat.schedules.reserve(id, schedule.generation, 120000))
+  chat.schedules.pause(conversation, id, schedule.generation)
+  await assert.rejects(
+    launchWork(chat, ws, 'owner', conversation, rule, 'late', { slot: 120000, generation: schedule.generation }),
+    /Schedule changed/,
+  )
+  assert.equal(selectRuns(ws).list.length, 1)
+  chat.revokeAutomation(conversation, id)
+  assert.equal(leaderTurnRoot(read(dir)), undefined)
+  await assert.rejects(launchWork(chat, ws, 'owner', conversation, rule, 'revoked'), /rule changed/i)
+  assert.equal(chat.linked(conversation).runs?.length, 1)
+})
 
 test('passive automation reports survive delivery failures without repeating a turn', (t) => {
   const { chat, conversation, open, native, ws } = workersChat(t)
@@ -731,21 +844,16 @@ test('one discussion starts two independent Runs, and launch retry keeps the app
   assert.equal(selectRuns(ws).list.length, 2)
 })
 
-async function auditedWork(t: TestContext) {
-  const { r, ws, chat, request } = project(t)
-  const { conversation } = request
-  const initial = chat.claim(conversation)!
-  chat.submitting(initial)
-  chat.accepted(initial)
-  chat.settle(initial, 'ok')
-  const { run } = await startWork(r.cwd, 'owner', request)
-  const dir = findRunById(selectRuns(ws), run)!
+async function auditWork(r: ReturnType<typeof stubbedRepo>, dir: string) {
+  const run = read(dir)
+  const reviewer = { ...native, provider: run.leader!.agent.vendor }
   init(r.cwd, {
-    name: read(dir).name,
+    name: run.name,
     base: r.base,
     branch: 'integration',
-    tasks: [task()],
-    reviewer: native,
+    tasks: [task('api', reviewer)],
+    reviewer,
+    singleVendorReason: 'Offline independent sessions',
     checks: { unit: [process.execPath, '--version'] },
   })
   const worker = claim(dir, 'api')
@@ -768,6 +876,19 @@ async function auditedWork(t: TestContext) {
   await audit(dir, { review, timeout: 30 })
   const evidence = read(dir).audits.at(-1)!
   assert.equal(evidence.state, 'pass', evidence.error)
+  return commit
+}
+
+async function auditedWork(t: TestContext) {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const initial = chat.claim(conversation)!
+  chat.submitting(initial)
+  chat.accepted(initial)
+  chat.settle(initial, 'ok')
+  const { run } = await startWork(r.cwd, 'owner', request)
+  const dir = findRunById(selectRuns(ws), run)!
+  const commit = await auditWork(r, dir)
   assert.deepEqual(chat.work(), [])
   return { r, ws, chat, request, conversation, dir, run, commit }
 }

@@ -234,6 +234,8 @@ export interface ImageFile {
 }
 /** One durable event between participants. Every kind shares the routing fields, and a kind adds its own. */
 export interface Message {
+  /** Set by the Runtime on a rule's opening objective. */
+  automation?: string
   subject?: string
   priority?: 'normal' | 'high' | 'urgent'
   threadId?: string
@@ -419,7 +421,7 @@ export interface Run extends Partial<RunPlan> {
   root: string
   base: string
   updated: string
-  startRequest?: Omit<StartRequest, 'origin'> & { linked?: true }
+  startRequest?: Omit<StartRequest, 'origin'> & { linked?: true; automation?: { id: string; active: boolean } }
   project?: import('./orchestration/project.ts').ProjectTask
   remoteTeam?: string
 

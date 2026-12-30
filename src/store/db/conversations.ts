@@ -22,10 +22,23 @@ export class AutomationRevoked extends Error {
 
 export type AutomationDestination = 'current' | 'new'
 
+export interface WorkRule {
+  base: string
+  vendors?: string
+}
+
+export interface WorkTrigger {
+  id: string
+  route: string
+  storage: string
+  tick?: { generation: string; slot: number }
+}
+
 export interface Automation {
   id: string
   instruction: string
   destination: AutomationDestination
+  work?: WorkRule
   resultChat?: string
   pendingReports?: number
   schedule?: ScheduledRule
@@ -124,10 +137,11 @@ const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,tick.slot,tick
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
-  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,source.conversation_id AS reported_from,coalesce(source.body,m.body,x.body,rule.instruction,i.body) AS body
+  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,source.conversation_id AS reported_from,source.kind AS reported_kind,coalesce(evidence.body,CASE WHEN source.kind='result' THEN 'Removed Run' END,source.body,m.body,x.body,rule.instruction,i.body) AS body
   FROM conversation_items i LEFT JOIN automations rule ON rule.id=i.automation_id
   LEFT JOIN automation_reports report ON i.kind='report' AND report.item_id=i.id
   LEFT JOIN conversation_items source ON source.id=report.source_id
+  LEFT JOIN conversation_results evidence ON source.kind='result' AND evidence.item_id=source.id
   LEFT JOIN automation_occurrences tick ON tick.input_id=i.id
   LEFT JOIN automation_schedules schedule ON schedule.automation_id=tick.automation_id
   LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
@@ -139,6 +153,7 @@ export interface ConversationItem {
   createdAt: string
   from: 'user' | 'agent' | 'work' | 'leader' | 'result' | 'automation' | 'report'
   reportedFrom?: string
+  workResult?: true
   automation?: string
   scheduled?: true
   body?: string
@@ -192,6 +207,7 @@ export interface WorkOrigin {
   conversation: string
   request: string
   base: string
+  automation?: WorkTrigger
 }
 
 // What a request key already created. A key stays spent after a restore removed
@@ -219,17 +235,73 @@ function access(db: DatabaseSync, scope: string, owner: string, id: string, star
   return row
 }
 
-// Called inside the Run creation transaction. A work card is a reference, not
-// a second copy of the objective or a prompt for the chat agent.
-export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string) {
-  const { scope, owner, conversation, request } = origin
-  access(db, scope, owner, conversation, true)
+function executionChat(db: DatabaseSync, conversation: string, fresh: boolean) {
+  if (!fresh) return conversation
+  const target = generateId('conversation')
+  // Copy only the pinned execution policy. No native session, history or linked work follows.
+  db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
+          SELECT ?,workspace,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
+    target,
+    conversation,
+  )
+  return target
+}
+
+// Commit the exact execution chat, work card, Run and any timer receipt together.
+export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, state?: import('../../types.ts').NewRun) {
+  const { scope, owner, conversation, request, automation } = origin
+  const source = access(db, scope, owner, conversation, true)
   need(!spent(db, owner, request), 'Request changed')
-  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id)
-    VALUES(?,?,'work','',?,?,?)`).run(generateId('item'), conversation, owner, request, run)
+  let target = conversation
+  if (automation) {
+    need(state, 'Missing work state')
+    const rule = db
+      .prepare('SELECT * FROM automations WHERE id=? AND conversation_id=? AND revoked=0')
+      .get(automation.id, conversation)
+    need(
+      rule &&
+        rule.work_base === origin.base &&
+        rule.instruction === state.leader?.goal &&
+        state.permissions === 'auto' &&
+        !state.autoPublish &&
+        (rule.work_vendors ?? '') === (state.vendors ?? []).join(','),
+      'Work rule changed',
+    )
+    need(source.route === automation.route && source.native_scope === automation.storage, 'Conversation route changed')
+    checkResultTarget(db, automation.id)
+    target = executionChat(db, conversation, rule.destination === 'new')
+  }
+  const item = generateId('item')
+  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id,automation_id)
+ VALUES(?,?,'work','',?,?,?,?)`).run(item, target, owner, request, run, automation?.id ?? null)
+  if (automation?.tick) {
+    const { generation, slot } = automation.tick
+    need(
+      db
+        .prepare(`UPDATE automation_occurrences SET outcome='admitted',finished_at=?,input_id=?
+      WHERE automation_id=? AND slot=? AND outcome='checking' AND EXISTS(
+      SELECT 1 FROM automation_schedules WHERE automation_id=? AND generation=? AND paused=0)`)
+        .run(Date.now(), item, automation.id, slot, automation.id, generation).changes,
+      'Schedule changed',
+    )
+  }
 }
 
 // The conversation a Run reports to, if it was started from one.
+export function workAutomation(db: DatabaseSync, run: string) {
+  const rule = db
+    .prepare(`SELECT rule.id, (rule.revoked=0 AND origin.paused=0 AND execution.paused=0
+   AND execution.owner=origin.owner AND execution.workspace=origin.workspace
+   AND execution.route=origin.route AND execution.native_scope=origin.native_scope
+   AND origin.work_mode='workers' AND execution.work_mode='workers'
+   AND origin.permissions='ask' AND execution.permissions='ask' AND ${reportAllowed}) AS active
+ FROM conversation_items i JOIN automations rule ON rule.id=i.automation_id
+ JOIN conversations origin ON origin.id=rule.conversation_id JOIN conversations execution ON execution.id=i.conversation_id
+ WHERE i.run_id=? AND i.kind='work'`)
+    .get(run)
+  return rule ? { id: String(rule.id), active: !!rule.active } : undefined
+}
+
 export function linkedConversation(db: DatabaseSync, run: string) {
   const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
   return card ? String(card.conversation_id) : undefined
@@ -264,13 +336,15 @@ export function recordWorkResult(db: DatabaseSync, run: string, state: Run) {
     conversation,
   )
   // Do not automatically admit PR repair context until its provenance is verified.
-  const passive = state.pr || state.follow ? 1 : 0
+  const work = db.prepare("SELECT id,automation_id FROM conversation_items WHERE run_id=? AND kind='work'").get(run)
+  const passive = state.pr || state.follow || work?.automation_id ? 1 : 0
   // An explanation is for display only. It never enters the automatic prompt.
   const note = state.leader?.rationale
   const rationale = note?.audit === audit.id ? note.body : null
   db.prepare(
     `INSERT INTO conversation_results(item_id,run_id,audit_id,body,rationale,passive) VALUES(?,?,?,?,?,?)`,
   ).run(item, run, audit.id, body, rationale, passive)
+  if (work?.automation_id) recordReport(db, String(work.id), item)
 }
 
 export type FollowUp = Omit<WorkOrigin, 'base'> & { run: string; repair?: { number: number; head: string } }
@@ -350,7 +424,7 @@ export function conversations(
     }
   }
 
-  function origin(conversation: string, request: string, base: string): WorkOrigin {
+  function origin(conversation: string, request: string, base: string, automation?: WorkTrigger): WorkOrigin {
     checkWorkspace()
     need(ws.repository && text(base), 'Work requires a committed Git base')
     need(text(request) && request.isWellFormed(), 'Missing request ID')
@@ -358,13 +432,22 @@ export function conversations(
       access(db, scope, owner, conversation)
       const prior = spent(db, owner, request)
       if (prior) {
-        need(prior.conversation_id === conversation && prior.kind === 'work', 'Request changed')
+        need(
+          prior.kind === 'work' &&
+            (automation
+              ? prior.automation_id === automation.id &&
+                db
+                  .prepare('SELECT 1 FROM automations WHERE id=? AND conversation_id=?')
+                  .get(automation.id, conversation)
+              : prior.conversation_id === conversation && !prior.automation_id),
+          'Request changed',
+        )
         need(prior.run_id, 'Work item deleted')
       } else access(db, scope, owner, conversation, true)
       return true
     })
     need(found, 'Unknown conversation')
-    return { scope, owner, conversation, request, base }
+    return { scope, owner, conversation, request, base, ...(automation ? { automation } : {}) }
   }
 
   // Poll only the links and revisions. Never load a Run's mail or past attempts for progress.
@@ -378,9 +461,15 @@ export function conversations(
         WHERE i.conversation_id=? AND i.kind='work' ORDER BY i.sequence`)
         .all(conversation)
       const lastReport = db
-        .prepare("SELECT max(sequence) AS latest FROM conversation_items WHERE conversation_id=? AND kind='report'")
+        .prepare(`SELECT max(i.sequence) AS latest,count(x.item_id) AS results FROM conversation_items i
+          JOIN automation_reports p ON p.item_id=i.id LEFT JOIN conversation_results x ON x.item_id=p.source_id
+          WHERE i.conversation_id=? AND i.kind='report'`)
         .get(conversation)
-      const version = JSON.stringify([lastReport?.latest, links.map((r) => [r.id, r.revision, !!r.archived])])
+      const version = JSON.stringify([
+        lastReport?.latest,
+        lastReport?.results,
+        links.map((r) => [r.id, r.revision, !!r.archived]),
+      ])
       if (previous === version) return { version }
       const details = db.prepare(`SELECT
         (SELECT body FROM messages WHERE run_id=r.id AND type='objective' AND from_handle='user'
@@ -513,16 +602,26 @@ export function conversations(
       query((db) => {
         automationTarget(db, conversation, false)
         return db
-          .prepare(`SELECT a.id,a.instruction,a.destination,a.result_chat,
- (SELECT count(*) FROM automation_reports p WHERE p.automation_id=a.id AND p.item_id IS NULL) AS pending,i.id AS input,i.conversation_id,t.phase FROM automations a
+          .prepare(`SELECT a.id,a.instruction,a.destination,a.result_chat,a.work_base,a.work_vendors,
+ (SELECT count(*) FROM automation_reports p JOIN conversation_items src ON src.id=p.source_id
+ WHERE p.automation_id=a.id AND p.item_id IS NULL AND (src.kind='reply' OR EXISTS(SELECT 1 FROM conversation_results WHERE item_id=p.source_id))) AS pending,i.id AS input,i.conversation_id,CASE WHEN i.kind='work' THEN coalesce(json_extract(r.metadata,'$.leader.state'),'removed') ELSE t.phase END AS phase FROM automations a
         LEFT JOIN conversation_items i ON i.sequence=(SELECT max(sequence) FROM conversation_items WHERE automation_id=a.id)
         LEFT JOIN conversation_attempts t ON t.id=i.attempt_id
+        LEFT JOIN runs r ON r.id=i.run_id
         WHERE a.conversation_id=? AND a.revoked=0 ORDER BY a.rowid DESC`)
           .all(conversation)
           .map((row) => ({
             id: String(row.id),
             instruction: String(row.instruction),
             destination: row.destination as AutomationDestination,
+            ...(row.work_base
+              ? {
+                  work: {
+                    base: String(row.work_base),
+                    vendors: row.work_vendors ? String(row.work_vendors) : undefined,
+                  },
+                }
+              : {}),
             schedule: scheduleStatus(db, String(row.id)),
             ...(row.result_chat ? { resultChat: String(row.result_chat), pendingReports: Number(row.pending) } : {}),
             ...(row.input
@@ -544,7 +643,10 @@ export function conversations(
     instruction: string,
     destination: AutomationDestination,
     resultChat?: string,
+    work?: WorkRule,
   ) {
+    if (work !== undefined)
+      need(work && typeof work.base === 'string' && /^[a-f0-9]{40,64}$/.test(work.base), 'Invalid work base')
     need(destination === 'current' || destination === 'new', 'Invalid automation destination')
     need(
       text(instruction) && instruction.isWellFormed() && instruction.length <= 4000,
@@ -558,14 +660,14 @@ export function conversations(
       }
       const prior = db
         .prepare(
-          'SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND result_chat IS ? AND revoked=0',
+          'SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND result_chat IS ? AND work_base IS ? AND work_vendors IS ? AND revoked=0',
         )
-        .get(conversation, destination, instruction, resultChat ?? null)
+        .get(conversation, destination, instruction, resultChat ?? null, work?.base ?? null, work?.vendors ?? null)
       if (prior) return String(prior.id)
       const id = generateId('automation')
       db.prepare(
-        'INSERT INTO automations(id,conversation_id,instruction,destination,result_chat) VALUES(?,?,?,?,?)',
-      ).run(id, conversation, instruction, destination, resultChat ?? null)
+        'INSERT INTO automations(id,conversation_id,instruction,destination,result_chat,work_base,work_vendors) VALUES(?,?,?,?,?,?,?)',
+      ).run(id, conversation, instruction, destination, resultChat ?? null, work?.base ?? null, work?.vendors ?? null)
       checkResultTarget(db, id)
       return id
     })
@@ -592,7 +694,7 @@ export function conversations(
   function enqueueAutomation(db: DatabaseSync, conversation: string, id: string, request: string) {
     automationTarget(db, conversation, false)
     const rule = db
-      .prepare('SELECT destination,revoked FROM automations WHERE conversation_id=? AND id=?')
+      .prepare('SELECT destination,revoked FROM automations WHERE work_base IS NULL AND conversation_id=? AND id=?')
       .get(conversation, id)
     const prior = spent(db, owner, request)
     if (prior) {
@@ -604,16 +706,7 @@ export function conversations(
     chatAccess(db, conversation, true)
     need(rule && !rule.revoked, 'Unknown or revoked automation')
     checkResultTarget(db, id)
-    let target = conversation
-    if (rule.destination === 'new') {
-      target = generateId('conversation')
-      // Copy only the pinned execution policy. No native session, history or linked work follows.
-      db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
-          SELECT ?,workspace,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
-        target,
-        conversation,
-      )
-    }
+    const target = executionChat(db, conversation, rule.destination === 'new')
     const input = generateId('input')
     db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,automation_id,body,caller,request_id)
         VALUES(?,?,'automation',?,'',?,?)`).run(input, target, id, owner, request)
@@ -965,7 +1058,14 @@ export function conversations(
           // An input reports how far its turn got. A queued input has none yet.
           const phase = row.phase === null ? undefined : String(row.phase)
           if (row.kind === 'report')
-            return { ...item, from: 'report', reportedFrom: String(row.reported_from), passive: true, body }
+            return {
+              ...item,
+              from: 'report',
+              reportedFrom: String(row.reported_from),
+              ...(row.reported_kind === 'result' ? { workResult: true as const } : {}),
+              passive: true,
+              body,
+            }
           if (row.kind === 'automation')
             return {
               ...item,
@@ -1014,6 +1114,26 @@ export function conversations(
     send,
     automations,
     saveAutomation,
+    workReceipt(conversation: string, id: string, request: string) {
+      return query((db) => {
+        automationTarget(db, conversation, false)
+        const item = spent(db, owner, request)
+        if (!item || item.kind === 'automation') return
+        need(
+          item.kind === 'work' &&
+            item.automation_id === id &&
+            db.prepare('SELECT 1 FROM automations WHERE conversation_id=? AND id=?').get(conversation, id),
+          'Request changed',
+        )
+        need(item.run_id, 'Work item deleted')
+        const target = String(item.conversation_id)
+        automationTarget(db, target, false)
+        const run = String(item.run_id)
+        const saved = db.prepare('SELECT name FROM runs WHERE id=?').get(run)
+        need(saved, 'Work item deleted')
+        return { conversation: target, input: String(item.id), run, name: String(saved.name) }
+      })
+    },
     retryReports(conversation: string, id: string) {
       return transaction((db) => {
         automationTarget(db, conversation)

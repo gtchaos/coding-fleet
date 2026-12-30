@@ -8,6 +8,8 @@
 
 **Keep everything needed to execute and settle a turn in `orchestration.db`.** This revises the [two-file proposal](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8186455460). The [unread-input race](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8188932508) is a reason to put the queue and the attempt in one transaction, not to introduce a second verdict on a worker's pass.
 
+**Automated work in schema v12.** The work card can reference an Automation. Commit its Run, request receipt, optional fresh destination and any timer admission in the Run creation transaction. A crash before the wake can leave one queued leader. Reuse that Run. On a passing gate, keep the result passive and use the audit result item as the version for authorized delivery.
+
 **Automation results in schema v11.** A rule may pin a second Conversation. The reply commits with one delivery record keyed by the immutable source item. A card references that source without copying its text. A missing card means delivery is pending. Recheck access on retry. Passive cards participate in history and read positions only.
 
 **Scheduled automation in schema v10.** Use a fresh profile. The schedule stores its interval, optional check and commit, next slot and activation generation. Each `automation_occurrences` row records one reserved slot or a contiguous gap. Reservation advances the next slot in the same transaction. An interrupted check is never replayed. Admission links its exact input to the slot in the transaction that queues it. A lost wake reuses that input. Pause, revoke or reconnect fences an earlier activation. Keep process supervision until a check exits so a restore cannot race its writes. Restore revokes every rule.
