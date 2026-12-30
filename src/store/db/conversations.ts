@@ -1,4 +1,5 @@
-import { type RemoteSource, readSource, encodedSource, sameGrant } from '../grants/source.ts'
+import { grantRepository } from '../grants/repository.ts'
+import { checkSource, type RemoteSource, readSource, encodedSource, sameGrant } from '../grants/source.ts'
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
 import { checkResultTarget, deliverReports, recordReport, reportAllowed } from './automation-reports.ts'
 import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
@@ -586,6 +587,7 @@ export function conversations(
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
+      if (remote) need(checkSource(grantRepository(), remote, true) === 'allowed', 'Device access denied')
       const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)

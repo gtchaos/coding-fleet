@@ -342,7 +342,7 @@ export const claude: Adapter = {
     autoOpen: true,
     aliases: ['-r', '--session-id'],
     active: claudeActive,
-    storage: (home) => process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'),
+    storage: (home, env = process.env) => env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'),
     fork: (id) => ['--resume', id, '--fork-session'],
   },
   vendor: 'anthropic',

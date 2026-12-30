@@ -1995,7 +1995,7 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   const ordinary = sourceOf(repo.issue(target, ['chat', 'create']).grant)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } }), false)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: false, settings: {} }), false)
-  const source = sourceOf(authorizeDevice(ws, grant, 'chat'))
+  let source = sourceOf(authorizeDevice(ws, grant, 'chat'))
   const store = conversations(ws, 'owner', conversationBinding(agent))
   const send = (conversation?: string) =>
     store.send(
@@ -2020,6 +2020,8 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   })
   fs.writeFileSync(finish + '1', '')
   assert.ok(await host.turn(conversation))
+  assert.throws(() => send(conversation), /denied/)
+  source = sourceOf(fresh.grant)
   send(conversation)
   repo.revoke(grant.id)
   assert.equal(await host.turn(conversation), undefined)
@@ -2027,4 +2029,76 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   store.send({ conversation, request: 'local', body: 'Local' })
   assert.equal(await host.turn(conversation), undefined)
   assert.deepEqual(prompts(), ['Approved'])
+})
+
+test('Device RPC persists the first reply without a viewer, shares one approval and rejects stale revisions', async (t) => {
+  const { r, ws, saved } = setup(t)
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const file = path.join(r.tmp, 'requests')
+  r.stub(
+    'claude',
+    `const args=process.argv, send=v=>console.log(JSON.stringify(v))
+ const session_id=args[args.indexOf(args.includes('--resume')?'--resume':'--session-id')+1]
+ if(!args.includes('--strict-mcp-config')||args[args.indexOf('--setting-sources')+1]!==''||args.includes('bypassPermissions'))process.exit(3)
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ const m=JSON.parse(line)
+ if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
+ if(m.type==='control_response')return send({type:'result',session_id,result:m.response.response.behavior})
+ require('fs').appendFileSync(${JSON.stringify(file)},m.message.content+'\\n')
+ send({type:'system',subtype:'init',session_id})
+ send({type:'control_request',request_id:'tool',request:{subtype:'can_use_tool',tool_name:'Bash',input:{command:'pwd'}}})
+ })`,
+  )
+  const repo = grantRepository()
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const all = repo.issue(target, ['read', 'chat', 'create', 'decision', 'stop'])
+  const status = repo.issue(target, [])
+  const approval = repo.issue(target, ['read', 'approval'])
+  const call = async (grant: typeof all.grant, action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: process.env,
+        args: { op: 'device', grant, action },
+      })
+    ).value
+  await assert.rejects(call(status.grant, { op: 'list' }), /denied/)
+  const requestId = crypto.randomUUID()
+  const first = { op: 'create' as const, requestId, agent: 'claude', body: 'Ready?' }
+  await assert.rejects(call(approval.grant, first), /denied/)
+  await assert.rejects(call(all.grant, { ...first, agent: 'codex' }), /compatible|supports/)
+  const receipt = (await call(all.grant, first)) as { conversation: string; input: string }
+  const { conversation } = receipt
+  const next = repo.renew(all.grant, all.token)
+  await assert.rejects(call(all.grant, { op: 'receipt', requestId }), /denied/)
+  assert.deepEqual(await call(next.grant, { op: 'receipt', requestId }), receipt)
+  assert.deepEqual(await call(next.grant, first), receipt)
+  await assert.rejects(call(next.grant, { ...first, body: 'Changed' }), /Request changed/)
+  const history = async () =>
+    (await call(approval.grant, { op: 'history', conversation })) as { stream?: LiveStreamState }
+  let stream: LiveStreamState | undefined
+  for (let i = 0; i < 100; i++) {
+    stream = (await history()).stream
+    if (stream?.permission) break
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  assert.ok(stream?.permission && stream.turnId)
+  const answer = {
+    op: 'answer' as const,
+    attempt: stream.turnId,
+    conversation,
+    request: stream.permission.id,
+    choice: 0,
+  }
+  await assert.rejects(call(next.grant, answer), /denied/)
+  assert.equal(await call(approval.grant, { ...answer, attempt: 'older' }), false)
+  assert.equal(await call(approval.grant, answer), true)
+  assert.equal(await call(approval.grant, answer), false)
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'allow', 'single answer', Boolean, 5000)
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Ready?\n')
+  assert.equal(saved.history(conversation)?.length, 2)
+  assert.ok(!JSON.stringify(await call(approval.grant, { op: 'list' })).includes(r.tmp))
 })

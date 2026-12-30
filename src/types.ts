@@ -59,7 +59,7 @@ export interface Adapter {
     aliases?: string[]
     fork?: (id: string) => string[]
     nativeWorktree?: boolean
-    storage?: (home: string) => string
+    storage?: (home: string, env?: NodeJS.ProcessEnv) => string
     active?: (binary: string, root: string, id: string) => boolean
   }
   effort?: boolean

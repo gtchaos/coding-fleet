@@ -34,9 +34,9 @@ export const pi: Adapter = {
     attach: '--session',
     aliases: ['--session-id'],
     fork: (id) => ['--fork', id],
-    storage: (home) =>
-      process.env.PI_CODING_AGENT_SESSION_DIR ||
-      path.join(process.env.PI_CODING_AGENT_DIR || path.join(home, '.pi', 'agent'), 'sessions'),
+    storage: (home, env = process.env) =>
+      env.PI_CODING_AGENT_SESSION_DIR ||
+      path.join(env.PI_CODING_AGENT_DIR || path.join(home, '.pi', 'agent'), 'sessions'),
   },
   catalog: ['--list-models'],
   resume: '--session',

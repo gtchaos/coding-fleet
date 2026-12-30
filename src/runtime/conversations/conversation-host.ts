@@ -2,6 +2,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { Permit } from '../../agents/stream.ts'
+import { authorizeDevice } from './access.ts'
+import type { GrantRef } from '../../store/grants/repository.ts'
 import { permissionPrompt } from '../orchestration/protocol.ts'
 import { fileURLToPath } from 'node:url'
 import { need } from '../../governance/git.ts'
@@ -49,14 +51,14 @@ const tell = (event: ConversationEvent, sent = () => {}) => {
   else sent()
 }
 
-function host(root: string, owner: string, conversation: string) {
+function host(root: string, owner: string, conversation: string, remoteOnly: boolean) {
   const ws = workspace(root)
   const saved = conversations(ws, owner).binding(conversation)
   need(saved.route, 'Unknown conversation')
   const agent = savedRoute(saved.route)
   // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.
   need(conversationBinding(agent).storage === saved.storage, otherStorage)
-  const controller = conversationHost(ws, owner, agent)
+  const controller = conversationHost(ws, owner, agent, () => remoteOnly)
   const queued = () => controller.work().some((item) => item.conversation === conversation && item.phase === 'queued')
 
   let wake = 0
@@ -92,7 +94,12 @@ function host(root: string, owner: string, conversation: string) {
       }
       pending = finish
       withdrawn.addEventListener('abort', cancel, { once: true })
-      stream.permission = { id: randomUUID(), title, labels }
+      stream.permission = {
+        id: randomUUID(),
+        title,
+        labels,
+        once: offered.flatMap((o, i) => (o.kind === 'allow_once' || o.kind === 'reject_once' ? [i] : [])),
+      }
       report(true)
     })
   }
@@ -182,8 +189,23 @@ function host(root: string, owner: string, conversation: string) {
     'message',
     AsyncLocalStorage.bind((command: unknown) => {
       if (leaving) return
-      if (Number.isSafeInteger(command)) pump(true, command as number)
-      else if (command && typeof command === 'object') {
+      if (command && typeof command === 'object') {
+        if ('wake' in command && Number.isSafeInteger(command.wake)) {
+          if ('remoteOnly' in command && command.remoteOnly === false) remoteOnly = false
+          return pump(true, command.wake as number)
+        }
+        if ('grant' in command && command.grant !== undefined) {
+          try {
+            authorizeDevice(ws, command.grant as GrantRef, 'stop' in command ? 'stop' : 'approval')
+            if (
+              !('stop' in command) &&
+              !(answersPermission(stream, command) && stream.permission?.once?.includes(command.choice))
+            )
+              return
+          } catch {
+            return
+          }
+        }
         if ('stop' in command && typeof command.stop === 'string') {
           if (controller.stop(conversation, command.stop)) pending?.()
         } else if (answersPermission(stream, command)) pending?.(command.choice)
@@ -211,7 +233,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { attachRuntime } = await import('../rpc/client.ts')
   await attachRuntime()
   try {
-    host(root, owner, conversation)
+    host(root, owner, conversation, process.argv.slice(5).includes('--remote-only'))
   } catch (error) {
     tell({ refused: error instanceof Error ? error.message : String(error) }, () => process.exit(1))
   }

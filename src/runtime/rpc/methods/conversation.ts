@@ -1,3 +1,6 @@
+import { deviceAction } from '../../conversations/device.ts'
+import type { GrantRef } from '../../../store/grants/repository.ts'
+import type { PermissionAnswer } from '../../agent-session/live-stream.ts'
 import type { ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import { npmBuild } from '../../../paths.ts'
@@ -39,6 +42,7 @@ interface Viewer {
 
 /** One host per conversation, shared by everyone who watches it. It keeps the turn so far for a late viewer. */
 interface Hosted {
+  remoteOnly: boolean
   child: ChildProcess
   /** It started and accepted its conversation. Commands wait for that. */
   ready: boolean
@@ -78,14 +82,22 @@ function compileCache(env: NodeJS.ProcessEnv) {
   }
 }
 
-function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previous?: Hosted) {
+function start(
+  root: string,
+  conversation: string,
+  env: NodeJS.ProcessEnv,
+  previous?: Hosted,
+  remoteOnly = previous?.remoteOnly ?? false,
+) {
   const args = [root, localOwner, conversation]
   const cache = compileCache(env)
   // Keep the original caller environment for a successor after a host crash.
   const hostEnv = cache ? { ...env, NODE_COMPILE_CACHE: cache } : env
   if (cache) args.push('--runtime-compile-cache')
+  if (remoteOnly) args.push('--remote-only')
   const child = startHost('./runtime/conversations/conversation-host', root, hostEnv, args)
   const hosted: Hosted = {
+    remoteOnly,
     child,
     ready: false,
     viewers: previous?.viewers ?? new Set(),
@@ -108,7 +120,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   child.on('message', (event: ConversationEvent) => {
     if ('ready' in event) {
       hosted.ready = true
-      if (hosted.wakes) child.send(hosted.wakes, () => {})
+      if (hosted.wakes) child.send({ wake: hosted.wakes, remoteOnly: hosted.remoteOnly }, () => {})
       else letGo(hosted)
     } else if ('refused' in event) refusal = event.refused
     else if ('stream' in event) {
@@ -138,7 +150,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
         tell({ failed: 'The chat host stopped during this reply. Check the turn before sending again.' })
         rest()
       }
-      wake(start(root, conversation, env, hosted))
+      wake(start(root, conversation, env, hosted), hosted.remoteOnly)
       return
     }
     const failure = refusal ?? (code === 0 && hosted.ready ? undefined : 'Chat host unavailable. Open the chat again.')
@@ -150,9 +162,27 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   return hosted
 }
 
-function wake(hosted: Hosted) {
+function stop(conversation: string, attempt: string, grant?: GrantRef) {
+  const hosted = hosts.get(conversation)
+  need(text(attempt), 'Missing turn to stop')
+  const asked = !!hosted?.stream.streaming && hosted.stream.turnId === attempt && hosted.child.connected
+  if (asked) hosted.child.send({ stop: attempt, grant }, () => {})
+  return asked
+}
+function respond(conversation: string, a: PermissionAnswer, grant?: GrantRef) {
+  const hosted = hosts.get(conversation)
+  if (!hosted?.child.connected || hosted.answeredPermission === a.request || !answersPermission(hosted.stream, a))
+    return false
+  if (grant && !hosted.stream.permission?.once?.includes(a.choice)) return false
+  hosted.answeredPermission = a.request
+  hosted.child.send({ attempt: a.attempt, request: a.request, choice: a.choice, grant }, () => {})
+  return true
+}
+function wake(hosted: Hosted, remote = false) {
+  if (!remote) hosted.remoteOnly = false
   const number = ++hosted.wakes
-  if (hosted.ready && hosted.child.connected) hosted.child.send(number, () => {})
+  if (hosted.ready && hosted.child.connected)
+    hosted.child.send({ wake: number, remoteOnly: hosted.remoteOnly }, () => {})
 }
 
 /** An idle host nobody watches gives its session back. One with work goes on, and is asked again when it is done. */
@@ -222,25 +252,28 @@ export async function conversationRequest(
       }
       return { value: result.value }
     }
+    case 'device': {
+      need(!env?.FLEET_ROLE && !env?.FLEET_TURN, 'Only a user can operate a Device')
+      if (a.action.op === 'send' || a.action.op === 'create') need(env, 'Missing caller environment')
+      const { value, rouse: remote } = await deviceAction(ws, a.grant, a.action, signal, env, {
+        stream: (id) => hosts.get(id)?.stream,
+        stop: (id, attempt) => stop(id, attempt, a.grant),
+        answer: (id, answer) => respond(id, answer, a.grant),
+      })
+      if (remote) {
+        const hosted = hosts.get(remote) ?? start(ws.root, remote, env!, undefined, true)
+        wake(hosted, true)
+      }
+      return { value }
+    }
     case 'answer': {
       bound(conversations(ws, localOwner), a.conversation, a.storage)
-      const hosted = hosts.get(a.conversation)
-      if (!hosted?.child.connected || hosted.answeredPermission === a.request || !answersPermission(hosted.stream, a))
-        return { value: false }
-      hosted.answeredPermission = a.request
-      hosted.child.send({ attempt: a.attempt, request: a.request, choice: a.choice }, () => {})
-      return { value: true }
+      return { value: respond(a.conversation, a) }
     }
     case 'stop': {
       conversations(ws, localOwner).binding(a.conversation)
-      // Only a turn in progress can be stopped. Nothing is started to stop one.
-      const hosted = hosts.get(a.conversation)
-      need(text(a.attempt), 'Missing turn to stop')
-      const asked = !!hosted?.stream.streaming && hosted.stream.turnId === a.attempt && hosted.child.connected
-      if (asked) hosted.child.send({ stop: a.attempt }, () => {})
-      return { value: asked }
+      return { value: stop(a.conversation, a.attempt) }
     }
-
     default: {
       if (a.op === 'send' || a.op === 'startWork' || a.op === 'followWork') need(env, 'Missing caller environment')
       const { rouse: target, ...result } = await applyConversation(

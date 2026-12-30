@@ -478,10 +478,10 @@ export function conversationHost(
 // A conversation is bound to the route it started on. Saved in this order.
 const routeFields = ['tool', 'transport', 'vendor', 'provider', 'model', 'effort', 'binary'] as const
 /** What a conversation is bound to: its route, and where that tool keeps sessions in this process's environment. */
-export function conversationBinding(agent: Route) {
+export function conversationBinding(agent: Route, env = process.env) {
   return {
     route: JSON.stringify([...routeFields.map((field) => agent[field]), ...(agent.restricted ? ['restricted'] : [])]),
-    storage: JSON.stringify([agent.tool, sessionStorage(agent.tool)]),
+    storage: JSON.stringify([agent.tool, sessionStorage(agent.tool, env)]),
   }
 }
 /** The route a conversation was started on, read back as conversationHost saved it. */
