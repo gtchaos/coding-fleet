@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { cleanEnv } from '../../agents/stream.ts'
-import { chatBinding } from '../../orchestration/chat.ts'
+import { need } from '../../governance/git.ts'
+import { chatBinding, savedRoute } from '../../orchestration/chat.ts'
 import type { conversations } from '../../store/db/conversations.ts'
 import type { workspace } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
@@ -25,10 +26,21 @@ export function chatClient(ws: ReturnType<typeof workspace>) {
     return (await callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args: { ...args, op } }))
       .value
   }
+  async function list() {
+    return (await call('list')) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
+  }
+  // A conversation never changes its agent. Where that agent keeps sessions depends on this process's
+  // environment, which the Runtime does not share, so each request that may start a turn says where.
+  const routes = new Map<string, string>()
+  async function storage(conversation: string) {
+    if (!routes.has(conversation))
+      for (const saved of (await list()).conversations) if (saved.route) routes.set(saved.conversation, saved.route)
+    const route = routes.get(conversation)
+    need(route, 'Unknown conversation')
+    return chatBinding(savedRoute(route)).storage
+  }
   return {
-    async list() {
-      return (await call('list')) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
-    },
+    list,
     async history(conversation: string, before?: string, limit?: number) {
       return (await call('history', { conversation, before, limit })) as {
         items: NonNullable<ReturnType<Store['history']>>
@@ -37,8 +49,10 @@ export function chatClient(ws: ReturnType<typeof workspace>) {
     },
     /** Send a message. Without a conversation it starts one with this agent. A lost reply is retried under the same request. */
     async send(body: string, target: { conversation: string } | { agent: Route }, request: string = randomUUID()) {
-      // Where an agent keeps its sessions depends on this process's environment. The Runtime has another.
-      const to = 'agent' in target ? { binding: chatBinding(target.agent) } : target
+      const to =
+        'agent' in target
+          ? { binding: chatBinding(target.agent) }
+          : { ...target, storage: await storage(target.conversation) }
       return (await call('send', { ...to, request, body }, cleanEnv())) as Receipt
     },
     async markRead(conversation: string, item: string) {
@@ -46,17 +60,18 @@ export function chatClient(ws: ReturnType<typeof workspace>) {
     },
     /** Give up a turn whose reply was never confirmed. Nothing is sent again. */
     async abandon(conversation: string, attempt: string) {
-      await call('abandon', { conversation, attempt }, cleanEnv())
+      await call('abandon', { conversation, attempt, storage: await storage(conversation) }, cleanEnv())
     },
     /** Let a conversation that a restore paused run again. */
     async resume(conversation: string) {
-      await call('resume', { conversation }, cleanEnv())
+      await call('resume', { conversation, storage: await storage(conversation) }, cleanEnv())
     },
     /** Follow the turn in progress. Detaching leaves the turn running. `gone` settles only if the host leaves first. */
-    watch(conversation: string, onChange: (stream: ChatStream, settled?: string, failed?: string) => void) {
+    async watch(conversation: string, onChange: (stream: ChatStream, settled?: string, failed?: string) => void) {
       const stream: ChatStream = { working: false, text: '' }
+      const from = await storage(conversation)
       const channel = sessionChannel(
-        { method: 'conversationStream', root: ws.root, conversation, env: cleanEnv(), role, turn },
+        { method: 'conversationStream', root: ws.root, conversation, storage: from, env: cleanEnv(), role, turn },
         (update: Fields) => {
           const event = update as ChatUpdate
           if ('append' in event) stream.text += event.append

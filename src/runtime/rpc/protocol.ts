@@ -141,6 +141,8 @@ export type ChatStreamRequest = {
   method: 'conversationStream'
   root: string
   conversation: string
+  /** Where the caller's agent keeps sessions. */
+  storage: string
   env: NodeJS.ProcessEnv
   role?: string
   turn?: string
