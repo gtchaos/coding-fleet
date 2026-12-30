@@ -24,11 +24,14 @@ In a blank chat, `/mode self` lets the native agent work under its own permissio
 
 ### Manual automation
 
-In an existing Workers chat, type `/automation Summarize the open decisions in this chat`. Review the instruction and choose **Save rule**. Nothing runs yet.
+In a Workers chat, enter `/automation Summarize the project structure`. Choose where each invocation will run, review the instruction and choose **Save rule**. Saving starts no turn.
 
-Enter `/automation`, choose the rule and review **Run once**. The default is **Cancel**. Each confirmed run queues a separate turn behind any current reply. Claude can use the full session and read project files. The answer appears in this chat. A rule cannot start a Run, edit files or publish changes.
+- **This chat** queues a turn behind the current reply. Claude can use the full session. The answer appears here.
+- **New chat each time** opens a fresh Claude session for each confirmed request. It receives the instruction without the source chat's history or linked Runs. The reply stays in that new chat. Use `/resume` and match the eight characters shown after **Automation** to open it.
 
-The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A turn already submitted can finish. Use Esc to stop the active reply. Restoring a snapshot disables all saved rules. Save a new rule to use it again.
+Both choices allow project file reads. A rule cannot start a Run, edit files or publish changes. To run it, enter `/automation` in the original chat, choose the rule and review **Run once**. The default is **Cancel**. A retry of the same request returns its original destination.
+
+The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A submitted turn can finish. To interrupt it, open the chat where it is running and press Esc there. Restoring a snapshot disables all saved rules. Save a new rule to use it again.
 
 ### Team tasks
 
@@ -85,7 +88,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
-| `/automation [instruction]` | Save a manual rule in this Workers chat, or choose a rule to review, run once or revoke. |
+| `/automation [instruction]` | Save a rule for this Workers chat or a fresh chat each time. Review, run once or revoke a saved rule. |
 | `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
 | `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
 | `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |

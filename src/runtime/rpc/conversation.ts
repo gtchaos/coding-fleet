@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { cleanEnv } from '../../agents/stream.ts'
 import { need } from '../../governance/git.ts'
 import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
-import type { conversations, ConversationOptions } from '../../store/db/conversations.ts'
+import type { AutomationDestination, conversations, ConversationOptions } from '../../store/db/conversations.ts'
 import { checkStart, checkSandbox } from '../../agents/doctor.ts'
 import { workspace } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
@@ -63,11 +63,12 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
         Store['automations']
       >
     },
-    async saveAutomation(conversation: string, instruction: string) {
+    async saveAutomation(conversation: string, instruction: string, destination: AutomationDestination) {
       return (await call({
         op: 'saveAutomation',
         conversation,
         instruction,
+        destination,
         vendors,
         storage: await storage(conversation),
       })) as string

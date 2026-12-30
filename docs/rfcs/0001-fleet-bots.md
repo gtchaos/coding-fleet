@@ -235,7 +235,7 @@ Use [local Markdown for Bot knowledge](0001-storage.md) and the shared SQLite pr
 | `bot_document_revisions` · phase 1A | Bot ID, revision, parent, source, author and manifest digest. Approve use for a specific workspace generation, route and audience. Revert appends a revision. |
 | `bot_memory_policy` and `bot_memory_progress` · phase 2 | Source grants, route, limits, occurrence, policy version, learned head and per-Home checkpoints scoped to the workspace generation. Keep receipts and suppression references, never learned text. |
 
-[Schema v8](../../src/store/db/orchestration-connection.ts) keeps Conversations, Runs and leader history in one profile. Use a fresh profile. Refuse other versions before any data change, including on an implicit read. Keep existing profiles and snapshots with the Fleet version that created them. Recovery means [restoring a verified profile](0003-chat-schema.md#source-and-scope), not downgrading a binary. Stop admission, account for outstanding effects and surface uncertainty before resuming.
+[Schema v9](../../src/store/db/orchestration-connection.ts) keeps Conversations, Runs and leader history in one profile. Use a fresh profile. Refuse other versions before any data change, including on an implicit read. Keep existing profiles and snapshots with the Fleet version that created them. Recovery means [restoring a verified profile](0003-chat-schema.md#source-and-scope), not downgrading a binary. Stop admission, account for outstanding effects and surface uncertainty before resuming.
 
 ## Knowledge and unattended work
 
