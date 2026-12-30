@@ -3,9 +3,13 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
-import { repo, testFolder } from './helpers.ts'
-import { askOwner, followWork, startWork, reply } from '../src/orchestration/leader.ts'
+import { repo, testFolder, native, task } from './helpers.ts'
+import { init } from '../src/store/plan.ts'
+import { bind, claim, finish } from '../src/orchestration/workers.ts'
+import { nativeBrief } from '../src/governance/brief.ts'
+import { askOwner, explainWork, followWork, startWork, reply } from '../src/orchestration/leader.ts'
 import { callers } from '../src/orchestration/caller.ts'
+import { audit, gate } from '../src/governance/audit.ts'
 import { edit, findRunById, read, selectRuns } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { storage } from '../src/store/storage.ts'
@@ -123,6 +127,158 @@ test('one discussion starts two independent Runs, and launch retry keeps the app
   await assert.rejects(startWork(r.cwd, 'owner', { ...request, request: 'new' }), /paused/)
   assert.deepEqual(await startWork(r.cwd, 'owner', request), { ...a, duplicate: true })
   assert.equal(selectRuns(ws).list.length, 2)
+})
+
+async function auditedWork(t: TestContext) {
+  const { r, ws, chat, request } = project(t)
+  const { conversation } = request
+  const initial = chat.claim(conversation)!
+  chat.submitting(initial)
+  chat.accepted(initial)
+  chat.settle(initial, 'ok')
+  const { run } = await startWork(r.cwd, 'owner', request)
+  const dir = findRunById(selectRuns(ws), run)!
+  init(r.cwd, {
+    name: read(dir).name,
+    base: r.base,
+    branch: 'integration',
+    tasks: [task()],
+    reviewer: native,
+    checks: { unit: [process.execPath, '--version'] },
+  })
+  const worker = claim(dir, 'api')
+  const state = read(dir)
+  bind(dir, 'api', { session: 'developer', brief: nativeBrief(state, state.tasks[0]).id })
+  fs.writeFileSync(worker.worktree + '/api', 'change')
+  const commit = r.commit(worker.worktree!)
+  await finish(dir, 'api', { session: 'developer' })
+  r.git(r.cwd, 'merge', '--ff-only', worker.branch!)
+  assert.throws(() => gate(dir), /Missing, stale or failed audit/)
+  const review = r.file({
+    brief: nativeBrief(read(dir)).id,
+    session: 'peer',
+    commit,
+    verdict: 'pass',
+    findings: [],
+    simplicity: { reuse: 'existing', dependencies: 'none', complexity: 'direct' },
+    coverage: 'private review details',
+  })
+  await audit(dir, { review, timeout: 30 })
+  const evidence = read(dir).audits.at(-1)!
+  assert.equal(evidence.state, 'pass', evidence.error)
+  assert.deepEqual(chat.work(), [])
+  return { r, ws, chat, request, conversation, dir, run, commit }
+}
+
+test('a local gate and its result commit together; a later Run cannot take the wake or sensitive evidence', async (t) => {
+  const { r, ws, chat, request, conversation, dir, run, commit } = await auditedWork(t)
+  const auditId = read(dir).audits.at(-1)!.id
+  const rationale = 'Kept the existing API to avoid breaking clients.'
+  edit(dir, (s) => {
+    s.leader.state = 'running'
+    s.leader.attempts.push({
+      id: 'explaining',
+      session: 'leader-session',
+      state: 'running',
+      answer: 'private transcript',
+    })
+  })
+  assert.throws(() => explainWork(dir, auditId, rationale), /Only a running leader/)
+  callers.run({ role: 'leader', turn: 'explaining' }, () => {
+    assert.throws(() => explainWork(dir, 'old', rationale), /current passing/)
+    explainWork(dir, auditId, rationale)
+    explainWork(dir, auditId, rationale)
+    assert.throws(() => explainWork(dir, auditId, 'changed'), /Explanation changed/)
+  })
+  assert.deepEqual(chat.work(), [])
+  r.git(r.cwd, 'switch', '-qc', 'second', r.base)
+  await startWork(r.cwd, 'owner', { ...request, request: 'b', goal: 'Other work' })
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_results BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  assert.throws(() => gate(dir), /no space/)
+  assert.equal(read(dir).gated, undefined)
+  assert.equal(chat.history(conversation)?.filter((x) => x.from === 'result').length, 0)
+  transaction((db) => db.exec('DROP TRIGGER full;UPDATE conversations SET paused=1'))
+  assert.equal(gate(dir).state, 'pass')
+  assert.equal(gate(dir).state, 'pass')
+  assert.deepEqual(chat.work(), [])
+  const results = chat.history(conversation)!.filter((x) => x.from === 'result')
+  assert.equal(results.length, 1)
+  const result = results[0]
+  assert.equal(result.run, run)
+  assert.equal(result.passive, false)
+  assert.equal(result.rationale, rationale)
+  assert.deepEqual(JSON.parse(result.body!), {
+    objective: request.goal,
+    outcome: 'gate_passed',
+    commit,
+    checksPassed: 1,
+  })
+  assert.throws(() => conversations(ws, 'other').history(conversation), /Unknown conversation/)
+  chat.markRead(conversation, result.id)
+  transaction((db) => db.exec('UPDATE conversations SET paused=0'))
+  const restarted = conversations(ws, 'owner')
+  const claim = restarted.claim(conversation)!
+  assert.deepEqual(claim.source, { run, audit: read(dir).gated })
+  assert.equal(claim.body, result.body)
+  restarted.submitting(claim)
+  restarted.accepted(claim)
+  restarted.settle(claim, 'Ready')
+  assert.equal(gate(dir).state, 'pass')
+  assert.deepEqual(chat.work(), [])
+})
+
+test('PR-linked results remain passive, display only a matching PR number and never replay provider text', async (t) => {
+  const { chat, dir, commit, conversation } = await auditedWork(t)
+  edit(dir, (s) => {
+    s.pr = { number: 42, head: commit, title: 'untrusted PR text', url: 'private URL' }
+  })
+  gate(dir)
+  const item = chat.history(conversation)!.at(-1)!
+  assert.equal(item.from, 'result')
+  assert.equal(item.passive, true)
+  assert.equal(item.rationale, null)
+  assert.equal(JSON.parse(item.body!).pr, 42)
+  assert.doesNotMatch(item.body!, /untrusted|private/)
+  assert.deepEqual(chat.work(), [])
+  assert.equal(chat.claim(conversation), undefined)
+  chat.send({ conversation, request: 'user', body: 'Other question' })
+  assert.equal(chat.claim(conversation)!.body, 'Other question')
+})
+
+test('gate withdrawal or source deletion after claim fences the result before submission', async (t) => {
+  const { chat, ws, dir, conversation } = await auditedWork(t)
+  gate(dir)
+  const input = chat.claim(conversation)!
+  const target = edit(dir, (s) => {
+    delete s.gated
+    s.leader.state = 'idle'
+    for (const mail of s.mail) if (mail.to === 'leader') confirm(mail, 'leader')
+    return s.name
+  })
+  assert.throws(() => chat.submitting(input), /stale/)
+  chat.release(input)
+  assert.deepEqual(chat.work(), [])
+  gate(dir)
+  assert.equal(chat.history(conversation)?.filter((x) => x.from === 'result').length, 1)
+  const next = chat.claim(conversation)!
+  assert.equal(next.input, input.input)
+  const signal = new AbortController().signal
+  await storage(ws, { action: 'archive', target }, signal)
+  assert.throws(() => chat.submitting(next), /stale/)
+  await storage(ws, { action: 'delete', target, confirm: true }, signal)
+  assert.throws(() => chat.submitting(next), /stale/)
+  chat.release(next)
+  assert.deepEqual(chat.work(), [])
+  const item = chat.history(conversation)!.at(-1)!
+  assert.equal(item.run, null)
+  assert.equal(item.body, '')
+  assert.throws(() => chat.markRead(conversation, item.id), /Unknown incoming/)
+  assert.deepEqual(
+    query((db) => db.prepare('PRAGMA foreign_key_check').all()),
+    [],
+  )
 })
 
 test('follow-up targets A after B starts; a retry cannot change Run, conversation, body or leader', async (t) => {
@@ -283,7 +439,7 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   const signal = new AbortController().signal
   await storage(ws, { action: 'archive', target }, signal)
   await storage(ws, { action: 'delete', target, confirm: true }, signal)
-  assert.throws(() => chat.submitting(reclaim), /Question removed/)
+  assert.throws(() => chat.submitting(reclaim), /Work input removed/)
   chat.release(reclaim)
   assert.deepEqual(chat.work(), [])
   assert.equal(chat.history(conversation)?.at(-1)?.body, '')

@@ -325,6 +325,8 @@ export interface Leader {
   gate?: string
   error?: string
   userStopped?: boolean
+  /** Explicit owner-facing explanation for one reviewed change, never a transcript. */
+  rationale?: { audit: string; body: string }
   /** The turn a wake was already retried for. */
   preflight?: string
 }
