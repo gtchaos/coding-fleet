@@ -46,8 +46,9 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
     if (item.replyTo) continue
     const linked = item.run ? runs.find((r) => r.run === item.run) : undefined
     const mine = item.from === 'user'
-    const late = busy && mine && !item.phase
-    if (item.phase === 'claimed' || item.phase === 'submitting' || (mine && !item.phase)) busy = true
+    const automation = item.from === 'automation'
+    const late = busy && (mine || automation) && !item.phase
+    if (item.phase === 'claimed' || item.phase === 'submitting' || ((mine || automation) && !item.phase)) busy = true
     const label =
       item.from === 'work'
         ? 'Work'
@@ -57,18 +58,20 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
             ? 'Work result'
             : ''
     const held = item.phase === 'uncertain' || item.phase === 'mismatch'
-    const head = label
-      ? label +
-        ' · ' +
-        (linked?.name ?? item.run ?? 'Removed Run') +
-        (item.question && linked?.questions.some((q) => q.id === item.question) ? ' · /answer' : '')
-      : held
-        ? 'Reply unconfirmed'
-        : item.phase === 'abandoned'
-          ? 'Stopped'
-          : late
-            ? 'You · waiting'
-            : ''
+    const head = automation
+      ? 'Automation · ' + (held ? 'reply unconfirmed' : (item.phase ?? 'queued'))
+      : label
+        ? label +
+          ' · ' +
+          (linked?.name ?? item.run ?? 'Removed Run') +
+          (item.question && linked?.questions.some((q) => q.id === item.question) ? ' · /answer' : '')
+        : held
+          ? 'Reply unconfirmed'
+          : item.phase === 'abandoned'
+            ? 'Stopped'
+            : late
+              ? 'You · waiting'
+              : ''
     blocks.push({
       id: item.id,
       head,
@@ -81,7 +84,7 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
             ? resultText(item)
             : (item.body ?? ''),
       images: item.images,
-      markdown: !mine && !label,
+      markdown: !mine && !automation && !label,
       error: held,
     })
     const reply = replies.get(item.id)
@@ -266,7 +269,11 @@ export function conversationScreen(
     title: saved.title,
     workMode: saved.workMode ?? 'self',
     get queued(): boolean {
-      return !paused && !pending && screen.items.some((i) => i.from === 'user' && (!i.phase || i.phase === 'claimed'))
+      return (
+        !paused &&
+        !pending &&
+        screen.items.some((i) => (i.from === 'user' || i.from === 'automation') && (!i.phase || i.phase === 'claimed'))
+      )
     },
     disconnected: false,
     stream: undefined as LiveStreamState | undefined,

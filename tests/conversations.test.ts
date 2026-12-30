@@ -78,6 +78,116 @@ function project(t: TestContext) {
   return { r, ws, chat, request }
 }
 
+function workersChat(t: TestContext) {
+  const r = stubbedRepo(t)
+  const ws = workspace(r.cwd)
+  const native = { route: 'restricted', storage: 'local' }
+  const chat = conversations(ws, 'owner', native)
+  const self = chat.send(first)
+  assert.throws(() => chat.saveAutomation(self.conversation, 'rule'), /Workers/)
+  update((profile) => {
+    profile.workMode = 'workers'
+  })
+  function open(request: string) {
+    const { conversation } = chat.send({ request, body: 'Begin', options: { workMode: 'workers', permissions: 'ask' } })
+    const turn = chat.claim(conversation)!
+    chat.submitting(turn, request)
+    chat.settle(turn, 'Ready')
+    return conversation
+  }
+  const conversation = open('first-worker')
+  const rule = chat.saveAutomation(conversation, 'Summarize')
+  return { ws, native, chat, conversation, rule, open }
+}
+
+test('manual occurrences share the queue and receipt namespace, with independent claims and same-chat replies', (t) => {
+  const { ws, native, chat, conversation, rule, open } = workersChat(t)
+  const other = open('other-worker')
+  assert.equal(chat.saveAutomation(conversation, 'Summarize'), rule)
+  assert.equal(chat.claim(conversation), undefined)
+  assert.throws(() => chat.runAutomation(other, rule, 'elsewhere'), /Unknown/)
+  assert.throws(() => conversations(ws, 'other', native).automations(conversation), /Unknown/)
+  assert.throws(
+    () => conversations(ws, 'owner', { ...native, storage: 'changed' }).runAutomation(conversation, rule, 'changed'),
+    /route changed/,
+  )
+  const busy = chat.send({ conversation, request: 'manual', body: 'A question' })
+  const active = chat.claim(conversation)!
+  assert.throws(() => chat.runAutomation(conversation, rule, 'manual'), /Request changed/)
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_items WHEN NEW.kind='automation'
+ BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  assert.throws(() => chat.runAutomation(conversation, rule, 'occurrence'), /no space/)
+  transaction((db) => db.exec('DROP TRIGGER full'))
+  const receipt = chat.runAutomation(conversation, rule, 'occurrence')
+  assert.throws(() => chat.send({ conversation, request: 'occurrence', body: 'Summarize' }), /Request changed/)
+  assert.equal(chat.claim(conversation), undefined)
+  assert.equal(chat.automations(conversation)[0].latest?.phase, 'queued')
+  assert.equal(busy.input, active.input)
+  chat.submitting(active, 'first-worker')
+  chat.settle(active, 'Answer')
+  const reopened = conversations(ws, 'owner', native)
+  assert.deepEqual(reopened.runAutomation(conversation, rule, 'occurrence'), receipt)
+  const turn = reopened.claim(conversation)!
+  assert.equal(turn.input, receipt.input)
+  assert.equal(turn.automation, rule)
+  assert.match(conversationPrompt(turn), /Manual automation.*\nSummarize/)
+  reopened.submitting(turn, 'first-worker')
+  reopened.revokeAutomation(conversation, rule)
+  const reply = reopened.settle(turn, 'Report')
+  assert.equal(reopened.settle(turn, 'Report'), reply)
+  assert.deepEqual(reopened.runAutomation(conversation, rule, 'occurrence'), receipt)
+  assert.deepEqual(
+    reopened
+      .history(conversation)!
+      .filter((i) => i.replyTo === receipt.input)
+      .map((i) => i.id),
+    [reply],
+  )
+  assert.equal(reopened.claim(conversation), undefined)
+  assert.deepEqual(reopened.linked(conversation).runs, [])
+})
+
+test('revocation fences queued and claimed occurrences without blocking human input or reviving old IDs', (t) => {
+  const { chat, conversation, rule } = workersChat(t)
+  chat.runAutomation(conversation, rule, 'first-try')
+  const claimed = chat.claim(conversation)!
+  chat.runAutomation(conversation, rule, 'second-try')
+  const next = chat.send({ conversation, request: 'followup', body: 'Still here' })
+  chat.revokeAutomation(conversation, rule)
+  assert.throws(() => chat.submitting(claimed, 'first-worker'), /revoked/)
+  chat.release(claimed)
+  const replacement = chat.saveAutomation(conversation, 'Summarize')
+  assert.notEqual(replacement, rule)
+  assert.throws(() => chat.runAutomation(conversation, rule, 'again'), /revoked/)
+  assert.throws(() => chat.runAutomation(conversation, replacement, 'first-try'), /Request changed/)
+  assert.deepEqual(
+    chat
+      .history(conversation)!
+      .filter((i) => i.from === 'automation')
+      .map((i) => i.phase),
+    ['cancelled', 'cancelled'],
+  )
+  assert.equal(chat.claim(conversation)?.input, next.input)
+})
+
+test('restoring a profile retires manual grants and preserves spent occurrence keys', async (t) => {
+  const { chat, conversation, rule } = workersChat(t)
+  const queued = chat.runAutomation(conversation, rule, 'pending')
+  const copy = await snapshot('manual')
+  assert.ok(copy)
+  chat.runAutomation(conversation, rule, 'later')
+  chat.revokeAutomation(conversation, rule)
+  await restore(copy.id, new AbortController().signal)
+  assert.deepEqual(chat.automations(conversation), [])
+  chat.resume(conversation)
+  assert.equal(chat.claim(conversation), undefined)
+  assert.deepEqual(chat.runAutomation(conversation, rule, 'pending'), queued)
+  assert.throws(() => chat.runAutomation(conversation, rule, 'later'), /removed by a restore/)
+  assert.throws(() => chat.runAutomation(conversation, rule, 'fresh'), /revoked/)
+})
+
 test('only explicitly reading an incoming item advances the owner across restarts and late windows', (t) => {
   const { ws, chat } = setup(t)
   const { conversation, input } = chat.send(first)

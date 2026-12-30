@@ -80,6 +80,7 @@ export function commandHandlers(
     const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
       mode: ui.startsConversation,
+      automation: ui.thread?.workMode === 'workers' && !ui.thread.disconnected,
       work: !!ui.thread,
       follow: !!ui.thread,
       answer: !!ui.thread,

@@ -455,7 +455,7 @@ test('a retained reader and writer recheck the profile version at every transact
     send('before')
     assert.deepEqual(inspect(), ['before'])
     assert.equal(version(), schemaVersion)
-    for (const unsupported of [1, 2, 3, 4, 5, 6, 999]) {
+    for (const unsupported of [1, 2, 3, 4, 5, 6, 7, 999]) {
       other.exec('PRAGMA user_version=' + unsupported)
       assert.throws(inspect, /Unknown Fleet database version/)
       assert.throws(

@@ -8,6 +8,8 @@
 
 **Keep everything needed to execute and settle a turn in `orchestration.db`.** This revises the [two-file proposal](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8186455460). The [unread-input race](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8188932508) is a reason to put the queue and the attempt in one transaction, not to introduce a second verdict on a worker's pass.
 
+**Manual automation in schema v8.** Use a fresh profile. Refuse earlier databases before writing and keep snapshots with their matching version. The `automations` table stores each immutable instruction once with its Conversation and revocation flag. One `conversation_items` row records an admitted occurrence, its request key and its position in the ordinary queue. A composite foreign key fixes the destination. The existing attempt and reply record the outcome. Restore pauses Conversations and revokes every saved rule in the same transaction, so an older snapshot cannot reauthorize a rule.
+
 **Work modes in schema v7.** Store the profile preference and pin the expected Self or Workers mode in the transaction accepting the first input. Record a structured proposal with its reply. A proposal has no launch authority. Refuse older databases and snapshots without modifying them.
 
 **Conversation settings in schema v6.** The first input pins its permission policy and timeout. Save an explicit change to the profile default in that transaction. Reject a stale default before accepting input. A title can change without changing the opening message or its receipt. Use a fresh profile and leave all older databases and snapshots untouched.

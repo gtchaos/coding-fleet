@@ -22,6 +22,16 @@ To delegate from an existing Conversation, use `/work GOAL`. Review the checkout
 
 In a blank chat, `/mode self` lets the native agent work under its own permissions. This is the default. With the Claude CLI selected in a committed Git repository, `/mode workers` limits the chat agent to inspection and structured proposals. Review the latest proposal with `/work`. Only a confirmed objective starts a Run. Other adapters and plain folders require an explicit switch to Self. Fleet saves the mode across projects and pins it on the first send. Changing it leaves existing sessions alone. Native terminals remain independent.
 
+### Manual automation
+
+In an existing Workers chat, type `/automation Summarize the open decisions in this chat`. Review the instruction and choose **Save rule**. Nothing runs yet.
+
+Enter `/automation`, choose the rule and review **Run once**. The default is **Cancel**. Each confirmed run queues a separate turn behind any current reply. Claude can use the full session and read project files. The answer appears in this chat. A rule cannot start a Run, edit files or publish changes.
+
+The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A turn already submitted can finish. Use Esc to stop the active reply. Restoring a snapshot disables all saved rules. Save a new rule to use it again.
+
+### Team tasks
+
 For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new GOAL`. Earlier chats remain available as conversations.
 
 > /new Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
@@ -75,6 +85,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
+| `/automation [instruction]` | Save a manual rule in this Workers chat, or choose a rule to review, run once or revoke. |
 | `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
 | `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
 | `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |

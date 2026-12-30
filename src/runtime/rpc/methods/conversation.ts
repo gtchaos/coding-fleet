@@ -186,6 +186,31 @@ export async function conversationRequest(
     wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
   }
   switch (a.op) {
+    case 'automations':
+    case 'saveAutomation':
+    case 'runAutomation':
+    case 'revokeAutomation': {
+      const binding = bound(store, a.conversation, a.storage)
+      need(binding.route && binding.storage, 'Unknown agent')
+      const target = conversations(ws, localOwner, { route: binding.route, storage: binding.storage })
+      if (a.op === 'automations') return { value: target.automations(a.conversation) }
+      if (a.op === 'revokeAutomation') {
+        target.revokeAutomation(a.conversation, a.automation)
+        return { value: null }
+      }
+      const agent = savedRoute(binding.route)
+      requireWorkers(agent)
+      requireProject(ws)
+      const allowed = vendorList(a.vendors)
+      need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
+      if (a.op === 'saveAutomation') return { value: target.saveAutomation(a.conversation, a.instruction) }
+      need(env, 'Missing caller environment')
+      const access = stateAccess(ws.home)
+      need(access === 'ok', access + '. Run fleet doctor.')
+      const receipt = target.runAutomation(a.conversation, a.automation, a.request)
+      rouse(receipt.conversation)
+      return { value: receipt }
+    }
     case 'mode': {
       need(a.mode === 'self' || a.mode === 'workers', 'Invalid work mode')
       if (a.mode === 'workers') {

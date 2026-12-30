@@ -68,6 +68,7 @@ function verify(db: DatabaseSync) {
     'worker_dispatches',
     'task_dependencies',
     'conversations',
+    'automations',
     'conversation_items',
     'conversation_images',
     'conversation_results',
@@ -376,6 +377,7 @@ export async function restore(id: string, signal: AbortSignal) {
         'discarded_requests',
         'retired_revisions',
         'conversations',
+        'automations',
         'conversation_items',
         'conversation_images',
         'conversation_results',
@@ -413,6 +415,8 @@ export async function restore(id: string, signal: AbortSignal) {
       // Keep the original route for receipt matching, never its native session:
       // it may hold later turns than the snapshot. The owner resumes each one.
       db.exec('UPDATE conversations SET paused=1,session=NULL')
+      // Neither resuming a chat nor restoring an older grant may reauthorize a rule.
+      db.exec('UPDATE automations SET revoked=1')
       // Item sequences order the timeline and the read position. Never reuse one.
       if (table(db, 'conversation_items', 'saved'))
         db.exec(`INSERT INTO main.sqlite_sequence(name,seq)

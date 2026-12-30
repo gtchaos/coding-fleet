@@ -4,13 +4,14 @@ import { operate } from '../../runtime/jobs/client.ts'
 import type { LinkedWork } from '../../store/db/conversations.ts'
 import { confirmAction } from '../agent-controls.ts'
 import { clean, prose } from '../format.ts'
+import { automationMenu } from './automations.ts'
 import { progress } from './conversations.ts'
 import type { Host, Runtime } from './host.ts'
 import type { runSession } from './run.ts'
 import type { DashboardState } from './state.ts'
 import type { pendingWork } from './work.ts'
 
-type Action = 'work' | 'follow' | 'answer' | 'fix'
+type Action = 'automation' | 'work' | 'follow' | 'answer' | 'fix'
 type Target = { run: LinkedWork; question?: { id: string; body: string } }
 
 export function linkedCommands(
@@ -23,11 +24,13 @@ export function linkedCommands(
   const client = session.client
   function choose(action: Action, body: string, proposalId?: string) {
     const thread = ui.thread
-    if (!thread || thread.disconnected) throw Error('Open a conversation first')
+    if (!thread) throw Error('Open a conversation first')
     const id = thread.id
     const ticket = ui.inputSequence
     function check() {
-      if (thread !== ui.thread || thread?.disconnected) throw Error('Conversation changed. Choose the target again.')
+      if (thread !== ui.thread) throw Error('Conversation changed. Choose the target again.')
+      // /resume draws history before watch admission. Check the connection inside the queue.
+      if (thread?.disconnected) throw Error('Conversation disconnected · reopen with /resume')
     }
     function confirm(title: string, detail: string, label: string, send: () => Promise<string>) {
       // The editor dock does not scroll. Require review of each page before
@@ -102,6 +105,17 @@ export function linkedCommands(
     }
     work.queue(async () => {
       check()
+      if (action === 'automation') {
+        if (thread.workMode !== 'workers')
+          throw Error('Use /mode workers in a blank chat with Claude, then send a message first.')
+        return automationMenu(client, id, thread.title, body, {
+          show,
+          draw,
+          confirm,
+          check,
+          current: () => ticket === ui.inputSequence,
+        })
+      }
       if (action === 'work' && body) {
         const plan = await client.workPlan(id, proposalId)
         if (ticket !== ui.inputSequence) return
@@ -176,6 +190,7 @@ export function linkedCommands(
     })
   }
   return {
+    automation: (body: string) => choose('automation', body),
     work: (body: string) => choose('work', body),
     follow: (body: string) => choose('follow', body),
     answer: (body: string) => choose('answer', body),

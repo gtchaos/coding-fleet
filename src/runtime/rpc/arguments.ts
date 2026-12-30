@@ -31,6 +31,10 @@ export type MailboxArgs = {
 
 type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
+  | ({ op: 'automations' } & Bound)
+  | ({ op: 'saveAutomation'; instruction: string; vendors?: string } & Bound)
+  | ({ op: 'runAutomation'; automation: string; request: string; vendors?: string } & Bound)
+  | ({ op: 'revokeAutomation'; automation: string } & Bound)
   | { op: 'mode'; mode: import('../../store/settings.ts').WorkMode; agent?: Route }
   | ({ op: 'workPlan'; request: string } & Bound)
   | ({ op: 'startWork'; request: string; goal: string; base: string; vendors?: string } & Bound)

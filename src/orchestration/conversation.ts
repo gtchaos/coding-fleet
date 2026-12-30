@@ -7,7 +7,7 @@ import { type LiveHooks, stopGrace } from '../agents/stream.ts'
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
 import { autoAllow } from '../governance/approval.ts'
 import { need } from '../governance/git.ts'
-import { conversations, SessionConflict } from '../store/db/conversations.ts'
+import { AutomationRevoked, conversations, SessionConflict } from '../store/db/conversations.ts'
 import { databaseFile } from '../store/db/orchestration-connection.ts'
 import type { workspace } from '../store/workspace.ts'
 import type { Attempt, Route } from '../types.ts'
@@ -320,7 +320,8 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       store.submitting(claim, live.sessionId ?? live.requestedId)
       opened(live)
     } catch (error) {
-      if (stopped()) failed(conversation, () => store.stop(claim, 'claimed'), new TurnStopped())
+      if (stopped() || error instanceof AutomationRevoked)
+        failed(conversation, () => store.stop(claim, 'claimed'), new TurnStopped())
       // No prompt crossed the wire. An existing session can still answer queued text, even without resume.
       if (error instanceof UnsupportedImages)
         failed(conversation, () => store.stop(claim, 'claimed'), error, !!claim.session)
@@ -404,7 +405,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     const persist = () => {
       let reply
       try {
-        reply = store.settle(claim, body, tokens, confirmed, result.proposal)
+        reply = store.settle(claim, body, tokens, confirmed, claim.automation ? false : result.proposal)
       } catch (error) {
         if (error instanceof SessionConflict) failed(conversation, () => store.hold(claim, 'mismatch'), error)
         throw error
@@ -474,7 +475,16 @@ export function savedRoute(route: string) {
 // labelled as data: where it came from on one line, what it says on the next.
 // A result is stored as JSON and goes in as stored, so nothing here can fail
 // and nothing in the content can replace its origin.
-export function conversationPrompt({ body, source }: { body: string; source?: { run: string; audit?: string } }) {
+export function conversationPrompt({
+  body,
+  source,
+  automation,
+}: {
+  body: string
+  source?: { run: string; audit?: string }
+  automation?: string
+}) {
+  if (automation) return 'Manual automation. Answer in this chat without starting work or making changes.\n' + body
   if (!source) return body
   const [label, content] = source.audit
     ? ['Historical work result. Do not infer a rationale or publication.', body]

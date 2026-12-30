@@ -13,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
-import { conversationBinding, conversationHost } from '../src/orchestration/conversation.ts'
+import { conversationBinding, conversationHost, TurnStopped } from '../src/orchestration/conversation.ts'
 import { conversationClient } from '../src/runtime/rpc/conversation.ts'
 import { sessionChannel } from '../src/runtime/rpc/session.ts'
 import { conversations } from '../src/store/db/conversations.ts'
@@ -649,6 +649,7 @@ test('only a person at this workspace reaches a conversation', { timeout: 60000 
     })
     const agentSide = conversationClient(workspace(r.cwd))
     await assert.rejects(agentSide.answer(conversation, 'attempt', 'request', 0), /Only a user/)
+    await assert.rejects(agentSide.runAutomation(conversation, 'rule'), /Only a user/)
     await assert.rejects(agentSide.list(), /Only a user/)
     await assert.rejects(agentSide.send('Hi', { conversation }, 'agent'), /Only a user/)
     await assert.rejects(
@@ -1390,8 +1391,8 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.equal((await client.history(conversation)).items.filter((item) => item.from === 'work').length, 2)
 })
 
-test('Workers pins a restricted chat across mode changes and only a structured reply proposes work', async (t) => {
-  const { r, agent } = setup(t)
+async function workersRuntime(t: TestContext) {
+  const { r, agent, turns } = setup(t)
   const flags = path.join(r.tmp, 'flags')
   r.stub(
     'claude',
@@ -1406,7 +1407,9 @@ test('Workers pins a restricted chat across mode changes and only a structured r
    if(m.response?.response?.behavior!=='deny')process.exit(3)
    return send({type:'result',session_id,result:'not the objective',structured_output:{kind:'work',body:'Add validation'}})
  }
+ require('fs').appendFileSync(${JSON.stringify(turns)},JSON.stringify(m.message.content)+'\\n')
  send({type:'system',subtype:'init',session_id})
+ if(m.message.content.startsWith('Manual automation.'))return send({type:'result',session_id,structured_output:{kind:'work',body:'Automation report'}})
  if(m.message.content==='Edit')return send({type:'control_request',request_id:'try',request:{subtype:'can_use_tool',tool_name:'Write',input:{}}})
  if(m.message.content==='Plain')return send({type:'result',session_id,result:'{"kind":"work","body":"fake"}'})
  send({type:'result',session_id,structured_output:{kind:'answer',body:'/work pretend'}})
@@ -1429,8 +1432,13 @@ test('Workers pins a restricted chat across mode changes and only a structured r
   const ws = workspace(r.cwd)
   const client = conversationClient(ws)
   const saved = conversations(ws, 'owner')
-  await assert.rejects(client.mode('workers', agent), /Claude/)
   await client.mode('workers', claude)
+  return { r, agent, client, claude, flags, turns, ws, saved }
+}
+
+test('Workers pins a restricted chat across mode changes and only a structured reply proposes work', async (t) => {
+  const { agent, client, claude, flags, saved } = await workersRuntime(t)
+  await assert.rejects(client.mode('workers', agent), /Claude/)
   await assert.rejects(client.send('stale', { agent: claude }), /mode changed/)
   const options = { workMode: 'workers', permissions: 'ask' } as const
   await assert.rejects(client.send('bad', { agent, options }), /Claude/)
@@ -1459,6 +1467,121 @@ test('Workers pins a restricted chat across mode changes and only a structured r
   await client.send('Plain', { conversation })
   await until(() => saved.list()[0]?.state === 'uncertain', 'unstructured output held')
   assert.deepEqual((await client.linked(conversation)).runs, [])
+})
+
+test('manual automation retries deliver one labelled Workers turn and no work proposal', async (t) => {
+  const { client, claude, turns, ws, saved } = await workersRuntime(t)
+  const { conversation } = await client.send('Hello', {
+    agent: claude,
+    options: { permissions: 'ask', workMode: 'workers' },
+  })
+  const id = await client.saveAutomation(conversation, 'Summarize')
+  await assert.rejects(conversationClient(ws, 'openai').runAutomation(conversation, id), /outside authorized vendors/)
+  const run = () => client.runAutomation(conversation, id, 'one')
+  const [receipt, retry] = await Promise.all([run(), run()])
+  assert.deepEqual(receipt, retry)
+  await until(() => saved.history(conversation)?.length === 4, 'manual reply')
+  assert.deepEqual(await conversationClient(ws).runAutomation(conversation, id, 'one'), receipt)
+  const items = saved.history(conversation)!
+  assert.equal(items.find((item) => item.id === receipt.input)?.from, 'automation')
+  const reply = items.find((item) => item.replyTo === receipt.input)
+  assert.equal(reply?.body, 'Automation report')
+  assert.equal(reply?.proposal, undefined)
+  assert.deepEqual((await client.automations(conversation))[0].latest, { input: receipt.input, phase: 'settled' })
+  assert.deepEqual((await client.linked(conversation)).runs, [])
+  await client.revokeAutomation(conversation, id)
+  await assert.rejects(client.runAutomation(conversation, id), /revoked/)
+  const sent = fs
+    .readFileSync(turns, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.equal(sent.length, 2)
+  assert.match(sent[1], /^Manual automation\..*\nSummarize$/)
+})
+
+test('revoking a claimed automation before submission keeps the next human turn deliverable', async (t) => {
+  const { ws, claude, turns } = await workersRuntime(t)
+  const host = conversationHost(ws, 'owner', claude)
+  const store = conversations(ws, 'owner', conversationBinding(claude))
+  const { conversation } = host.send({
+    request: 'hello',
+    body: 'Hello',
+    options: { workMode: 'workers', permissions: 'ask' },
+  })
+  t.after(() => host.close(conversation))
+  await host.turn(conversation)
+  const id = store.saveAutomation(conversation, 'Never send this')
+  store.runAutomation(conversation, id, 'cancel')
+  const next = host.send({ conversation, request: 'next', body: 'Next' })
+  // turn claims synchronously and waits for the live session before submitting.
+  const pending = host.turn(conversation)
+  assert.equal(host.work()[0].phase, 'claimed')
+  store.revokeAutomation(conversation, id)
+  await assert.rejects(pending, TurnStopped)
+  await host.turn(conversation)
+  assert.equal(host.history(conversation)?.at(-1)?.replyTo, next.input)
+  assert.deepEqual(
+    fs
+      .readFileSync(turns, 'utf8')
+      .trim()
+      .split('\n')
+      .map((s) => JSON.parse(s)),
+    ['Hello', 'Next'],
+  )
+})
+
+test('the terminal saves, reviews, runs and revokes a manual automation in its Workers chat', {
+  skip: !typesKeys,
+  timeout: 45000,
+}, async (t) => {
+  const { r, client, claude, saved } = await workersRuntime(t)
+  const { conversation } = await client.send('Hello', {
+    agent: claude,
+    options: { permissions: 'ask', workMode: 'workers' },
+  })
+  await until(() => saved.history(conversation)?.length === 2, 'opening reply')
+  const screen = openScreen('node "' + cli + '"', 110, 28, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm' },
+  })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('/resume\r')
+  await screen.see('Open a conversation')
+  screen.type('\r')
+  await screen.see('/work pretend')
+  screen.type('/automation Summarize the decision\r')
+  await screen.see('Save manual automation?')
+  await screen.see('full session')
+  screen.type('2\r')
+  await screen.see('Rule saved')
+  assert.equal(saved.history(conversation)?.length, 2)
+  async function choose() {
+    screen.type('/automation\r')
+    await screen.see('Manual automations')
+    screen.type('\r')
+    await screen.see('Revoke rule')
+  }
+  await choose()
+  screen.type('\r')
+  await screen.see('Run automation once?')
+  screen.type('\r')
+  await screen.see('Ask Fleet anything')
+  assert.equal(saved.history(conversation)?.length, 2)
+  await choose()
+  screen.type('\r')
+  await screen.see('Run automation once?')
+  screen.type('2\r')
+  await screen.see('Automation report')
+  await screen.see('Automation · settled')
+  await choose()
+  screen.type('2\r')
+  await screen.see('Revoke automation?')
+  screen.type('2\r')
+  await screen.see('Automation revoked')
+  assert.deepEqual(await client.automations(conversation), [])
+  assert.equal(saved.history(conversation)?.length, 4)
 })
 
 test('the dashboard confirms a linked goal and stays on the original chat', {
