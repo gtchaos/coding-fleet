@@ -29,6 +29,34 @@ function setup(t: TestContext) {
 
 const first = { request: 'start', body: 'What changed?\nGive me the details.' }
 
+test('conversation summaries use the opening line, current turn and last item time', (t) => {
+  const { chat } = setup(t)
+  const { conversation, input } = chat.send(first)
+  const summary = () => chat.list()[0]
+  transaction((db) =>
+    db.prepare('UPDATE conversation_items SET created_at=? WHERE id=?').run('2025-05-04 06:07:08', input),
+  )
+  assert.equal(summary().title, 'What changed?')
+  assert.equal(summary().state, 'queued')
+  assert.equal(summary().updatedAt, '2025-05-04T06:07:08Z')
+  const turn = chat.claim(conversation)!
+  assert.equal(summary().state, 'running')
+  chat.submitting(turn)
+  chat.accepted(turn)
+  chat.send({ conversation, request: 'later', body: 'Later' })
+  assert.equal(summary().state, 'running')
+  const reply = chat.settle(turn, 'Answer')
+  assert.equal(summary().state, 'queued')
+  const items = chat.history(conversation)!
+  assert.equal(items[0].createdAt, '2025-05-04T06:07:08Z')
+  assert.equal(items.at(-1)?.id, reply)
+  assert.equal(summary().updatedAt, items.at(-1)?.createdAt)
+  const next = chat.claim(conversation)!
+  chat.stop(next, 'claimed')
+  assert.equal(summary().state, 'idle')
+  assert.equal(summary().title, 'What changed?')
+})
+
 function stubbedRepo(t: TestContext) {
   const r = repo(t)
   const previous = process.env.PATH
@@ -150,6 +178,7 @@ test('restore returns conversations to the snapshot, paused, and nothing sent or
   )
   restored.release(restored.claim(conversation)!)
   // Resuming one conversation leaves the others paused. An input that never ran still does.
+  assert.equal(restored.list().find((row) => row.conversation === quiet.conversation)?.state, 'paused')
   assert.throws(() => restored.claim(quiet.conversation), /paused/)
   restored.resume(quiet.conversation)
   const untouched = restored.claim(quiet.conversation)!
@@ -191,6 +220,7 @@ test('an active or uncertain chat turn is never a recovery point; abandoning it 
   chat.hold(input, 'uncertain')
   await check()
   assert.equal(chat.work()[0]?.phase, 'uncertain')
+  assert.equal(chat.list()[0].state, 'uncertain')
   const next = chat.send({ conversation, request: 'next', body: 'Next' })
   assert.equal(chat.claim(conversation), undefined)
   const elsewhere = chat.send({ request: 'elsewhere', body: 'Another chat' }).conversation
@@ -224,6 +254,7 @@ test('an active or uncertain chat turn is never a recovery point; abandoning it 
   assert.throws(() => chat.abandon(turn), /wrong phase/)
   chat.hold(turn, 'mismatch')
   assert.deepEqual(chat.held(), [{ conversation, attempt: turn.attempt, phase: 'mismatch' }])
+  assert.equal(chat.list().find((row) => row.conversation === conversation)?.state, 'mismatch')
   chat.abandon(turn)
   assert.deepEqual(chat.work(), [])
   assert.deepEqual(
@@ -544,6 +575,7 @@ test('a linked leader queues one attributed owner question; answering it targets
   assert.deepEqual(history.at(-2), {
     from: 'leader',
     id: history.at(-2)?.id,
+    createdAt: history.at(-2)?.createdAt,
     run,
     question,
     body: 'Which API?',
@@ -801,13 +833,15 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   const reply = chat.settle(turn, answer)
   assert.equal(chat.settle(turn, answer), reply)
   assert.throws(() => chat.settle(turn, 'changed'), /Reply changed/)
+  const [sent, answered] = chat.history(receipt.conversation)!
+  assert.equal(chat.list()[0].updatedAt, answered.createdAt)
   assert.deepEqual(await child('[chat.work(),chat.history(receipt.conversation),chat.claim(receipt.conversation)]'), {
     receipt,
     result: [
       [],
       [
-        { id: receipt.input, from: 'user', body: first.body, phase: 'settled' },
-        { id: reply, from: 'agent', body: answer },
+        { id: receipt.input, createdAt: sent.createdAt, from: 'user', body: first.body, phase: 'settled' },
+        { id: reply, createdAt: answered.createdAt, from: 'agent', body: answer },
       ],
       null,
     ],

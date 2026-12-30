@@ -29,10 +29,13 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
   // environment, which the Runtime does not share, so each request that may start a turn says where.
   const routes = new Map<string, string>()
   async function storage(conversation: string) {
-    if (!routes.has(conversation))
-      for (const saved of (await list()).conversations) if (saved.route) routes.set(saved.conversation, saved.route)
-    const route = routes.get(conversation)
-    need(route, 'Unknown conversation')
+    let route = routes.get(conversation)
+    if (!route) {
+      const saved = (await call({ op: 'binding', conversation })) as ReturnType<Store['binding']>
+      need(saved.route, 'Unknown conversation')
+      route = saved.route
+      routes.set(conversation, route)
+    }
     return conversationBinding(savedRoute(route)).storage
   }
   return {

@@ -35,10 +35,8 @@ const tell = (event: ConversationEvent, sent = () => {}) => {
 
 function host(root: string, owner: string, conversation: string) {
   const ws = workspace(root)
-  const saved = conversations(ws, owner)
-    .list()
-    .find((item) => item.conversation === conversation)
-  need(saved?.route, 'Unknown conversation')
+  const saved = conversations(ws, owner).binding(conversation)
+  need(saved.route, 'Unknown conversation')
   const agent = savedRoute(saved.route)
   // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.
   need(conversationBinding(agent).storage === saved.storage, otherStorage)

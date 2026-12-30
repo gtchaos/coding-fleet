@@ -39,13 +39,43 @@ const currentResult = `EXISTS (
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})`
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result') AND ${eligible}`
+const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,
+const timeline = `SELECT i.id,i.kind,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,
   coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
   FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
   LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id
   LEFT JOIN conversation_attempts a ON i.kind!='reply' AND a.id=i.attempt_id`
+
+export interface ConversationItem {
+  id: string
+  createdAt: string
+  from: 'user' | 'agent' | 'work' | 'leader' | 'result'
+  body?: string
+  phase?: string
+  run?: string | null
+  question?: string | null
+  audit?: string | null
+  rationale?: string | null
+  passive?: boolean
+}
+
+export interface ConversationSummary {
+  conversation: string
+  route?: string
+  storage?: string
+  paused: boolean
+  opening: string
+  title: string
+  updatedAt: string
+  state: 'queued' | 'running' | 'idle' | 'uncertain' | 'mismatch' | 'paused'
+}
+
+// SQLite datetime('now') records UTC without a zone.
+function itemTime(value: unknown) {
+  return String(value).replace(' ', 'T') + 'Z'
+}
 
 export interface WorkOrigin {
   scope: string
@@ -270,8 +300,7 @@ export function conversations(
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
       WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
-      AND (a.id IS NOT NULL OR (c.paused=0 AND EXISTS
-        (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})))`)
+      AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput}))`)
           .all(scope, owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
@@ -372,23 +401,44 @@ export function conversations(
   // needs no route, or a turn fenced after a change of model could not be found.
   // The owner's conversations in this workspace, the latest activity first.
   // Each keeps the route it was started on, whichever route the caller has now.
-  function list() {
+  function list(): ConversationSummary[] {
     checkWorkspace()
     return (
       query((db) =>
         db
-          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,
-      (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first') AS opening,
-      (SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id) AS latest
-      FROM conversations c WHERE c.workspace=? AND c.owner=? ORDER BY latest DESC`)
+          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,a.phase,last.created_at,
+      (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first' ORDER BY sequence LIMIT 1) AS opening,
+      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
+      FROM conversations c
+      JOIN conversation_items last ON last.sequence=(
+        SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
+      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
+      WHERE c.workspace=? AND c.owner=? ORDER BY last.sequence DESC`)
           .all(scope, owner)
-          .map((row) => ({
-            conversation: String(row.id),
-            route: row.route === null ? undefined : String(row.route),
-            storage: row.native_scope === null ? undefined : String(row.native_scope),
-            paused: row.paused !== 0,
-            opening: String(row.opening ?? ''),
-          })),
+          .map((row): ConversationSummary => {
+            const opening = String(row.opening ?? '')
+            const paused = row.paused !== 0
+            let state: ConversationSummary['state']
+            if (row.phase === 'uncertain' || row.phase === 'mismatch') state = row.phase
+            else if (row.phase) state = 'running'
+            else if (paused) state = 'paused'
+            else state = row.queued ? 'queued' : 'idle'
+            return {
+              conversation: String(row.id),
+              route: row.route === null ? undefined : String(row.route),
+              storage: row.native_scope === null ? undefined : String(row.native_scope),
+              paused,
+              opening,
+              title: opening
+                .trim()
+                .split(/[\r\n]/, 1)[0]
+                .trim()
+                .slice(0, 180)
+                .toWellFormed(),
+              updatedAt: itemTime(row.created_at),
+              state,
+            }
+          }),
       ) ?? []
     )
   }
@@ -512,33 +562,51 @@ export function conversations(
         ORDER BY i.sequence DESC LIMIT ?`)
         .all(conversation, end, limit)
         .reverse()
-        .map((row) => {
-          const id = String(row.id),
-            body = String(row.body),
+        .map((row): ConversationItem => {
+          const item = { id: String(row.id), createdAt: itemTime(row.created_at) }
+          const body = String(row.body),
             run = row.run_id === null ? null : String(row.run_id)
           // An input reports how far its turn got. A queued input has none yet.
           const phase = row.phase === null ? undefined : String(row.phase)
-          if (row.kind === 'work') return { id, from: 'work', run }
-          if (row.kind === 'question') return { id, from: 'leader', run, question: row.message_id, body, phase }
+          if (row.kind === 'work') return { ...item, from: 'work', run }
+          if (row.kind === 'question')
+            return {
+              ...item,
+              from: 'leader',
+              run,
+              question: row.message_id === null ? null : String(row.message_id),
+              body,
+              phase,
+            }
           if (row.kind === 'result')
             return {
-              id,
+              ...item,
               from: 'result',
               run,
-              audit: row.audit_id,
+              audit: row.audit_id === null ? null : String(row.audit_id),
               body,
-              rationale: row.rationale,
+              rationale: row.rationale === null ? null : String(row.rationale),
               passive: row.passive !== 0,
               phase,
             }
-          if (row.kind === 'reply') return { id, from: 'agent', body }
-          return { id, from: 'user', body, phase }
+          if (row.kind === 'reply') return { ...item, from: 'agent', body }
+          return { ...item, from: 'user', body, phase }
         })
     })
   }
 
   return {
     send,
+    binding(conversation: unknown) {
+      checkWorkspace()
+      need(text(conversation), 'Unknown conversation')
+      const row = query((db) => access(db, scope, owner, conversation))
+      need(row, 'Unknown conversation')
+      return {
+        route: row.route === null ? undefined : String(row.route),
+        storage: row.native_scope === null ? undefined : String(row.native_scope),
+      }
+    },
     origin,
     follow,
     history,
