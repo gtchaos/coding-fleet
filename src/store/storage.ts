@@ -168,7 +168,7 @@ export async function storage(ws: Workspace, args: Fields, signal: AbortSignal) 
         ...backupStatus(),
       }
     case 'backup':
-      return snapshot('manual')
+      return snapshot('manual', signal)
     case 'backups':
       return backups()
     case 'restore':
