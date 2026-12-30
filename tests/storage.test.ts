@@ -5,7 +5,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { repo, cli, openScreen, typesKeys } from './helpers.ts'
 import { settings, update } from '../src/store/settings.ts'
-import { backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
+import { automaticBackup, backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
 import { databaseFile, transaction } from '../src/store/db/orchestration-connection.ts'
 import { watch, leave } from '../src/store/presence.ts'
 import { managedLeader, edit } from '../src/store/store.ts'
@@ -93,6 +93,22 @@ test('foreign SQLite imports are scoped read-only transcripts without decisions,
   dest.call('storage', 'delete', id, '--confirm')
   assert.deepEqual(dest.call('storage', 'imported'), [])
 })
+test('a manual backup during automatic maintenance still makes its own snapshot', async (t) => {
+  repo(t)
+  transaction(() => {})
+  automaticBackup()
+  const requested = snapshot('manual')
+  const cancel = new AbortController()
+  const waiting = snapshot('manual', cancel.signal)
+  cancel.abort()
+  const [manual] = await Promise.all([requested, assert.rejects(waiting, { name: 'AbortError' })])
+  assert.ok(manual)
+  assert.match(manual.id, /^manual-/)
+  const copies = backups()
+  assert.equal(copies.length, 2)
+  assert.ok(copies.some((b) => b.id.startsWith('auto-')))
+})
+
 test('daily backup rotation keeps seven generations plus manual copies and refuses foreign databases', async (t) => {
   repo(t)
   transaction(() => {})

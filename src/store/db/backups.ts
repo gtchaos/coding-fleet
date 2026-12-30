@@ -116,7 +116,12 @@ export function openSnapshot(file: string) {
 }
 
 const day = 86400000
-export async function snapshot(kind: 'auto' | 'manual' | 'safety') {
+let automaticInFlight: Promise<void> | undefined
+export async function snapshot(kind: 'auto' | 'manual' | 'safety', signal?: AbortSignal) {
+  // A manual request can arrive during the Runtime's startup backup.
+  // Wait only for our own scheduled backup, then take a fresh copy under the normal lock.
+  if (kind === 'manual' && automaticInFlight) await automaticInFlight
+  signal?.throwIfAborted()
   need(
     query(() => true),
     'No Fleet database yet',
@@ -196,16 +201,20 @@ function due() {
 let nextCheck = 0
 let lastError = ''
 export function automaticBackup() {
-  if (Date.now() < nextCheck || !fs.existsSync(databaseFile())) return
+  if (automaticInFlight || Date.now() < nextCheck || !fs.existsSync(databaseFile())) return
   nextCheck = Date.now() + 60000
-  void snapshot('auto').then(
-    () => {
-      lastError = ''
-    },
-    (e) => {
-      lastError = String(e)
-    },
-  )
+  automaticInFlight = snapshot('auto')
+    .then(
+      () => {
+        lastError = ''
+      },
+      (e) => {
+        lastError = String(e)
+      },
+    )
+    .finally(() => {
+      automaticInFlight = undefined
+    })
 }
 export function backupStatus() {
   const list = backups()
