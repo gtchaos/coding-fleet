@@ -356,6 +356,26 @@ export function conversations(
     return recovered
   }
 
+  // Turns that wait for the owner's decision. Like the decision itself this
+  // needs no route, or a turn fenced after a change of model could not be found.
+  function held() {
+    checkWorkspace()
+    return (
+      query((db) =>
+        db
+          .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
+      JOIN conversation_attempts a ON a.conversation_id=c.id
+      WHERE c.workspace=? AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
+          .all(scope, owner)
+          .map((row) => ({
+            conversation: String(row.conversation_id),
+            attempt: String(row.id),
+            phase: String(row.phase),
+          })),
+      ) ?? []
+    )
+  }
+
   // The owner's answer to a turn whose outcome cannot be confirmed. The input
   // keeps its attempt, so nothing submits it again, and the next input may run.
   // This needs no route: the decision is about the record, not the session.
@@ -487,6 +507,7 @@ export function conversations(
         releaseClaim(db, turn)
       })
     },
+    held,
     abandon,
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string) {
