@@ -10,7 +10,8 @@ Pairing defaults to **status only**. Grant `read` for all past and future Conver
 
 Fleet keeps conversations, activity and occasional tools separate, following [Orca’s mobile navigation](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/mobile/src/home/tabs/home-tab-order.ts).
 
-- **Chats** opens first. With creation access and an installed agent, write your first message directly on an empty workspace. Later, tap **New chat** or search for a conversation. Its review links stay with the conversation.
+- **Chats** lists Conversations and saved Runs. Tap **New chat** to draft a message and choose an eligible native agent. Sending creates the Conversation. Opening the draft creates nothing on the Host. Follow the reply in place and tap **Mark read** to advance the shared read position. **Stop reply** targets the displayed attempt.
+- **Check delivery** looks up the original request after a lost response. A cold reopen revalidates the target and checks the receipt without submitting again. Drafts and reading positions stay on this browser. Open a linked Run for its own progress, approvals and cancellation controls.
 - **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
 - **More** contains **Hosts** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
 

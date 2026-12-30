@@ -179,6 +179,22 @@ async function connect() {
     }
     return
   }
+  if (tab === 6 && saved) {
+    try {
+      await fleetChats.open(active, saved)
+    } catch (error) {
+      if (source !== active) return
+      active.abort()
+      if (error.message === '401') return pair()
+      if (['403', '404'].includes(error.message)) {
+        notify('Conversation unavailable.')
+        return go(0)
+      }
+      status('Reconnecting')
+      retry = setTimeout(connect, Math.min(15000, 500 * 2 ** failures++))
+    }
+    return
+  }
   const started = Date.now()
   let timeout
   let live = false
@@ -344,6 +360,7 @@ Array.from(nav.children).forEach((button, index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  if (tab === 6 && index !== 6) fleetChats.leave()
   fleetWorkbench.detachTerminal()
   rememberPosition()
   reviewPending.hidden = latest.hidden = true
@@ -368,7 +385,7 @@ function go(index, id = '') {
   back.hidden = !id
   main.scrollTop = 0
   content.replaceChildren()
-  if (data && (!id || data.snapshot.current?.id === id)) {
+  if (index !== 6 && data && (!id || data.snapshot.current?.id === id)) {
     if (id) syncHistory(data.snapshot.current)
     render()
   } else add(content, 'p', 'Loading…')
@@ -848,7 +865,7 @@ function needsAttention(run) {
   return run.needs || ['blocked', 'failed', 'interrupted', 'timed_out'].includes(run.state)
 }
 function render({ position } = {}) {
-  if (!data) return
+  if (!data || tab === 6) return
   if (position) positions.set(selected, position)
   else rememberPosition()
   const opening = selected && !content.querySelector('article') && !!data.snapshot.current
@@ -880,7 +897,11 @@ function render({ position } = {}) {
   badge.textContent = String(needs)
   // Keep the active file, preview and shell intact while unrelated Runs change.
   if (!selected && tab >= 3 && content.querySelector('.workbench')) return
+  const target = fleetTarget.load()?.info
+  const conversations = target?.features?.includes('conversations')
+  const managed = !conversations || (target.policy?.mode === 'workers' && target.policy.permissions === 'auto')
   const starter =
+    !conversations &&
     !selected &&
     tab === 0 &&
     !runs.length &&
@@ -904,7 +925,7 @@ function render({ position } = {}) {
     button.setAttribute('aria-current', String(i === tab))
   })
   nav.hidden = tab >= 3
-  search.hidden = !!selected || tab >= 2 || !runs.length
+  search.hidden = !!selected || tab >= 2 || (!conversations && !runs.length)
   search.setAttribute('aria-label', tab === 1 ? 'Search activity' : 'Search chats')
   filter.placeholder = tab === 1 ? 'Search activity' : 'Search chats'
   if (!search.hidden && filter.value) filter.hidden = false
@@ -957,14 +978,20 @@ function render({ position } = {}) {
     return
   }
   if (tab === 1) fleetInbox.outboxView()
-  const canCreate = tab === 0 && data.allow.includes('create')
+  if (tab === 0 && conversations) {
+    void fleetChats.list(add(content, 'div', '', 'conversation-list'), filter.value.trim().toLowerCase())
+    if (!runs.length && !managed) return
+    add(content, 'h2', 'Runs', 'activity-group')
+  }
+  const canCreate = managed && tab === 0 && data.allow.includes('create')
   const pending = canCreate && sessionStorage.getItem(pendingKey(device, ''))
   const offline = canCreate && [...drafts.values()].some((d) => d.outbox?.body?.agent)
   if (canCreate) {
     heading.className = 'run-heading'
     if (pending) button(heading, 'Check delivery', () => checkDelivery('', pending))
     else if (offline) button(heading, 'Queued on phone', () => go(1))
-    else if (data.agents?.length) button(heading, '＋ New chat', () => compose('create', {}), 'primary')
+    else if (data.agents?.length)
+      button(heading, conversations ? 'New managed Run' : '＋ New chat', () => compose('create', {}), 'primary')
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 5) {
@@ -1827,6 +1854,8 @@ if (!scanInvitation()) {
   if (credential && history.state?.run) go(history.state.page ?? tab, history.state.run)
   else if (credential && history.state?.codeRun !== undefined) go(3)
   else if (credential && history.state?.page !== undefined) go(history.state.page)
+  else if (credential && !tab && fleetTarget.load()?.info.features?.includes('conversations'))
+    fleetChats.restore(fleetTarget.load().info)
   else connect()
 }
 
