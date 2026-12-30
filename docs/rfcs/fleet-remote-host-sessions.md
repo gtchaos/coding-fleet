@@ -10,6 +10,8 @@ A workspace exposes three views in **Fleet Web** and, later, **Fleet Mobile**. O
 
 **Stopping remote access leaves work running.** Pressing Ctrl+C in the `fleet serve` terminal closes the Server’s listeners, disconnects clients and exits the Server. It never cancels an agent, terminates a PTY, clears a pairing or stops Runtime or the Terminal Daemon. Grant expiry and revocation remain independent of Server availability (§5–6).
 
+**Give the agent a goal once.** On a trusted phone the same authorized task should need no more prompts than in the TUI. Let the agent choose tools, plan, delegate, test and repair within the approved scope. Fleet asks for a decision only when the target is unclear, the scope changes or an existing policy or delivery gate requires it (§3).
+
 **Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Server restart, the user should return to the same live shell without pairing again while the grant is valid.
 
 Multi-host support repeats that workflow in one trusted page. Pair with each additional machine separately. Switching from AWS to the office machine and back changes the selected connection without reloading the page.
@@ -71,7 +73,7 @@ flowchart TD
     A -->|Admitted input| C
     J -->|Wake| C
     J -->|Wake| R
-    C -->|Explicit delegation| R
+    C -->|Authorized objective| R
     C --> Agent["Agent session ownership"]
     R --> Agent
     RPC -->|Independent shell| T["Terminal operations"]
@@ -127,7 +129,7 @@ The layout assigns ownership. Create a directory only when its files exist. Use 
 | Server | Serve built assets, manage access and its own listeners, authenticate, validate requests and bridge events. Call only the Runtime client and grant repository for Host operations. |
 | Runtime RPC and Jobs | Admit callers, invoke domain operations and schedule follow-up work. Wire handlers in `runtime.ts`. Domain modules return outcomes and wake requests without importing RPC handlers or the scheduler. |
 | Automations | Evaluate rules and occurrence eligibility. Submit authorized work through Conversations or an explicitly supported Run operation. Jobs supplies the clock and worker lifecycle. |
-| Conversations | Own the input queue and Turns. Use Agent Session and Store. Call Orchestration only for explicit delegation or an addressed follow-up. |
+| Conversations | Own the input queue and Turns. Use Agent Session and Store. Call Orchestration for an authorized objective or an addressed follow-up. |
 | Orchestration | Own Run, Task, Dispatch and recovery. Use Agent Session, Governance, integrations and Store. Never call Conversation handlers to publish a result. |
 | Agent Session | Own native bindings, writer claims and recovery. Call adapters for provider I/O and Terminal for managed panes. Adapters never choose policy, retry work or schedule Runs. |
 | Terminal | Runtime validates access and launch intent. Its Daemon owns PTYs, screens, limits, leases and receipts. No network listener, orchestration, agent routing or Run writes in the Daemon. |
@@ -190,19 +192,29 @@ Keep the existing JavaScript UI and serve its built assets from Fleet Server. Mo
 | `/runs/{id}` | Follow an authorized work link to its own history and addressed actions. Require the exact participant and attempt where applicable. Check decision, approval and cancellation permissions separately. |
 | `/terminals` | Independent shell operations only (§4). No chat or Run routing. |
 
+### Autonomous execution
+
+At pairing, offer one optional Host-side choice for a trusted Device with `chat,create` — **Use this workspace’s Agent policy**. Show the workspace, permitted work and effective native execution policy once. Record that scope on the existing grant. Reuse the Host's settings without a second remote permission matrix. Keep observation available. Raw shell access remains a separate opt-in.
+
+| User intent | Behavior within the approved scope |
+| --- | --- |
+| “Explain this failure” | The agent investigates and answers in the Conversation. No Run and no confirmation just because the user is remote. |
+| “Fix it and run the tests” | In Self mode the native agent can edit and test directly. In Workers mode it can propose the objective and Runtime can start the authorized Run without another click. The leader decides the plan, worker assignments, models, retries and review within the project's limits. |
+| “Continue fixing the failed test in Run A” | Route to the identified Run after checking the link. Ask once if the intended target is ambiguous. Never guess from recency. |
+
+Apply [the existing scoped delegation rule][fleet-conv-rfc] to trusted remote work. The agent chooses how to accomplish the goal. Runtime checks authority silently. Reuse an in-scope native auto-approval and any existing publication decision. Never make the owner approve routine steps twice. A native prompt or an unresolved gate is one decision shared across views. Continue independent authorized work while waiting. An invitation, a model response or a reconnect cannot expand the grant.
+
 ### Remote authority and delivery
 
 The **Owner** is the local user whose Conversation and native context are being accessed. The **Device** identifies the paired caller. The **grant** limits what that Device can do on one target (§5). Keep the same owner when continuing a local conversation from a phone. This supersedes the separate-phone-owner assumption in [local RPC][fleet-conv-method]. Derive all three on the Host. Default to denial for missing scope, hidden resources or incompatible bindings. Never expand a previously issued grant to expose new history.
 
-1. **Admit.** Resolve workspace, vendor, route, storage and environment on the Host. Intersect Host policy, the Conversation’s pinned policy and the current grant. Authorize the exact resource before returning any summary, item, stream, attachment or link. `chat` permits sending text to an eligible destination. It conveys no automatic tool approval, Run authority or publication rights. Self can edit without a Run. Workers is a routing choice, never a permission.
-2. **Check the Session.** The [native execution path][fleet-conv-host] can automatically permit a tool under a local policy. Never inherit that authority by opening an existing chat. Require an adapter that can enforce the effective limits for the entire Turn, including any retained tool permissions. If unsafe, reject before enqueue and offer a fresh restricted Conversation with explicit consent. Never silently rebind, change local preferences or create a second writer.
-3. **Commit.** Persist the input and its remote source together. Keep the stable grant ID, target scope, admitted revision and permission ceiling with the input. Never store the bearer token. The receipt confirms queue admission, independently of the eventual reply.
-4. **Execute.** Revalidate at claim and immediately before native submission, including after recovery. Bind the submission to the current revision, never exceeding the original ceiling. A verified same-scope renewal can continue queued work. On confirmed denial, mark the unsent input rejected and keep its receipt. If evidence is unavailable, hold it without executing. Neither case permits fallback to local authority.
-5. **After submission.** Revocation closes streams and denies later actions, including pending tool approvals. Already submitted work follows normal stop and recovery rules. Do not cancel it on disconnect. An uncertain submission stays held for explicit recovery. A new approval must match the active prompt and remain within policy. Keep Run decisions, review, publication and merge checks separate.
+- **At admission**, resolve workspace, route, storage and environment on the Host. Apply the common scope of Host policy, pinned Conversation policy and grant. A trusted phone can continue the same [native Session][fleet-conv-host] in its approved `auto` or `ask` mode. A narrower grant can use any operation the adapter can safely enforce. If the retained Session exceeds that scope, offer a fresh restricted chat. Keep the original Session and its single writer intact.
+- **At enqueue**, record the target, stable grant ID, revision and approved scope with the input. Keep credentials out of the queue. A receipt means the input is queued. At claim and before native submission, silently check that the operation remains covered. A same-scope renewal needs no user action on the message. Reject revoked pending input and keep its receipt. Hold uncertain submissions for recovery.
+- **During execution**, leave tool selection and ordinary retries to the native agent. Never add a remote approval round per tool, file, worker or command. The permissions endpoint only answers an actual pending prompt. Revocation closes streams and blocks further Device actions. Submitted work follows ordinary stop and recovery rules. Disconnects do not cancel it. Preserve independent review and the existing publication and merge rules.
 
 **Idempotency.** The [schema][fleet-schema] enforces `UNIQUE(caller, request_id)` and ties the caller to the Conversation owner. Preserve both. Runtime derives a canonical request key from the verified target, stable grant ID and client request ID in a namespace distinct from local requests. Exclude token, revision and connection generation. Apply the same derivation to send, lookup, delegation and follow-up. Keep `caller` as the owner. Compare operation, recipient, content, options and attachment digests on reuse. Return the same IDs on an exact retry, reject conflicts and respect retired keys after restore. Check current access before disclosing a receipt. A lost reply triggers lookup, never blind resubmission. No separate remote outbox on the Host.
 
-**Delegation.** In the remote chat API, only explicit Start work may create a Run. Require `chat` and `create`, verify the objective, committed base, project and vendor policy and use the existing [work operations][fleet-conv-client]. A follow-up requires `chat` and access to the exact linked Run and recipient. Recheck the link before committing. Never select the latest Run implicitly or forward the chat Session to its leader.
+**Delegation.** Manual Start work and a typed Agent proposal use the same [work operation][fleet-conv-client]. Runtime validates the user’s goal, checkout, committed base, selected inputs, allowed actions and project and vendor restrictions. When the scoped grant covers them, launch directly with one request key. Otherwise ask for the missing decision only. The proposal alone grants no authority. Keep the leader Session separate. Recheck the exact Run and recipient for follow-ups. Use the same rules locally and remotely.
 
 ### Passive observation and automation
 
@@ -430,7 +442,7 @@ Ship P0–P2 as one single-host workflow. P2.1 is a release gate for P3, with no
 | --- | --- | --- |
 | P0 | Terminal Daemon | One Daemon, two shells in the same directory, separate children and snapshots, isolated stop and bounded output. |
 | P1 | Runtime integration | With Server disabled and zero Runs, retire Runtime and reattach to both shells. Verify startup election, admission and maintenance. Exercise Conversation handlers without a Run. |
-| P2 | Fleet Server and Web on one Host | Pair, open a fresh Conversation, send and recover its first reply. Use two shells with zero Runs. Delegate work separately and verify independent cancellation. |
+| P2 | Fleet Server and Web on one Host | Pair, open a fresh Conversation, send and recover its first reply. Use two shells with zero Runs. Verify automatic delegation for an authorized goal and independent cancellation. |
 | P2.1 | Real-phone resilience checks | Pass the single-host scenarios below before enabling multi-host work. |
 | P3 | Direct multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
 | P4 | Managed native panes | Use the same Daemon after passing ownership and maintenance tests. Preserve TUI behavior and structured provider I/O. |
@@ -439,7 +451,7 @@ Ship P0–P2 as one single-host workflow. P2.1 is a release gate for P3, with no
 
 ### P2.1 — single-host checks required before P3
 
-Pair a real phone once. Send a first message in a new Conversation and open two shells with distinct directories and environment markers. Confirm zero Runs. Then explicitly delegate work and keep it active. Record Conversation, attempt and Run IDs, terminal IDs, epochs and child PIDs. Keep the grant valid and the Daemon running unless a case says otherwise.
+Pair a real phone once. Send a first message in a new Conversation and open two shells with distinct directories and environment markers. Confirm zero Runs. Then give the agent a covered Workers objective and keep the resulting Run active. Record Conversation, attempt and Run IDs, terminal IDs, epochs and child PIDs. Keep the grant valid and the Daemon running unless a case says otherwise.
 
 1. Lock the phone for 30 minutes, switch between Wi-Fi and cellular with Tailscale enabled, then test browser process eviction and cold reopen. Recover the selected target, session, draft and reading position after revalidation.
 2. With active sessions, press Ctrl+C in the `fleet serve --tailscale` terminal. Verify the process exits and all Server listeners and streams close. From the Host verify that the same agent work and PTYs continue while access is unavailable. Run `fleet serve --tailscale` again and reattach without pairing. Repeat with a deliberate managed stop (verify no relaunch), a Server crash, an upgrade and an independent Runtime restart.
@@ -458,7 +470,8 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 - **Server and grants** — extend the remote HTTP, Host, Web and Tailscale tests. Assert zero cancellation calls on stop or transport loss. Race renewal with revocation. Simulate an unreadable grant store, restore it and distinguish renewed, revoked and expired grants. Verify scoped cleanup within the declared bound. Check rollback and cancellation of maintenance.
 - **Managed panes** — race reserve, spawn and bind with Runtime exit. Interrupt the TUI stream while resizing and verify attach-only recovery with one writer. Lose or delay an exit past a new attempt. Confirm exact cleanup and checkout retention. Block competing launches and maintenance after Daemon death with an unresolved child.
 - **Remote Conversations** — extend [Runtime coverage][fleet-conv-tests] and `tests/conversations.test.ts`. Lose a first receipt and race duplicate sends. Verify one input and zero Runs. Reject changed content. Reuse the same client ID across two grants without collision and across renewal without duplication. Race local and remote sends. Link two Runs, lose the delegation response and reject stale stops.
-- **Remote authority** — attempt a chat-only send to a local auto-approved Session. Require enforced restrictions or rejection before enqueue. Race revocation with claim, submission and a tool prompt. Verify no unauthorized launch, replay, approval or cancellation of submitted work. Reject an old prompt after a new Turn.
+- **Agent autonomy** — compare TUI and trusted phone on the same goal and policy. Require zero extra remote confirmations for an in-scope edit, test, repair and delegated review. A duplicate proposal or reconnect must yield one Run. An ambiguous destination asks once. Present one native prompt to both views and accept one answer. Keep shell and publication permissions independent.
+- **Remote authority** — verify a narrower grant cannot acquire local auto-approval. Race revocation with claim, submission and a prompt. Verify no unauthorized launch, replay, approval or cancellation of submitted work.
 - **Passive views** — keep history, subscriptions and shell polling open through Agent maintenance and Runtime retirement. Confirm no Agent lock, wake, read advancement or automatic timer reconnection. Hide unauthorized result cards. Retry failed report delivery without another execution.
 - **Independent shells** — with only terminal access and no agent login, list, create, attach and stop two shells. The [orchestration database][fleet-store] stays absent on a fresh profile. A first chat afterwards works normally. Confirm the terminal API cannot target a native pane and chat access cannot open a shell.
 - **Multi-host browser** — use three HTTPS origins. Test allowed and denied preflight, actual requests, pairing, event streams and expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. With colliding Device, Conversation, Run and terminal IDs, prove that credentials, drafts, receipts and keystrokes for B never reach C.
