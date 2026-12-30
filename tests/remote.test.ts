@@ -905,6 +905,15 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const descriptor = await value(all, '/descriptor')
   assert.deepEqual(descriptor.allow, ['read', 'chat', 'create', 'decision', 'stop'])
   assert.equal(descriptor.policy, undefined)
+  const { endpoint } = await import('../src/runtime/rpc/endpoint.ts')
+  const subscription = (await call(all, '/events')).body!.pipeThrough(new TextDecoderStream()).getReader()
+  assert.match((await subscription.read()).value!, /event: stale/)
+  assert.ok(!fs.existsSync(endpoint().socket))
+  await value(all, '/runs')
+  let frame = ''
+  for (let i = 0; i < 5 && !frame.includes('data: {'); i++) frame += (await subscription.read()).value
+  assert.match(frame, /"runs":\[\]/)
+  await subscription.cancel()
   const offer = pair('--allow', 'chat,create,approval,terminal', '--agent-policy')
   assert.match(offer, /Full OS account access.*127\.0\.0\.1/)
   assert.match(offer, /Agent policy .*vendors/)

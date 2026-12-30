@@ -179,9 +179,16 @@ export async function serve(idleMs = 60000) {
           parsed.request.args.op === 'device' &&
           parsed.request.args.action?.op === 'preview'
         const monitoring = parsed.request.method === 'conversation' && parsed.request.args.op === 'deviceActivity'
-        if (!terminal && !preview && !monitoring) usesStore = true
+        const passive =
+          parsed.request.method === 'inspect' &&
+          parsed.request.args.op === 'observe' &&
+          parsed.request.args.passive === true
+        if (!terminal && !preview && !monitoring && !passive) usesStore = true
         const poll =
-          preview || monitoring || (terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op))
+          passive ||
+          preview ||
+          monitoring ||
+          (terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op))
         if (poll) {
           polling.add(peer)
           schedule()

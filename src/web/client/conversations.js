@@ -16,7 +16,7 @@ globalThis.fleetChats = (() => {
   function restore(info) {
     const id = localStorage.getItem(key(info, 'last'))
     if (id) select(id)
-    else connect()
+    else connect(true)
   }
   function leave() {
     const info = fleetTarget.load()?.info

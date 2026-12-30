@@ -57,7 +57,7 @@ function disconnect() {
 function resume() {
   if (handover || document.hidden || !form.hidden || !credential) return
   if (!navigator.onLine) return status('Offline')
-  connect()
+  connect(!data)
   handover = setTimeout(() => {
     handover = undefined
   }, 150)
@@ -136,13 +136,13 @@ form.onsubmit = async (event) => {
     credential = token
     code.value = ''
     form.hidden = true
-    connect()
+    connect(true)
   } catch {
     error.textContent = 'Pairing unavailable. Check your connection and reload to sign in again.'
   }
 }
 // A callback from an old stream must never replace the newly selected Run.
-async function connect() {
+async function connect(navigation = false) {
   disconnect()
   const token = credential
   if (!token) return pair()
@@ -229,6 +229,15 @@ async function connect() {
         showConnection()
       }
       for (const record of records) {
+        if (record.startsWith('event: stale')) {
+          status('Offline')
+          if (navigation === true && !live) {
+            navigation = false
+            await fleetResource('/runs' + (selected ? '/' + selected : ''), undefined, active.signal)
+            if (source !== active) return
+          }
+          continue
+        }
         if (record.startsWith('event: expired')) return pair()
         if (record.startsWith('event: reply\ndata: ')) {
           if (!live) continue
@@ -390,7 +399,7 @@ function go(index, id = '') {
     render()
   } else add(content, 'p', 'Loading…')
   if (restoring) main.scrollTop = listOffset
-  connect()
+  connect(true)
 }
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 function stamp(value) {
@@ -1856,7 +1865,7 @@ if (!scanInvitation()) {
   else if (credential && history.state?.page !== undefined) go(history.state.page)
   else if (credential && !tab && fleetTarget.load()?.info.features?.includes('conversations'))
     fleetChats.restore(fleetTarget.load().info)
-  else connect()
+  else connect(true)
 }
 
 async function hostCard(card, retries = 4) {

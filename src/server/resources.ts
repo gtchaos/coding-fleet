@@ -78,11 +78,37 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   }
 }
 
-export function resources(ws: Workspace, track = () => {}) {
+// Back off endpoint discovery once per offline target. Only an active
+// viewer can initiate a probe. Never share a Device's snapshot.
+export function passiveProbe() {
+  let until = 0,
+    backoff = 250,
+    checking = false
+  return async function probe<T>(read: () => Promise<T>, signal: AbortSignal) {
+    if (signal.aborted || checking || performance.now() < until) return
+    const retry = until > 0
+    if (retry) checking = true
+    try {
+      const result = await read()
+      backoff = 250
+      until = 0
+      return result
+    } catch (e) {
+      if (signal.aborted) return
+      if (
+        !['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '') &&
+        !(e instanceof UncertainDelivery)
+      )
+        throw e
+      until = performance.now() + backoff
+      backoff = Math.min(8000, backoff * 2)
+    } finally {
+      if (retry) checking = false
+    }
+  }
+}
+export function resources(ws: Workspace, track = () => {}, probe = passiveProbe()) {
   const viewers = new Map<ServerResponse, string>()
-  let offlineUntil = 0,
-    backoff = 250
-  let probing: Promise<void> | undefined
   async function stream(res: ServerResponse, ref: GrantRef, id: string, valid: () => boolean) {
     if (viewers.size >= 16 || [...viewers.values()].filter((d) => d === ref.id).length >= 4)
       return res.writeHead(429).end()
@@ -97,31 +123,13 @@ export function resources(ws: Workspace, track = () => {}) {
     res.flushHeaders()
     let previous: string | undefined
     while (!signal.aborted && valid()) {
-      let frame = ''
-      if (performance.now() >= offlineUntil && !probing) {
-        const read = previewConversation(ws, ref, id, signal)
-        if (offlineUntil)
-          probing = read.then(
-            () => {},
-            () => {},
-          )
-        try {
-          frame = JSON.stringify(await read)
-          backoff = 250
-          offlineUntil = 0
-        } catch (e) {
-          if (signal.aborted) return
-          if (
-            (e as NodeJS.ErrnoException).code === 'ENOENT' ||
-            (e as NodeJS.ErrnoException).code === 'ECONNREFUSED' ||
-            e instanceof UncertainDelivery
-          ) {
-            offlineUntil = performance.now() + backoff
-            backoff = Math.min(backoff * 2, 8000)
-          } else return res.end('event: unavailable\ndata: {}\n\n')
-        } finally {
-          probing = undefined
-        }
+      let frame: string | undefined
+      try {
+        const result = await probe(() => previewConversation(ws, ref, id, signal), signal)
+        frame = result === undefined ? '' : JSON.stringify(result)
+      } catch {
+        if (signal.aborted) return
+        return res.end('event: unavailable\ndata: {}\n\n')
       }
       if (!valid() || signal.aborted) break
       const event =
