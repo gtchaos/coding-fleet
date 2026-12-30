@@ -2225,3 +2225,63 @@ test('Jobs recovers remote queue heads without a viewer and stops at local or re
   assert.deepEqual(await recover(), { waiting: 2, started: 0, held: 0, live: 0 })
   assert.deepEqual(prompts(), ['first'])
 })
+
+test('Server coalesces admitted writes after Runtime loss and stops tracking once the queue drains', async (t) => {
+  const { r, ws, agent, saved, finish, prompts, leaves } = setup(t)
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const { requestKey, sourceOf } = await import('../src/store/grants/source.ts')
+  const { monitorRecovery } = await import('../src/server/recovery.ts')
+  const { update } = await import('../src/store/settings.ts')
+  update((p) => {
+    p.chatPermissions = 'auto'
+  })
+  const repo = grantRepository()
+  const origin = 'https://example.test'
+  const { grant } = repo.issue(
+    { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin },
+    ['chat', 'create'],
+    { permissions: 'auto', mode: 'self', vendors: [agent.vendor] },
+  )
+  const { socket } = endpoint()
+  const runtime = spawn(process.execPath, [fileURLToPath(new URL('../src/runtime/runtime.ts', import.meta.url))], {
+    cwd: r.cwd,
+    env: r.env,
+    stdio: 'ignore',
+  })
+  t.after(() => {
+    runtime.kill()
+  })
+  await until(() => fs.existsSync(socket), 'test Runtime')
+  const store = conversations(ws, 'owner', conversationBinding(agent))
+  const { conversation } = store.send(
+    { body: 'Admitted', request: requestKey(grant, crypto.randomUUID()), options: { permissions: 'auto' } },
+    sourceOf(grant),
+  )
+  let probes = 0
+  const watcher = monitorRecovery(
+    ws,
+    () => {
+      probes++
+      return grant
+    },
+    () => true,
+  )
+  t.after(() => watcher.close())
+  for (let n = 0; n < 20; n++) watcher.track()
+  runtime.kill('SIGKILL')
+  fs.writeFileSync(finish + '1', '')
+  await until(
+    () => saved.history(conversation)?.at(-1)?.body === 'Re: Admitted',
+    'recovered missed wake',
+    Boolean,
+    8000,
+  )
+  await leaves(0, 'host done')
+  await until(() => probes >= 2, 'final probe')
+  const count = probes
+  await new Promise((resolve) => setTimeout(resolve, 1350))
+  assert.ok(count <= 4)
+  assert.equal(probes, count)
+  assert.deepEqual(prompts(), ['Admitted'])
+})

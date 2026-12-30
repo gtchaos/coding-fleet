@@ -31,6 +31,7 @@ export type MailboxArgs = {
 
 export type ConversationArgs =
   | { op: 'devicePolicy' }
+  | { op: 'deviceActivity'; grant: import('../../store/grants/repository.ts').GrantRef }
   | { op: 'recoverDevices'; grant: import('../../store/grants/repository.ts').GrantRef }
   | {
       op: 'device'

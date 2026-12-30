@@ -9,6 +9,7 @@ import { adapters } from '../agents/adapters.ts'
 import { checkStart, parseCatalog } from '../agents/doctor.ts'
 import { capabilities, discover, route as agentRoute } from '../agents/agents.ts'
 import { cleanEnv } from '../agents/stream.ts'
+import { monitorRecovery } from './recovery.ts'
 import { resources, reference } from './resources.ts'
 import { permits } from '../store/grants/repository.ts'
 import { phonePermission } from './access.ts'
@@ -93,7 +94,15 @@ export function gateway(
       return false
     }
   }
-  const routes = resources(ws)
+  const recovery = monitorRecovery(
+    ws,
+    () => {
+      const grant = devices.list().find((g) => permits(g, 'chat'))
+      return grant && reference(grant)
+    },
+    () => server.listening && !host?.switching(),
+  )
+  const routes = resources(ws, recovery.track)
   function canRead(id: string) {
     if (!active(id)) return false
     const grant = devices.grant(id)
@@ -435,6 +444,7 @@ export function gateway(
     if (!grant || !canRead(id)) return deny(403)
     void stream(res, id, grant.revision, route[1]).catch(() => res.destroy())
   })
+  server.once('close', recovery.close)
   server.once('close', push.close)
   server.maxConnections = 48
   server.setTimeout(30000)
@@ -450,16 +460,7 @@ export function gateway(
   return {
     server,
     disconnect,
-    recover() {
-      const grant = devices.list().find((g) => permits(g, 'chat'))
-      if (!grant) return
-      void callRuntime({
-        method: 'conversation',
-        workspace: ws,
-        args: { op: 'recoverDevices', grant: reference(grant) },
-        wakeEnv: cleanEnv(),
-      }).catch(() => console.error('Conversation recovery unavailable.'))
-    },
+    recover: recovery.start,
     revoke(id: string) {
       devices.revoke(id)
       disconnect(id)
