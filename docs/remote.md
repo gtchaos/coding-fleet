@@ -61,6 +61,25 @@ Keep the Server terminal open. Issue each code privately with `fleet pair`. Pass
 - **Serve unavailable**. Check `tailscale serve status` and local permissions. Fleet requires a dedicated private origin. It refuses public Funnel on 443 and conflicting routes. It reuses an exact match for the gateway and leaves that rule unchanged when Fleet stops. Otherwise, the foreground Serve rule lasts for this gateway session.
 - **Ports and origins**. `--port` changes the loopback port (default 8765). `--tailscale` discovers the primary origin instead of using the configured origin. Omit `--origin` when using it. An explicitly configured second listener remains separate.
 
+## Check one Host on a real phone
+
+Use an isolated test account and a clean, committed Git checkout with Claude installed and signed in. These checks can spend provider quota and terminate test processes. Keep other people's work and real credentials out of the test profile. Pair only a phone you trust with full access to that account.
+
+When testing a checkout of `main`, use Node.js 24+ and the same build in both Host terminals. Run the following in each terminal, substituting the absolute path of your Fleet checkout. This function lasts only for the current shell. Keep the working directory set to the test project.
+
+```sh
+fleet_test() { node /absolute/path/to/coding-fleet/bin/fleet.ts "$@"; }
+fleet_test serve --help
+```
+
+Use `fleet_test` in place of `fleet` below. Use a managed installation for the managed stop, update and rollback checks.
+
+1. Check the Host defaults. For automatic delegation the saved permission must be **Auto**. To set it in a test profile, open `fleet`, use `/mode self` and `/permissions` in a blank chat, send a harmless message and choose **Auto**. From a new blank chat choose `/mode workers`. These preferences apply across projects in the profile. Existing chats keep their settings.
+2. From this checkout run `fleet serve --tailscale`. In a second terminal in the same checkout run `fleet pair --qr --allow chat,create,decision,stop,terminal --agent-policy`. Check for **workers** and **auto** in the invitation. Both terminal access and the agent policy confer full OS account access. Keep the QR, code and browser credential private.
+3. Scan the code with the phone and tap **Connect to Fleet**. Send a simple question in a new chat on the phone. Open two shells in **More → Terminal**. In each, set a different marker with `export MARK=one` or `export MARK=two`, then change directories in one. Compare `printf '%s %s %s\n' "$$" "$PWD" "$MARK"` and **Identity** before and after reconnects. Confirm there are still zero Runs.
+4. Ask the Workers chat for a small, testable repository edit. Verify one linked Run starts and keep it active. Open **Identity** during a reply to record its Conversation and attempt IDs. The Run ID appears beside **Open Run**. Leave a draft and scroll back. Follow the [six resilience checks](rfcs/0004-fleet-server.md#p21--single-host-checks-required-before-p3) in order. Use **40 cols** and **80 cols** for resize races. Use a separate browser profile for expiry and revocation checks. Redeem `fleet pair --qr --renew DEVICE_ID` in the original browser to test renewal. Reserve Daemon termination for the end in the isolated account.
+5. Record the build, phone OS, browser, network change, expected and actual results for each check. Report only whether identifiers matched. Never share a pairing code, token, terminal contents or full network trace. Stop test shells and revoke test grants with `fleet pair revoke DEVICE_ID` when finished.
+
 ## Try it locally
 
 Use Fleet v0.6.0 or later. From a source checkout with dependencies installed, substitute `node bin/fleet.ts` for `fleet`. Use the workspace where your Runs live.
@@ -158,7 +177,7 @@ fleet pair --qr --allow-all
 | create | Send the first message to a new Conversation. | Requires chat. The phone cannot set a model, command, publication policy or workspace. |
 | chat | Type in the bottom composer. Tap Message beside another eligible participant to switch recipients. Check the @name before sending. | Direct Run messages and new managed Runs require an explicit Workers policy with automatic execution enabled. Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
 | decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. This cannot authorize tools or governance approvals. |
-| approval | Read the command and requester, then choose **Deny** or **Allow once**. | Only a pending native command request for this Run and attempt. No session-wide permission, publication or policy changes. |
+| approval | Read the command and requester, then choose **Deny** or **Allow once**. | Only a pending native tool request for this Conversation or Run and attempt. This grant gives full OS account access. No session-wide permission, publication or policy changes. |
 | stop | Tap Stop and confirm the named participant. | Request interruption of that supervised attempt. Stopping the Leader leaves its Workers running. Check the subsequent state for completion. |
 | maintain | Restart Runtime and manage builds. | Installation-wide. Managed mode enables main updates and rollback. |
 | code | Browse repository files and diffs. | Can reveal sensitive tracked content. |
