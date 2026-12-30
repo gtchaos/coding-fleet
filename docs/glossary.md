@@ -40,7 +40,7 @@ A task, an attempt and the leader each have their own states. Fleet's checks dec
 
 ## Architecture terms in [RFC 0001](rfcs/0001-fleet-bots.md#identity-and-scope)
 
-During the transition, use the definitions above for the current dashboard, which still starts a Run for a new chat. The table below applies only to the RFCs. Consolidate the two at composer cutover. The [accepted lifecycle](rfcs/0002-conversations.md) separates conversation from delivery. The store and chat host already support Run-free text turns. The default composer, Bots, rooms and Automation are still planned.
+During the transition, use the definitions above for the current dashboard, which still starts a Run for a new chat. The table below applies only to the RFCs. Consolidate the two at composer cutover. The [accepted lifecycle](rfcs/0002-conversations.md) separates conversation from delivery. The store and conversation host already support Run-free text turns. The default composer, Bots, rooms and Automation are still planned.
 
 | Word | Meaning in the target architecture |
 | --- | --- |

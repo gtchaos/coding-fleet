@@ -1,5 +1,5 @@
 import { workspace, workspaceHead } from '../store/workspace.ts'
-import { conversationClient, rowDetail } from '../runtime/rpc/conversation.ts'
+import { runClient, rowDetail } from '../runtime/rpc/run.ts'
 import { Sidebar, sideWidth, sidebarMin } from './sidebar.ts'
 import { choose, leaderBlockReason } from '../orchestration/leader.ts'
 import { teamBoard } from './board.ts'
@@ -55,7 +55,7 @@ interface DashboardOptions {
 /** Build the dashboard's parts, then draw them. What each part does lives in its own module under dashboard/. */
 export async function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
   const ws = workspace(repo)
-  const runtime = conversationClient(ws)
+  const runtime = runClient(ws)
   const catalog = await runtime
     .catalog()
     .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))

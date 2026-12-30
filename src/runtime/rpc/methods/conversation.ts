@@ -2,22 +2,22 @@ import type { ChildProcess } from 'node:child_process'
 import type { Socket } from 'node:net'
 import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
-import { savedRoute } from '../../../orchestration/chat.ts'
-import { type ChatEvent, otherStorage } from '../../../orchestration/chat-host.ts'
+import { savedRoute } from '../../../orchestration/conversation.ts'
+import { type ConversationEvent, otherStorage } from '../../../orchestration/conversation-host.ts'
 import { conversations } from '../../../store/db/conversations.ts'
 import { workspace } from '../../../store/workspace.ts'
 import { startHost } from '../../jobs/scheduler.ts'
-import type { ChatStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
+import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
 
 /** The person at this profile. A paired phone or a rule will be a different owner. */
 const localOwner = 'owner'
 
 /** What a viewer hears about the turn in progress. */
-export type ChatUpdate =
+export type ConversationUpdate =
   { working: boolean; text: string } | { append: string } | { settled: string } | { failed: string }
 
 interface Viewer {
-  hear(update: ChatUpdate): void
+  hear(update: ConversationUpdate): void
   /** The conversation has no host any more. An error says it could not have one. */
   end(error?: Error): void
 }
@@ -41,7 +41,7 @@ interface Hosted {
 const hosts = new Map<string, Hosted>()
 
 function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previous?: Hosted) {
-  const child = startHost('./orchestration/chat-host', root, env, [root, localOwner, conversation])
+  const child = startHost('./orchestration/conversation-host', root, env, [root, localOwner, conversation])
   const hosted: Hosted = {
     child,
     ready: false,
@@ -54,11 +54,11 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
     unproven: !!previous,
   }
   hosts.set(conversation, hosted)
-  const tell = (update: ChatUpdate) => {
+  const tell = (update: ConversationUpdate) => {
     for (const viewer of hosted.viewers) viewer.hear(update)
   }
   let refusal: string | undefined
-  child.on('message', (event: ChatEvent) => {
+  child.on('message', (event: ConversationEvent) => {
     if ('ready' in event) {
       hosted.ready = true
       if (hosted.wakes) child.send(hosted.wakes, () => {})
@@ -130,7 +130,7 @@ function bound(store: ReturnType<typeof conversations>, conversation: unknown, s
 }
 
 /** Everything a person asks of a conversation. A change that can free queued input wakes the host, watched or not. */
-export function chatRequest(
+export function conversationRequest(
   { workspace: ws, args: a }: RuntimeRequest<'conversation'>,
   env?: NodeJS.ProcessEnv,
 ): RuntimeResult {
@@ -182,7 +182,7 @@ export function chatRequest(
 }
 
 /** Watch one conversation's turn in progress. Leaving ends only the view: the host finishes what was asked. */
-export function serveChat(request: ChatStreamRequest, peer: Socket, id: unknown, signal: AbortSignal) {
+export function serveConversation(request: ConversationStreamRequest, peer: Socket, id: unknown, signal: AbortSignal) {
   const { root, conversation, storage, env, role, turn } = request
   need(role === undefined && !turn, 'Only a user can watch a conversation')
   need(text(root) && text(conversation), 'Missing conversation')

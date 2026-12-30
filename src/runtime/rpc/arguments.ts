@@ -1,4 +1,4 @@
-import type { chatBinding } from '../../orchestration/chat.ts'
+import type { conversationBinding } from '../../orchestration/conversation.ts'
 import type { RemoteMethod } from '../../remote/access.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { UsageScope } from '../../store/usage.ts'
@@ -35,7 +35,7 @@ export type ConversationArgs =
   | ({ op: 'abandon'; attempt: string } & Bound)
   | ({ op: 'resume' } & Bound)
   | ({ op: 'send'; request: string; body: string } & (
-      | { binding: ReturnType<typeof chatBinding>; conversation?: never; storage?: never }
+      | { binding: ReturnType<typeof conversationBinding>; conversation?: never; storage?: never }
       | (Bound & { binding?: never })
     ))
 

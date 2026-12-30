@@ -71,9 +71,9 @@ export async function dispatch(
   }
   if (req.method === 'conversation') {
     need(req.role === undefined && !req.turn, 'Only a user can use a conversation')
-    const { chatRequest } = await import('./chat.ts')
+    const { conversationRequest } = await import('./conversation.ts')
     shutdown.throwIfAborted()
-    return chatRequest(req, wakeEnv)
+    return conversationRequest(req, wakeEnv)
   }
   const result: RuntimeResult = await route(req, signal, shutdown)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {
@@ -124,7 +124,7 @@ async function route(
     return { value: await storage(workspace, req.args, signal) }
   }
   if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
-    const { workspaceRequest } = await import('./runs/conversation.ts')
+    const { workspaceRequest } = await import('./runs/dashboard.ts')
     shutdown.throwIfAborted()
     return workspaceRequest(req, signal)
   }
@@ -156,7 +156,7 @@ async function route(
       shutdown.throwIfAborted()
       return { value: await screen(dir, req.args.version, req.args.gitPath) }
     }
-    const { dashboardRequest } = await import('./runs/conversation.ts')
+    const { dashboardRequest } = await import('./runs/dashboard.ts')
     shutdown.throwIfAborted()
     const invoke = () => dashboardRequest(dir, req, signal)
     // Viewer activity has separate rows. Never wait for a worktree checkout.

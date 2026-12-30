@@ -1,5 +1,5 @@
 import type { monitorRun } from '../../orchestration/run-monitor.ts'
-import type { conversationClient } from '../../runtime/rpc/conversation.ts'
+import type { runClient } from '../../runtime/rpc/run.ts'
 import type { teamBoard } from '../board.ts'
 import type { Choice } from '../chat.ts'
 import type { terminalPanes } from '../panes.ts'
@@ -7,7 +7,7 @@ import type { terminalPanes } from '../panes.ts'
 export type Board = ReturnType<typeof teamBoard>
 export type Monitor = ReturnType<typeof monitorRun>
 export type Panes = ReturnType<typeof terminalPanes>
-export type Runtime = ReturnType<typeof conversationClient>
+export type Runtime = ReturnType<typeof runClient>
 
 /** What the parts of the dashboard may ask of the whole. Each part picks only what it uses. */
 export interface Host {

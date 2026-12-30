@@ -1,176 +1,89 @@
-import type { participantDetails, screen } from './methods/runs/inspect.ts'
-import type { record } from '../../orchestration/logs.ts'
-import type { runCatalog } from '../../orchestration/leader.ts'
+import { randomUUID } from 'node:crypto'
 import { cleanEnv } from '../../agents/stream.ts'
-import { startWorker } from '../jobs/client.ts'
-import type { changedRun } from '../../store/db/runs/activity.ts'
-import { basename } from 'node:path'
-import type { Fields, Run, Task, Route } from '../../types.ts'
-import { workspace } from '../../store/workspace.ts'
-import type { DraftImage } from '../../store/images.ts'
-import type { summaries } from '../../store/view.ts'
-import type { UsageScope, workspaceUsage } from '../../store/usage.ts'
-import { startsOnMessage } from '../../orchestration/dispatch.ts'
-import { checkSandbox } from '../../agents/doctor.ts'
-import { callRuntime, watchRuntime } from './client.ts'
-import type { RunArgs } from './arguments.ts'
-import type { Payload } from './protocol.ts'
+import { need } from '../../governance/git.ts'
+import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
+import type { conversations } from '../../store/db/conversations.ts'
+import type { workspace } from '../../store/workspace.ts'
+import type { Fields, Route } from '../../types.ts'
+import { callRuntime } from './client.ts'
+import type { ConversationArgs } from './arguments.ts'
+import type { ConversationUpdate } from './methods/conversation.ts'
+import { sessionChannel } from './session.ts'
 
-function encode(images: DraftImage[] = []) {
-  return images.map(({ bytes, ...fields }) => ({ ...fields, bytes: Buffer.from(bytes).toString('base64') }))
+type Store = ReturnType<typeof conversations>
+type Receipt = ReturnType<Store['send']>
+
+/** The reply a conversation's agent is writing now, as far as it has come. */
+export interface ConversationStream {
+  working: boolean
+  text: string
 }
-type Summary = ReturnType<typeof summaries>[number] & { dir: string }
 
-type RowDetail = ReturnType<typeof participantDetails> & { history: Map<string, ReturnType<typeof record>> }
-const details = new WeakMap<Fields, RowDetail>()
-export const rowDetail = (row: Fields) => details.get(row)
+/** A person's side of the conversations in one workspace. The Runtime owns their turns. */
 export function conversationClient(ws: ReturnType<typeof workspace>) {
-  const identities = new Map<string, string>()
-  const runId = (dir: string) => identities.get(dir)
-  function remember(dir: string, id: string) {
-    if (runId(dir) && runId(dir) !== id) throw Error('Run replaced. Reopen Fleet before continuing.')
-    identities.set(dir, id)
+  const role = process.env.FLEET_ROLE
+  const turn = process.env.FLEET_TURN
+  async function call(args: ConversationArgs, wakeEnv?: NodeJS.ProcessEnv) {
+    return (await callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args })).value
   }
-  let cache: { dir: string; state: Run; version: string; positions: Map<string, string> } | undefined
-  let sequence = 0
-  let frame: { dir: string; version: string; state: Run; forks: string[]; history: RowDetail['history'] } | undefined
-  function call(payload: Payload<keyof RunArgs | 'catalog' | 'list' | 'usage' | 'create'>, name?: string) {
-    const {
-      method,
-      args: { dir = '' },
-    } = payload
-    const wakeEnv =
-      method === 'create' || method === 'decision' || (method === 'chat' && name === 'leader') ? cleanEnv() : undefined
-    return callRuntime({
-      ...payload,
-      wakeEnv,
-      runId: runId(dir),
-      workspace: ws,
-      run: dir ? basename(dir) : undefined,
-      name,
-    })
+  async function list() {
+    return (await call({ op: 'list' })) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
+  }
+  // A conversation never changes its agent. Where that agent keeps sessions depends on this process's
+  // environment, which the Runtime does not share, so each request that may start a turn says where.
+  const routes = new Map<string, string>()
+  async function storage(conversation: string) {
+    if (!routes.has(conversation))
+      for (const saved of (await list()).conversations) if (saved.route) routes.set(saved.conversation, saved.route)
+    const route = routes.get(conversation)
+    need(route, 'Unknown conversation')
+    return conversationBinding(savedRoute(route)).storage
   }
   return {
-    runId,
-    async screen(dir: string) {
-      const ticket = ++sequence
-      const prior = frame?.dir === dir ? frame : undefined
-      const { value } = await call({
-        method: 'screen',
-        args: { dir, version: prior?.version, gitPath: process.env.PATH },
-      })
-      const response = value as Awaited<ReturnType<typeof screen>>
-      const { version, positions, next } = response
-      remember(dir, version.split('/')[0])
-      const state = response.state ?? prior?.state
-      if (!state) throw Error('Missing conversation')
-      const history = response.history ? new Map(response.history) : prior!.history
-      for (const row of next.tasks) {
-        details.set(row, { ...row.details, history })
-        delete row.details
-      }
-      if (ticket === sequence) {
-        frame = { dir, version, state, history, forks: response.forks }
-        cache = { dir, state, version, positions: new Map(positions) }
-      }
-      return { state, next }
-    },
-    forks(dir: string) {
-      return frame?.dir === dir ? frame.forks : []
-    },
-    async snapshot(dir: string) {
-      const ticket = ++sequence
-      const previous = cache?.dir === dir ? cache : undefined
-      const { value } = await call({ method: 'snapshot', args: { dir, version: previous?.version } })
-      const { state = previous?.state, version, positions } = value as ReturnType<typeof changedRun>
-      remember(dir, version.split('/')[0])
-      if (!state) throw Error('Missing Run snapshot')
-      if (ticket === sequence) cache = { dir, state, version, positions: new Map(positions) }
-      return state
-    },
-    positions(dir: string) {
-      return dir === cache?.dir ? cache.positions : undefined
-    },
-    async markRead(dir: string, sender: string, id: string) {
-      await call({ method: 'markRead', args: { dir, id } }, sender)
-    },
-    watch(dir: string) {
-      return watchRuntime({ method: 'watch', runId: runId(dir), workspace: ws, run: basename(dir), args: { dir } })
-    },
-    async catalog() {
-      return (await call({ method: 'catalog', args: { dir: '' } })).value as ReturnType<typeof runCatalog> & {
-        permissions?: 'ask' | 'auto'
-        access: string
+    list,
+    async history(conversation: string, before?: string, limit?: number) {
+      return (await call({ op: 'history', conversation, before, limit })) as {
+        items: NonNullable<ReturnType<Store['history']>>
+        unread?: string
       }
     },
-    async list() {
-      return (await call({ method: 'list', args: { dir: '' } })).value as Summary[]
+    /** Send a message. Without a conversation it starts one with this agent. A lost reply is retried under the same request. */
+    async send(body: string, target: { conversation: string } | { agent: Route }, request: string = randomUUID()) {
+      const to =
+        'agent' in target
+          ? { binding: conversationBinding(target.agent) }
+          : { ...target, storage: await storage(target.conversation) }
+      return (await call({ op: 'send', ...to, request, body }, cleanEnv())) as Receipt
     },
-    async usage(scope: UsageScope = 'project') {
-      return (await call({ method: 'usage', args: { dir: '', scope } })).value as ReturnType<typeof workspaceUsage>
+    async markRead(conversation: string, item: string) {
+      await call({ op: 'markRead', conversation, item })
     },
-    async create(message: string, agent: Route, a: Fields, files?: DraftImage[]) {
-      ws = workspace(ws.root)
-      checkSandbox(ws.root, agent, a.permissions !== 'ask')
-      const { permissions, timeout, publish, vendors } = a
-      const { value, runId: id } = await call({
-        method: 'create',
-        args: {
-          dir: '',
-          agent,
-          message,
-          permissions,
-          members: a.members,
-          remember: a.remember,
-          defaultPermissions: a.defaultPermissions,
-          timeout,
-          publish,
-          vendors,
-          images: encode(files),
-        },
-      })
-      const dir = value as string
-      if (id) remember(dir, id)
-      return dir
+    /** Give up a turn whose reply was never confirmed. Nothing is sent again. */
+    async abandon(conversation: string, attempt: string) {
+      await call({ op: 'abandon', conversation, attempt, storage: await storage(conversation) }, cleanEnv())
     },
-    async rename(dir: string, title: string) {
-      return (await call({ method: 'rename', args: { dir, title } })).value as string
+    /** Let a conversation that a restore paused run again. */
+    async resume(conversation: string) {
+      await call({ op: 'resume', conversation, storage: await storage(conversation) }, cleanEnv())
     },
-    async decision(dir: string, id: string, message: string) {
-      return (await call({ method: 'decision', args: { dir, id, message } })).wake
-    },
-    async stop(dir: string, name: string, attempt: string) {
-      return (await call({ method: 'stop', args: { dir, attempt } }, name)).value as Fields | string
-    },
-    async send(
-      dir: string,
-      row: Fields,
-      message: string,
-      worker: Task | undefined,
-      timeout: number,
-      files: DraftImage[],
+    /** Follow the turn in progress. Detaching leaves the turn running. `gone` settles only if the host leaves first. */
+    async watch(
+      conversation: string,
+      onChange: (stream: ConversationStream, settled?: string, failed?: string) => void,
     ) {
-      const name = row.task
-      const images = encode(files)
-      if (worker && startsOnMessage(worker)) {
-        const assignment = {
-          id: worker.id,
-          state: worker.state,
-          agent: worker.agent,
-          attempts: worker.attempts.slice(-1).map((r) => ({ id: r.id })),
-          transfer: { from: worker.transfer?.from },
-        }
-        await startWorker({ dir, runId: runId(dir), name, workspace: ws, assignment, timeout, message, images })
-        return 'dispatching'
-      }
-      const expected =
-        name === 'leader'
-          ? (row.transferId ?? null)
-          : worker && ['claimed', 'dispatching', 'dispatch_failed'].includes(worker.state)
-            ? null
-            : (row.attempt ?? null)
-      await call({ method: 'chat', args: { dir, expected, message, images } }, name)
-      return 'queued'
+      const stream: ConversationStream = { working: false, text: '' }
+      const from = await storage(conversation)
+      const channel = sessionChannel(
+        { method: 'conversationStream', root: ws.root, conversation, storage: from, env: cleanEnv(), role, turn },
+        (update: Fields) => {
+          const event = update as ConversationUpdate
+          if ('append' in event) stream.text += event.append
+          else if ('working' in event) Object.assign(stream, event)
+          else stream.text = ''
+          onChange(stream, 'settled' in event ? event.settled : undefined, 'failed' in event ? event.failed : undefined)
+        },
+      )
+      return { stream, admitted: channel.admitted, gone: channel.done, detach: channel.detach }
     },
   }
 }

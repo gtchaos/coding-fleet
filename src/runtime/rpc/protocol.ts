@@ -115,7 +115,7 @@ export type SessionRequest = { runId?: string; dir: string; env: NodeJS.ProcessE
   | { method: 'attachSession'; name: string; attempt?: string | null }
 )
 /** Watch a conversation that has no Run. Its turns belong to a host the Runtime shares between viewers. */
-export type ChatStreamRequest = {
+export type ConversationStreamRequest = {
   method: 'conversationStream'
   root: string
   conversation: string

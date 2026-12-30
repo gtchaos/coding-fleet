@@ -13,10 +13,10 @@ import { claimSession, sessionStorage } from './session.ts'
 
 // Phase 0, local text only. This controller belongs to the host, not to a
 // viewer. Closing a subscription must neither close it nor release its writer.
-export function chatHost(ws: ReturnType<typeof workspace>, owner: string, selected: Route) {
+export function conversationHost(ws: ReturnType<typeof workspace>, owner: string, selected: Route) {
   const agent = { ...selected }
-  const storage = () => chatBinding(agent).storage
-  const { route, storage: scope } = chatBinding(agent)
+  const storage = () => conversationBinding(agent).storage
+  const { route, storage: scope } = conversationBinding(agent)
   const store = conversations(ws, owner, { route, storage: scope })
   const logs = path.join(path.dirname(databaseFile()), 'chat-logs')
   const log = (attempt: string) => path.join(logs, attempt + '.log')
@@ -115,7 +115,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     let result
     try {
       result = await live.turn(
-        chatPrompt(claim),
+        conversationPrompt(claim),
         {
           onSession(id) {
             if (!witness(attempt, id)) live.close()
@@ -195,13 +195,13 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
 // A conversation is bound to the route it started on. Saved in this order.
 const routeFields = ['tool', 'transport', 'vendor', 'provider', 'model', 'effort', 'binary'] as const
 /** What a conversation is bound to: its route, and where that tool keeps sessions in this process's environment. */
-export function chatBinding(agent: Route) {
+export function conversationBinding(agent: Route) {
   return {
     route: JSON.stringify(routeFields.map((field) => agent[field])),
     storage: JSON.stringify([agent.tool, sessionStorage(agent.tool)]),
   }
 }
-/** The route a conversation was started on, read back as chatHost saved it. */
+/** The route a conversation was started on, read back as conversationHost saved it. */
 export function savedRoute(route: string) {
   const saved: unknown[] = JSON.parse(route)
   return Object.fromEntries(routeFields.map((field, at) => [field, saved[at] ?? undefined])) as unknown as Route
@@ -211,7 +211,7 @@ export function savedRoute(route: string) {
 // labelled as data: where it came from on one line, what it says on the next.
 // A result is stored as JSON and goes in as stored, so nothing here can fail
 // and nothing in the content can replace its origin.
-export function chatPrompt({ body, source }: { body: string; source?: { run: string; audit?: string } }) {
+export function conversationPrompt({ body, source }: { body: string; source?: { run: string; audit?: string } }) {
   if (!source) return body
   const [label, content] = source.audit
     ? ['Historical work result. Do not infer a rationale or publication.', body]

@@ -56,7 +56,7 @@ Serialize enqueue and [worker settlement](../../src/orchestration/workers.ts#L21
 
 ### B1 · One database and private attempt logs
 
-A normal text turn writes to SQLite at send, claim, submission and settlement. The [chat host](../../src/orchestration/chat.ts) streams deltas directly to viewers and keeps the text so far in memory for the current attempt. The private log keeps only the first [2,000 characters](../../src/orchestration/logs.ts#L62). Chunk size does not change the number of SQLite writes.
+A normal text turn writes to SQLite at send, claim, submission and settlement. The [conversation host](../../src/orchestration/conversation.ts) streams deltas directly to viewers and keeps the text so far in memory for the current attempt. The private log keeps only the first [2,000 characters](../../src/orchestration/logs.ts#L62). Chunk size does not change the number of SQLite writes.
 
 On reconnect, authorize the reader and prefer the committed reply. During submission the owning host can supply the full preview. Another host can read only the bounded prefix for that attempt. Label truncated previews in the UI. Never expose raw logs. Replace the preview with the complete final reply on settlement. Host loss can cost preview text. Never replay input to reconstruct it.
 

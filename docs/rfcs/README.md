@@ -12,7 +12,7 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 
 ## Implementation status at f871d0a
 
-The [chat host](../../src/orchestration/chat.ts) and [store](../../src/store/db/conversations.ts) already support text turns without a Run, multiple linked Runs, directed follow-ups, questions, results and recovery. The [dashboard](../../src/runtime/rpc/methods/runs/conversation.ts) still creates a Run for a new chat.
+The [conversation host](../../src/orchestration/conversation.ts) and [store](../../src/store/db/conversations.ts) already support text turns without a Run, multiple linked Runs, directed follow-ups, questions, results and recovery. The [dashboard](../../src/runtime/rpc/methods/runs/dashboard.ts) still creates a Run for a new chat.
 
 Before switching the default composer, verify [coordination across two Runs](0002-conversations.md#who-coordinates) and [storage under concurrent streams and restart](0003-chat-schema.md#proof-before-enabling-writes). The Runtime and TUI switch, Self and Workers, Automation, Bots, Home and Rooms remain planned.
 

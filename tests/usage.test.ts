@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { databaseFile, query } from '../src/store/db/orchestration-connection.ts'
 import { folderHome, workspace } from '../src/store/workspace.ts'
-import { conversationClient } from '../src/runtime/rpc/conversation.ts'
+import { runClient } from '../src/runtime/rpc/run.ts'
 import { managedLeader, edit, save as saveRun } from '../src/store/store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -141,7 +141,7 @@ test('project and global history isolate same-named Runs, refresh changed attemp
   const other = path.join(tmp, 'other', 'repo')
   fs.mkdirSync(other, { recursive: true })
   const second = workspace(other)
-  const client = conversationClient(ws)
+  const client = runClient(ws)
   assert.deepEqual(await client.usage('global'), { samples: [], skipped: 0 })
   assert.equal(fs.existsSync(databaseFile()), false)
   const startedAt = new Date().toISOString()
@@ -319,7 +319,7 @@ test('native history counts responses once across Fleet, archive copies, partial
   const { tmp, cwd } = repo(t)
   const { zstdCompressSync } = await import('node:zlib')
   const ws = workspace(cwd),
-    client = conversationClient(ws)
+    client = runClient(ws)
   const timestamp = new Date().toISOString()
   const sessions = path.join(tmp, '.codex', 'sessions')
   const archived = path.join(tmp, '.codex', 'archived_sessions')
@@ -425,7 +425,7 @@ test('external Claude, Pi and OpenCode data use native accounting and project bo
   fs.mkdirSync(child, { recursive: true })
   const other = path.join(tmp, 'another')
   fs.mkdirSync(other)
-  const client = conversationClient(workspace(cwd))
+  const client = runClient(workspace(cwd))
   const write = (dir: string, rows: object[]) => {
     const folder = path.join(tmp, dir)
     fs.mkdirSync(folder, { recursive: true })
