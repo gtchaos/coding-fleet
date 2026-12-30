@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url'
 import { createConnection, createServer } from 'node:net'
 import { pullRequest, followPR, readManaged, guardClient, cli, repo, until, root, task, sid } from './helpers.ts'
 import { endpoint } from '../src/runtime/rpc/endpoint.ts'
-import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
+import { attachRuntime, callRuntime, UncertainDelivery } from '../src/runtime/rpc/client.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { acquire } from '../src/store/lock.ts'
 import { managedLeader, edit, read, savedRuns } from '../src/store/store.ts'
@@ -169,24 +169,87 @@ test('a busy Run does not block another mailbox, and caller roles never leak bet
   lease.end()
   process.kill(owner(dir), 'SIGTERM')
 })
-test('never resend a mutation when the runtime disconnects after receiving it', async (t) => {
+test('an invalid or lost runtime reply never confirms or resends a mutation', async (t) => {
   const r = repo(t)
   const { socket, dir } = endpoint()
+  const request = { method: 'ack' as const, workspace: workspace(r.cwd), args: { messageIds: ['a'] } }
   let calls = 0
+  let reply: (id: string) => string | undefined
   const server = createServer((peer) =>
-    peer.once('data', () => {
+    peer.once('data', (data) => {
       calls++
-      peer.destroy()
+      const response = reply(JSON.parse(data.toString()).id)
+      if (response === undefined) peer.destroy()
+      else peer.end(response)
     }),
   )
   server.listen(socket)
   await once(server, 'listening')
   try {
+    const value = { id: 'a', from: 'user', to: 'api', body: 'do work', ack: { by: 'api', at: 'now' } }
+    const invalid: ((id: string) => string | undefined)[] = [
+      () => undefined,
+      () => '{broken\n',
+      () => JSON.stringify({ id: 'other', result: { value } }) + '\n',
+      (id) => JSON.stringify({ id, result: {} }) + '\n',
+      (id) => JSON.stringify({ id, result: true }) + '\n',
+      (id) => JSON.stringify({ id, result: [] }) + '\n',
+      (id) => JSON.stringify({ id, result: { value }, error: 'ambiguous' }) + '\n',
+      (id) => JSON.stringify({ id, result: { value, notice: {} } }) + '\n',
+      (id) => JSON.stringify({ id, result: { value, wake: 42 } }) + '\n',
+      (id) => JSON.stringify({ id, result: { value: {} } }) + '\n',
+      (id) => JSON.stringify({ id, result: { value: { ...value, id: 'b' } } }) + '\n',
+      (id) => (JSON.stringify({ id, result: { value } }) + '\n').repeat(2),
+    ]
+    for (reply of invalid) await assert.rejects(callRuntime(request), UncertainDelivery)
+    assert.equal(calls, invalid.length)
+    reply = (id) => JSON.stringify({ id, result: { value } }) + '\n'
+    assert.deepEqual((await callRuntime(request)).value, value)
+    reply = (id) => JSON.stringify({ id, result: {} }) + '\n'
+    for (const method of ['chat', 'decision', 'create', 'send'] as const) {
+      await assert.rejects(callRuntime({ ...request, method }), UncertainDelivery)
+    }
+    assert.equal((await callRuntime({ ...request, method: 'markRead' })).value, undefined)
+    reply = (id) => JSON.stringify({ id, result: { value: { id: 'work', state: 'invented' } } }) + '\n'
     await assert.rejects(
-      callRuntime({ method: 'ack', workspace: workspace(r.cwd), args: { messageIds: ['a'] } }),
-      /Check fleet inbox/,
+      callRuntime({
+        method: 'finishWorker',
+        dir,
+        pid: process.pid,
+        name: 'api',
+        attempt: 'work',
+        result: { state: 'passed' },
+      }),
+      UncertainDelivery,
     )
-    assert.equal(calls, 1)
+    reply = (id) => JSON.stringify({ id, error: 'Rejected by host' }) + '\n'
+    await assert.rejects(callRuntime(request), /Rejected by host/)
+    reply = (id) => JSON.stringify({ id, result: { value } }) + '\n'
+    await assert.rejects(
+      callRuntime({ ...request, method: 'inbox', args: { take: true, ack: ['a'] } }),
+      UncertainDelivery,
+    )
+    assert.deepEqual((await callRuntime({ ...request, method: 'inbox', args: { id: 'a' } })).value, value)
+    const pathWithNewline = '/project\nname/demo'
+    reply = (id) => JSON.stringify({ id, result: { value: pathWithNewline, runId: 'run' } }) + '\n'
+    assert.equal((await callRuntime({ ...request, method: 'create' })).value, pathWithNewline)
+    const lines: string[] = []
+    reply = (id) => JSON.stringify({ id, line: 'one', result: { value: 'success' } }) + '\n'
+    await assert.rejects(
+      callRuntime(request, (line) => lines.push(line)),
+      UncertainDelivery,
+    )
+    assert.equal(lines.length, 0)
+    reply = (id) =>
+      [
+        { id, line: 'one' },
+        { id, line: 'two' },
+        { id, result: { value: 'done' } },
+      ]
+        .map((frame) => JSON.stringify(frame) + '\n')
+        .join('')
+    assert.equal((await callRuntime({ ...request, method: 'inspect' }, (line) => lines.push(line))).value, 'done')
+    assert.deepEqual(lines, ['one', 'two'])
   } finally {
     server.close()
   }
@@ -268,6 +331,16 @@ test('abandoned requests waiting for admission never mutate the Run', async (t) 
   process.kill(owner(dir), 'SIGTERM')
 })
 
+// Use the socket directly for payloads that the client types reject.
+async function rawRequest(request: object) {
+  const peer = createConnection(endpoint().socket)
+  peer.setEncoding('utf8')
+  peer.write(JSON.stringify({ id: 'test', request }) + '\n')
+  let reply = ''
+  for await (const chunk of peer) reply += chunk
+  return JSON.parse(reply)
+}
+
 test('dashboard launches a ready worker with its native environment and an atomic instruction', async (t) => {
   const r = repo(t)
   r.stub(
@@ -284,6 +357,23 @@ test('dashboard launches a ready worker with its native environment and an atomi
     const dir = path.join(ws.home, 'demo')
     const initial = await client.snapshot(dir)
     assert.equal(await client.snapshot(dir), initial)
+    const before = read(dir)
+    const malformed = await rawRequest({
+      method: 'dispatch',
+      workspace: ws,
+      run: 'demo',
+      name: 'api',
+      args: {
+        dir,
+        pid: process.pid,
+        dispatchId: 'invalid',
+        timeout: 15,
+        message: 'Do not send',
+        assignment: { ...initial.tasks[0], attempts: [null] },
+      },
+    })
+    assert.equal(malformed.error, 'Invalid worker instruction')
+    assert.deepEqual(read(dir), before)
     const { entered, release } = pauseCheckout(r)
     const launch = client.send(dir, { task: 'api' }, 'Implement', initial.tasks[0], 15, [])
     try {
@@ -492,6 +582,84 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
   assert.equal(readManaged(dir).leader.attempts.length, 2)
 })
 
+test('malformed completion reports leave the reservation and Run untouched', async (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const pid = process.pid
+  edit(dir, (s) => {
+    const worker = s.tasks[0]
+    worker.state = 'running'
+    worker.attempts.push({ id: 'work', state: 'running', owner: pid })
+    s.leader = {
+      id: 'leader',
+      agent: worker.agent,
+      goal: 'coordinate',
+      state: 'running',
+      attempts: [
+        {
+          id: 'turn',
+          state: 'running',
+          owner: pid,
+          live: 'original',
+          requested: 'pinned',
+          session: 'pinned',
+          resuming: true,
+        },
+      ],
+    }
+  })
+  const before = read(dir)
+  const lease = await attachRuntime()
+  t.after(() => {
+    lease.destroy()
+  })
+  const report = (request: object) => rawRequest({ dir, pid, ...request })
+  for (const result of [
+    null,
+    { state: 'modified' },
+    { state: 'passed', code: '0' },
+    { state: 'failed', error: {} },
+    { state: 'dispatch_failed' },
+  ]) {
+    const reply = await report({ method: 'finishWorker', name: 'api', attempt: 'work', result })
+    assert.equal(reply.error, 'Invalid worker outcome')
+  }
+  const attempt = { id: 'turn', live: 'original', state: 'passed', session: 'pinned', evidence: 'confirmed' }
+  for (const fields of [{ session: 'other' }, { evidence: 'mismatch' }]) {
+    const reply = await report({ method: 'finishLeader', attempt: { ...attempt, ...fields } })
+    assert.equal(reply.error, 'Leader session changed')
+  }
+  for (const fields of [
+    { state: 'running' },
+    { tokens: -1 },
+    { success: 'yes' },
+    { session: [] },
+    { evidence: 'invalid' },
+    { answer: {} },
+    { failure: 'other' },
+  ]) {
+    const reply = await report({ method: 'finishLeader', attempt: { ...attempt, ...fields } })
+    assert.equal(reply.error, 'Invalid leader outcome')
+  }
+  assert.deepEqual(read(dir), before)
+  const valid = {
+    method: 'finishLeader',
+    attempt: { ...attempt, answer: 'saved once', owner: pid + 1, log: 'untrusted', agent: { tool: 'fake' } },
+  }
+  assert.equal((await report(valid)).result.value, true)
+  assert.equal((await report(valid)).result.value, false)
+  const state = readManaged(dir)
+  const saved = state.leader.attempts[0]
+  assert.equal(saved.owner, pid)
+  assert.equal(saved.log, undefined)
+  assert.equal(saved.agent, undefined)
+  assert.deepEqual(
+    state.mail.map((m) => m.body),
+    ['saved once'],
+  )
+})
+
 test('runtime rejects stale worker completion without changing the assignment', async (t) => {
   const r = repo(t)
   r.init()
@@ -506,7 +674,7 @@ test('runtime rejects stale worker completion without changing the assignment', 
     name: 'api',
     attempt: 'new',
     pid: process.pid,
-    result: { state: 'passed' },
+    result: { state: 'passed' as const },
   }
   await assert.rejects(callRuntime({ ...request, attempt: 'old' }), /Attempt changed/)
   await assert.rejects(callRuntime({ ...request, pid: process.ppid }), /Worker changed/)

@@ -1,5 +1,6 @@
 import { caller } from './caller.ts'
 import { remoteTargets } from './remote.ts'
+import type { ProcessResult } from '../runtime/rpc/completion.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { byPriority } from '../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../store/workspace.ts'
@@ -496,7 +497,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
   return settled.value as Attempt
 }
 
-export function finishWorker(dir: string, name: string, attempt: string, pid: number, result: Fields) {
+export function finishWorker(dir: string, name: string, attempt: string, pid: number, result: ProcessResult) {
   return edit(dir, (s) => {
     const current = task(s, name)
     const receipt = selected(current, { attempt })
@@ -505,7 +506,6 @@ export function finishWorker(dir: string, name: string, attempt: string, pid: nu
     const repeated = receipt.state !== 'running'
     if (repeated) return { value: receipt, wake: s.leader && !current.userStopped ? dir : undefined }
     need(current.state === 'running', 'Worker changed')
-    need(['passed', 'failed', 'timed_out', 'interrupted'].includes(result.state), 'Invalid worker outcome')
     receipt.code = result.code
     receipt.error = result.error
     const report = collect(current, receipt, result.state, s)

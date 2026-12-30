@@ -3,14 +3,14 @@ import { need, text } from '../../../../governance/git.ts'
 import type { UsageScope, workspaceUsage } from '../../../../store/usage.ts'
 import type { summaries } from '../../../../store/view.ts'
 import type { selectRuns } from '../../../../store/store.ts'
-import type { HostRequest, RuntimeRequest, RuntimeResult } from '../../protocol.ts'
+import { isRecord } from '../../../../types.ts'
+import type { DispatchRequest, HostRequest, RuntimeRequest, RuntimeResult } from '../../protocol.ts'
+
+type WorkerRequest = DispatchRequest | Extract<HostRequest, { method: 'finishWorker' | 'control' }>
 
 // Worktree creation can run a repository's synchronous post-checkout hook.
 // Keep its Run lock and Git work off the shared socket event loop.
-export function dispatchWorker(
-  dir: string,
-  request: RuntimeRequest | Extract<HostRequest, { method: 'finishWorker' | 'control' }>,
-) {
+export function dispatchWorker(dir: string, request: WorkerRequest) {
   return offload<RuntimeResult>({ dir, request })
 }
 
@@ -52,7 +52,7 @@ if (parentPort && workerData?.usage) {
     const { control, finishWorker } = await import('../../../../orchestration/workers.ts')
     const { captureNotice } = await import('../messaging/mailbox.ts')
     const { images } = await import('../../protocol.ts')
-    const { dir, request: req } = workerData
+    const { dir, request: req }: { dir: string; request: WorkerRequest } = workerData
     if (req.runId) binding.enterWith({ dir, id: req.runId })
     const result = captureNotice(() => {
       if (req.method === 'finishWorker') {
@@ -66,8 +66,25 @@ if (parentPort && workerData?.usage) {
         need((!role && !turn) || (role === 'leader' && text(run) && text(turn)), 'Invalid task controller')
         return callers.run({ role, turn }, () => ({ value: control(dir, req.name, req, req.command) }))
       }
-      const { name, args: a, role, turn } = req as RuntimeRequest
+      const { name, args: a, role, turn } = req
       need(text(name) && text(a.dispatchId) && Number.isSafeInteger(a.pid) && a.pid > 1, 'Missing worker host')
+      need(
+        (a.once === undefined || typeof a.once === 'boolean') &&
+          (a['verify-only'] === undefined || typeof a['verify-only'] === 'boolean'),
+        'Invalid dispatch options',
+      )
+      need(
+        a.assignment
+          ? typeof a.message === 'string' &&
+              Array.isArray(a.assignment.attempts) &&
+              a.assignment.attempts.length <= 1 &&
+              a.assignment.attempts.every((entry) => text(entry?.id)) &&
+              (a.assignment.transfer === undefined ||
+                (isRecord(a.assignment.transfer) &&
+                  (a.assignment.transfer.from === undefined || text(a.assignment.transfer.from))))
+          : a.assignment === undefined && a.message === undefined && a.images === undefined,
+        'Invalid worker instruction',
+      )
       process.kill(a.pid, 0)
       const instruction = a.assignment
         ? { expected: a.assignment, body: a.message, images: images(a.images) }

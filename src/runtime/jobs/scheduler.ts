@@ -11,13 +11,17 @@ import { activeTurn } from '../../store/rules.ts'
 import { task } from '../../store/store.ts'
 import { unwatched } from '../../orchestration/follow-pr.ts'
 import { operations, type OperationRequest, type BackgroundJob } from '../rpc/protocol.ts'
-import type { Fields } from '../../types.ts'
+import { isRecord } from '../../types.ts'
 import { UncertainDelivery } from '../rpc/client.ts'
 function admit(dir: string, job: BackgroundJob) {
   const { id, state: s } = loadRun(dir, job.kind === 'wake' ? { recipient: 'leader', queued: true, limit: 1 } : 'none')
   switch (job.kind) {
     case 'worker':
-      need(text(job.worker.name), 'Missing worker name')
+      need(text(job.worker?.name), 'Missing worker name')
+      need(
+        Number.isSafeInteger(job.worker.timeout) && job.worker.timeout > 0 && job.worker.timeout <= 3600,
+        'Invalid worker timeout',
+      )
       break
     case 'wake':
       if (!s.leader || ['running', 'blocked'].includes(s.leader.state) || attached(s.leader)) return false
@@ -50,7 +54,11 @@ function admit(dir: string, job: BackgroundJob) {
 type Wake = { pid: number; next?: { env: NodeJS.ProcessEnv; live?: boolean } }
 const waking = new Map<string, Wake>()
 
-export async function scheduleJob(dir: string, job: BackgroundJob, env: NodeJS.ProcessEnv): Promise<{ value: Fields }> {
+export async function scheduleJob(
+  dir: string,
+  job: BackgroundJob,
+  env: NodeJS.ProcessEnv,
+): Promise<{ value: Record<string, unknown> }> {
   // A leader whose process is gone would refuse this wake and every later one.
   if (job.kind === 'wake') {
     const { leader } = loadRun(dir, 'none').state
@@ -187,16 +195,17 @@ export function foreground(
     .finally(() => signal.removeEventListener('abort', cancel))
 }
 
-async function submit(host: ReturnType<typeof fork>, request: Fields, wait: boolean) {
+async function submit(host: ReturnType<typeof fork>, request: object, wait: boolean) {
   try {
-    const value = await new Promise<Fields>((resolve, reject) => {
+    const value = await new Promise<Record<string, unknown>>((resolve, reject) => {
       const lost = () => reject(new UncertainDelivery())
       host.once('error', lost)
       if (wait) {
         host.once('disconnect', lost)
-        host.once('message', (reply: Fields) => {
-          if (reply.uncertain) lost()
-          else if (reply.error) reject(Error(reply.error))
+        host.once('message', (reply: unknown) => {
+          if (!isRecord(reply) || reply.uncertain) lost()
+          else if (typeof reply.error === 'string') reject(Error(reply.error))
+          else if (reply.error !== undefined) lost()
           else resolve(reply)
         })
       }

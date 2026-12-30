@@ -1,6 +1,9 @@
+import { need } from '../../governance/git.ts'
+import type { Assignment } from '../../orchestration/dispatch.ts'
 import type { RemoteMethod } from '../../remote/access.ts'
 import type { DraftImage } from '../../store/images.ts'
-import type { Fields, Attempt } from '../../types.ts'
+import type { LeaderResult, WorkerResult } from './completion.ts'
+import type { Fields } from '../../types.ts'
 import type { workspace } from '../../store/workspace.ts'
 export const methods = ['inbox', 'ack', 'send', 'reply', 'ask', 'gates'] as const
 export type MailboxMethod = (typeof methods)[number]
@@ -26,7 +29,6 @@ export type DashboardMethod =
   | 'decision'
   | 'rename'
   | 'stop'
-  | 'dispatch'
   | 'conversation'
 export interface RuntimeRequest {
   runId?: string
@@ -46,7 +48,9 @@ export interface RuntimeResult {
   wake?: string
   notice?: { event: string; title: string; body: string; run: string; root: string }
 }
-export function requestTimeout(request: RuntimeRequest | HostRequest) {
+export type RpcRequest = RuntimeRequest | DispatchRequest | HostRequest
+
+export function requestTimeout(request: RpcRequest) {
   // Checkout filters can take minutes. A timeout here restores the TUI
   // draft while the server can still commit and wake its first turn.
   if (request.method === 'create' && request.args.members !== undefined) return 0
@@ -58,12 +62,40 @@ export function requestTimeout(request: RuntimeRequest | HostRequest) {
 }
 export const requestLimit = 48 * 1024 * 1024
 
-export function images(input: { index: number; mimeType: string; bytes: string }[] = []): DraftImage[] {
-  return input.map(({ index, mimeType, bytes }) => ({ index, mimeType, bytes: Buffer.from(bytes, 'base64') }))
+type EncodedImage = Omit<DraftImage, 'bytes'> & { bytes: string }
+export function images(input: EncodedImage[] = []): DraftImage[] {
+  need(Array.isArray(input), 'Invalid image attachments')
+  return input.map((image) => {
+    need(
+      Number.isSafeInteger(image?.index) && typeof image.mimeType === 'string' && typeof image.bytes === 'string',
+      'Invalid image attachment',
+    )
+    const bytes = Buffer.from(image.bytes, 'base64')
+    need(bytes.toString('base64') === image.bytes, 'Invalid image encoding')
+    return { index: image.index, mimeType: image.mimeType, bytes }
+  })
+}
+
+type WorkerOptions = {
+  timeout: number
+  'verify-only'?: boolean
+  once?: boolean
+} & (
+  | { assignment: Assignment; message: string; images?: EncodedImage[] }
+  | { assignment?: never; message?: never; images?: never }
+)
+
+export type WorkerLaunch = WorkerOptions & Pick<RuntimeRequest, 'workspace' | 'role' | 'turn'> & { name: string }
+
+// The worker host adds its own identity before the Runtime reserves the assignment.
+export type DispatchRequest = Omit<RuntimeRequest, 'method' | 'args' | 'name'> & {
+  method: 'dispatch'
+  name: string
+  args: WorkerOptions & { dir: string; pid: number; dispatchId: string }
 }
 
 export type BackgroundJob =
-  | { kind: 'worker'; worker: Fields }
+  | { kind: 'worker'; worker: WorkerLaunch }
   | { kind: 'wake'; live?: boolean }
   | { kind: 'follow' | 'view' | 'open' }
   | { kind: 'resume'; name: string; attempt: string; session?: string }
@@ -130,55 +162,14 @@ export type HostRequest = { runId?: string } & (
       command: 'stop' | 'recover'
     }
   | { method: 'job'; dir: string; env: NodeJS.ProcessEnv; job: BackgroundJob }
-  | { method: 'finishLeader'; dir: string; pid: number; attempt: Attempt }
+  | { method: 'finishLeader'; dir: string; pid: number; attempt: LeaderResult }
   | {
       method: 'finishWorker'
       dir: string
       pid: number
       name: string
       attempt: string
-      result: Fields
+      result: WorkerResult
       wakeEnv?: NodeJS.ProcessEnv
     }
 )
-
-// Both endpoints project the receipt. Launch arguments, environment and
-// session ownership always come from the reservation, never from the result.
-export function leaderResult(attempt: Attempt) {
-  const {
-    id,
-    live,
-    code,
-    state,
-    answer,
-    error,
-    success,
-    failure,
-    incomplete,
-    tokens,
-    evidence,
-    session,
-    actual,
-    actualEffort,
-    unexpectedModel,
-    authRejected,
-  } = attempt
-  return {
-    id,
-    live,
-    code,
-    state,
-    answer,
-    error,
-    success,
-    failure,
-    incomplete,
-    tokens,
-    evidence,
-    session,
-    actual,
-    actualEffort,
-    unexpectedModel,
-    authRejected,
-  }
-}

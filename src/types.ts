@@ -1,5 +1,9 @@
 // External JSON and optional provider-specific fields are validated at their use sites.
 export type Fields = Record<string, any>
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 export type Checks = Record<string, string[]>
 export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
@@ -82,9 +86,11 @@ export interface Adapter {
   // A reply chunk that is the agent's own failure notice, not model prose.
   notice?(text: string): unknown
 }
-/** How one attempt ended. */
-export type AttemptOutcome =
-  'passed' | 'failed' | 'interrupted' | 'timed_out' | 'no_output' | 'inspection_required' | 'modified' | 'mismatch'
+/** What a host can report before Fleet checks the session and checkout. */
+export const processOutcomes = ['passed', 'failed', 'interrupted', 'timed_out'] as const
+export type ProcessOutcome = (typeof processOutcomes)[number]
+export const attemptOutcomes = [...processOutcomes, 'no_output', 'inspection_required', 'modified', 'mismatch'] as const
+export type AttemptOutcome = (typeof attemptOutcomes)[number]
 /** Where one attempt stands: still going, or how it ended. */
 export type AttemptState = 'running' | AttemptOutcome
 /**
@@ -103,7 +109,18 @@ export interface Supervision {
   startedAt?: string
 }
 /** Why a provider turned an attempt away. `unavailable` is an outage: the same request may work in a while. */
-export type Failure = 'login_required' | 'quota_exhausted' | 'unavailable'
+export const failures = ['login_required', 'quota_exhausted', 'unavailable'] as const
+export type Failure = (typeof failures)[number]
+export const sessionEvidence = [
+  'unknown',
+  'requested',
+  'observed',
+  'confirmed',
+  'unverified',
+  'mismatch',
+  'host',
+  'ephemeral',
+] as const
 /** One attempt by one agent: how it was started, what its log proves and how it ended. */
 export interface Attempt extends Supervision, Isolated {
   id: string
@@ -122,7 +139,7 @@ export interface Attempt extends Supervision, Isolated {
   session?: string | null
   requested?: string | null
   resuming?: boolean
-  evidence?: 'unknown' | 'requested' | 'observed' | 'confirmed' | 'unverified' | 'mismatch' | 'host' | 'ephemeral'
+  evidence?: (typeof sessionEvidence)[number]
   actual?: string
   actualEffort?: string
   unexpectedModel?: string

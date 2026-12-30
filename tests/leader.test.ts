@@ -222,6 +222,26 @@ const report = (r: ReturnType<typeof repo>, body: string, name = 'demo') => {
   r.call('-f', name, 'wake')
 }
 
+test('invalid native model and overflowing usage cannot strand a leader turn', (t) => {
+  const r = repo(t)
+  mock(
+    r,
+    'claude',
+    [
+      "const session_id=process.argv[process.argv.indexOf('--session-id')+1]",
+      "emit({type:'system',subtype:'init',session_id,model:{name:'bad'}})",
+      "emit({type:'result',session_id,is_error:false,result:'done',usage:{total_tokens:Number.MAX_SAFE_INTEGER}})",
+      "emit({type:'result',session_id,is_error:false,result:{},usage:{total_tokens:1}})",
+    ].join('\n'),
+  )
+  r.call('run', 'start', '--agent', 'claude', '-f', 'demo')
+  const { leader } = state(r)
+  assert.equal(leader.state, 'idle')
+  assert.equal(leader.attempts[0].actual, undefined)
+  assert.equal(leader.attempts[0].tokens, undefined)
+  assert.equal(leader.attempts[0].answer, 'done')
+})
+
 test('last successful direct tool wins and only eight turns nobody asked for may run', async (t) => {
   const r = repo(t)
   mock(

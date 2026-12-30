@@ -11,7 +11,7 @@ import { attached, cleanEnv, identified, stranded, witness } from '../agents/age
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
 import { replyPreviewLimit } from './logs.ts'
 import { background } from '../runtime/jobs/client.ts'
-import { leaderResult } from '../runtime/rpc/protocol.ts'
+import { leaderResult } from '../runtime/rpc/completion.ts'
 import { callHost } from '../runtime/jobs/actions.ts'
 import { taskRoot } from './project.ts'
 import {
@@ -386,15 +386,17 @@ export function createLiveLeader(
             fs.closeSync(fd)
           } catch {}
         }
-        if (result.session && !witness(attempt, result.session)) attempt.error ??= sessionConflict(result.session)
+        if (typeof result.session === 'string' && result.session && !witness(attempt, result.session))
+          attempt.error ??= sessionConflict(result.session)
         if (attempt.evidence === 'mismatch')
           result = { ok: false, answer: '', tokens: result.tokens, error: attempt.error }
         attempt.state = result.ok ? 'passed' : result.timedOut ? 'timed_out' : 'failed'
         attempt.success = result.ok
-        if (result.tokens !== undefined) attempt.tokens = result.tokens
+        if (result.tokens !== undefined && Number.isSafeInteger(result.tokens) && result.tokens >= 0)
+          attempt.tokens = result.tokens
         if (result.failure) attempt.failure = result.failure
-        if (result.error) attempt.error = result.error
-        if (result.answer) attempt.answer = result.answer.slice(-8000)
+        if (typeof result.error === 'string' && result.error) attempt.error = result.error
+        if (typeof result.answer === 'string' && result.answer) attempt.answer = result.answer.slice(-8000)
         if (attempt.evidence === 'mismatch') live.close()
         if (!result.ok && live.closed) dropSession()
         await callHost({ method: 'finishLeader', dir, pid: process.pid, attempt: leaderResult(attempt) })
