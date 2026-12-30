@@ -1,3 +1,4 @@
+import type { PermissionAnswer } from '../../orchestration/live-stream.ts'
 import type { conversationBinding } from '../../orchestration/conversation.ts'
 import type { RemoteMethod } from '../../remote/access.ts'
 import type { DraftImage } from '../../store/images.ts'
@@ -35,6 +36,7 @@ export type ConversationArgs =
   | { op: 'markRead'; conversation: string; item: string }
   | ({ op: 'abandon'; attempt: string } & Bound)
   | { op: 'stop'; conversation: string; attempt: string }
+  | ({ op: 'answer' } & PermissionAnswer & Bound)
   | ({ op: 'resume' } & Bound)
   | ({ op: 'send'; request: string; body: string } & (
       | { binding: ReturnType<typeof conversationBinding>; conversation?: never; storage?: never }

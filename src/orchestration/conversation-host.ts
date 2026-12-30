@@ -1,11 +1,22 @@
 /** Owns one conversation's native session and its turns outside any viewer. Closing a viewer ends the view, never the turn. */
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import type { Permit } from '../agents/stream.ts'
+import { permissionPrompt } from './protocol.ts'
 import { fileURLToPath } from 'node:url'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
 import { workspace } from '../store/workspace.ts'
 import { conversationBinding, conversationHost, savedRoute, TurnStopped } from './conversation.ts'
-import { coalesced, endTurn, restingStream, type StreamUpdate, streamHooks, streamUpdates } from './live-stream.ts'
+import {
+  answersPermission,
+  coalesced,
+  endTurn,
+  restingStream,
+  type StreamUpdate,
+  streamHooks,
+  streamUpdates,
+} from './live-stream.ts'
 
 /** How a turn ended: with the saved reply's item, stopped by the owner without one, or with a failure to show. */
 export type TurnEnd = { settled: string } | { stopped: true } | { failed: string }
@@ -54,7 +65,34 @@ function host(root: string, owner: string, conversation: string) {
   const stream = restingStream()
   const update = streamUpdates(stream)
   const report = coalesced(() => tell({ stream: update() }))
+  // A viewer can leave while a tool waits. Only the host keeps native option IDs.
+  let pending: ((choice?: number) => void) | undefined
+  const permit: Permit = async (request, withdrawn) => {
+    if (leaving || pending || withdrawn.aborted || !process.connected || !stream.turnId) return
+    const prompt = permissionPrompt(request)
+    if (!prompt || prompt.truncated) return
+    const { offered, title, labels } = prompt
+    // Run gates can fall back to native IDs. Never substitute them for missing or ambiguous names here.
+    if (offered.some((option, index) => option.name !== labels[index])) return
+    const options = offered.map((option) => option.optionId)
+    if (new Set(options).size !== options.length) return
+    return new Promise<string | undefined>((resolve) => {
+      const cancel = () => finish()
+      function finish(choice?: number) {
+        withdrawn.removeEventListener('abort', cancel)
+        pending = undefined
+        delete stream.permission
+        resolve(choice === undefined ? undefined : options[choice])
+        report(true)
+      }
+      pending = finish
+      withdrawn.addEventListener('abort', cancel, { once: true })
+      stream.permission = { id: randomUUID(), title, labels }
+      report(true)
+    })
+  }
   const show = {
+    permit,
     ...streamHooks(stream, report),
     onStart(turnId: string) {
       Object.assign(stream, restingStream(), { turnId, streaming: true, phase: 'thinking', startedAt: Date.now() })
@@ -65,6 +103,7 @@ function host(root: string, owner: string, conversation: string) {
   let ending = false
   // Whoever watches has seen all of the turn before hearing how it ended.
   function ended(end: TurnEnd) {
+    pending?.()
     report.flush()
     endTurn(stream)
     tell(end)
@@ -112,6 +151,7 @@ function host(root: string, owner: string, conversation: string) {
   const end = () => {
     if (ending) return
     ending = leaving = true
+    pending?.()
     controller.close(conversation)
     // Wait for the native child to exit before another host opens this session.
     if (process.connected) process.disconnect()
@@ -122,6 +162,7 @@ function host(root: string, owner: string, conversation: string) {
   async function finish() {
     if (leaving) return
     leaving = true
+    pending?.()
     try {
       await running
       if (!ending && !stalled && queued()) await drain()
@@ -136,8 +177,11 @@ function host(root: string, owner: string, conversation: string) {
     AsyncLocalStorage.bind((command: unknown) => {
       if (leaving) return
       if (Number.isSafeInteger(command)) pump(true, command as number)
-      else if (command && typeof command === 'object' && 'stop' in command && typeof command.stop === 'string')
-        controller.stop(conversation, command.stop)
+      else if (command && typeof command === 'object') {
+        if ('stop' in command && typeof command.stop === 'string') {
+          if (controller.stop(conversation, command.stop)) pending?.()
+        } else if (answersPermission(stream, command)) pending?.(command.choice)
+      }
       // Nobody is watching and the Runtime has nothing more to ask. A wake that crosses this on its way gets a new host.
       else if (command === 'leave' && !draining) end()
     }),

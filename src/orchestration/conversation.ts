@@ -16,7 +16,7 @@ import { claimSession, sessionStorage } from './session.ts'
 /** What a viewer may follow of a turn while it runs. */
 export type TurnView = { onStart?: (attempt: string) => void } & Pick<
   LiveHooks,
-  'onDelta' | 'onPhase' | 'onProgress' | 'onTool'
+  'onDelta' | 'onPhase' | 'onProgress' | 'onTool' | 'permit'
 >
 
 /** The owner stopped this turn. It is over, without a reply. */
@@ -257,6 +257,11 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
             if (attempt.evidence === 'mismatch') return
             preview.append(text)
             shown(view?.onDelta)(text)
+          },
+          async permit(request, withdrawn) {
+            if (stopped() || !identified(attempt) || withdrawn.aborted) return
+            const choice = await view?.permit?.(request, withdrawn)
+            if (!stopped() && identified(attempt) && !withdrawn.aborted) return choice
           },
           onPhase: shown(view?.onPhase),
           onProgress: shown(view?.onProgress),

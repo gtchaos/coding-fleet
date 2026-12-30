@@ -42,6 +42,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
       send({method:'turn/completed',params:{turn:{id:running.id,status:'interrupted'}}})
       running=undefined
     }
+    if(msg.id==='permit' && msg.result) fs.appendFileSync(${JSON.stringify(finish)}+'answers', msg.result.decision+'\n')
     if(msg.method!=='turn/start') return
     const prompt=msg.params.input[0].text
     fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid,prompt})+'\n')
@@ -49,6 +50,15 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
     if(prompt.startsWith('Run ')) send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',id:'cmd',command:prompt.slice(4)}}})
+    if(prompt==='Ask'){
+      send({id:'permit',method:'item/commandExecution/requestApproval',params:{turnId:id,command:'pwd'}})
+      const withdraw=setInterval(()=>{
+        if(!fs.existsSync(${JSON.stringify(finish)}+'withdraw')) return
+        clearInterval(withdraw)
+        send({method:'serverRequest/resolved',params:{turnId:id,requestId:'permit'}})
+      },25)
+      withdraw.unref()
+    }
     send({method:'item/started',params:{turnId:id,item}})
     send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:'Re: '}})
     const timer=setInterval(()=>{
@@ -556,6 +566,7 @@ test('only a person at this workspace reaches a conversation', { timeout: 60000 
       delete process.env[mark]
     })
     const agentSide = conversationClient(workspace(r.cwd))
+    await assert.rejects(agentSide.answer(conversation, 'attempt', 'request', 0), /Only a user/)
     await assert.rejects(agentSide.list(), /Only a user/)
     await assert.rejects(agentSide.send('Hi', { conversation }, 'agent'), /Only a user/)
     await assert.rejects(
@@ -728,4 +739,124 @@ test('a reserved Claude session ID alone cannot confirm a reply', async (t) => {
   t.after(() => controller.close(conversation))
   await assert.rejects(controller.turn(conversation), /Unconfirmed/)
   assert.equal(controller.held()[0].phase, 'uncertain')
+})
+
+test('a tool waits across viewer reconnects and accepts only one answer to its current offer', async (t) => {
+  const { client, agent, finish, saved, ws } = setup(t)
+  const { conversation } = await client.send('Ask', { agent }, 'first')
+  const first = await client.watch(conversation, () => {})
+  t.after(() => first.detach())
+  await until(() => first.stream.permission, 'a permission request')
+  const { turnId, permission } = first.stream
+  assert.ok(turnId && permission)
+  assert.deepEqual(permission.labels, ['Allow once', 'Reject'])
+  assert.equal(permission.title, 'Run command: pwd')
+  first.detach()
+  const other = conversationClient(ws)
+  const second = await other.watch(conversation, () => {})
+  t.after(() => second.detach())
+  await until(() => second.stream.permission, 'the offer on reconnect')
+  assert.deepEqual(second.stream.permission, permission)
+  const answer = (turn: string, request: string, choice: number) => other.answer(conversation, turn, request, choice)
+  const answers = () => (fs.existsSync(finish + 'answers') ? fs.readFileSync(finish + 'answers', 'utf8') : '')
+  assert.equal(await answer('old', permission.id, 0), false)
+  assert.equal(await answer(turnId, 'old', 0), false)
+  assert.equal(await answer(turnId, permission.id, 2), false)
+  assert.equal(answers(), '')
+  assert.ok(await answer(turnId, permission.id, 1))
+  assert.equal(await answer(turnId, permission.id, 0), false)
+  await until(() => answers() === 'decline\n' && !second.stream.permission, 'an explicit refusal')
+  await client.send('Ask', { conversation }, 'second')
+  fs.writeFileSync(finish + '1', '')
+  await until(() => second.stream.permission, 'another request from the same process')
+  const next = second.stream.permission!
+  assert.notEqual(next.id, permission.id)
+  assert.equal(await answer(second.stream.turnId!, permission.id, 0), false)
+  assert.ok(await answer(second.stream.turnId!, next.id, 0))
+  await until(() => answers() === 'decline\naccept\n', 'one approval')
+  fs.writeFileSync(finish + '2', '')
+  await until(() => saved.history(conversation)?.length === 4, 'both replies')
+  assert.ok(!JSON.stringify(saved.history(conversation)).includes('pwd'))
+})
+
+test('a withdrawn tool request disappears and cannot be approved later', async (t) => {
+  const { client, agent, finish, saved } = setup(t)
+  const { conversation } = await client.send('Ask', { agent }, 'first')
+  const view = await client.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await until(() => view.stream.permission, 'the request')
+  const { turnId, permission } = view.stream
+  fs.writeFileSync(finish + 'withdraw', '')
+  await until(() => !view.stream.permission, 'withdrawal')
+  assert.equal(await client.answer(conversation, turnId!, permission!.id, 0), false)
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(conversation)?.length === 2, 'the reply')
+  assert.ok(!fs.existsSync(finish + 'answers'))
+})
+
+test('stopping a tool request invalidates it before the next turn', async (t) => {
+  const { client, agent, saved } = setup(t)
+  const { conversation } = await client.send('Ask', { agent }, 'first')
+  const view = await client.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await until(() => view.stream.permission, 'the tool request')
+  const { turnId, permission } = view.stream
+  assert.ok(await client.stop(conversation, turnId!))
+  await until(
+    () => !view.stream.permission && saved.history(conversation)?.[0].phase === 'abandoned',
+    'the stopped turn',
+  )
+  assert.equal(await client.answer(conversation, turnId!, permission!.id, 0), false)
+  assert.deepEqual(saved.held(), [])
+})
+
+test('losing the Runtime refuses a tool request even if its viewer already left', async (t) => {
+  const { client, agent, finish, started, leaves } = setup(t)
+  const { conversation } = await client.send('Ask', { agent }, 'first')
+  const view = await client.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await until(() => view.stream.permission, 'the tool request')
+  view.detach()
+  const [{ host }] = started()
+  const runtime = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(host)], { encoding: 'utf8' }))
+  process.kill(runtime, 'SIGKILL')
+  await until(() => fs.existsSync(finish + 'answers'), 'a refusal')
+  assert.equal(fs.readFileSync(finish + 'answers', 'utf8'), 'decline\n')
+  fs.writeFileSync(finish + '1', '')
+  await leaves(0, 'the host to leave')
+})
+
+test('ACP options need distinct names and only the native process sees option IDs', async (t) => {
+  const { r, client, saved, finish } = setup(t)
+  r.stub(
+    'gemini',
+    `
+    const fs=require('fs'),send=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
+    let current
+    const ask=(id,names)=>send({id,method:'session/request_permission',params:{
+      sessionId:'native',toolCall:{title:'Read file',rawInput:id==='long'?{command:'x'.repeat(3100)}:{}},
+      options:names.map((name,i)=>({name,optionId:'private-'+i,kind:i?'reject_once':'allow_once'}))}})
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const m=JSON.parse(line)
+      if(m.method==='initialize') return send({id:m.id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}})
+      if(m.method==='session/new')return send({id:m.id,result:{sessionId:'native'}})
+      if(m.method==='session/prompt'){current=m.id;return ask('missing',[undefined,'No'])}
+      if(!m.result?.outcome)return
+      fs.appendFileSync(${JSON.stringify(finish)},m.result.outcome.optionId??m.result.outcome.outcome)
+      if(m.id==='missing')return ask('duplicate',['Read','Read'])
+      if(m.id==='duplicate')return ask('long',['Read','Skip'])
+      if(m.id==='long')return ask('valid',['Read','Skip'])
+      send({id:current,result:{stopReason:'end_turn'}})
+    })`,
+  )
+  const { conversation } = await client.send('Read', { agent: route({ tool: 'gemini', transport: 'acp' }) }, 'first')
+  const view = await client.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await until(() => view.stream.permission, 'the named options')
+  const { permission, turnId } = view.stream
+  assert.deepEqual(permission?.labels, ['Read', 'Skip'])
+  assert.ok(!JSON.stringify(permission).includes('private-'))
+  assert.ok(await client.answer(conversation, turnId!, permission!.id, 0))
+  await until(() => saved.history(conversation)?.length === 2, 'the reply')
+  assert.equal(fs.readFileSync(finish, 'utf8'), 'cancelledcancelledcancelledprivate-0')
 })

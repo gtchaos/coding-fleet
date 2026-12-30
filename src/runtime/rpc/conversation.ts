@@ -65,6 +65,17 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     async stop(conversation: string, attempt: string) {
       return (await call({ op: 'stop', conversation, attempt })) as boolean
     },
+    /** True means forwarded to the host. A tool may still withdraw the request before it arrives. */
+    async answer(conversation: string, attempt: string, request: string, choice: number) {
+      return (await call({
+        op: 'answer',
+        conversation,
+        attempt,
+        request,
+        choice,
+        storage: await storage(conversation),
+      })) as boolean
+    },
     /** Let a conversation that a restore paused run again. */
     async resume(conversation: string) {
       await call({ op: 'resume', conversation, storage: await storage(conversation) }, cleanEnv())

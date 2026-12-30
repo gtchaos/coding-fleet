@@ -4,11 +4,35 @@ import type { LiveHooks } from '../agents/stream.ts'
 export interface LiveStreamState {
   streaming: boolean
   turnId?: string
+  permission?: { id: string; title: string; labels: string[] }
   progress?: string
   phase: string
   startedAt: number
   text: string
   tools: string[]
+}
+
+export interface PermissionAnswer {
+  attempt: string
+  request: string
+  choice: number
+}
+
+/** Both the Runtime and the host check the offer. It can expire between them. */
+export function answersPermission(stream: LiveStreamState, answer: unknown): answer is PermissionAnswer {
+  const offer = stream.permission
+  if (!offer || !stream.turnId || !answer || typeof answer !== 'object') return false
+  return (
+    'attempt' in answer &&
+    answer.attempt === stream.turnId &&
+    'request' in answer &&
+    answer.request === offer.id &&
+    'choice' in answer &&
+    typeof answer.choice === 'number' &&
+    Number.isInteger(answer.choice) &&
+    answer.choice >= 0 &&
+    answer.choice < offer.labels.length
+  )
 }
 
 export const restingStream = (): LiveStreamState => ({ streaming: false, phase: '', startedAt: 0, text: '', tools: [] })
@@ -85,11 +109,13 @@ export function streamUpdates(stream: LiveStreamState) {
 /** The turn is over: its reply is saved, or there is none. Nothing of it is in progress any more. */
 export function endTurn(stream: LiveStreamState) {
   delete stream.turnId
+  delete stream.permission
   Object.assign(stream, { text: '', tools: [], progress: '' })
 }
 
 export function applyUpdate(stream: LiveStreamState, { append, ...state }: StreamUpdate) {
   if (!state.streaming) delete stream.turnId
+  if (!state.permission) delete stream.permission
   Object.assign(stream, state)
   if (append) stream.text += append
 }

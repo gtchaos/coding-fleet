@@ -623,6 +623,33 @@ export function guidance(s: Run, t: Task) {
   }
 }
 
+/** The same human-readable choices for a native tool in a Run or a Conversation. */
+export function permissionPrompt(request: Fields) {
+  const offered: Fields[] = (Array.isArray(request?.options) ? request.options : []).filter((o: Fields) =>
+    text(o?.optionId),
+  )
+  let labels: string[] = offered.map((o) => (text(o.name) ? o.name : o.optionId).slice(0, 128))
+  if (new Set(labels).size !== labels.length) labels = offered.map((o) => o.optionId.slice(0, 128))
+  if (!offered.length || offered.length > 12 || new Set(labels).size !== labels.length) return
+  const call = request.toolCall
+  // Some agents put only the tool's name in the title and the command itself in the input or the content.
+  const input = call?.rawInput,
+    shown = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined)
+  const line =
+    shown(input?.command) ?? shown(input?.commandLine) ?? shown(input?.command_line) ?? shown(input?.CommandLine)
+  const command =
+    line ??
+    (Array.isArray(call?.content)
+      ? call.content.map((c: Fields) => shown(c?.content?.text) ?? shown(c?.text)).find(Boolean)
+      : undefined)
+  const head = String(call?.title ?? call?.kind ?? 'tool call')
+  const description =
+    (command && !head.includes(command) ? head + ': ' + command : head).replace(/[\x00-\x1f\x7f]/g, ' ').trim() ||
+    'tool call'
+  const title = description.slice(0, 3000)
+  return { offered, labels, title, truncated: title !== description }
+}
+
 // An agent asked before acting. Only a human may answer, and only with a choice the agent offered.
 export async function permission(
   dir: string,
@@ -652,29 +679,9 @@ export async function permission(
     })
     return current ? own : undefined
   }
-  const offered: Fields[] = (Array.isArray(request?.options) ? request.options : []).filter((o: Fields) =>
-    text(o?.optionId),
-  )
-  let labels: string[] = offered.map((o) => (text(o.name) ? o.name : o.optionId).slice(0, 128))
-  if (new Set(labels).size !== labels.length) labels = offered.map((o) => o.optionId.slice(0, 128))
-  if (!offered.length || offered.length > 12 || new Set(labels).size !== labels.length) return
-  const call = request.toolCall
-  // Some agents put only the tool's name in the title and the command itself in the input or the content.
-  const input = call?.rawInput,
-    shown = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined)
-  const line =
-    shown(input?.command) ?? shown(input?.commandLine) ?? shown(input?.command_line) ?? shown(input?.CommandLine)
-  const command =
-    line ??
-    (Array.isArray(call?.content)
-      ? call.content.map((c: Fields) => shown(c?.content?.text) ?? shown(c?.text)).find(Boolean)
-      : undefined)
-  const head = String(call?.title ?? call?.kind ?? 'tool call')
-  const title =
-    (command && !head.includes(command) ? head + ': ' + command : head)
-      .replace(/[\x00-\x1f\x7f]/g, ' ')
-      .trim()
-      .slice(0, 3000) || 'tool call'
+  const prompt = permissionPrompt(request)
+  if (!prompt) return
+  const { offered, labels, title } = prompt
   // Only native requests with an unambiguous one-time pair and a complete
   // command can be reviewed remotely. Never interpret provider labels as policy.
   const allow = offered.findIndex((o) => o.kind === 'allow_once')
