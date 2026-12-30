@@ -78,7 +78,7 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   }
 }
 
-export function resources(ws: Workspace) {
+export function resources(ws: Workspace, track = () => {}) {
   const viewers = new Map<ServerResponse, string>()
   let offlineUntil = 0,
     backoff = 250
@@ -153,13 +153,20 @@ export function resources(ws: Workspace) {
         return await stream(res, ref, parts[0], valid)
       const action = await conversationRequest(req, parts)
       if (!valid()) return deny(403)
-      const { value } = await callRuntime({
-        method: 'conversation',
-        workspace: ws,
-        args: { op: 'device', grant: ref, action },
-        wakeEnv: ['create', 'send', 'agents'].includes(action.op) ? process.env : undefined,
-      })
-      return reply(value)
+      const write = action.op === 'create' || action.op === 'send'
+      try {
+        const { value } = await callRuntime({
+          method: 'conversation',
+          workspace: ws,
+          args: { op: 'device', grant: ref, action },
+          wakeEnv: write || action.op === 'agents' ? process.env : undefined,
+        })
+        if (write) track()
+        return reply(value)
+      } catch (error) {
+        if (write && error instanceof UncertainDelivery) track()
+        throw error
+      }
     } catch (error) {
       if (res.headersSent) return res.destroy()
       if (error instanceof UncertainDelivery) return deny(503)

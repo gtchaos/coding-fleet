@@ -73,3 +73,32 @@ export async function recoverDevices(
   }
   return { waiting, started, held, live }
 }
+
+// The Server learns only whether this target still has work. A host from
+// a lost Runtime may still be exiting. Wait for its exact owner to leave.
+export function deviceActivity(ws: ReturnType<typeof workspace>, grant: GrantRef, hosted: (id: string) => boolean) {
+  authorizeDevice(ws, grant, 'chat')
+  const work = conversations(ws, localOwner).deviceRecovery()
+  let active = false
+  for (const row of work?.waiting ?? []) {
+    try {
+      const source = readSource(row.request_id, row.remote_source)
+      if (!source || !sameTarget(source, grant)) continue
+      if (row.phase && row.phase !== 'claimed' && row.phase !== 'submitting') continue
+      if (hosted(String(row.id)) || (row.phase && alive(Number(row.controller_pid), String(row.created_at))))
+        active = true
+      else return 'recover'
+    } catch {
+      // Hold malformed provenance for local inspection.
+    }
+  }
+  for (const row of work?.pending ?? []) {
+    try {
+      const source = readSource(row.request_id, row.remote_source)
+      if (source && sameTarget(source, grant)) return 'recover'
+    } catch {
+      // A corrupt proposal must never enter the local queue.
+    }
+  }
+  return active ? 'active' : 'idle'
+}

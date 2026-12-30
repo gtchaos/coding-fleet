@@ -23,6 +23,7 @@ function needsAgents(request: RpcRequest) {
   if (request.method === 'conversation')
     return ![
       'devicePolicy',
+      'deviceActivity',
       'summary',
       'list',
       'history',
@@ -177,8 +178,10 @@ export async function serve(idleMs = 60000) {
           parsed.request.method === 'conversation' &&
           parsed.request.args.op === 'device' &&
           parsed.request.args.action?.op === 'preview'
-        if (!terminal && !preview) usesStore = true
-        const poll = preview || (terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op))
+        const monitoring = parsed.request.method === 'conversation' && parsed.request.args.op === 'deviceActivity'
+        if (!terminal && !preview && !monitoring) usesStore = true
+        const poll =
+          preview || monitoring || (terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op))
         if (poll) {
           polling.add(peer)
           schedule()

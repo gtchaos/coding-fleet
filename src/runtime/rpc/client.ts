@@ -157,6 +157,21 @@ export async function callRuntime(
   return result
 }
 
+export async function deviceActivity(
+  workspace: RuntimeRequest<'conversation'>['workspace'],
+  grant: import('../../store/grants/repository.ts').GrantRef,
+  signal: AbortSignal,
+) {
+  const request: RuntimeRequest<'conversation'> = {
+    method: 'conversation',
+    workspace,
+    args: { op: 'deviceActivity', grant },
+  }
+  const { result, socket } = await exchange(request, undefined, signal, true)
+  socket.end()
+  return result.value
+}
+
 // Passive Server observation must never start, retry or retain a Runtime.
 export async function previewConversation(
   workspace: RuntimeRequest<'conversation'>['workspace'],
