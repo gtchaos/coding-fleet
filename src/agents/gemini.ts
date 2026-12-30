@@ -14,7 +14,6 @@ export const gemini: Adapter = {
     args.push('--output-format', 'stream-json')
     return [...args, '-p']
   },
-  // Orca's launch: no browser sign-in from a headless child, and prompts instead of a bypass mode.
   acp: ['--acp', '--approval-mode', 'default'],
   env: { NO_BROWSER: 'true' },
   event(e) {
