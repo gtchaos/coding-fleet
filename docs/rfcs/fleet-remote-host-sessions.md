@@ -22,16 +22,17 @@ The phone must reach Fleet Server on every selected Host. Tailscale chooses the 
 
 | Command | Purpose |
 | --- | --- |
-| `fleet serve` | Start Fleet Server in the workspace with a loopback listener. |
-| `fleet serve --tailscale` | Start the same Server with private HTTPS and QR pairing for phone access. Terminal access still requires an explicit grant. |
-| `fleet server pair` | Issue a single-use pairing code. Add `--qr` for a configured HTTPS origin. |
-| `fleet server devices` | List paired Devices on this Host. |
-| `fleet server revoke DEVICE_ID` | Revoke one Device on this Host. |
-| `fleet server stop` | Close access and drain this Server's remote shells under §6. |
+| `fleet serve --help` | Show usage, all five subcommands and examples. Bare `fleet serve` prints the same help. |
+| `fleet serve start` | Start Fleet Server in the workspace with a loopback listener. |
+| `fleet serve start --tailscale` | Start the same Server with private HTTPS and QR pairing for phone access. Terminal access still requires an explicit grant. |
+| `fleet serve pair` | Issue a single-use pairing code. Add `--qr` for a configured HTTPS origin. |
+| `fleet serve devices` | List paired Devices on this Host. |
+| `fleet serve revoke DEVICE_ID` | Revoke one Device on this Host. |
+| `fleet serve stop` | Close access and drain this Server's remote shells under §6. |
 
-Only `fleet serve` starts Fleet Server. Reserve `fleet server` for local administration. Bare `fleet` still opens the interactive TUI and `fleet stop TASK` targets a managed attempt.
+Only `fleet serve start` starts Fleet Server. Help exits successfully without contacting the Server, opening a listener or changing state. Reject unknown subcommands and misplaced flags before dispatch. In particular, `--tailscale` requires `start`. Bare `fleet` still opens the interactive TUI and `fleet stop TASK` targets a managed attempt.
 
-**Breaking change to command names only (P2).** Remove the entire `fleet remote` command group in one release. Reject old invocations as unknown commands. No aliases, automatic translation or deprecation window. Update the [command definitions][fleet-cli], help, generated commands, managed startup, documentation and tests together. Apply the [user-only checks][fleet-cli-main] to both entry points and reuse the [local control path][fleet-control]. The rename leaves configuration, stored grants and session recovery rules intact.
+**Breaking change to command names only (P2).** Remove the entire `fleet remote` command group in one release. Reject old invocations as unknown commands. No aliases, automatic translation or deprecation window. Update the [command definitions][fleet-cli], help, generated commands, managed startup, documentation and tests together. Apply the [user-only checks][fleet-cli-main] to all five subcommands and reuse the [local control path][fleet-control]. The rename leaves configuration, stored grants and session recovery rules intact.
 
 ## 2. Architecture
 
@@ -167,7 +168,7 @@ The UI selects a saved target and requests a view bound to it. All calls and sub
 
 ### Pair one machine at a time
 
-1. **Reachability.** Run `fleet serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
+1. **Reachability.** Run `fleet serve start --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
 2. **One trusted page.** Open A's private HTTPS page. Opt into multi-host mode in Fleet Web. On B and C the owner explicitly allows the exact page origin of A. Keep same-origin access as the default. This setting authorizes browser requests from that origin only. It grants no Device permissions.
 3. **Add and pair.** In A's page, enter B's canonical HTTPS origin and a local alias. Use a pairing code issued by B and exchange it directly with B. Repeat for C. Each Host grants its own permissions. Never reuse A's token, invitation or approval on B.
 4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, including for observe-only clients. Bind the saved entry to that identity and check it before enabling actions. Require the expected Host and workspace on target-aware requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
@@ -228,7 +229,7 @@ Persist revocation before closing streams and requesting scoped stop. Test a bou
 | --- | --- |
 | Switch Host, close the page or lose the network | Release the view or let the writer lease expire. Keep authorized sessions running. |
 | Server or Runtime restart | Reconnect to that Host and verify the surviving Daemon. Other Hosts continue independently. |
-| Explicit `fleet server stop` | Close admission and drain independent remote shells on the stopped local scope. Preserve local shells, native panes and Runs. |
+| Explicit `fleet serve stop` | Close admission and drain independent remote shells on the stopped local scope. Preserve local shells, native panes and Runs. |
 | Daemon loss or reboot | Invalidate old handles. Report lost PTYs and uncertain outcomes. Preserve durable work records. |
 
 For explicit stop, persist a scope-specific admission fence before counting shells. Reject stale creates, settle in-flight launches, stop matching shells through Runtime and recheck. Support local owner cleanup with the Server offline. Leave admission closed and report outstanding cleanup if Runtime is unavailable. Reopening requires explicit re-enable and a fresh generation.
@@ -291,7 +292,7 @@ Pair once. Run two shells with distinct working directories and environment mark
 
 ### Additional verification
 
-- **Server CLI (P2)** — check local and Tailscale startup, managed restart and all four administration commands. Verify user-only restrictions and flag validation on both entry points. Reject every retired subcommand with a nonzero exit before opening a listener or changing state. Check that managed restart and pairing hints emit only the new commands. Verify that bare `fleet` still opens the TUI interactively and `fleet stop` still targets an attempt.
+- **Server CLI (P2)** — compare `fleet serve` and `fleet serve --help` with the Server offline. Expect identical help, exit code zero and no side effects. Test `start` locally, with `--tailscale` and under managed restart. Exercise `pair`, `devices`, `revoke` and `stop`. Verify user-only checks. Reject unknown subcommands, startup flags without `start` and retired commands with a nonzero exit before changing state. Check generated commands and pairing hints. Verify bare `fleet` still opens the TUI interactively and `fleet stop TASK` targets an attempt.
 - **Fleet Client (P2)** — exercise the same logic without a DOM using a fake transport, clock, store and lifecycle events. Run the [Web regression tests][fleet-web-tests] against the browser wiring. Race foreground signals with a stale stream. Verify one active subscription, no duplicate chat submission, no replayed keys and no stop on view disposal.
 - **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
