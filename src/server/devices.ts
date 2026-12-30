@@ -1,28 +1,33 @@
-import { randomBytes, timingSafeEqual, randomUUID } from 'node:crypto'
-import type { Capability } from '../shared/protocol/actions.ts'
-import fs from 'node:fs'
-import path from 'node:path'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import {
+  grantRepository,
+  sameTarget,
+  validScope,
+  type Access,
+  type AgentPolicy,
+  type GrantRef,
+} from '../store/grants/repository.ts'
 import { need } from '../governance/git.ts'
-import { hash, readDevices, validDevice as valid, type Device } from '../store/grants/devices.ts'
 
-// One gateway owns the registry. Only a successful atomic replacement changes
-// live grants. A restart invalidates outstanding invitations.
-export function registry(dir: string, key: string) {
-  const file = path.join(dir, key + '.json')
-  let devices = readDevices(file)
-  let offer: { code: string; expires: number; allow: Capability[] } | undefined
-  function save(next: Device[]) {
-    const tmp = file + '.' + randomUUID()
-    fs.writeFileSync(tmp, JSON.stringify(next), { flag: 'wx', mode: 0o600, flush: true })
-    fs.renameSync(tmp, file)
-    devices = next
-  }
+// A restart cancels invitations. Durable grants and revocation evidence belong to Store.
+export function registry(dir: string, workspace: string, origin: string) {
+  const store = grantRepository(dir, () => Date.now())
+  const target = { origin, page: origin, workspace, host: store.initialize() }
+  const list = () => store.list().filter((d) => sameTarget(d, target))
+  const grant = (id: string) => list().find((d) => d.id === id)
+  const authenticate = (token: string) => store.authenticate(target, token)
+  let offer: { code: string; expires: number; allow: Access[]; policy?: AgentPolicy; renew?: GrantRef } | undefined
   return {
-    invite(allow: Capability[] = []) {
-      offer = { allow, code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
+    target,
+    grant,
+    authenticate,
+    list,
+    invite(allow: Access[] = [], policy?: AgentPolicy, renew?: GrantRef) {
+      need(validScope(allow, policy), 'Invalid grant scope')
+      offer = { allow, policy, renew, code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
       return offer.code
     },
-    exchange(code: string, replace?: string) {
+    exchange(code: string, replace?: string, token?: string) {
       if (
         !offer ||
         Date.now() >= offer.expires ||
@@ -30,26 +35,21 @@ export function registry(dir: string, key: string) {
         !timingSafeEqual(Buffer.from(code), Buffer.from(offer.code))
       )
         return
-      const token = randomBytes(32).toString('base64url')
-      save([
-        ...devices.filter((d) => valid(d) && d.id !== replace),
-        { id: randomUUID(), paired: new Date().toISOString(), digest: hash(token), allow: offer.allow },
-      ])
+      const old = replace ? grant(replace) : undefined
+      if (replace && !old) return
+      if (offer.renew && (!token || !old || old.id !== offer.renew.id || old.revision !== offer.renew.revision)) return
+      const issued = offer.renew
+        ? store.renew(offer.renew, token!)
+        : store.issue(target, offer.allow, offer.policy, old)
       offer = undefined
-      return token
+      return issued.token
     },
-    identify(token: string) {
-      if (!/^[\w-]{43}$/.test(token)) return
-      const digest = Buffer.from(hash(token))
-      return devices.find((d) => valid(d) && timingSafeEqual(Buffer.from(d.digest), digest))?.id
-    },
-    active: (id: string) => devices.some((d) => d.id === id && valid(d)),
-    permissions: (id: string) => devices.find((d) => d.id === id && valid(d))?.allow ?? [],
-    list: () => devices.filter(valid).map(({ id, paired, allow = [] }) => ({ id, paired, allow })),
+    identify: (token: string) => authenticate(token)?.id,
+    active: (id: string) => !!grant(id),
+    permissions: (id: string) => grant(id)?.allow ?? [],
     revoke(id: string) {
-      const next = devices.filter((d) => d.id !== id)
-      need(next.length < devices.length, 'Unknown device')
-      save(next)
+      need(grant(id), 'Unknown device')
+      store.revoke(id)
     },
   }
 }

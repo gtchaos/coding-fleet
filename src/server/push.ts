@@ -42,11 +42,15 @@ export function notifications(
   if (fs.existsSync(file)) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
     keys = saved.keys
-    subscriptions = new Map(saved.subscriptions)
+    if (saved.version === 1) subscriptions = new Map(saved.subscriptions)
+    else save()
   }
   function save() {
     const tmp = file + '.' + randomUUID()
-    fs.writeFileSync(tmp, JSON.stringify({ keys, subscriptions: [...subscriptions] }), { flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, keys, subscriptions: [...subscriptions] }), {
+      flag: 'wx',
+      mode: 0o600,
+    })
     fs.renameSync(tmp, file)
   }
   let timer: NodeJS.Timeout | undefined

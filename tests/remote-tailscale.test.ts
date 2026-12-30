@@ -43,24 +43,25 @@ async function setup(t: TestContext) {
  }
  `,
   )
-  const args = ['remote', 'serve', '--tailscale', '--port', String(port)]
+  const args = ['serve', '--tailscale', '--port', String(port)]
   return { r, args, record, write, status, state, device, route, target }
 }
 
 test('private Serve starts on the selected port, pairs by QR and releases its foreground route', async (t) => {
   const { r, args, state, target, record } = await setup(t)
-  const s = openScreen('node "' + cli + '" ' + args.join(' ') + ' --allow-all', 110, 45, {
+  const s = openScreen('node "' + cli + '" ' + args.join(' '), 110, 45, {
     env: { ...r.env, TERM: 'screen', PI_IMAGE_PROTOCOL: 'none' },
     cwd: r.cwd,
   })
   t.after(() => s.child.kill())
-  const screen = await s.see('New code  fleet remote pair')
+  const screen = await s.see('New code  fleet pair')
   assert.ok(screen.includes(origin))
-  assert.match(screen, /Full mobile access/)
-  assert.match(screen, /fleet remote pair --qr --allow-all/)
-  const code = screen.match(/Code \(5 min\)  ([\w-]{16})/)![1]
+  assert.doesNotMatch(screen, /Code \(5 min\)|█/)
+  const invitation = r.invoke('pair', '--qr', '--allow-all')
+  assert.equal(invitation.status, 0, invitation.stderr)
+  const code = invitation.stdout.match(/Code \(5 min\)  ([\w-]{16})/)![1]
   const matrix = renderUnicodeCompact(origin + '/#pair=' + code, { border: 2 })
-  assert.ok(screen.includes(matrix))
+  assert.ok(invitation.stdout.replace(/\x1b\[[0-9;]*m/g, '').includes(matrix))
   assert.equal(fs.readFileSync(record, 'utf8'), 'serve --https=443 ' + target)
   const pair = () =>
     new Promise<number>((resolve, reject) => {
@@ -77,8 +78,8 @@ test('private Serve starts on the selected port, pairs by QR and releases its fo
     })
   assert.equal(await pair(), 200)
   assert.equal(await pair(), 401)
-  assert.match(r.invoke('remote', 'devices').stdout, /Observe chat decision stop create approval/)
-  assert.equal(r.invoke('remote', 'stop').status, 0)
+  assert.match(r.invoke('pair', 'devices').stdout, /read chat create decision stop/)
+  s.type('\x03')
   await s.exited
   await until(() => fs.readFileSync(state, 'utf8') === 'null')
 })
@@ -90,31 +91,31 @@ test('matching private background Serve stays intact and redirected startup neve
   t.after(() => proc.kill())
   let out = ''
   proc.stdout.on('data', (chunk) => (out += chunk))
-  await until(() => out.includes('fleet remote pair --qr'))
+  await until(() => out.includes('fleet pair --qr'))
   // The gateway is headless. The pairing client's terminal selects the image protocol.
   for (const protocol of ['kitty', 'iterm2']) {
-    const terminal = openScreen('node "' + cli + '" remote pair --qr --allow-all', 90, 24, {
+    const terminal = openScreen('node "' + cli + '" pair --qr --allow-all', 90, 24, {
       cwd: r.cwd,
       env: { ...r.env, PI_IMAGE_PROTOCOL: protocol },
     })
     assert.equal(await terminal.exited, 0)
     const raw = terminal.raw()
-    assert.match(raw, /Full mobile access/)
+    assert.match(raw, /Read, Chat, New chats, Decisions, Stop attempts/)
     assert.match(raw, protocol === 'kitty' ? /c=20;iVBORw0KGgo/ : /width=20:iVBORw0KGgo/)
     assert.doesNotMatch(raw, /█|#pair=/)
     assert.equal(raw.trim().split('\n').length, 5)
   }
-  const full = r.invoke('remote', 'pair', '--qr', '--allow-all')
+  const full = r.invoke('pair', '--qr', '--allow-all')
   assert.equal(full.status, 0, full.stderr)
-  assert.match(full.stdout, /Full mobile access/)
-  assert.match(full.stdout, /Can run and approve commands/)
-  const reply = r.invoke('remote', 'pair', '--qr')
+  assert.match(full.stdout, /Read, Chat, New chats, Decisions, Stop attempts/)
+  assert.doesNotMatch(full.stdout, /Tool approvals|Full OS account|Agent policy/)
+  const reply = r.invoke('pair', '--qr')
   assert.equal(reply.status, 0, reply.stderr)
   assert.doesNotMatch(reply.stdout, /Trusted devices|Full mobile access/)
-  assert.match(reply.stdout, /Read only/)
+  assert.match(reply.stdout, /Status only/)
   assert.match(reply.stdout, /█/)
   const done = once(proc, 'exit')
-  assert.equal(r.invoke('remote', 'stop').status, 0)
+  proc.kill('SIGTERM')
   await done
   assert.doesNotMatch(out, /Code|█/)
   assert.equal(fs.existsSync(record), false)
@@ -129,11 +130,11 @@ test('Tailscale prerequisites and conflicting or public routes fail before proxy
     assert.match(result.stderr, message)
     assert.equal(fs.existsSync(record), false)
   }
-  reject(/either --allow or --allow-all/, '--allow', 'chat', '--allow-all')
-  assert.match(r.invoke('remote', 'pair', '--allow-all', '--allow', 'chat').stderr, /either --allow or --allow-all/)
-  assert.match(r.invoke('remote', 'serve', '--allow-all').stderr, /with --tailscale/)
+  reject(/Unsupported --allow/, '--allow', 'chat', '--allow-all')
+  assert.match(r.invoke('pair', '--allow-all', '--allow', 'chat').stderr, /either --allow or --allow-all/)
+  assert.match(r.invoke('serve', '--allow-all').stderr, /Unsupported --allow-all/)
   reject(/--origin/, '--origin', origin)
-  reject(/chat,create/, '--allow', 'create')
+  assert.match(r.invoke('pair', '--allow', 'create').stderr, /chat,create/)
   write({ ...route, AllowFunnel: { [host + ':443']: true } })
   reject(/Funnel/)
   write({ Foreground: { other: { TCP: { 443: { TCPForward: 'localhost:2222' } } } } })
@@ -171,7 +172,7 @@ test('pairing refuses a route that became public after startup', async (t) => {
   await once(proc.stdout, 'data')
   write({ ...route, AllowFunnel: { [host + ':443']: true } })
   const done = once(proc, 'exit')
-  const reply = r.invoke('remote', 'pair', '--qr')
+  const reply = r.invoke('pair', '--qr')
   assert.notEqual(reply.status, 0)
   assert.doesNotMatch(reply.stdout, /Code|█/)
   assert.match(reply.stderr, /Cannot verify private/)

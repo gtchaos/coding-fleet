@@ -403,12 +403,7 @@ function hostDirectory(parent) {
     }
     if (!result.trees) add(trees, 'p', 'Could not read worktrees. Refresh before retrying.')
     for (const t of result.trees ?? []) {
-      const row = add(trees, 'p', t.branch + ' · ' + t.head.slice(0, 8))
-      if (data.allow.includes('terminal'))
-        button(row, 'Shell', () => {
-          requestedTree = t.id
-          openTool(4)
-        })
+      add(trees, 'p', t.branch + ' · ' + t.head.slice(0, 8))
     }
     button(trees, 'New worktree', () => {
       const name = window.prompt('New branch under mobile/ · letters, digits, - or _')
@@ -418,50 +413,137 @@ function hostDirectory(parent) {
   }
   load()
 }
-let requestedTree = ''
+let lastTerminal
+let leaveTerminal
+function detachTerminal() {
+  leaveTerminal?.()
+  leaveTerminal = undefined
+}
 function terminalView(parent) {
-  const tree = requestedTree
-  requestedTree = ''
-  const info = add(parent, 'p', 'Full host shell · closes after 5 min without a connection.')
+  detachTerminal()
+  const device = credential
+  const info = add(parent, 'p', 'Full OS account access · shells continue until stopped.')
+  const list = add(parent, 'div', '', 'device')
   const screen = add(parent, 'pre', '', 'source console')
   const input = add(parent, 'input', '', 'picker')
   input.placeholder = 'Shell input'
   input.autocomplete = 'off'
   input.spellcheck = false
   input.autocapitalize = 'off'
+  input.disabled = true
   const controls = add(parent, 'div', '', 'device')
-  let id = '',
-    seq = 0,
+  let generation = 0,
+    writer,
     timer,
-    reading = 0,
+    next = 0,
     sending = false
-  async function run(op, text = '') {
-    if (!parent.isConnected || document.hidden || sending) return
-    const latest = ++reading
+  const active = (n) => n === generation && device === credential && parent.isConnected && !document.hidden
+  const post = (target, op, body = {}) => {
+    const { terminalId, ...lease } = target
+    return fleetResource('/terminals/' + terminalId + '/' + op, { ...lease, ...body })
+  }
+  function release() {
+    generation++
     clearTimeout(timer)
-    sending = op !== 'read'
-    const result = await request('terminal', { op, id, seq, input: text, tree })
-    if (latest !== reading || !parent.isConnected) return
+    if (writer) void post(writer, 'detach').catch(() => {})
+    writer = undefined
+    input.disabled = true
     sending = false
-    if (!result.lines) {
-      id = ''
-      input.disabled = true
-      controls.replaceChildren()
-      if (result.status === 'different') {
-        screen.textContent = 'Another shell is open in ' + result.label + '. Reconnect to close it before switching.'
-        button(controls, 'Reconnect to existing shell', () => go(4))
+    controls.replaceChildren()
+  }
+  leaveTerminal = release
+  async function load(reopen = false) {
+    const n = generation
+    list.replaceChildren()
+    try {
+      const { items } = await fleetResource('/terminals')
+      if (!active(n)) return
+      for (const [index, target] of items.entries()) {
+        const { terminalId, daemonEpoch } = target
+        const handle = { terminalId, daemonEpoch }
+        const row = add(list, 'div', '', 'actions')
+        button(row, 'Shell ' + (index + 1) + ' · ' + terminalId.slice(0, 6), () => attach(handle))
+        button(
+          row,
+          'Stop',
+          async () => {
+            if (!window.confirm('End only this shell?')) return
+            if (writer?.terminalId === terminalId) release()
+            const current = generation
+            try {
+              const result = await post(handle, 'stop')
+              if (active(current)) {
+                info.textContent = 'Shell ' + result.status
+                await load()
+              }
+            } catch {
+              if (active(current)) info.textContent = 'Stop unconfirmed. Refresh to check.'
+            }
+          },
+          'stop',
+        )
+      }
+      button(list, 'New Terminal', create, 'primary')
+      button(list, 'Refresh', () => load())
+      if (reopen && lastTerminal?.device === device) {
+        const target = lastTerminal.handle
+        if (items.some((item) => item.terminalId === target.terminalId && item.daemonEpoch === target.daemonEpoch))
+          await attach(target)
+        else info.textContent = 'Previous shell unavailable. No replacement started.'
+      }
+    } catch {
+      if (active(n)) info.textContent = 'Shell list unavailable.'
+    }
+  }
+  async function create() {
+    const n = generation
+    list.replaceChildren()
+    const requestId = crypto.randomUUID()
+    try {
+      const shell = await fleetResource('/terminals', { requestId }).catch(() =>
+        fleetResource('/terminals/receipts/' + requestId),
+      )
+      if (!active(n)) return
+      if (shell.status !== 'ready') throw Error()
+      await attach({ terminalId: shell.terminalId, daemonEpoch: shell.daemonEpoch })
+    } catch {
+      if (active(n)) info.textContent = 'Creation unconfirmed. Check the list before creating another shell.'
+    }
+    if (parent.isConnected && !document.hidden) await load()
+  }
+  function draw(view, first = false) {
+    const pinned = first || atBottom(screen)
+    const output = view.lines.join('\n').trimEnd()
+    if (screen.textContent !== output) screen.textContent = output
+    if (pinned) screen.scrollTop = screen.scrollHeight
+    next = view.next
+  }
+  async function attach(handle) {
+    if (writer?.terminalId === handle.terminalId) return
+    release()
+    input.value = ''
+    screen.textContent = ''
+    const n = generation
+    lastTerminal = { device, handle }
+    try {
+      const view = await post(handle, 'attach')
+      if (view.status !== 'attached') {
+        if (active(n))
+          info.textContent =
+            view.status === 'busy'
+              ? 'Another view has control. Retry in ' + Math.ceil(view.retryMs / 1000) + ' s.'
+              : 'Shell unavailable.'
         return
       }
-      screen.textContent =
-        result.status === 'closed' ? 'Shell closed' : 'Check shell status. Input may have been received.'
-      button(controls, 'Reconnect', () => run('read'))
-      button(controls, tree ? 'Open worktree shell' : 'Open shell', () => {
-        if (window.confirm('Start an unrestricted shell as the host user?')) run('open')
-      })
-      return
-    }
-    if (!id) {
-      controls.replaceChildren()
+      const lease = { ...handle, controllerId: view.controllerId, generation: view.generation }
+      if (!active(n)) {
+        await post(lease, 'detach')
+        return
+      }
+      writer = lease
+      input.disabled = false
+      info.textContent = 'Shell ' + handle.terminalId.slice(0, 6) + ' · full OS account access'
+      draw(view, true)
       for (const [name, key] of [
         ['Enter', '\r'],
         ['Ctrl C', '\x03'],
@@ -469,41 +551,70 @@ function terminalView(parent) {
         ['↑', '\x1b[A'],
         ['↓', '\x1b[B'],
         ['Esc', '\x1b'],
-      ]) {
+      ])
         button(controls, name, () => send(key))
-      }
-      button(
-        controls,
-        'Close shell',
-        () => {
-          if (window.confirm('End this shell?')) run('close')
-        },
-        'stop',
-      )
+      button(controls, 'Detach', () => {
+        lastTerminal = undefined
+        release()
+        info.textContent = 'Detached · shell still running'
+      })
+      timer = setTimeout(() => poll(n), 850)
+    } catch {
+      if (active(n)) info.textContent = 'Attach unavailable. Check the list.'
     }
-    info.textContent = 'Shell started in ' + result.label + ' · closes after 5 min disconnected'
-    const pinned = id !== result.id || atBottom(screen)
-    id = result.id
-    seq = result.seq
-    input.disabled = false
-    const output = result.lines.join('\n').trimEnd()
-    if (screen.textContent !== output) screen.textContent = output
-    if (pinned) screen.scrollTop = screen.scrollHeight
-    timer = setTimeout(() => run('read'), 850)
   }
-  function send(key) {
-    if (!id || sending) return
-    const body = key === '\r' || key === '\t' ? input.value : ''
-    if (body) input.value = ''
-    run('input', body + key)
+  let reading = 0
+  async function poll(n) {
+    if (!active(n) || !writer || sending) return
+    const current = ++reading
+    try {
+      const result = await post(writer, 'read')
+      if (!active(n) || current !== reading) return
+      if (result.status !== 'screen') throw Error()
+      draw(result)
+      timer = setTimeout(() => poll(n), 850)
+    } catch {
+      if (active(n) && current === reading) {
+        release()
+        info.textContent = 'Detached. Select this shell to reconnect.'
+      }
+    }
+  }
+  async function send(key) {
+    if (!writer || sending || !active(generation)) return
+    const n = generation,
+      sequence = next,
+      lease = writer
+    const text = key === '\r' || key === '\t' ? input.value : ''
+    sending = true
+    reading++
+    clearTimeout(timer)
+    let result
+    try {
+      result = await post(lease, 'input', { sequence, input: text + key }).catch(() =>
+        post(lease, 'receipt', { sequence }),
+      )
+    } catch {}
+    if (!active(n)) return
+    sending = false
+    if (result?.status === 'accepted') {
+      next++
+      if (text && input.value === text) input.value = ''
+    } else if (result?.status === 'refused') info.textContent = 'Input refused. Check the draft before retrying.'
+    else {
+      release()
+      info.textContent = 'Delivery unknown. Check the shell before typing again.'
+      return
+    }
+    await poll(n)
   }
   input.onkeydown = (event) => {
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault()
-      send('\r')
+      void send('\r')
     }
   }
-  run('read')
+  void load(true)
 }
 
 function agentCard(parent) {
@@ -583,4 +694,12 @@ function previews(parent) {
   }
 }
 
-globalThis.fleetWorkbench = { closePreview, terminalView, projectCode, hostDirectory, previews, agentCard }
+globalThis.fleetWorkbench = {
+  closePreview,
+  detachTerminal,
+  terminalView,
+  projectCode,
+  hostDirectory,
+  previews,
+  agentCard,
+}

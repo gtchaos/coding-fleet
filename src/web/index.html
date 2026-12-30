@@ -5,12 +5,13 @@
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#191b21" media="(prefers-color-scheme: dark)">
-    <title>Fleet Remote</title>
+    <title>Fleet Server</title>
     <link rel="icon" href="/icon.svg">
     <link rel="manifest" href="/app.webmanifest">
     <link rel="stylesheet" href="/style.css">
     <script src="/marked.js" defer></script>
     <script src="/markdown.js" defer></script>
+    <script src="/client/target.js" defer></script>
     <script src="/inbox.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/team.js" defer></script>
@@ -21,7 +22,7 @@
       <div>
         <button type="button" id="back" aria-label="Back to list" hidden></button>
         <img src="/icon.svg" alt="" width="30" height="30">
-        <span id="caption"><strong id="topic" hidden></strong><strong id="project">Fleet Remote</strong></span>
+        <span id="caption"><strong id="topic" hidden></strong><strong id="project">Fleet Server</strong></span>
         <button type="button" id="roster" aria-label="Chat members" hidden></button>
         <small id="status" role="status">Connecting</small>
         <button type="button" id="search" aria-label="Search chats" hidden></button>
@@ -31,7 +32,7 @@
       <form hidden>
         <img src="/icon.svg" alt="" width="56" height="56">
         <h1>Pair this device</h1>
-        <p>Run <code id="pair-command">fleet remote pair</code> on your computer. Enter the code within five minutes.</p>
+        <p>Run <code id="pair-command">fleet pair</code> on your computer. Enter the code within five minutes.</p>
         <label for="code">Pairing code</label>
         <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" required>
         <button type="submit">Connect to Fleet</button>

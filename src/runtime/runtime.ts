@@ -21,6 +21,7 @@ function needsAgents(request: RpcRequest) {
     return ['send', 'create'].includes(request.args.action?.op)
   if (request.method === 'conversation')
     return ![
+      'devicePolicy',
       'summary',
       'list',
       'history',

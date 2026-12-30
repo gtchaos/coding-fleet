@@ -101,10 +101,10 @@ function taskOperation(op: string, a: Fields): OperationPayload {
 type Command = ReturnType<typeof parseCommand> & { panel: boolean; filters: ('ready' | 'blocked' | 'running')[] }
 export async function runCommand(parsed: Command, tty: boolean) {
   const { a, cmd, name, sub, chatFirst, panel, filters } = parsed
-  if (cmd === 'remote') {
-    need(!process.env.FLEET_ROLE, 'Only a user can manage remote access')
+  if (cmd === 'serve' || cmd === 'pair') {
+    need(!process.env.FLEET_ROLE && !process.env.FLEET_TURN, 'Only a user can manage Server access')
     const { remote } = await import('../server/control.ts')
-    return remote(sub, name, a)
+    return remote(sub ?? cmd, name, a)
   }
   if (cmd === 'update') {
     need(!process.env.FLEET_ROLE, 'Updates must be initiated by the user')

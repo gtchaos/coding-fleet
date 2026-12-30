@@ -83,17 +83,20 @@ export const commands: Record<string, CommandSpec> = {
     clean: spec('Preview old notification records or remove them with --confirm', '', 'confirm'),
     compact: spec('Reclaim unused SQLite pages'),
   }),
-  remote: spec('Observe a workspace from a paired browser', '', '', {
-    serve: spec(
-      'Run the gateway. --tailscale sets up private HTTPS and shows a pairing QR in the terminal',
-      '',
-      'workspace port origin extra-origin extra-port managed tailscale allow allow-all',
-    ),
-    pair: spec('Issue a single-use code. Add --qr to scan. Defaults to Observe', '', 'allow allow-all origin qr'),
-    devices: spec('List paired browsers'),
-    revoke: spec('Disconnect and forget a browser', 'DEVICE'),
-    stop: spec('Close remote access and leave agents running'),
-  }),
+  serve: spec(
+    'Run Fleet Server on loopback. Add --tailscale for private HTTPS',
+    '',
+    'workspace port origin extra-origin extra-port managed tailscale',
+  ),
+  pair: spec(
+    'Issue a single-use invitation. Defaults to status only',
+    '',
+    'allow allow-all agent-policy origin qr renew',
+    {
+      devices: spec('List Devices and the verified Server process, including offline grants'),
+      revoke: spec('Revoke a Device even while Server is offline', 'DEVICE'),
+    },
+  ),
   update: spec('Install the latest stable GitHub Release'),
   skills: spec('Choose whether installed agents load the Fleet skill', '', '', {
     link: spec('Link the skill into each installed agent and keep it linked on update'),
@@ -169,12 +172,13 @@ const examples: Record<string, string[]> = {
     'fleet notify enable feishu',
     'fleet notify events decision,done',
   ],
-  'remote serve': [
-    'fleet remote serve --tailscale --allow-all   Grant all conversation permissions to a trusted browser',
+  serve: ['fleet serve --tailscale   Start private HTTPS. Stop with Ctrl+C'],
+  pair: [
+    'fleet pair --qr --allow read   Follow past and future Conversations and Runs',
+    'fleet pair --allow-all   read,chat,create,decision,stop',
+    'fleet pair --qr --allow chat,create --agent-policy   Use the Host policy',
+    'Full OS account access requires explicit approval, terminal or --agent-policy',
   ],
-  'remote pair': ['fleet remote pair --qr --allow-all   Grant all conversation permissions for this pairing only'],
-  discover: ['fleet discover --models --agent pi'],
-  status: ['fleet status --ready', 'fleet status --watch', 'fleet status api --json'],
   attach: ['fleet attach', 'fleet attach api   Reconnect, observe or resume the worker'],
   send: ['fleet send api --message "Run checks"', 'fleet send leader --note "Testing"   Active workers only'],
   handoff: [
@@ -183,7 +187,7 @@ const examples: Record<string, string[]> = {
   ],
 }
 export const bool = new Set(
-  'confirm design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped owner human managed tailscale qr allow-all'.split(
+  'confirm design retained require-ack draft take pending approval retry wait models follow stderr raw ready running blocked watch once verify-only worktree native-stopped owner human managed tailscale qr allow-all agent-policy'.split(
     ' ',
   ),
 )
@@ -226,14 +230,14 @@ const groups: [string, string[]][] = [
   ['Recovery', ['stop', 'resume', 'handoff', 'recover', 'cleanup']],
   ['Messages', ['send', 'inbox', 'ask', 'reply', 'gates']],
   ['Delivery', ['verify', 'audit', 'gate', 'approve', 'repair', 'pr']],
-  ['Setup', ['storage', 'discover', 'notify', 'remote', 'skills', 'update']],
+  ['Setup', ['storage', 'discover', 'notify', 'serve', 'pair', 'skills', 'update']],
   ['Agent protocol', ['init', 'dispatch', 'claim', 'brief', 'bind', 'finish', 'ack', 'wake']],
 ]
 const unscoped = new Set(['storage', 'list', 'doctor', 'discover', 'update', 'skills', 'verify', 'notify', 'tui'])
 const globals = ['repo', 'run', 'json', 'help', 'version']
 function supported(name: string, key: string) {
   if (key === 'help' || key === 'version') return true
-  if (name === 'update' || name === 'skills' || name === 'remote') return false
+  if (name === 'update' || name === 'skills' || name === 'serve' || name === 'pair') return false
   if (key === 'run') return !!name && !unscoped.has(name)
   return key !== 'json' || (name !== 'tui' && name !== 'fork')
 }

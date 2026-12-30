@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
+import { workersPolicy, readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
 import { attachTarget } from '../src/runtime/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/runtime/orchestration/project.ts'
 import { scope, deviceDirectory } from '../src/store/grants/devices.ts'
@@ -74,8 +74,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
 
   const origin = 'https://example.test'
   fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(deviceDirectory(), scope(ws, origin))
-  const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
   fs.renameSync(p.root, p.root + '-moved')
@@ -124,8 +124,9 @@ test('phone creation and per-repo review bind the project, device, selected memb
   const ws = workspace(r.cwd)
   fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
   const origin = 'https://example.test'
-  const devices = registry(deviceDirectory(), scope(ws, origin))
-  const grant = (...allow: Capability[]) => devices.identify(devices.exchange(devices.invite(allow))!)!
+  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  const grant = (...allow: Capability[]) =>
+    devices.identify(devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined))!)!
   const device = grant('projects', 'chat', 'create', 'code', 'publish')
   const input = { agent: 'codex', message: 'Update both', requestId: randomUUID(), members: 'api,web' }
   assert.ok(valid('create', input))

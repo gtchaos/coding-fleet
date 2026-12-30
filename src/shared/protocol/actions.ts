@@ -1,8 +1,9 @@
 import { text } from '../text.ts'
 
-export const conversationGrants = ['chat', 'decision', 'stop', 'create', 'approval'] as const
+export const conversationGrants = ['read', 'chat', 'create', 'decision', 'stop'] as const
 export const capabilities = [
   ...conversationGrants,
+  'approval',
   'maintain',
   'code',
   'publish',

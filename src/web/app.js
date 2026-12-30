@@ -9,9 +9,11 @@ const error = document.querySelector('#error')
 if (location.protocol === 'https:')
   document.querySelector('#pair-command').textContent += ' --origin ' + location.origin
 // Keep stream and mutations on one credential for this page lifetime.
-let credential = localStorage.getItem('fleet.device')
+let credential = fleetTarget.load()?.token
+fleetTarget.recover(form)
 window.addEventListener('storage', (event) => {
-  if (event.key === 'fleet.device' || event.key === null) location.reload()
+  if (event.key === fleetTarget.active || event.key?.startsWith('fleet.grant.v1.') || event.key === null)
+    location.reload()
 })
 let source,
   data,
@@ -61,6 +63,7 @@ function resume() {
   }, 150)
 }
 function pair(renew = false) {
+  fleetWorkbench.detachTerminal()
   fleetWorkbench.closePreview()
   extras.close()
   extras.replaceChildren()
@@ -78,7 +81,7 @@ function pair(renew = false) {
   failures = 0
   notice.hidden = true
   if (!renew) {
-    if (credential === localStorage.getItem('fleet.device')) localStorage.removeItem('fleet.device')
+    if (credential === fleetTarget.load()?.token) fleetTarget.forget()
     credential = null
   }
   form.querySelector('h1').textContent = renew ? 'Update pairing' : 'Pair this device'
@@ -101,7 +104,7 @@ function pair(renew = false) {
 
   form.hidden = false
   fleetTeam.chatHeader()
-  project.textContent = 'Fleet Remote'
+  project.textContent = 'Fleet Server'
   status('Not paired')
 }
 form.querySelector('.cancel').onclick = () => location.reload()
@@ -129,8 +132,8 @@ form.onsubmit = async (event) => {
     if (!res.ok) throw Error()
     const token = await res.text()
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error()
+    await fleetTarget.save(token)
     credential = token
-    localStorage.setItem('fleet.device', credential)
     code.value = ''
     form.hidden = true
     connect()
@@ -147,8 +150,36 @@ async function connect() {
   if (!navigator.onLine) return status('Offline')
   status('Connecting')
   const active = new AbortController()
-  const started = Date.now()
   source = active
+  const saved = fleetTarget.load()
+  if (saved && !saved.info.allow.some((c) => c === 'read' || c === 'chat')) {
+    try {
+      const info = await fleetResource('/descriptor')
+      if (source !== active) return
+      if (info.host !== saved.info.host || info.workspace !== saved.info.workspace || info.id !== saved.info.id)
+        return pair()
+      project.textContent = info.workspaceName
+      status('Live')
+      form.hidden = true
+      nav.hidden = search.hidden = back.hidden = true
+      content.replaceChildren()
+      const card = add(content, 'section', '', 'device')
+      add(card, 'strong', info.workspaceName)
+      add(card, 'small', info.origin)
+      add(card, 'small', info.host + ' · ' + info.features.join(', '))
+      add(card, 'p', info.allow.join(' · ') || 'Connected · status only')
+      button(card, 'Update pairing', () => pair(true))
+      button(card, 'Forget on this browser', () => pair())
+      if (info.allow.includes('terminal')) fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
+    } catch (error) {
+      if (source !== active) return
+      if (error.message === '401') return pair()
+      status('Unavailable')
+      retry = setTimeout(connect, 4000)
+    }
+    return
+  }
+  const started = Date.now()
   let timeout
   let live = false
   let code
@@ -313,6 +344,7 @@ Array.from(nav.children).forEach((button, index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  fleetWorkbench.detachTerminal()
   rememberPosition()
   reviewPending.hidden = latest.hidden = true
   fleetTeam.chatHeader()
@@ -948,10 +980,11 @@ function render({ position } = {}) {
     const card = add(home, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
     add(card, 'p', 'Use a new code from your host to replace access for this browser.')
+    fleetTarget.recover(card)
     void fleetInbox.pushControl(card)
     button(card, 'Update pairing', () => pair(true))
     add(card, 'p', 'To disconnect this browser, run this command on the host.')
-    add(card, 'code', 'fleet remote revoke ' + device)
+    add(card, 'code', 'fleet pair revoke ' + device)
     return
   }
   const query = filter.value.trim().toLowerCase()
@@ -1068,7 +1101,7 @@ function chatList(visible, activity) {
 const sheet = document.querySelector('dialog')
 const notice = document.querySelector('#notice')
 const drafts = new Map()
-const pendingKey = (device, run) => 'fleet.pending.' + device + '.' + run
+const pendingKey = (device, run) => 'fleet.pending.v1.' + device + '.' + run
 let noticeTimer
 function notify(text) {
   clearTimeout(noticeTimer)
@@ -1750,6 +1783,7 @@ function compose(action, target, gate, starter) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    fleetWorkbench.detachTerminal()
     viewVersion++
     rememberPosition()
     reviewPending.hidden = latest.hidden = true
@@ -1764,7 +1798,7 @@ document.addEventListener('visibilitychange', () => {
     replyPreview = replyView = replyStatus = undefined
     data = undefined
     fleetTeam.chatHeader()
-    project.textContent = 'Fleet Remote'
+    project.textContent = 'Fleet Server'
     filter.hidden = true
     status('Paused')
   } else resume()
@@ -1860,6 +1894,6 @@ async function hostCard(card, retries = 4) {
       button(card, 'Install ' + state.latest.slice(0, 12), () => perform('update'), 'primary')
     }
     if (state.previous) button(card, 'Roll back to ' + state.previous.slice(0, 12), () => perform('rollback'))
-  } else add(card, 'p', 'For upgrades start Fleet Remote with --managed.')
+  } else add(card, 'p', 'For upgrades start Fleet Server with --managed.')
   button(card, 'Refresh', () => hostCard(card))
 }

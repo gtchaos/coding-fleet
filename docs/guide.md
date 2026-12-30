@@ -461,7 +461,7 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 
 ### Fleet Remote
 
-On a signed-in Tailscale host, run `fleet remote serve --tailscale` in your project and scan the terminal QR. See [Tailscale setup](remote.md#pair-a-phone-with-tailscale) for prerequisites. For manual routing, start `fleet remote serve --workspace PATH` in a dedicated terminal. Run `fleet remote pair` in another terminal to issue a read-only pairing code. Manage access with `fleet remote devices` and `fleet remote revoke DEVICE_ID`. Use `fleet remote stop` to stop just the gateway. See [phone setup and optional grants](remote.md) before connecting another device.
+On a signed-in Tailscale host, run `fleet serve --tailscale` in your project. In a second terminal, run `fleet pair --qr --allow read` and scan the QR. See [Tailscale setup](remote.md#pair-a-phone-with-tailscale) for prerequisites. For manual routing, run `fleet serve --workspace PATH` and issue a code with `fleet pair --allow read`. Manage access even while offline with `fleet pair devices` and `fleet pair revoke DEVICE_ID`. Ctrl+C stops the foreground Server. See [phone setup and optional grants](remote.md) before connecting another device.
 
 ### Workers and sessions
 

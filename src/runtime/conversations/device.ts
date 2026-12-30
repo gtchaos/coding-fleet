@@ -83,6 +83,12 @@ export async function deviceAction(
     const { conversation } = a
     need(text(conversation), 'Unknown conversation')
     const binding = store.binding(conversation)
+    function visibleStream() {
+      const stream = control.stream(conversation)
+      if (!stream?.permission || permits(grant, 'approval')) return stream
+      const { permission, ...publicState } = stream
+      return { ...publicState, needsApproval: true }
+    }
     switch (a.op) {
       case 'preview': {
         const [summary] = store.list(conversation)
@@ -90,12 +96,12 @@ export async function deviceAction(
           value: {
             state: summary.state,
             last: store.history(conversation, undefined, 1)?.at(-1)?.id,
-            stream: control.stream(conversation),
+            stream: visibleStream(),
           },
         }
       }
       case 'history': {
-        const active = control.stream(conversation)
+        const active = visibleStream()
         return {
           value: {
             items: store.history(conversation, a.before, a.limit),

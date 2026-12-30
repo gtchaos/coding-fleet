@@ -6,7 +6,8 @@ import { start, send } from '../../../orchestration/leader.ts'
 import { control } from '../../../orchestration/workers.ts'
 import { resolveGate } from '../../../orchestration/protocol.ts'
 import { remoteAction, methods, validRequest, type RemoteMethod } from '../../../../shared/protocol/actions.ts'
-import { devicePermissions } from '../../../../store/grants/devices.ts'
+import { settings } from '../../../../store/settings.ts'
+import { deviceGrant } from '../../../../store/grants/devices.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import { binding } from '../../../../store/db/runs/binding.ts'
 import { findRunById, lookupLaunch, selectRuns } from '../../../../store/store.ts'
@@ -43,14 +44,29 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
   )
   const { action, input: a } = request
   const authorize = () => {
-    const permissions = devicePermissions(req.workspace, origin, device)
+    const grant = deviceGrant(req.workspace, origin, device, req.args.revision)
+    const permissions = grant?.allow ?? []
     need(permissions.includes(methods[action].permission), 'Access revoked')
     if ('members' in a && a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')
-    return permissions.includes('approval')
+    // A managed Run can wake workers and reuse existing native approvals.
+    // Only the explicit Workers policy covers that execution surface.
+    if (action === 'create' || action === 'chat') {
+      const profile = settings()
+      const policy = grant?.policy
+      need(
+        policy?.mode === 'workers' &&
+          policy.permissions === 'auto' &&
+          profile.workMode === 'workers' &&
+          profile.chatPermissions === 'auto',
+        'Run execution not authorized',
+      )
+      return { vendors: policy.vendors, liveWake: permissions.includes('approval') }
+    }
+    return { vendors: [], liveWake: permissions.includes('approval') }
   }
   const ws = selectRuns(req.workspace, undefined, true)
   if (action === 'create' || action === 'created') {
-    const liveWake = authorize()
+    const { vendors, liveWake } = authorize()
     const key =
       'mobile.' +
       createHash('sha256')
@@ -98,7 +114,16 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
     }
     const { dir, duplicate } = await start(
       ws.root,
-      { key, team: a.team, members: a.members, agent: a.agent, permissions: 'ask', timeout: 900, multiline: true },
+      {
+        key,
+        team: a.team,
+        members: a.members,
+        agent: a.agent,
+        vendors: vendors.join(',') || undefined,
+        permissions: 'ask',
+        timeout: 900,
+        multiline: true,
+      },
       a.message,
       { agent: req.args.agent, home: ws.home, authorize: admit, uploads: uploads(a.attachments) },
     )
@@ -121,7 +146,7 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
           ),
           'Unknown Run',
         )
-        const liveWake = authorize()
+        const { vendors, liveWake } = authorize()
         if (action === 'approval') {
           const answer = resolveGate(dir, a.gate, a.choice, () => {}, { attempt: a.attempt, device })
           return { value: { status: 'recorded', duplicate: !!answer.duplicate } }
@@ -153,6 +178,13 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
         if (action === 'receipt') {
           const { replay } = loadRun(dir, { limit: 1 }, { from: 'user', key })
           return { value: replay ? { status: 'queued', id: replay } : { status: 'unknown' } }
+        }
+        if (vendors.length) {
+          const { state } = loadRun(dir, 'none')
+          need(
+            state.vendors?.length && state.vendors.every((v: string) => vendors.includes(v)),
+            'Run execution not authorized',
+          )
         }
         const batch = uploads(a.attachments)
         const message = send(dir, a.name, a.message, {

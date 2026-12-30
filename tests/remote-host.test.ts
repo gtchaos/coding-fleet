@@ -94,7 +94,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   probe.close()
   await once(probe, 'close')
   const origin = 'http://127.0.0.1:' + port
-  const child = spawn(process.execPath, [cli, 'remote', 'serve', '--managed', '--port', String(port)], {
+  const child = spawn(process.execPath, [cli, 'serve', '--managed', '--port', String(port)], {
     cwd: r.cwd,
     env: r.env,
   })
@@ -102,9 +102,9 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
     child.kill()
   })
   const [ready] = await Promise.race([once(child.stdout, 'data'), once(child.stderr, 'data')])
-  assert.match(String(ready), /Fleet Remote/)
+  assert.match(String(ready), /Fleet Server/)
   async function pair(...args: string[]) {
-    const invite = r.invoke('remote', 'pair', ...args)
+    const invite = r.invoke('pair', ...args)
     assert.equal(invite.status, 0, invite.stderr)
     const res = await fetch(origin + '/pair', {
       method: 'POST',
@@ -121,10 +121,11 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
       })
   }
   const chat = await pair('--allow-all')
+  assert.equal((await chat('terminal')).status, 404)
   for (const route of [
     'status',
     'maintenance',
-    'terminal',
+
     'projects',
     'agents',
     'agentAction',
@@ -223,7 +224,8 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   const recovered = await change('update', (s) => s.message?.includes('Restored'))
   assert.equal(recovered.current, 'launcher')
   const exited = once(child, 'exit')
-  assert.equal(r.invoke('remote', 'stop').status, 0)
+  assert.match(r.invoke('pair', 'devices').stdout, new RegExp('supervisor PID ' + child.pid))
+  child.kill('SIGTERM')
   assert.equal((await exited)[0], 0)
 })
 
@@ -262,38 +264,18 @@ test('Remote repository only reads regular Git blobs at the displayed commit', a
   assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head: 'other', path: 'hello.txt' }))
 })
 
-test('mobile worktrees are generated on the host and PTY input is fenced by device and sequence', async (t) => {
+test('mobile worktrees are generated on the host', async (t) => {
   const r = repo(t)
   const { workspace } = await import('../src/store/workspace.ts')
   const { projects } = await import('../src/server/projects.ts')
-  const { shells } = await import('../src/server/terminal.ts')
   const ws = workspace(r.cwd)
   await assert.rejects(projects(ws, '../elsewhere', () => true))
   const { trees } = await projects(ws, 'docs', () => true)
   const tree = trees.find((x) => x.branch === 'mobile/docs')!
   assert.ok(tree)
-  const pty = shells(ws)
-  t.after(pty.close)
-  const run = (op: string, fields: Fields = {}, device = 'phone') => pty.terminal(device, { op, ...fields }, () => true)
-  const { id } = await run('open', { tree: tree.id })
-  const fields = { id, input: 'echo FLEET_$((17+23))\r', seq: 0 }
-  await assert.rejects(run('input', fields, 'other'))
-  assert.equal((await run('input', { ...fields, tree: 'different' })).status, 'different')
-  await run('input', fields)
-  await assert.rejects(run('input', fields))
-  let text = ''
-  for (let i = 0; i < 60 && !text.includes('FLEET_40'); i++) {
-    await delay(80)
-    text = (await run('read', { id })).lines!.join('\n')
-  }
-  assert.match(text, /FLEET_40/)
-  pty.stop('phone')
-  assert.equal((await run('read')).status, 'closed')
-  // Revoke the gateway before the asynchronous worktree lookup completes.
-  const opening = run('open', { tree: tree.id })
-  pty.close()
-  await assert.rejects(opening, /Workspace changed/)
-  await assert.rejects(run('open'), /Terminal unavailable/)
+  assert.match(tree.id, /^[a-f0-9]{64}$/)
+  assert.ok(!('root' in tree))
+  // Device and writer fences now run through server-resources.test.ts and daemon.test.ts.
 })
 
 test('agent commands are host-defined, single use and never expose raw account output', async (t) => {

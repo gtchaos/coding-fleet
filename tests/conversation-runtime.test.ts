@@ -2086,6 +2086,14 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
     await new Promise((resolve) => setTimeout(resolve, 40))
   }
   assert.ok(stream?.permission && stream.turnId)
+  for (const op of ['history', 'preview'] as const) {
+    const result = await call(next.grant, { op, conversation })
+    const view = (op === 'preview' ? (result as { snapshot: unknown }).snapshot : result) as {
+      stream: LiveStreamState & { needsApproval: boolean }
+    }
+    assert.equal(view.stream.permission, undefined)
+    assert.equal(view.stream.needsApproval, true)
+  }
   const answer = {
     op: 'answer' as const,
     attempt: stream.turnId,

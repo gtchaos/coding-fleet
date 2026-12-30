@@ -2,7 +2,7 @@
 // tab from replacing the rest of the queue while editing another conversation.
 let loadedDevice,
   draining = false
-const prefix = 'fleet.draft.'
+const prefix = 'fleet.v1.draft.'
 const draftKey = (id) => prefix + id
 const savedRows = new Map()
 function saveDraft(id) {

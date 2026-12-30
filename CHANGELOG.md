@@ -1,5 +1,9 @@
 # Coding Fleet changelog
 
+## Unreleased
+
+- [Fleet Server](docs/remote.md) replaces `fleet remote` with `fleet serve` and `fleet pair`. Pair every device again. Use `fleet pair --qr --allow read` for the previous Observe access. Bare pairing provides status only.
+
 ## v0.7.0 — 2026-12-28
 
 - [Storage and recovery](docs/guide.md#storage-and-recovery) adds daily SQLite backups, local restore, portable read-only history, conversation archiving and cleanup. Open `/storage` for usage and backups.

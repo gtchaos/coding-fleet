@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
 import { imageProtocol, pairing } from './pairing.ts'
 import { tailscale } from './tailscale.ts'
+import { grantRepository, type AgentPolicy } from '../store/grants/repository.ts'
 import { grants } from './access.ts'
 import { conversationGrants } from '../shared/protocol/actions.ts'
 import path from 'node:path'
@@ -27,7 +28,16 @@ function privateDir(dir: string) {
   need(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o077), 'Unsafe remote directory')
   return dir
 }
-async function command(socket: string, action: string, id?: string, allow?: string, origin?: string, qr?: boolean) {
+async function command(
+  socket: string,
+  action: string,
+  id?: string,
+  allow?: string,
+  origin?: string,
+  qr?: boolean,
+  policy?: boolean,
+  renew?: string,
+) {
   const peer = net.createConnection(socket)
   peer.setTimeout(8000, () => peer.destroy(Error('Gateway timed out')))
   peer.write(
@@ -37,6 +47,8 @@ async function command(socket: string, action: string, id?: string, allow?: stri
       allow,
       origin,
       qr,
+      policy,
+      renew,
       images: qr ? imageProtocol() : null,
     }) + '\n',
   )
@@ -44,7 +56,7 @@ async function command(socket: string, action: string, id?: string, allow?: stri
   try {
     for await (const chunk of peer) text += chunk
   } catch {
-    throw Error('Cannot reach Fleet Remote. Start fleet remote serve first.')
+    throw Error('Cannot reach Fleet Server. Start fleet serve first.')
   }
   const reply = JSON.parse(text)
   need(typeof reply.result === 'string', reply.error ?? 'Remote command failed')
@@ -94,21 +106,56 @@ function remoteDefaults(): {
 }
 
 export async function remote(action: string | undefined, id: string | undefined, a: Fields, manager?: Manager) {
-  need(action, 'Use fleet remote --help')
+  need(action, 'Use fleet pair --help')
   const all = a['allow-all']
   need(!all || a.allow === undefined, 'Choose either --allow or --allow-all')
+  need(!all || !a['agent-policy'], 'Use --agent-policy with explicit --allow chat,create')
+  need(!a.renew || (!all && a.allow === undefined && !a['agent-policy']), 'Renewal preserves the original permissions')
   const allow = all ? conversationGrants.join(',') : a.allow
   const access = grants(allow)
+  need(
+    !a['agent-policy'] || (access.includes('chat') && access.includes('create')),
+    'Use --agent-policy with --allow chat,create',
+  )
+  need(action !== 'serve' || (!allow && !a.qr && !a['agent-policy'] && !a.renew), 'Pair separately with fleet pair')
   const dir = privateDir(deviceDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
-  if (action !== 'serve') return command(socket, action, id, allow, a.origin, a.qr)
+  if (action === 'devices' || action === 'revoke') {
+    const repo = grantRepository(dir)
+    if (action === 'revoke') {
+      need(id, 'Missing device ID')
+      repo.revoke(id)
+      console.log('Device revoked')
+      return
+    }
+    await command(socket, 'status').catch(() => console.log('Fleet Server offline or unverified'))
+    const list = fs.existsSync(path.join(dir, 'grants.json')) ? repo.list() : []
+    console.log(
+      list
+        .map((d) =>
+          [
+            d.id,
+            d.allow.join(' ') || 'Status only',
+            d.policy ? 'agent-policy ' + d.policy.mode + ' ' + d.policy.permissions : '',
+            new Date(d.expires).toISOString(),
+            d.workspace.slice(0, 12),
+            d.origin,
+          ]
+            .filter(Boolean)
+            .join('  '),
+        )
+        .join('\n') || 'No paired devices',
+    )
+    return
+  }
+  if (action === 'pair') return command(socket, action, id, allow, a.origin, a.qr, a['agent-policy'], a.renew)
+  need(action === 'serve', 'Unknown Server operation')
   if (a.managed && !manager) return supervise(a)
   const ws = workspace(a.workspace ?? '.')
   const defaults = remoteDefaults()
   need(!a.tailscale || !a.origin, 'Use --tailscale or --origin, not both')
-  need(!allow || a.tailscale, 'Use --allow or --allow-all with --tailscale or fleet remote pair')
   const port = Number(a.port ?? defaults.port ?? 8765)
   const tail = a.tailscale ? await tailscale(port) : undefined
   const primary = endpoint(tail?.origin ?? a.origin ?? defaults.origin, port)
@@ -135,7 +182,7 @@ export async function remote(action: string | undefined, id: string | undefined,
     endpoints.push({ ...extra, ws: workspace(project.workspace) })
   }
   const release = acquire(dir, 'serving', false)
-  need(release, 'Fleet Remote is already running')
+  need(release, 'Fleet Server is already running')
   try {
     const controller = new AbortController()
     const agents = agentManager(defaults.agentCommands)
@@ -146,9 +193,10 @@ export async function remote(action: string | undefined, id: string | undefined,
     let ready = !manager
     const accessHost = { ...host, switching: () => !ready || host.switching() }
     const listeners = endpoints.map(({ origin, port, ws }) => {
-      const devices = registry(dir, scope(ws, origin.origin))
+      const devices = registry(dir, scope(ws, origin.origin), origin.origin)
       const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
       return {
+        ws,
         name: clean(path.basename(ws.root)),
         origin: origin.origin,
         port,
@@ -156,14 +204,6 @@ export async function remote(action: string | undefined, id: string | undefined,
         ...gateway(ws, origin, devices, accessHost, projects, agents, previews),
       }
     })
-    function invitation(
-      target: (typeof listeners)[number],
-      access: ReturnType<typeof grants>,
-      qr: boolean,
-      images: ReturnType<typeof imageProtocol>,
-    ) {
-      return pairing(target.name, target.origin, access, target.devices.invite(access), qr, images)
-    }
     const control = net.createServer((peer) => {
       peer.setTimeout(7000, () => peer.destroy())
       peer.on('error', () => {})
@@ -174,7 +214,7 @@ export async function remote(action: string | undefined, id: string | undefined,
         if (!frame.includes('\n') || peer.writableEnded) return
         peer.pause()
         try {
-          const { action, id, allow, origin: requested, qr, images } = JSON.parse(frame)
+          const { action, allow, origin: requested, qr, images, policy, renew } = JSON.parse(frame)
           let result: string
           switch (action) {
             case 'pair':
@@ -195,37 +235,22 @@ export async function remote(action: string | undefined, id: string | undefined,
                 }
                 if (peer.destroyed) return
               }
-              result = invitation(target, grants(allow), qr === true, images)
+              const existing = renew ? target.devices.grant(renew) : undefined
+              need(!renew || existing, 'Unknown Device')
+              const access = existing?.allow ?? grants(allow)
+              const ceiling =
+                existing?.policy ??
+                (policy
+                  ? ((await callRuntime({ method: 'conversation', workspace: target.ws, args: { op: 'devicePolicy' } }))
+                      .value as AgentPolicy)
+                  : undefined)
+              const code = target.devices.invite(access, ceiling, existing)
+              result = pairing(clean(target.ws.root), target.origin, access, code, qr === true, images, ceiling)
               break
             }
-            case 'devices':
-              result =
-                listeners
-                  .flatMap(({ devices, origin }) =>
-                    devices
-                      .list()
-                      .map(
-                        (d) =>
-                          d.id +
-                          '  Observe ' +
-                          d.allow.join(' ') +
-                          '  ' +
-                          d.paired +
-                          (listeners.length > 1 ? '  ' + origin : ''),
-                      ),
-                  )
-                  .join('\n') || 'No paired devices'
-              break
-            case 'revoke': {
-              const owner = listeners.find((l) => l.devices.list().some((d) => d.id === id))
-              need(owner, 'Unknown device')
-              owner.revoke(id)
-              result = 'Device revoked'
-              break
-            }
-            case 'stop':
-              result = 'Remote access stopped'
-              shutdown()
+            case 'status':
+              need(!manager || process.connected, 'Supervisor unavailable')
+              result = 'Fleet Server online · ' + (manager ? 'supervisor PID ' + process.ppid : 'PID ' + process.pid)
               break
             default:
               throw Error()
@@ -272,14 +297,12 @@ export async function remote(action: string | undefined, id: string | undefined,
         process.send?.({ ready: true })
         ready = true
       }
-      if (tail && process.stdout.isTTY && !manager?.relaunch) {
-        console.log(invitation(listeners[0], access, true, imageProtocol()))
-        if (listeners[1]) console.log('Also available at ' + listeners[1].origin)
-      } else console.log('Fleet Remote · ' + listeners.map((l) => l.origin).join(' · '))
-      const flags = all ? ' --allow-all' : allow ? ' --allow ' + allow : ''
-      console.log('New code  fleet remote pair' + (tail ? ' --qr' + flags : ''))
+      console.log('Fleet Server · ' + listeners.map((l) => l.origin).join(' · '))
+      console.log('New code  fleet pair' + (tail ? ' --qr' : ''))
+      for (const listener of listeners) listener.recover()
       await closed
-      need(!lost, 'Private Tailscale Serve unavailable. Check tailscale serve status and restart Fleet Remote.')
+      console.log('Remote access closed. Work continues.')
+      need(!lost, 'Private Tailscale Serve unavailable. Check tailscale serve status and restart Fleet Server.')
     } finally {
       process.off('SIGINT', shutdown)
       process.off('SIGTERM', shutdown)

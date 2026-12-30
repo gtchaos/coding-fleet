@@ -1,7 +1,9 @@
 import { crc32, deflateSync } from 'node:zlib'
 import { detectCapabilities, encodeITerm2, encodeKitty } from '@earendil-works/pi-tui'
 import { encode, renderUnicodeCompact } from 'uqr'
-import { conversationGrants, type Capability } from '../shared/protocol/actions.ts'
+import os from 'node:os'
+import type { AgentPolicy } from '../store/grants/repository.ts'
+import type { Capability } from '../shared/protocol/actions.ts'
 
 // The terminal receiving the invitation may be different from the one running the gateway.
 export function imageProtocol() {
@@ -49,6 +51,7 @@ function matrix(link: string, protocol: ReturnType<typeof imageProtocol>) {
 }
 
 const labels: Record<Capability, string> = {
+  read: 'Read',
   maintain: 'Restart and update Fleet',
   code: 'Repository contents',
   publish: 'Publish and merge',
@@ -68,17 +71,31 @@ export function pairing(
   code: string,
   qr: boolean,
   protocol: ReturnType<typeof imageProtocol>,
+  policy?: AgentPolicy,
 ) {
-  const full = access.length === conversationGrants.length && conversationGrants.every((c) => access.includes(c))
-  const permissions = full
-    ? 'Full mobile access · Conversation controls only'
-    : access.map((c) => labels[c]).join(', ') || 'Read only'
-  const lines = [workspace + ' · ' + permissions]
-  if (access.includes('terminal')) lines.push('Warning · Unrestricted shell access as the host user')
-  if (access.includes('chat') || access.includes('approval')) {
-    const actions = access.includes('chat') ? (access.includes('approval') ? 'run and approve' : 'run') : 'approve'
-    lines.push('Trusted devices only · Can ' + actions + ' commands')
-  }
+  const lines = [workspace + ' · ' + (access.map((c) => labels[c]).join(', ') || 'Status only')]
+  if (access.includes('chat') || access.includes('read'))
+    lines.push('Includes past and future Conversations and Runs in this workspace.')
+  if (policy)
+    lines.push(
+      'Agent policy · ' +
+        policy.mode +
+        ' · ' +
+        policy.permissions +
+        ' · vendors ' +
+        (policy.vendors.join(', ') || 'all configured'),
+    )
+  if (policy || access.includes('terminal') || access.includes('approval'))
+    lines.unshift(
+      'Warning · Full OS account access as ' +
+        os.userInfo().username +
+        ' on ' +
+        os.hostname() +
+        ' · ' +
+        origin +
+        ' · ' +
+        workspace,
+    )
   // A fragment keeps the single-use code out of HTTP request lines and proxy logs.
   if (qr) lines.push(matrix(origin + '/#pair=' + code, protocol))
   lines.push(origin, 'Code (5 min)  ' + code)

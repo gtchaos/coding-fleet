@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import net from 'node:net'
-import { pullRequest, readManaged, cli, repo, task, until, sid } from './helpers.ts'
+import { workersPolicy, pullRequest, readManaged, cli, repo, task, until, sid } from './helpers.ts'
 import { registry } from '../src/server/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
@@ -47,7 +47,7 @@ test('remote invitations expire and credentials stay scoped to one workspace and
   const r = repo(t)
   const ws = workspace(r.cwd)
   const key = scope(ws, 'https://one')
-  const store = registry(r.tmp, key)
+  const store = registry(r.tmp, key, 'https://one')
   t.mock.timers.enable({ apis: ['Date'], now: 1 })
   const expired = store.invite()
   t.mock.timers.tick(300000)
@@ -56,10 +56,10 @@ test('remote invitations expire and credentials stay scoped to one workspace and
   const token = store.exchange(code)!
   assert.ok(token)
   assert.equal(store.exchange(code), undefined)
-  assert.ok(!fs.readFileSync(r.tmp + '/' + key + '.json', 'utf8').includes(token))
-  assert.equal(registry(r.tmp, key).identify(token), store.list()[0].id)
-  assert.equal(registry(r.tmp, scope(ws, 'https://two')).identify(token), undefined)
-  assert.equal(registry(r.tmp, scope(workspace(r.tmp), 'https://one')).identify(token), undefined)
+  assert.ok(!fs.readFileSync(r.tmp + '/grants.json', 'utf8').includes(token))
+  assert.equal(registry(r.tmp, key, 'https://one').identify(token), store.list()[0].id)
+  assert.equal(registry(r.tmp, scope(ws, 'https://two'), 'https://two').identify(token), undefined)
+  assert.equal(registry(r.tmp, scope(workspace(r.tmp), 'https://one'), 'https://one').identify(token), undefined)
   t.mock.timers.tick(30 * 86400000)
   assert.equal(store.identify(token), undefined)
   fs.symlinkSync(r.cwd, ws.home)
@@ -98,12 +98,9 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   fs.writeFileSync(system, JSON.stringify({ remote: { port }, chatPermissions: 'auto' }))
   // The mode a umask of 002 leaves. Fleet names the fix and starts once it is applied.
   fs.chmodSync(system, 0o664)
-  assert.match(
-    r.invoke('remote', 'serve', '--workspace', r.cwd).stderr,
-    /Run chmod 600 ~\/\.coding-fleet\/settings\.json/,
-  )
+  assert.match(r.invoke('serve', '--workspace', r.cwd).stderr, /Run chmod 600 ~\/\.coding-fleet\/settings\.json/)
   fs.chmodSync(system, 0o600)
-  const host = spawn(process.execPath, [cli, 'remote', 'serve', '--workspace', r.cwd], {
+  const host = spawn(process.execPath, [cli, 'serve', '--workspace', r.cwd], {
     env: r.env,
     cwd: r.cwd,
   })
@@ -111,16 +108,16 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     host.kill()
   })
   const ready = await Promise.race([once(host.stdout, 'data'), once(host.stderr, 'data')])
-  assert.match(String(ready[0]), /Fleet Remote/)
+  assert.match(String(ready[0]), /Fleet Server/)
   const local = (...args: string[]) => {
-    const reply = r.invoke('remote', ...args)
+    const reply = r.invoke(...(args[0] === 'pair' ? args : ['pair', ...args]))
     assert.equal(reply.status, 0, reply.stderr)
     return reply.stdout.trim()
   }
   const get = (path: string, token = '') =>
     fetch(origin + path, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) })
   assert.equal((await get('/events')).status, 401)
-  const code = local('pair').split(' ').at(-1)!
+  const code = local('pair', '--allow', 'read').split(' ').at(-1)!
   const pair = (from: string, body = code) =>
     fetch(origin + '/pair', { method: 'POST', headers: { origin: from, 'content-type': 'text/plain' }, body })
   assert.equal((await pair('https://other')).status, 403)
@@ -154,7 +151,7 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   )
   assert.ok(!JSON.stringify(detail.frame).includes('sensitive approval'))
   assert.equal(detail.frame.snapshot.current.pr, undefined)
-  const granted = await pair(origin, local('pair', '--allow', 'code').split(' ').at(-1)!)
+  const granted = await pair(origin, local('pair', '--allow', 'read,code').split(' ').at(-1)!)
   const codeDetail = await read(await get('/events/' + run.id, await granted.text()))
   assert.deepEqual(codeDetail.frame.snapshot.current.pr, { repo: 'acme/example', number: 42 })
   await codeDetail.reader.cancel()
@@ -199,7 +196,7 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   assert.ok((await detail.reader.read()).done)
   assert.equal((await get('/events', token)).status, 401)
   const exit = once(host, 'exit')
-  local('stop')
+  host.kill('SIGTERM')
   assert.equal((await exit)[0], 0)
   assert.deepEqual(r.history(), updated)
 })
@@ -225,7 +222,7 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   await once(probe, 'close')
   const origin = new URL('http://127.0.0.1:' + port)
   fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(deviceDirectory(), scope(ws, origin.origin))
+  const devices = registry(deviceDirectory(), scope(ws, origin.origin), origin.origin)
   const { server, revoke } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -240,10 +237,10 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
       headers: { origin: origin.origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
       body: JSON.stringify({ runId, ...input }),
     })
-  const chat = grant('chat')
+  const chat = devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!
   const other = grant('chat')
-  const stop = grant('stop')
-  const decide = grant('decision')
+  const stop = grant('read', 'stop')
+  const decide = grant('read', 'decision')
   const attachment = { name: 'notes.txt', bytes: Buffer.alloc(32000, 67).toString('base64') }
   const photo = {
     name: 'shot.png',
@@ -258,6 +255,7 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   }
   const query = { requestId: send.requestId }
   assert.equal((await post(grant(), 'chat', send)).status, 403)
+  assert.equal((await post(grant('chat'), 'chat', send)).status, 403)
   assert.equal((await post(chat, 'stop', { name: 'api', attempt: 'first' })).status, 403)
   for (const extra of [{ env: {} }, { pid: 1 }, { dir }, { device: 'other' }, { role: 'leader' }, { images: [] }]) {
     assert.equal((await post(chat, 'chat', { ...send, ...extra })).status, 400)
@@ -306,7 +304,7 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   assert.equal(r.history().mail.filter((m: Fields) => m.body === send.message).length, 1)
   for (const gate of [question.id, approval.id]) {
     assert.equal(
-      (await post(grant('approval'), 'approval', { gate, attempt: 'first', choice: 'allow_once' })).status,
+      (await post(grant('read', 'approval'), 'approval', { gate, attempt: 'first', choice: 'allow_once' })).status,
       422,
     )
   }
@@ -345,8 +343,8 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   r.replaceState({ leader })
   const origin = 'https://host'
   fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(deviceDirectory(), scope(ws, origin))
-  const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
@@ -390,8 +388,8 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const dir = String(created.value)
   const origin = 'https://host'
   fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(deviceDirectory(), scope(ws, origin))
-  const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
@@ -451,15 +449,15 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
     String(extra),
     '--extra-origin',
   ]
-  assert.notEqual(r.invoke('remote', ...args, a).status, 0)
-  const host = spawn(process.execPath, [cli, 'remote', ...args, b], { env: r.env, cwd: r.cwd })
+  assert.notEqual(r.invoke(...args, a).status, 0)
+  const host = spawn(process.execPath, [cli, ...args, b], { env: r.env, cwd: r.cwd })
   t.after(() => {
     host.kill()
   })
   const ready = await Promise.race([once(host.stdout, 'data'), once(host.stderr, 'data')])
   assert.ok(String(ready[0]).includes(b), String(ready[0]))
   const local = (...args: string[]) => {
-    const reply = r.invoke('remote', ...args)
+    const reply = r.invoke(...(args[0] === 'pair' ? args : ['pair', ...args]))
     assert.equal(reply.status, 0, reply.stderr)
     return reply.stdout.trim()
   }
@@ -494,7 +492,7 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   }
   const first = local('pair').split(' ').at(-1)!
   const second = local('pair', '--origin', b, '--allow', 'chat').split(' ').at(-1)!
-  assert.notEqual(r.invoke('remote', 'pair', '--origin', 'https://other.example.org').status, 0)
+  assert.notEqual(r.invoke('pair', '--origin', 'https://other.example.org').status, 0)
   assert.equal((await send(extra, a, first)).status, 403)
   assert.equal((await send(extra, b, first)).status, 401)
   assert.equal((await send(primary, a, second)).status, 401)
@@ -507,12 +505,12 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   const line = local('devices')
     .split('\n')
     .find((l) => l.endsWith(b))!
-  assert.match(line, /Observe chat/)
+  assert.match(line, /chat/)
   local('revoke', line.split(' ')[0])
   assert.ok(local('devices').endsWith(a))
   assert.equal((await send(extra, b, undefined, right.body)).status, 401)
   const exit = once(host, 'exit')
-  local('stop')
+  host.kill('SIGTERM')
   assert.equal((await exit)[0], 0)
 })
 
@@ -536,7 +534,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const port = (probe.address() as net.AddressInfo).port
   await once(probe.close(), 'close')
   const origin = new URL('http://127.0.0.1:' + port)
-  const devices = registry(deviceDirectory(), scope(ws, origin.origin))
+  const devices = registry(deviceDirectory(), scope(ws, origin.origin), origin.origin)
   const { server } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -558,12 +556,12 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
     message: 'Explain\nthis project',
     requestId,
   }
-  const original = grant()
+  const original = grant('read')
   const previousId = devices.identify(original)!
   // Unknown methods and device management are never available over HTTP.
-  for (const name of ['pairing.revokeDevice', '__proto__', 'constructor', 'restartIdle'])
+  for (const name of ['pairing.revokeDevice', 'terminal', '__proto__', 'constructor', 'restartIdle'])
     assert.equal((await post(original, name, {})).status, 404)
-  for (const name of ['maintenance', 'terminal', 'projects', 'agentAction', 'publish', 'merge', 'repository'])
+  for (const name of ['maintenance', 'projects', 'agentAction', 'publish', 'merge', 'repository'])
     assert.equal((await post(original, name, {})).status, 403)
   assert.equal((await post(original, 'pushKey', [])).status, 409)
   assert.equal((await post(original, 'pushKey', {})).status, 200)
@@ -580,7 +578,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
       headers: { origin: origin.origin, 'content-type': 'text/plain', authorization: 'Bearer ' + original },
       body: code,
     })
-  const invite = devices.invite(['chat', 'create'])
+  const invite = devices.invite(['chat', 'create'], workersPolicy())
   assert.equal((await exchange('0'.repeat(16))).status, 401)
   assert.ok(devices.identify(original))
   const token = await (await exchange(invite)).text()
@@ -590,6 +588,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.equal(devices.list().length, 1)
   assert.deepEqual(await (await post(token, 'created', { requestId })).json(), { status: 'unknown' })
   assert.equal((await post(grant('chat'), 'create', input)).status, 403)
+  assert.equal((await post(grant('chat', 'create'), 'create', input)).status, 403)
   assert.equal((await post(token, 'create', { ...input, permissions: 'auto' })).status, 400)
   assert.equal((await post(token, 'create', { ...input, agent: '/bin/sh' })).status, 422)
   const [a, b] = await Promise.all([post(token, 'create', input), post(token, 'create', input)])
@@ -713,7 +712,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   await once(probe.close(), 'close')
   const origin = new URL('http://127.0.0.1:' + port)
   fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(deviceDirectory(), scope(ws, origin.origin))
+  const devices = registry(deviceDirectory(), scope(ws, origin.origin), origin.origin)
   const { server, revoke } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -728,7 +727,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
       headers: { origin: origin.origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
       body: JSON.stringify(input),
     })
-  const phone = grant('chat', 'create', 'approval', 'decision')
+  const phone = devices.exchange(devices.invite(['chat', 'create', 'approval', 'decision'], workersPolicy()))!
   const other = grant('chat', 'decision')
   const { runId } = await (
     await post(phone, 'create', { agent: 'codex', message: 'Start', requestId: randomUUID() })
@@ -777,7 +776,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   await assert.rejects(callRuntime({ ...rpc, method: 'remote.chat' }), /Invalid remote request/)
   // @ts-expect-error A forged action must also be rejected by the Runtime.
   await assert.rejects(callRuntime({ ...rpc, args: { ...rpc.args, action: 'chat' } }), /Invalid remote request/)
-  const disposable = grant('approval')
+  const disposable = grant('read', 'approval')
   const release = acquire(dir, 'writing')!
   const pending = post(disposable, 'approval', input)
   await new Promise((resolve) => setTimeout(resolve, 100))
@@ -831,4 +830,121 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
     finished.current.messages.map((m: { body: string }) => m.body),
     ['Start', 'Done'],
   )
+})
+
+test('Server cutover separates status, renews the same Device and reattaches surviving shells', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'claude',
+    `const args=process.argv,send=x=>console.log(JSON.stringify(x))
+  const session_id=args[args.indexOf('--session-id')+1]
+  require('readline').createInterface({input:process.stdin}).on('line',line=>{
+   const m=JSON.parse(line)
+   if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
+   send({type:'system',subtype:'init',session_id})
+   send({type:'result',session_id,result:'Hello from a stub'})
+  })`,
+  )
+  for (const args of [
+    ['remote', 'serve'],
+    ['serve', 'stop'],
+    ['pair', '--allow-all', '--agent-policy'],
+    ['pair', '--allow', 'approval'],
+    ['pair', '--allow', 'chat', '--agent-policy'],
+  ])
+    assert.notEqual(r.invoke(...args).status, 0)
+  const probe = net.createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const { port } = probe.address() as net.AddressInfo
+  probe.close()
+  await once(probe, 'close')
+  const origin = 'http://127.0.0.1:' + port
+  async function start() {
+    const host = spawn(process.execPath, [cli, 'serve', '--port', String(port)], { env: r.env, cwd: r.cwd })
+    t.after(() => {
+      host.kill()
+    })
+    const ready = await Promise.race([once(host.stdout, 'data'), once(host.stderr, 'data')])
+    assert.match(String(ready[0]), /Fleet Server/)
+    assert.doesNotMatch(String(ready[0]), /Code \(5 min\)/)
+    return async () => {
+      const exit = once(host, 'exit')
+      host.kill('SIGTERM')
+      assert.equal((await exit)[0], 0)
+    }
+  }
+  const stop = await start()
+  function pair(...args: string[]) {
+    const res = r.invoke('pair', ...args)
+    assert.equal(res.status, 0, res.stderr)
+    return res.stdout.trim()
+  }
+  const exchange = (invitation: string, token?: string) =>
+    fetch(origin + '/pair', {
+      method: 'POST',
+      headers: { origin, 'content-type': 'text/plain', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      body: invitation.split(' ').at(-1),
+    })
+  const call = (token: string, path: string, body?: unknown) =>
+    fetch(origin + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { origin, authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    })
+  const value = async (token: string, path: string, body?: unknown) => {
+    const res = await call(token, path, body)
+    assert.equal(res.status, 200, path + ' ' + (await res.clone().text()))
+    return res.json()
+  }
+  const status = await (await exchange(pair())).text()
+  assert.deepEqual((await value(status, '/descriptor')).allow, [])
+  for (const path of ['/events', '/conversations', '/terminals', '/runs', '/actions/pushKey'])
+    assert.equal((await call(status, path, path.startsWith('/actions') ? {} : undefined)).status, 403, path)
+  const all = await (await exchange(pair('--allow-all'))).text()
+  const descriptor = await value(all, '/descriptor')
+  assert.deepEqual(descriptor.allow, ['read', 'chat', 'create', 'decision', 'stop'])
+  assert.equal(descriptor.policy, undefined)
+  const offer = pair('--allow', 'chat,create,approval,terminal', '--agent-policy')
+  assert.match(offer, /Full OS account access.*127\.0\.0\.1/)
+  assert.match(offer, /Agent policy .*vendors/)
+  const original = await (await exchange(offer)).text()
+  const grant = await value(original, '/descriptor')
+  const renew = pair('--renew', grant.id)
+  assert.match(renew, /Full OS account access/)
+  assert.equal((await exchange(renew)).status, 401)
+  const token = await (await exchange(renew, original)).text()
+  assert.equal((await call(original, '/descriptor')).status, 401)
+  const fresh = await value(token, '/descriptor')
+  assert.equal(fresh.id, grant.id)
+  assert.equal(fresh.revision, grant.revision + 1)
+  const requestId = randomUUID()
+  const receipt = await value(all, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
+  assert.deepEqual(await value(all, '/conversations/receipts/' + requestId), receipt)
+  const path = '/conversations/' + receipt.conversation + '/history'
+  for (let i = 0; ; i++) {
+    const history = await value(all, path)
+    if (history.items.some((item: { body: string }) => item.body === 'Hello from a stub')) break
+    assert.ok(i < 100, JSON.stringify(history))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  assert.deepEqual(await value(all, '/runs'), [])
+  const a = await value(token, '/terminals', { requestId: randomUUID() })
+  const b = await value(token, '/terminals', { requestId: randomUUID() })
+  assert.notEqual(a.pid, b.pid)
+  await stop()
+  const again = await start()
+  const list = await value(token, '/terminals')
+  for (const s of [a, b]) {
+    assert.ok(
+      list.items.some(
+        (i: typeof a) => i.terminalId === s.terminalId && i.pid === s.pid && i.daemonEpoch === s.daemonEpoch,
+      ),
+    )
+    await value(token, '/terminals/' + s.terminalId + '/stop', { daemonEpoch: s.daemonEpoch })
+  }
+  await again()
+  assert.ok(pair('devices').includes(grant.id))
+  pair('revoke', grant.id)
+  assert.ok(!pair('devices').includes(grant.id))
 })
