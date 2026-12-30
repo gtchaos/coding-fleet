@@ -152,17 +152,22 @@ async function connect(navigation = false) {
   const active = new AbortController()
   source = active
   const saved = fleetTarget.load()
-  if (saved && !saved.info.allow.some((c) => c === 'read' || c === 'chat')) {
+  const dedicated = tab === 4 && saved?.info.features?.includes('terminals') && saved.info.allow.includes('terminal')
+  if (saved && (dedicated || !saved.info.allow.some((c) => c === 'read' || c === 'chat'))) {
     try {
       const info = await fleetResource('/descriptor')
       if (source !== active) return
-      if (info.host !== saved.info.host || info.workspace !== saved.info.workspace || info.id !== saved.info.id)
-        return pair()
+      if (!fleetTarget.matches(saved.info, info)) return pair()
       project.textContent = info.workspaceName
       status('Live')
       form.hidden = true
       nav.hidden = search.hidden = back.hidden = true
       content.replaceChildren()
+      if (dedicated && info.allow.some((c) => c === 'read' || c === 'chat')) {
+        back.hidden = false
+        add(content, 'h1', 'Terminal')
+        return fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
+      }
       const card = add(content, 'section', '', 'device')
       add(card, 'strong', info.workspaceName)
       add(card, 'small', info.origin)
@@ -370,6 +375,9 @@ Array.from(nav.children).forEach((button, index) => {
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
   if (tab === 6 && index !== 6) fleetChats.leave()
+  const saved = fleetTarget.load()?.info
+  if (saved?.features?.length)
+    fleetTarget.remember('selection', id ? { run: id } : index === 4 ? { terminal: true } : undefined)
   fleetWorkbench.detachTerminal()
   rememberPosition()
   reviewPending.hidden = latest.hidden = true
@@ -394,7 +402,12 @@ function go(index, id = '') {
   back.hidden = !id
   main.scrollTop = 0
   content.replaceChildren()
-  if (index !== 6 && data && (!id || data.snapshot.current?.id === id)) {
+  if (
+    index !== 6 &&
+    !(index === 4 && saved?.features?.includes('terminals')) &&
+    data &&
+    (!id || data.snapshot.current?.id === id)
+  ) {
     if (id) syncHistory(data.snapshot.current)
     render()
   } else add(content, 'p', 'Loading…')
@@ -1845,6 +1858,7 @@ window.addEventListener('pageshow', (event) => {
 window.addEventListener('offline', () => {
   if (document.hidden || !form.hidden || !credential) return
   disconnect()
+  fleetWorkbench.detachTerminal()
   status('Offline')
 })
 window.addEventListener('online', resume)
@@ -1863,6 +1877,8 @@ if (!scanInvitation()) {
   if (credential && history.state?.run) go(history.state.page ?? tab, history.state.run)
   else if (credential && history.state?.codeRun !== undefined) go(3)
   else if (credential && history.state?.page !== undefined) go(history.state.page)
+  else if (credential && !tab && fleetTarget.recall('selection')?.terminal) go(4)
+  else if (credential && !tab && fleetTarget.recall('selection')?.run) go(0, fleetTarget.recall('selection').run)
   else if (credential && !tab && fleetTarget.load()?.info.features?.includes('conversations'))
     fleetChats.restore(fleetTarget.load().info)
   else connect(true)

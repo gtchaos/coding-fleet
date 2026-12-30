@@ -138,8 +138,7 @@ globalThis.fleetChats = (() => {
     if (!id || history.state.scope !== scope) return go(0)
     const info = await fleetResource('/descriptor', undefined, signal)
     if (!active()) return
-    if (key(info, 'last') !== scope || info.origin !== location.origin || info.revision !== saved.info.revision)
-      return pair()
+    if (!fleetTarget.matches(saved.info, info)) return pair()
     const allow = info.allow
     const path = prefix + '/' + id
     nav.hidden = search.hidden = form.hidden = true

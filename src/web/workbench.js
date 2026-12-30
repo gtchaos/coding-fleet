@@ -413,7 +413,6 @@ function hostDirectory(parent) {
   }
   load()
 }
-let lastTerminal
 let leaveTerminal
 function detachTerminal() {
   leaveTerminal?.()
@@ -422,6 +421,8 @@ function detachTerminal() {
 function terminalView(parent) {
   detachTerminal()
   const device = credential
+  const remember = (value) => fleetTarget.remember('shell', value)
+  const resource = (url, body) => fleetResource(url, body, undefined, device)
   const info = add(parent, 'p', 'Full OS account access · shells continue until stopped.')
   const list = add(parent, 'div', '', 'device')
   const screen = add(parent, 'pre', '', 'source console')
@@ -440,7 +441,7 @@ function terminalView(parent) {
   const active = (n) => n === generation && device === credential && parent.isConnected && !document.hidden
   const post = (target, op, body = {}) => {
     const { terminalId, ...lease } = target
-    return fleetResource('/terminals/' + terminalId + '/' + op, { ...lease, ...body })
+    return resource('/terminals/' + terminalId + '/' + op, { ...lease, ...body })
   }
   function release() {
     generation++
@@ -456,13 +457,28 @@ function terminalView(parent) {
     const n = generation
     list.replaceChildren()
     try {
-      const { items } = await fleetResource('/terminals')
+      let target = reopen ? fleetTarget.recall('shell') : null
+      if (target?.requestId) {
+        const receipt = await resource('/terminals/receipts/' + target.requestId).catch(() => null)
+        if (!active(n)) return
+        if (receipt?.status === 'ready') {
+          target = { terminalId: receipt.terminalId, daemonEpoch: receipt.daemonEpoch }
+          remember(target)
+        } else {
+          info.textContent = 'Creation unconfirmed. Check the list before creating another shell.'
+          target = null
+        }
+      }
+      const { items } = await resource('/terminals')
       if (!active(n)) return
       for (const [index, target] of items.entries()) {
         const { terminalId, daemonEpoch } = target
         const handle = { terminalId, daemonEpoch }
         const row = add(list, 'div', '', 'actions')
         button(row, 'Shell ' + (index + 1) + ' · ' + terminalId.slice(0, 6), () => attach(handle))
+        const details = add(row, 'details', '')
+        add(details, 'summary', 'Identity')
+        add(details, 'p', terminalId + ' · epoch ' + daemonEpoch + ' · PID ' + target.pid)
         button(
           row,
           'Stop',
@@ -473,6 +489,7 @@ function terminalView(parent) {
             try {
               const result = await post(handle, 'stop')
               if (active(current)) {
+                if (fleetTarget.recall('shell')?.terminalId === terminalId) remember()
                 info.textContent = 'Shell ' + result.status
                 await load()
               }
@@ -485,14 +502,18 @@ function terminalView(parent) {
       }
       button(list, 'New Terminal', create, 'primary')
       button(list, 'Refresh', () => load())
-      if (reopen && lastTerminal?.device === device) {
-        const target = lastTerminal.handle
+      if (target) {
         if (items.some((item) => item.terminalId === target.terminalId && item.daemonEpoch === target.daemonEpoch))
-          await attach(target)
+          await attach(target, true)
         else info.textContent = 'Previous shell unavailable. No replacement started.'
       }
     } catch {
-      if (active(n)) info.textContent = 'Shell list unavailable.'
+      if (active(n)) {
+        info.textContent = 'Shell list unavailable.'
+        timer = setTimeout(() => {
+          if (active(n)) void load(reopen)
+        }, 4000)
+      }
     }
   }
   async function create() {
@@ -500,8 +521,9 @@ function terminalView(parent) {
     list.replaceChildren()
     const requestId = crypto.randomUUID()
     try {
-      const shell = await fleetResource('/terminals', { requestId }).catch(() =>
-        fleetResource('/terminals/receipts/' + requestId),
+      remember({ requestId })
+      const shell = await resource('/terminals', { requestId }).catch(() =>
+        resource('/terminals/receipts/' + requestId),
       )
       if (!active(n)) return
       if (shell.status !== 'ready') throw Error()
@@ -518,21 +540,25 @@ function terminalView(parent) {
     if (pinned) screen.scrollTop = screen.scrollHeight
     next = view.next
   }
-  async function attach(handle) {
+  async function attach(handle, reopening = false) {
     if (writer?.terminalId === handle.terminalId) return
     release()
     input.value = ''
     screen.textContent = ''
     const n = generation
-    lastTerminal = { device, handle }
+    remember(handle)
     try {
       const view = await post(handle, 'attach')
       if (view.status !== 'attached') {
-        if (active(n))
-          info.textContent =
-            view.status === 'busy'
-              ? 'Another view has control. Retry in ' + Math.ceil(view.retryMs / 1000) + ' s.'
-              : 'Shell unavailable.'
+        if (!active(n)) return
+        if (reopening && view.status === 'busy')
+          timer = setTimeout(() => {
+            if (active(n)) void attach(handle)
+          }, view.retryMs + 100)
+        info.textContent =
+          view.status === 'busy'
+            ? 'Another view has control. Retry in ' + Math.ceil(view.retryMs / 1000) + ' s.'
+            : 'Shell unavailable.'
         return
       }
       const lease = { ...handle, controllerId: view.controllerId, generation: view.generation }
@@ -542,7 +568,10 @@ function terminalView(parent) {
       }
       writer = lease
       input.disabled = false
-      info.textContent = 'Shell ' + handle.terminalId.slice(0, 6) + ' · full OS account access'
+      const receiptKey = 'input.' + handle.terminalId + '.' + handle.daemonEpoch
+      info.textContent = fleetTarget.recall(receiptKey)
+        ? 'Delivery unknown. Check the shell before typing again.'
+        : 'Shell ' + handle.terminalId.slice(0, 6) + ' · full OS account access'
       draw(view, true)
       for (const [name, key] of [
         ['Enter', '\r'],
@@ -553,22 +582,30 @@ function terminalView(parent) {
         ['Esc', '\x1b'],
       ])
         button(controls, name, () => send(key))
+      for (const cols of [40, 80]) button(controls, cols + ' cols', () => poll(n, cols))
       button(controls, 'Detach', () => {
-        lastTerminal = undefined
+        remember()
         release()
         info.textContent = 'Detached · shell still running'
       })
       timer = setTimeout(() => poll(n), 850)
     } catch {
-      if (active(n)) info.textContent = 'Attach unavailable. Check the list.'
+      if (active(n)) {
+        info.textContent = 'Attach unavailable. Check the list.'
+        if (reopening)
+          timer = setTimeout(() => {
+            if (active(n)) void load(true)
+          }, 4000)
+      }
     }
   }
   let reading = 0
-  async function poll(n) {
+  async function poll(n, cols) {
     if (!active(n) || !writer || sending) return
+    clearTimeout(timer)
     const current = ++reading
     try {
-      const result = await post(writer, 'read')
+      const result = cols ? await post(writer, 'resize', { cols, rows: 26 }) : await post(writer, 'read')
       if (!active(n) || current !== reading) return
       if (result.status !== 'screen') throw Error()
       draw(result)
@@ -577,6 +614,10 @@ function terminalView(parent) {
       if (active(n) && current === reading) {
         release()
         info.textContent = 'Detached. Select this shell to reconnect.'
+        const owner = generation
+        timer = setTimeout(() => {
+          if (active(owner)) void load(true)
+        }, 1500)
       }
     }
   }
@@ -591,9 +632,14 @@ function terminalView(parent) {
     clearTimeout(timer)
     let result
     try {
+      const receiptKey = 'input.' + lease.terminalId + '.' + lease.daemonEpoch
+      const pending = crypto.randomUUID()
+      fleetTarget.remember(receiptKey, pending)
       result = await post(lease, 'input', { sequence, input: text + key }).catch(() =>
         post(lease, 'receipt', { sequence }),
       )
+      if (['accepted', 'refused'].includes(result.status) && fleetTarget.recall(receiptKey) === pending)
+        fleetTarget.remember(receiptKey)
     } catch {}
     if (!active(n)) return
     sending = false

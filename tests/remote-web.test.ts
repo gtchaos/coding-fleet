@@ -163,7 +163,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
           host: 'server',
           workspace: 'test',
           id: 'phone',
-          allow: ['read'],
+          allow: features.includes('terminals') ? ['read', 'terminal'] : ['read'],
           features,
         }
         const key = 'fleet.grant.v1.' + JSON.stringify([info.host, info.origin, info.workspace, info.id])
@@ -714,6 +714,20 @@ test('Shell polling follows new output only while pinned to the bottom', async (
   t.mock.timers.tick(850)
   await output('Complete')
   assert.equal(screen.scrollTop, screen.scrollHeight)
+  click(panel, '40 cols')
+  const resize = requests.at(-1)!
+  assert.equal(resize.url, '/terminals/shell/resize')
+  assert.deepEqual(JSON.parse(resize.body!), {
+    daemonEpoch: 'epoch',
+    controllerId: 'writer',
+    generation: 1,
+    cols: 40,
+    rows: 26,
+  })
+  click(panel, 'Detach')
+  resize.reply(Response.json({ status: 'screen', lines: ['Late screen'], next: 0 }))
+  await setImmediate()
+  assert.equal(screen.textContent, 'Complete')
 })
 
 test('Remote merges earlier messages with live replies, expands once and ignores late pages after navigation', async (t) => {
@@ -1595,6 +1609,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
     origin: 'https://dev.example.ts.net',
     workspace: 'test',
     workspaceName: 'Test',
+    page: 'https://dev.example.ts.net',
     id: 'phone',
     allow: ['chat', 'create', 'stop', 'approval'],
     features: ['conversations'],
@@ -1680,4 +1695,64 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   await respond(third, '/conversations/saved/history', history)
   assert.equal(third.element('#dock').querySelector('textarea')!.value, 'next question')
   assert.ok(third.requests.every((r) => !r.body))
+})
+
+test('Cold Web recovers the shell creation receipt but never replays input or substitutes a new epoch', async (t) => {
+  const storage = new Map<string, string>()
+  const info = {
+    origin: 'https://dev.example.ts.net',
+    page: 'https://dev.example.ts.net',
+    host: 'server',
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    features: ['terminals'],
+    allow: ['read', 'terminal'],
+  }
+  const fresh = () => remotePage(t, '', storage, info.features)
+  const first = fresh()
+  async function respond(page: typeof first, url: string, value: unknown) {
+    const request = page.requests.at(-1)!
+    assert.equal(request.url, url)
+    request.reply(Response.json(value))
+    await setImmediate()
+  }
+  first.stream(0)('Run list', undefined, info.allow)
+  await setImmediate()
+  first.element('nav').children[2].onclick!()
+  first.element('#content').find((el) => el.tag === 'button' && el.text.includes('Terminal'))!.onclick!()
+  await respond(first, '/descriptor', info)
+  await respond(first, '/terminals', { items: [] })
+  click(first.element('#content'), 'New Terminal')
+  const { requestId } = JSON.parse(first.requests.at(-1)!.body!)
+  const handle = { terminalId: 'shell', daemonEpoch: 'epoch' }
+  const second = fresh()
+  await respond(second, '/descriptor', info)
+  await respond(second, '/terminals/receipts/' + requestId, { status: 'ready', ...handle })
+  await respond(second, '/terminals', { items: [handle] })
+  const attached = {
+    ...handle,
+    status: 'attached',
+    controllerId: 'private-controller',
+    generation: 1,
+    next: 0,
+    lines: ['OK'],
+  }
+  await respond(second, '/terminals/shell/attach', attached)
+  const panel = second.element('#content')
+  panel.find((el) => el.tag === 'input')!.value = 'private-input'
+  click(panel, 'Enter')
+  assert.match(second.requests.at(-1)!.body!, /private-input/)
+  assert.doesNotMatch(JSON.stringify([...storage]), /private-controller|private-input/)
+  const third = fresh()
+  await respond(third, '/descriptor', info)
+  await respond(third, '/terminals', { items: [handle] })
+  await respond(third, '/terminals/shell/attach', { ...attached, generation: 2 })
+  assert.match(third.element('#content').text, /Delivery unknown/)
+  assert.ok(third.requests.every((req) => !req.url.endsWith('/input')))
+  const fourth = fresh()
+  await respond(fourth, '/descriptor', info)
+  await respond(fourth, '/terminals', { items: [{ ...handle, daemonEpoch: 'other' }] })
+  assert.match(fourth.element('#content').text, /No replacement/)
+  assert.ok(fourth.requests.every((req) => !req.body))
 })
