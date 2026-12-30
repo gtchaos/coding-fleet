@@ -335,7 +335,7 @@ export function gateway(
     const asset = assets.get(url)
     if (asset) {
       try {
-        const body = readFileSync(new URL(asset[0], new URL('./web/', import.meta.url)))
+        const body = readFileSync(new URL(asset[0], new URL('../web/', import.meta.url)))
         return res.writeHead(200, { 'Content-Type': asset[1] }).end(body)
       } catch {
         return deny(500)

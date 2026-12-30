@@ -10,7 +10,7 @@ Left to right, a room, **Add to message** and **Send to**. The latter two are al
 
 ## Why change the current interaction?
 
-In [#239](https://github.com/gtchaos/coding-fleet/pull/239), [openExtras](../../src/remote/web/team.js) can show Photos and Files under “Send to”. The options look like destinations. The header opens another member's Run and the composer changes the target. First contact can also navigate away. In the proposal the room owns navigation and scroll. A member owns a delivery target. Choosing a target has no navigation side effect.
+In [#239](https://github.com/gtchaos/coding-fleet/pull/239), [openExtras](../../src/web/team.js) can show Photos and Files under “Send to”. The options look like destinations. The header opens another member's Run and the composer changes the target. First contact can also navigate away. In the proposal the room owns navigation and scroll. A member owns a delivery target. Choosing a target has no navigation side effect.
 
 Use the Runtime's [room identity and membership](0001-fleet-bots.md#room-membership) for the URL, title and roster. Keep the selected recipient separate from the room and from the member being inspected. Require both `chat` and `create` to create a room or confirm a new member. Selecting a draft makes no membership change. Opening a new room from Home needs confirmation and starts with no copied history or attachments. A client without Bot support leaves the draft unsent.
 

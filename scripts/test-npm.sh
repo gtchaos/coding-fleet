@@ -11,7 +11,7 @@ mkdir -p "$HOME" bin
 npm install -g --prefix "$tmp" --ignore-scripts --no-fund --no-audit "$archive"
 test "$(command -v fleet)" = "$tmp/bin/fleet"
 test -s lib/node_modules/coding-fleet/src/store/db/ORCA-LICENSE
-test -s lib/node_modules/coding-fleet/src/remote/web/index.html
+test -s lib/node_modules/coding-fleet/src/web/index.html
 test "$(fleet --version)" = "v$version"
 test "$(fleet list --json)" = '[]'
 fleet notify >/dev/null

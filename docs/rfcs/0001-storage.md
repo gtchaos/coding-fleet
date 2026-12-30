@@ -21,7 +21,7 @@
 | Registry and coordination | [`P/orchestration.db`](../../src/store/db/orchestration-connection.ts) · SQLite WAL | Current: preferences, Conversations, Runs, chat inputs, claims, agent mail, tasks, attempts, gates and receipts. Planned: participant queues across all routes, Bot and room bindings and their grants. |
 | Presentation · [B1](0003-chat-schema.md#prototype-b) | Live host memory and private previews under `P/chat-logs/` | In-progress text only. Final replies, read positions, the input queue, claims and receipts stay in orchestration. |
 | Run files · existing | `<git-common-dir>/fleet-node/<run-name>/` or `P/workspaces/<root-hash>/<run-name>/` | [Workspace](../../src/store/workspace.ts) and [Run home](../../src/store/db/runs/home.ts) own attachments, logs and process files. Keep the project checkout as the working directory. |
-| Access · existing | [`P/remote/`](../../src/remote/devices.ts) · paired device records, [`P/credentials/`](../../src/store/notification-credentials.ts) · notification key, native CLI credential stores | Keep existing owners. No keys, bearer tokens, account files or pairing records in a Bot folder or portable package. |
+| Access · existing | [`P/remote/`](../../src/server/devices.ts) · paired device records, [`P/credentials/`](../../src/store/notification-credentials.ts) · notification key, native CLI credential stores | Keep existing owners. No keys, bearer tokens, account files or pairing records in a Bot folder or portable package. |
 | Recovery · existing with proposed extension | [`P/backups/<id>/`](../../src/store/db/backups.ts) · SQLite snapshot and JSON manifest | Include referenced files. Exclude disposable previews. |
 
 ## Binding and recovery invariants

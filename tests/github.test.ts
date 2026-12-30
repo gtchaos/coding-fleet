@@ -1075,7 +1075,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   r.audit()
   r.call('pr', 'create')
   const { deviceDirectory, scope } = await import('../src/store/grants/devices.ts')
-  const { registry } = await import('../src/remote/devices.ts')
+  const { registry } = await import('../src/server/devices.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { runId } = await import('../src/store/db/runs/run-store.ts')
   const ws = workspace(r.cwd)

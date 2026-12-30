@@ -17,7 +17,7 @@ const createArgs = {
 
 test('restart confirmation survives a missing Runtime directory during handover', async (t) => {
   const { default: fs } = await import('node:fs')
-  const { maintenance } = await import('../src/remote/maintenance.ts')
+  const { maintenance } = await import('../src/server/maintenance.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { endpoint } = await import('../src/runtime/rpc/endpoint.ts')
   const r = repo(t)
@@ -64,7 +64,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
       "if(arg==='ls-remote')return console.log(head+'\\trefs/heads/main')",
       "if(arg==='clone'){",
       "fs.cpSync(root+'src','src',{recursive:true});fs.copyFileSync(root+'package.json','package.json');fs.symlinkSync(root+'node_modules','node_modules')",
-      "if(head.startsWith('b'))fs.writeFileSync('src/remote/managed-child.ts','process.exit(1)')",
+      "if(head.startsWith('b'))fs.writeFileSync('src/server/managed-child.ts','process.exit(1)')",
       'return}',
       "if(arg==='rev-parse' && process.argv[3]==='HEAD')return console.log(head)",
       "process.exit(require('child_process').spawnSync('/usr/bin/git',process.argv.slice(2),{stdio:'inherit'}).status)",
@@ -228,7 +228,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
 })
 
 test('push subscriptions accept only supported HTTPS services', async () => {
-  const { subscription } = await import('../src/remote/push.ts')
+  const { subscription } = await import('../src/server/push.ts')
   const keys = { auth: 'a'.repeat(22), p256dh: 'b'.repeat(87) }
   for (const endpoint of [
     'https://127.0.0.1/',
@@ -265,8 +265,8 @@ test('Remote repository only reads regular Git blobs at the displayed commit', a
 test('mobile worktrees are generated on the host and PTY input is fenced by device and sequence', async (t) => {
   const r = repo(t)
   const { workspace } = await import('../src/store/workspace.ts')
-  const { projects } = await import('../src/remote/projects.ts')
-  const { shells } = await import('../src/remote/terminal.ts')
+  const { projects } = await import('../src/server/projects.ts')
+  const { shells } = await import('../src/server/terminal.ts')
   const ws = workspace(r.cwd)
   await assert.rejects(projects(ws, '../elsewhere', () => true))
   const { trees } = await projects(ws, 'docs', () => true)
@@ -298,7 +298,7 @@ test('mobile worktrees are generated on the host and PTY input is fenced by devi
 
 test('agent commands are host-defined, single use and never expose raw account output', async (t) => {
   const r = repo(t)
-  const { agentManager, previewOrigins } = await import('../src/remote/agents.ts')
+  const { agentManager, previewOrigins } = await import('../src/server/agents.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const ws = workspace(r.cwd)
   const original = process.env.PATH

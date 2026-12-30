@@ -46,7 +46,7 @@ export async function prepare(head: string, signal: AbortSignal) {
     need(stdout.trim() === head, 'Main changed')
     await execute(signal, tmp, 'npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'])
     await execute(signal, tmp, 'npm', ['run', 'typecheck'])
-    need(fs.statSync(path.join(tmp, 'src/remote/managed-child.ts')).isFile(), 'Incompatible build')
+    need(fs.statSync(path.join(tmp, 'src/server/managed-child.ts')).isFile(), 'Incompatible build')
     signal.throwIfAborted()
     // Reinstall the checked tree, including ignored native dependencies.
     const backup = tmp + '-old'
@@ -101,8 +101,8 @@ export async function supervise(args: Fields) {
     while (!stopped) {
       const entry =
         next.current === 'launcher'
-          ? entryPoint('./remote/managed-child')
-          : path.join(slot(next.current), 'src/remote/managed-child.ts')
+          ? entryPoint('./server/managed-child')
+          : path.join(slot(next.current), 'src/server/managed-child.ts')
       const child = fork(entry, [], { execArgv: [], stdio: 'inherit' })
       stopChild = () => {
         child.kill('SIGTERM')

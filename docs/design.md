@@ -42,7 +42,7 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 | --- | --- |
 | [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) assembles its [parts](../src/tui/dashboard) and connects them to the [Run monitor](../src/runtime/orchestration/run-monitor.ts). |
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
-| [Fleet Remote](../src/remote/server.ts) | Serves a limited view of one workspace and forwards permitted actions from paired browsers. |
+| [Fleet Remote](../src/server/server.ts) | Serves a limited view of one workspace and forwards permitted actions from paired browsers. |
 | [RPC server](../src/runtime/runtime.ts) | Accepts local connections, routes requests and reuses SQLite connections. |
 | [Conversations](../src/runtime/conversations) | Admit input, drive Turns and link work to Runs. RPC delivers live updates and wakes the Conversation process after commit. |
 | [Automations](../src/runtime/automations) | Check rules and decide occurrences. Jobs owns timers and invokes the saved work. |
@@ -89,13 +89,13 @@ A short command leaves the server running. Dashboards and managed hosts hold con
 
 ### Fleet Remote
 
-The optional [gateway](remote.md) runs in the foreground with `fleet remote serve`. It listens on `127.0.0.1` and can serve [two origins on separate ports](remote.md#use-tailscale-and-cloudflare-access-together). Each phone pairs with a specific origin, sends HTTP requests and receives snapshots over server-sent events. Host commands to pair, list or revoke devices and stop the gateway use a [separate control socket](../src/remote/control.ts). Stopping the gateway leaves managed work running.
+The optional [gateway](remote.md) runs in the foreground with `fleet remote serve`. It listens on `127.0.0.1` and can serve [two origins on separate ports](remote.md#use-tailscale-and-cloudflare-access-together). Each phone pairs with a specific origin, sends HTTP requests and receives snapshots over server-sent events. Host commands to pair, list or revoke devices and stop the gateway use a [separate control socket](../src/server/control.ts). Stopping the gateway leaves managed work running.
 
-The [device registry](../src/remote/devices.ts) keeps credential digests under `~/.coding-fleet/remote` scoped to the workspace and origin. The browser has no general RPC access. [Observation](../src/runtime/rpc/methods/runs/observe.ts) neither advances read positions nor suppresses notifications. It is the only access granted by default.
+The [device registry](../src/server/devices.ts) keeps credential digests under `~/.coding-fleet/remote` scoped to the workspace and origin. The browser has no general RPC access. [Observation](../src/runtime/rpc/methods/runs/observe.ts) neither advances read positions nor suppresses notifications. It is the only access granted by default.
 
 The host can grant [specific actions](../src/shared/protocol/actions.ts). The [Runtime](../src/runtime/rpc/methods/runs/remote.ts) rechecks access under the Run write lock. A chat retry uses the device, Run and request ID to find the original receipt. An answer targets the original decision and a stop targets the displayed attempt. Chat, ordinary decisions and command approvals use distinct `remote.chat`, `remote.decision` and `remote.approval` methods. Like [Orca's phone routes](https://github.com/stablyai/orca/blob/425ecaac3288e6352abeb2a0cd8d0fb4870ce168/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts#L279-L315), these terminate on the execution host. The Runtime binds a one-time native choice to the immutable gate ID and attempt. The original controller delivers it to the waiting tool. The [publication path](../src/runtime/orchestration/remote-code.ts) separately verifies device access, Run visibility, the audit and delivery target. Governance overrides stay on the host. Privileged devices can also use a separate shell with full OS access.
 
-The optional [supervisor](../src/remote/supervisor.ts) keeps a known build while testing the replacement gateway. [Maintenance](../src/remote/maintenance.ts) checks the Runtime instance, active connections, jobs, remote terminals and device access before switching. Its restart flow follows [Orca’s restart impact checks](https://github.com/stablyai/orca/blob/5c5656f888d4918b3d1bbb53abba88d07aaa5869/mobile/src/host-screen/identity/updates/host-orca-restart-impact.ts). Fleet waits for active Runtime work to finish.
+The optional [supervisor](../src/server/supervisor.ts) keeps a known build while testing the replacement gateway. [Maintenance](../src/server/maintenance.ts) checks the Runtime instance, active connections, jobs, remote terminals and device access before switching. Its restart flow follows [Orca’s restart impact checks](https://github.com/stablyai/orca/blob/5c5656f888d4918b3d1bbb53abba88d07aaa5869/mobile/src/host-screen/identity/updates/host-orca-restart-impact.ts). Fleet waits for active Runtime work to finish.
 
 ### Worker startup and recovery
 

@@ -6,7 +6,7 @@ const stage = 'dist/npm'
 rmSync(stage, { recursive: true, force: true })
 execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.npm.json'], { stdio: 'inherit' })
 for (const file of [
-  'src/remote/web',
+  'src/web',
   'src/store/db/ORCA-LICENSE',
   'skills/fleet',
   'install.sh',
