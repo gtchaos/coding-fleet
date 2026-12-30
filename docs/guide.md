@@ -16,22 +16,22 @@ Try a question first.
 
 > Why can clicking Pay twice create two orders? Explain only.
 
-Your main agent is the **leader**. In folder mode, return to the same directory and use `/resume` or `fleet --resume ID` to continue a chat.
+A plain message starts a **Conversation** with the selected agent. Return to the same directory and use `/resume` to continue it, even after `git init`. The Conversation keeps its agent, permission policy and turn timeout.
 
-For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new`. Earlier chats remain available as conversations.
+For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new GOAL`. Earlier chats remain available as conversations.
 
-> Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
+> /new Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
 
-A **Run** holds a conversation and its tasks. Bare `fleet` opens a blank chat. The first message creates a Run. Each new Run starts fresh agent sessions, even if you reuse a name like `@backend`.
+A **Run** gives one objective to a **leader** who can assign and review tasks. Use `/new GOAL` to start one, or `/new` alone to open a blank chat. From a blank chat, an addressed instruction such as `@leader Fix checkout` or `@claude Fix checkout` also starts a Run. Selecting a multi-repo project or requesting publication routes the first message to a Run. Each new Run starts fresh agent sessions, even if you reuse a name like `@backend`.
 
 ### Permissions
 
-Before sending your first message in a new chat, Fleet asks you to choose how to handle agent permission requests. Use **↑↓** and **Enter** to save and send. **Esc** returns to your draft without starting a Run. Agents can edit files, run commands and spend quota.
+Before sending your first message in a new chat, Fleet asks you to choose how to handle agent permission requests. Use **↑↓** and **Enter** to save and send. **Esc** returns to your draft before anything is sent. Agents can edit files, run commands and spend quota.
 
-- **Ask me** is selected first. The leader's permission requests appear as decisions in chat and in `fleet gates`. Choose **Allow once** or **Reject**. The turn timer pauses while you decide. Live Codex, Claude Code and ACP support this flow. Fleet handles the leader’s own plain Fleet commands automatically. Codex wraps commands in a shell, so it asks about each one. A background turn that cannot ask refuses the request.
+- **Ask me** is selected first. Review permission requests in chat. For a Run, leader requests also appear in `fleet gates`. Choose **Allow once** or **Reject**. The turn timer pauses while you decide. Live Codex, Claude Code and ACP support this flow. Fleet handles the leader’s own plain Fleet commands automatically. Codex wraps commands in a shell, so it asks about each one. A background turn that cannot ask refuses the request.
 - **Auto** allows agents to act without waiting for your approval. Managed Codex has full access and headless Claude bypasses permission prompts. Use this only with trusted agents and code. [Trust boundaries](design.md#what-does-fleet-trust)
 
-Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
+Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Conversations and Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
 
 ### Agent support
 
@@ -67,10 +67,10 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 
 | Conversation | What it does |
 | --- | --- |
-| `/new` or `/new Fix checkout retries` | Open a blank chat or start a new goal. `/clear` also starts fresh and keeps the previous Run available in `/resume`. |
+| `/new` or `/new Fix checkout retries` | Open a blank chat or start a Run with the given goal. `/clear` also starts fresh and keeps previous work available in `/resume`. |
 | `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
-| `/resume` | Search this repository’s saved Runs by title, goal or ID. |
+| `/resume` | Search saved Conversations by title and Runs by title, goal or ID in this workspace. |
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
@@ -160,12 +160,12 @@ Exit the CLI or use `/ps` and press **s** to close a terminal. To stop a managed
 | **←** at an empty prompt, or **Ctrl+X** then **A** | Focus the agent list. **Enter** opens a conversation. **→** or **Esc** returns to your draft. |
 | **Ctrl+G** in the list | Group tasks by status or agent. |
 | **F2** when shown | See who needs an answer or who's working. Use `/decide` to reopen a question. |
-| **Tab** while busy | When the leader is working, type a follow-up. Press **Tab** when **Tab to queue message** appears. The message waits for the next turn. |
+| **Tab** while busy | While the agent is working, type a follow-up. Press **Tab** when **Tab to queue message** appears. The message waits for the next turn. |
 | **Ctrl+O** | Expand or collapse tool details. |
 | **Ctrl+R** | Search previous prompts and shell commands. |
 | **Ctrl+V** | Paste a screenshot. **Backspace** after `[Image #1]` removes it. |
 | `!git status` | Run a local command. Its output stays out of the model's context. |
-| **Esc** when prompted | Interrupt the leader. Workers keep running. |
+| **Esc** when prompted | Interrupt the current reply. In a Conversation the next queued message starts automatically. Run workers keep running. |
 | **Ctrl+T** | Open the transcript. Use **F3** to search. |
 | **?** at an empty prompt | See more shortcuts. |
 
@@ -289,7 +289,7 @@ Delete requires an archived name or an imported `SAVED-ID`. Let work settle acro
 
 ## Leave and return
 
-Name the thread with `/rename Parser cleanup` before leaving. Use `/quit` to leave managed work running. A new `fleet` opens a blank chat. Type `/resume` to pick a saved Run, or use `fleet list` and `fleet --resume ID` from the shell.
+Name the thread with `/rename Parser cleanup` before leaving. Use `/quit` to leave managed work running. A new `fleet` opens a blank chat. Type `/resume` to pick a saved Conversation or Run. For Runs you can also use `fleet list` and `fleet --resume ID` from the shell.
 
 Windows using the same installation and profile [share a Runtime](design.md#how-windows-share-a-runtime). Each window keeps its own drafts and selection. If you lose the connection after sending a message, check the saved conversation before sending it again. The Runtime may already have accepted it.
 

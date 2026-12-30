@@ -170,7 +170,7 @@ test('agent override and missing ID never trigger fallback or replay', (t) => {
   assert.ok(!fs.existsSync(path.join(r.cwd, 'unexpected')))
 })
 
-test('bare fleet keeps multi-turn questions in leader chat without workers, branches or worktrees', {
+test('an explicit leader instruction keeps follow-up questions in the same Run without workers, branches or worktrees', {
   skip: !typesKeys,
   timeout: 35000,
 }, async (t) => {
@@ -187,8 +187,8 @@ test('bare fleet keeps multi-turn questions in leader chat without workers, bran
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  for (const question of ['what is a queue?', 'question 2', 'question 3']) {
-    s.type(question + '\r')
+  for (const [i, question] of ['what is a queue?', 'question 2', 'question 3'].entries()) {
+    s.type((i === 0 ? '@leader ' : '') + question + '\r')
     await s.see('echo ' + question)
   }
   s.type('\x18a')
@@ -1447,7 +1447,7 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
   s.type('/new\r')
   assert.doesNotMatch(await s.see('Ask a question'), /TEAM \(Tab switch/)
   assert.equal(r.call('list').length, 1)
-  s.type('another question\r')
+  s.type('@leader another question\r')
   await s.see('❯ another question')
   const name = fs.readdirSync(path.join(r.cwd, '.git/fleet-node')).find((n) => n.startsWith('run-'))!
   await dispatch(name)

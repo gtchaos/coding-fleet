@@ -1,5 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import type { Socket } from 'node:net'
+import { stateAccess } from '../../../agents/doctor.ts'
+import { vendorList } from '../../../agents/agents.ts'
 import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
 import { savedRoute } from '../../../orchestration/conversation.ts'
@@ -66,9 +68,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   }
   // No turn is in progress any more, and every viewer shows that.
   function rest() {
-    delete hosted.stream.turnId
-    delete hosted.stream.permission
-    Object.assign(hosted.stream, restingStream())
+    endTurn(hosted.stream)
     tell({ stream: restingStream() })
   }
   let refusal: string | undefined
@@ -149,6 +149,11 @@ export function conversationRequest(
     wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
   }
   switch (a.op) {
+    case 'rename':
+      return { value: store.rename(a.conversation, a.title) }
+    case 'summary':
+      need(text(a.conversation), 'Unknown conversation')
+      return { value: store.list(a.conversation)[0] }
     case 'binding':
       return { value: store.binding(a.conversation) }
     case 'list':
@@ -192,16 +197,22 @@ export function conversationRequest(
       return { value: null }
     case 'send': {
       need(env, 'Missing caller environment')
+      const access = stateAccess(ws.home)
+      need(access === 'ok', access + '. Run fleet doctor.')
       // The first message binds the conversation to the caller's agent and to where that agent keeps sessions.
       // Both depend on the caller's environment. Every later message goes where the conversation is bound.
       const binding = a.conversation === undefined ? a.binding : bound(store, a.conversation, a.storage)
       need(text(binding?.route) && text(binding?.storage), 'Unknown agent')
-      need(Object.hasOwn(adapters, savedRoute(binding.route).tool), 'Unknown agent')
+      const agent = savedRoute(binding.route)
+      need(Object.hasOwn(adapters, agent.tool), 'Unknown agent')
+      const allowed = vendorList(a.vendors)
+      need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
       const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send({
         conversation: a.conversation,
         request: a.request,
         body: a.body,
         images: images(a.images),
+        options: a.options,
       })
       rouse(receipt.conversation)
       return { value: receipt }

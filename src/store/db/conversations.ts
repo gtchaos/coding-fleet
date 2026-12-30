@@ -1,10 +1,12 @@
+import { readSettings, updateSettings } from '../settings.ts'
+import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
 import { imageType, type DraftImage } from '../images.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
-import type { workspace } from '../workspace.ts'
+import { folderHome, type workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
 import { query, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
@@ -16,7 +18,15 @@ export class SessionConflict extends Error {
   }
 }
 
+export interface ConversationOptions {
+  permissions: 'ask' | 'auto'
+  timeout?: number
+  remember?: boolean
+  defaultPermissions?: boolean
+}
+
 interface Send {
+  options?: ConversationOptions
   conversation?: string
   request: string
   body: string
@@ -106,6 +116,7 @@ export interface ConversationSummary {
   route?: string
   storage?: string
   paused: boolean
+  permissions: 'ask' | 'auto'
   opening: string
   title: string
   updatedAt: string
@@ -139,12 +150,12 @@ function spent(db: DatabaseSync, owner: string, request: string) {
     .get(owner, request)
 }
 
-function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false) {
+function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false, folder = scope) {
   const row = db
     .prepare(
-      'SELECT paused,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace=? AND owner=?',
+      'SELECT paused,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
     )
-    .get(id, scope, owner)
+    .get(id, scope, folder, owner)
   need(row, 'Unknown conversation')
   if (start) need(!row.paused, 'Conversation paused')
   return row
@@ -257,14 +268,25 @@ export function conversations(
   const identity = directory(ws.root)
   const scope = JSON.stringify([ws.root, identity, ws.home, ws.repository])
 
+  // A folder keeps its chats after git init. Starting or following governed work
+  // still requires the exact repository scope in origin() and follow().
+  const folder = ws.repository ? JSON.stringify([ws.root, identity, folderHome(ws.root), false]) : scope
+  function chatAccess(db: DatabaseSync, id: string, start = false) {
+    return access(db, scope, owner, id, start, folder)
+  }
+
   function checkWorkspace() {
     need(directory(ws.root) === identity, 'Workspace changed')
   }
 
   function recipient(db: DatabaseSync, id: string, start = true) {
-    const row = access(db, scope, owner, id, start)
+    const row = chatAccess(db, id, start)
     need(row.route === route && row.native_scope === storage, 'Conversation route changed')
-    return row.session === null ? undefined : String(row.session)
+    return {
+      session: row.session === null ? undefined : String(row.session),
+      permissions: row.permissions,
+      timeout: Number(row.timeout),
+    }
   }
 
   function origin(conversation: string, request: string, base: string): WorkOrigin {
@@ -293,13 +315,18 @@ export function conversations(
     return { target, name }
   }
 
-  function send({ conversation, request, body, images = [] }: Send) {
+  function send({ conversation, request, body, images = [], options }: Send) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     need(
       typeof body === 'string' && body.isWellFormed() && body.length <= 4000 && text(body.replace(/[\t\n]/g, ' ')),
       'Expected a message of 1–4000 characters',
     )
+    need(options === undefined || conversation === undefined, 'Cannot change the settings of a conversation')
+    const permissions = options?.permissions ?? 'ask',
+      timeout = options?.timeout ?? 900
+    need(permissions === 'auto' || permissions === 'ask', 'Invalid permissions')
+    need(Number.isInteger(timeout) && timeout > 0 && timeout <= 3600, 'Timeout must be 1–3600 seconds')
     const receipt = imageReceipt(images)
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
@@ -307,7 +334,10 @@ export function conversations(
       const prior = spent(db, owner, request)
       if (prior) {
         const id = String(prior.conversation_id)
-        recipient(db, id, false)
+        const saved = recipient(db, id, false)
+        if (kind === 'first') {
+          need(saved.permissions === permissions && saved.timeout === timeout, 'Request changed')
+        }
         need(
           prior.kind === kind &&
             prior.body === body &&
@@ -319,15 +349,17 @@ export function conversations(
         return { conversation: id, input: String(prior.id) }
       }
       const id = conversation ?? generateId('conversation')
-      if (conversation === undefined)
-        db.prepare('INSERT INTO conversations(id,workspace,owner,route,native_scope) VALUES(?,?,?,?,?)').run(
-          id,
-          scope,
-          owner,
-          route,
-          storage,
-        )
-      else recipient(db, id)
+      if (conversation === undefined) {
+        if (options?.defaultPermissions)
+          need(readSettings(db).chatPermissions === permissions, 'Permissions changed. Send again to review them.')
+        if (options?.remember)
+          updateSettings(db, (current) => {
+            current.chatPermissions = permissions
+          })
+        db.prepare(
+          'INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout) VALUES(?,?,?,?,?,?,?)',
+        ).run(id, scope, owner, route, storage, permissions, timeout)
+      } else recipient(db, id)
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count)
         VALUES(?,?,?,?,?,?,?)`).run(input, id, kind, body, owner, request, receipt.length)
@@ -351,9 +383,9 @@ export function conversations(
         db
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
+      WHERE c.workspace IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
       AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput}))`)
-          .all(scope, owner, route, storage)
+          .all(scope, folder, owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
             attempt: row.attempt === null ? null : String(row.attempt),
@@ -366,7 +398,7 @@ export function conversations(
   function claim(conversation: string) {
     checkWorkspace()
     return transaction((db) => {
-      const session = recipient(db, conversation)
+      const { session, permissions, timeout } = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
       const item = db
@@ -384,7 +416,16 @@ export function conversations(
           : item.kind === 'question'
             ? { run: String(item.run_id), question: String(item.message_id) }
             : undefined
-      return { conversation, attempt, input: String(item.id), body: String(item.body), session, source }
+      return {
+        conversation,
+        attempt,
+        input: String(item.id),
+        body: String(item.body),
+        session,
+        source,
+        auto: permissions === 'auto',
+        timeout,
+      }
     })
   }
 
@@ -452,8 +493,8 @@ export function conversations(
         db
           .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
       FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace=? AND c.owner=? AND a.phase IN ('claimed','submitting')`)
-          .all(scope, owner),
+      WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('claimed','submitting')`)
+          .all(scope, folder, owner),
       ) ?? []
     const recovered: string[] = []
     for (const row of candidates) {
@@ -476,24 +517,22 @@ export function conversations(
     return recovered
   }
 
-  // Turns that wait for the owner's decision. Like the decision itself this
-  // needs no route, or a turn fenced after a change of model could not be found.
   // The owner's conversations in this workspace, the latest activity first.
   // Each keeps the route it was started on, whichever route the caller has now.
-  function list(): ConversationSummary[] {
+  function list(id?: string): ConversationSummary[] {
     checkWorkspace()
     return (
       query((db) =>
         db
-          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,a.phase,last.created_at,
+          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,c.title,c.permissions,a.phase,last.created_at,
       (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first' ORDER BY sequence LIMIT 1) AS opening,
       CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
       FROM conversations c
       JOIN conversation_items last ON last.sequence=(
         SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.workspace=? AND c.owner=? ORDER BY last.sequence DESC`)
-          .all(scope, owner)
+      WHERE c.workspace IN (?,?) AND c.owner=? ${id === undefined ? '' : 'AND c.id=?'} ORDER BY last.sequence DESC`)
+          .all(scope, folder, owner, ...(id === undefined ? [] : [id]))
           .map((row): ConversationSummary => {
             const opening = String(row.opening ?? '')
             const paused = row.paused !== 0
@@ -508,12 +547,16 @@ export function conversations(
               storage: row.native_scope === null ? undefined : String(row.native_scope),
               paused,
               opening,
-              title: opening
-                .trim()
-                .split(/[\r\n]/, 1)[0]
-                .trim()
-                .slice(0, 180)
-                .toWellFormed(),
+              permissions: row.permissions === 'auto' ? 'auto' : 'ask',
+              title:
+                row.title === null
+                  ? opening
+                      .trim()
+                      .split(/[\r\n]/, 1)[0]
+                      .trim()
+                      .slice(0, 180)
+                      .toWellFormed()
+                  : String(row.title),
               updatedAt: itemTime(row.created_at),
               state,
             }
@@ -529,8 +572,8 @@ export function conversations(
         db
           .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
       JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace=? AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
-          .all(scope, owner)
+      WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
+          .all(scope, folder, owner)
           .map((row) => ({
             conversation: String(row.conversation_id),
             attempt: String(row.id),
@@ -546,7 +589,7 @@ export function conversations(
   function abandon({ conversation, attempt }: Turn) {
     checkWorkspace()
     transaction((db) => {
-      access(db, scope, owner, conversation)
+      chatAccess(db, conversation)
       const held = db
         .prepare('SELECT phase FROM conversation_attempts WHERE conversation_id=? AND id=?')
         .get(conversation, attempt)
@@ -573,7 +616,7 @@ export function conversations(
   function settle(turn: Turn, body: string, tokens?: number, confirmed?: string) {
     need(typeof body === 'string' && body.isWellFormed() && !body.includes('\0'), 'Invalid reply')
     return transaction((db) => {
-      const session = recipient(db, turn.conversation, false)
+      const { session } = recipient(db, turn.conversation, false)
       const previous = db
         .prepare(`SELECT id,body FROM conversation_items WHERE conversation_id=? AND attempt_id=? AND kind='reply'`)
         .get(turn.conversation, turn.attempt)
@@ -607,7 +650,7 @@ export function conversations(
   function resume(conversation: string) {
     checkWorkspace()
     transaction((db) => {
-      access(db, scope, owner, conversation)
+      chatAccess(db, conversation)
       db.prepare('UPDATE conversations SET paused=0 WHERE id=?').run(conversation)
     })
   }
@@ -617,7 +660,7 @@ export function conversations(
   function markRead(conversation: string, item: string) {
     checkWorkspace()
     transaction((db) => {
-      access(db, scope, owner, conversation)
+      chatAccess(db, conversation)
       const target = db
         .prepare(`SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=? AND ${incoming}`)
         .get(conversation, item)
@@ -633,7 +676,7 @@ export function conversations(
   function firstUnread(conversation: string) {
     checkWorkspace()
     return query((db) => {
-      const position = access(db, scope, owner, conversation).owner_read_through
+      const position = chatAccess(db, conversation).owner_read_through
       const row = db
         .prepare(`SELECT id FROM conversation_items WHERE conversation_id=? AND sequence>? AND ${incoming}
         ORDER BY sequence LIMIT 1`)
@@ -646,7 +689,7 @@ export function conversations(
     checkWorkspace()
     need(Number.isInteger(limit) && limit > 0 && limit <= 100, 'Invalid page size')
     return query((db) => {
-      access(db, scope, owner, conversation)
+      chatAccess(db, conversation)
       const end =
         before === undefined
           ? Number.MAX_SAFE_INTEGER
@@ -696,16 +739,27 @@ export function conversations(
   return {
     send,
     images,
+    rename(conversation: string, value: string) {
+      checkWorkspace()
+      const title = threadTitle(value)
+      return transaction((db) => {
+        chatAccess(db, conversation)
+        db.prepare('UPDATE conversations SET title=? WHERE id=?').run(title, conversation)
+        return title
+      })
+    },
     exists() {
       checkWorkspace()
       return !!query((db) =>
-        db.prepare('SELECT 1 FROM conversations WHERE workspace=? AND owner=? LIMIT 1').get(scope, owner),
+        db
+          .prepare('SELECT 1 FROM conversations WHERE workspace IN (?,?) AND owner=? LIMIT 1')
+          .get(scope, folder, owner),
       )
     },
     binding(conversation: unknown) {
       checkWorkspace()
       need(text(conversation), 'Unknown conversation')
-      const row = query((db) => access(db, scope, owner, conversation))
+      const row = query((db) => chatAccess(db, conversation))
       need(row, 'Unknown conversation')
       return {
         route: row.route === null ? undefined : String(row.route),
@@ -741,7 +795,7 @@ export function conversations(
         )
         // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
-          if (session === null) need(!recipient(db, turn.conversation), 'Conversation session changed')
+          if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')
           else bindSession(db, turn, session)
         }
       })

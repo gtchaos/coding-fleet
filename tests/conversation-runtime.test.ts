@@ -1,3 +1,7 @@
+import { DashboardState } from '../src/tui/dashboard/state.ts'
+import { pendingWork } from '../src/tui/dashboard/work.ts'
+import { conversationScreen } from '../src/tui/dashboard/conversations.ts'
+import { type LiveStreamState, restingStream } from '../src/orchestration/live-stream.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -106,8 +110,8 @@ function setup(t: TestContext) {
     fs.existsSync(turns)
       ? fs
           .readFileSync(turns, 'utf8')
-          .trim()
           .split('\n')
+          .slice(0, -1) // The stub may still be appending the last record.
           .map((line) => JSON.parse(line))
       : []
   const prompts = () => started().map((turn) => turn.prompt)
@@ -306,7 +310,9 @@ test('a viewer sees what the turn is doing and since when, and nothing of it onc
   const before = Date.now()
   const { conversation } = await client.send('Run ls -la', { agent }, 'first')
   const phases: string[] = []
-  const view = await client.watch(conversation, (stream) => {
+  let atSettlement: LiveStreamState | undefined
+  const view = await client.watch(conversation, (stream, ended) => {
+    if (ended && 'settled' in ended) atSettlement = { progress: '', ...stream }
     if (stream.phase !== phases.at(-1)) phases.push(stream.phase)
   })
   t.after(() => view.detach())
@@ -322,8 +328,10 @@ test('a viewer sees what the turn is doing and since when, and nothing of it onc
 
   fs.writeFileSync(finish + '1', '')
   await until(() => saved.history(conversation)?.at(-1)?.from === 'agent', 'the reply')
-  await until(() => !view.stream.streaming, 'the turn to end')
+  await until(() => !view.stream.streaming && !late.stream.streaming, 'both views to finish the turn')
   const resting = { streaming: false, phase: '', progress: '', startedAt: 0, text: '', tools: [] }
+  // The final reply can render before the host reports the queue idle. No loader may remain in that frame.
+  assert.deepEqual(atSettlement, resting)
   assert.deepEqual({ progress: '', ...view.stream }, resting)
   assert.deepEqual({ progress: '', ...late.stream }, resting)
   assert.deepEqual(phases.filter(Boolean).slice(-2), ['running tool', 'streaming'])
@@ -666,7 +674,7 @@ for (const outcome of ['completed', 'mismatch'] as const) {
       process.once('SIGTERM',()=>send({type:'result',is_error:false,result:'finished',session_id:${outcome === 'completed' ? 'id' : "'wrong'"}}))
       require('readline').createInterface({input:process.stdin}).on('line',line=>{
         if(JSON.parse(line).type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
-        fs.writeFileSync(${JSON.stringify(turns)},'{}')
+        fs.writeFileSync(${JSON.stringify(turns)},'{}\\n')
       })`,
     )
     const controller = conversationHost(ws, 'owner', route({ tool: 'claude' }))
@@ -830,11 +838,12 @@ test('losing the Runtime refuses a tool request even if its viewer already left'
   await leaves(0, 'the host to leave')
 })
 
-test('ACP options need distinct names and only the native process sees option IDs', async (t) => {
-  const { r, client, saved, finish } = setup(t)
-  r.stub(
-    'gemini',
-    `
+for (const permissions of ['auto', 'ask'] as const)
+  test(permissions + ' ACP options need distinct names and only the native process sees option IDs', async (t) => {
+    const { r, client, saved, finish } = setup(t)
+    r.stub(
+      'gemini',
+      `
     const fs=require('fs'),send=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
     let current
     const ask=(id,names)=>send({id,method:'session/request_permission',params:{
@@ -844,7 +853,7 @@ test('ACP options need distinct names and only the native process sees option ID
       const m=JSON.parse(line)
       if(m.method==='initialize') return send({id:m.id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}})
       if(m.method==='session/new')return send({id:m.id,result:{sessionId:'native'}})
-      if(m.method==='session/prompt'){current=m.id;return ask('missing',[undefined,'No'])}
+      if(m.method==='session/prompt'){current=m.id;return ${permissions === 'auto'} ? ask('valid',['Read','Skip']) : ask('missing',[undefined,'No'])}
       if(!m.result?.outcome)return
       fs.appendFileSync(${JSON.stringify(finish)},m.result.outcome.optionId??m.result.outcome.outcome)
       if(m.id==='missing')return ask('duplicate',['Read','Read'])
@@ -852,18 +861,27 @@ test('ACP options need distinct names and only the native process sees option ID
       if(m.id==='long')return ask('valid',['Read','Skip'])
       send({id:current,result:{stopReason:'end_turn'}})
     })`,
-  )
-  const { conversation } = await client.send('Read', { agent: route({ tool: 'gemini', transport: 'acp' }) }, 'first')
-  const view = await client.watch(conversation, () => {})
-  t.after(() => view.detach())
-  await until(() => view.stream.permission, 'the named options')
-  const { permission, turnId } = view.stream
-  assert.deepEqual(permission?.labels, ['Read', 'Skip'])
-  assert.ok(!JSON.stringify(permission).includes('private-'))
-  assert.ok(await client.answer(conversation, turnId!, permission!.id, 0))
-  await until(() => saved.history(conversation)?.length === 2, 'the reply')
-  assert.equal(fs.readFileSync(finish, 'utf8'), 'cancelledcancelledcancelledprivate-0')
-})
+    )
+    const { conversation } = await client.send(
+      'Read',
+      { agent: route({ tool: 'gemini', transport: 'acp' }), options: { permissions } },
+      'first',
+    )
+    if (permissions === 'ask') {
+      const view = await client.watch(conversation, () => {})
+      t.after(() => view.detach())
+      await until(() => view.stream.permission, 'the named options')
+      const { permission, turnId } = view.stream
+      assert.deepEqual(permission?.labels, ['Read', 'Skip'])
+      assert.ok(!JSON.stringify(permission).includes('private-'))
+      assert.ok(await client.answer(conversation, turnId!, permission!.id, 0))
+    }
+    await until(() => saved.history(conversation)?.length === 2, 'the reply')
+    assert.equal(
+      fs.readFileSync(finish, 'utf8'),
+      permissions === 'auto' ? 'private-0' : 'cancelledcancelledcancelledprivate-0',
+    )
+  })
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const photo = { index: 1, mimeType: 'image/png', bytes: Buffer.from(png, 'base64') }
@@ -1069,7 +1087,7 @@ test('a CLI process cannot outlive a killed conversation host', async (t) => {
   r.stub(
     'gemini',
     `
-    require('fs').writeFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid}))
+    require('fs').writeFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid})+'\\n')
     setInterval(()=>{},1000)`,
   )
   const agent = route({ tool: 'gemini' })
@@ -1119,6 +1137,52 @@ test('the dashboard resumes a Conversation, redraws permission and stream events
   )
 })
 
+test('a late history failure cannot replace the reconnect action after a disconnect', async (t) => {
+  const { r, client, saved, agent } = setup(t)
+  saved.send({ request: 'first', body: 'First' })
+  const ui = new DashboardState({
+    repo: r.cwd,
+    cmd: 'fleet',
+    dir: '',
+    options: {},
+    draftAgent: agent,
+    catalog: { names: [], prior: [], access: 'ok' },
+  })
+  const draw = () => {}
+  const gone = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
+  const delayed = Promise.withResolvers<Awaited<ReturnType<typeof client.history>>>()
+  let reads = 0
+  const thread = conversationScreen(
+    ui,
+    {
+      ...client,
+      async watch() {
+        return { stream: restingStream(), admitted: Promise.resolve(), gone: gone.promise, detach() {} }
+      },
+      async history() {
+        reads++
+        reading.resolve()
+        return delayed.promise
+      },
+    },
+    saved.list()[0],
+    pendingWork(ui, { draw }),
+    draw,
+  )
+  ui.thread = thread
+  const opening = thread.watch()
+  await reading.promise
+  gone.resolve()
+  await until(() => ui.notice.includes('/resume'), 'the reconnect action')
+  delayed.reject(Error('late history error'))
+  await opening
+  await thread.reload() // A send started before disconnection may just have returned.
+  assert.equal(reads, 1)
+  assert.match(ui.notice, /Conversation disconnected.*resume/)
+  assert.ok(thread.disconnected)
+})
+
 test('the dashboard clears a lost permission and reconnects to the same Conversation through /resume', {
   skip: !typesKeys,
   timeout: 60000,
@@ -1148,4 +1212,57 @@ test('the dashboard clears a lost permission and reconnects to the same Conversa
   screen.type('After reconnect\r')
   await screen.see('Re: After reconnect')
   assert.equal(saved.history(conversation)?.length, 4)
+})
+
+test('a first send respects vendor and sandbox limits before remembering permissions or starting an agent', async (t) => {
+  const { r, ws, agent, client, saved, turns } = setup(t)
+  const options = { permissions: 'ask', remember: true } as const
+  await assert.rejects(
+    conversationClient(ws, 'anthropic').send('Private', { agent, options }),
+    /outside authorized vendors/,
+  )
+  r.stub('codex', 'process.exit(7)', 'process.exit(9)')
+  await assert.rejects(client.send('Private', { agent, options }), /sandbox probe unavailable/)
+  assert.deepEqual(saved.list(), [])
+  assert.equal(fs.existsSync(turns), false)
+  assert.equal(
+    query(() => true),
+    undefined,
+  )
+  r.git(r.cwd, 'init', '-q')
+  await assert.rejects(client.send('Private', { agent, options }), /Workspace changed/)
+})
+
+test('a plain first message saves only a Conversation and /resume finds its edited title', {
+  skip: !typesKeys,
+  timeout: 30000,
+}, async (t) => {
+  const { r, saved, finish } = setup(t)
+  fs.writeFileSync(finish + '1', '')
+  const screen = openScreen('node "' + cli + '"', 110, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('Hello\r')
+  await screen.see('Agent permissions for new chats')
+  assert.equal(
+    query(() => true),
+    undefined,
+  )
+  screen.type('\r')
+  await screen.see('Re: Hello')
+  screen.type('/rename First conversation\r')
+  await screen.see('Renamed thread to First conversation')
+  screen.type('/new\r')
+  await screen.see('Ask a question')
+  screen.type('/resume\r')
+  await screen.see('Open a conversation')
+  screen.type('First conv')
+  await screen.see('First conversation')
+  screen.type('\r')
+  await screen.see('Re: Hello')
+  assert.equal(saved.list()[0].title, 'First conversation')
+  assert.equal(saved.list()[0].permissions, 'ask')
+  assert.deepEqual(r.call('list'), [])
+  screen.type('\x04')
+  assert.equal(await screen.exited, 0)
 })

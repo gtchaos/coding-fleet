@@ -1,4 +1,7 @@
 import test from 'node:test'
+import { conversations } from '../src/store/db/conversations.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { query } from '../src/store/db/orchestration-connection.ts'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -186,22 +189,30 @@ test('folder TUI resumes the original native conversation across launches withou
   await first.see('Second answer')
   first.type('\x04')
   assert.equal(await first.exited, 0)
-  const original = r.call('history')
-  const s = start('--resume ' + original.name.slice(4))
+  const saved = conversations(workspace(r.cwd), 'owner')
+  const session = () => query((db) => db.prepare('SELECT session FROM conversations').get()?.session)
+  const original = session()
+  assert.ok(original)
+  const s = start()
+  await s.see('Ask Fleet anything')
+  s.type('/resume\r')
+  await s.see('Open a conversation')
+  s.type('\r')
   await s.see('Second answer')
   s.type('continue\r')
   await s.see('Resumed reply')
   s.type('/new\r')
   await s.see('Your agents. One terminal.')
   s.type('/resume\r')
-  await s.see('Open a run')
+  await s.see('Open a conversation')
   s.type('\r')
   await s.see('Resumed reply')
   s.type('\x04')
   assert.equal(await s.exited, 0)
-  const saved = r.call('history')
-  assert.equal(saved.leader.attempts.length, 3)
-  assert.equal(saved.leader.attempts[2].session, original.leader.attempts[0].session)
+  assert.equal(session(), original)
+  assert.equal(saved.list().length, 1)
+  assert.equal(saved.history(saved.list()[0].conversation)!.filter((item) => item.from === 'agent').length, 3)
+  assert.deepEqual(r.call('list'), [])
   assert.deepEqual(fs.readdirSync(r.cwd), [])
 })
 

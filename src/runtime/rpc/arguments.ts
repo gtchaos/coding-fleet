@@ -1,3 +1,4 @@
+import type { ConversationOptions } from '../../store/db/conversations.ts'
 import type { PermissionAnswer } from '../../orchestration/live-stream.ts'
 import type { conversationBinding } from '../../orchestration/conversation.ts'
 import type { RemoteMethod } from '../../remote/access.ts'
@@ -30,7 +31,8 @@ export type MailboxArgs = {
 
 type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
-  | { op: 'binding'; conversation: string }
+  | { op: 'rename'; conversation: string; title: string }
+  | { op: 'binding' | 'summary'; conversation: string }
   | { op: 'list' }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'markRead'; conversation: string; item: string }
@@ -38,7 +40,14 @@ export type ConversationArgs =
   | { op: 'stop'; conversation: string; attempt: string }
   | ({ op: 'answer' } & PermissionAnswer & Bound)
   | ({ op: 'resume' } & Bound)
-  | ({ op: 'send'; request: string; body: string; images?: EncodedImage[] } & (
+  | ({
+      op: 'send'
+      vendors?: string
+      options?: ConversationOptions
+      request: string
+      body: string
+      images?: EncodedImage[]
+    } & (
       | { binding: ReturnType<typeof conversationBinding>; conversation?: never; storage?: never }
       | (Bound & { binding?: never })
     ))

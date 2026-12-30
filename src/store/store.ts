@@ -1,3 +1,4 @@
+import { threadTitle } from './title.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
 import type { NewRun, Run, Message } from '../types.ts'
@@ -10,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { loadRun, runId, runNames, writeRun } from './db/runs/run-store.ts'
 export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
-import { need, text } from '../governance/git.ts'
+import { need } from '../governance/git.ts'
 
 // Where a Run lives on disk, and the lock every writer takes. No rule about the work is decided here.
 export const id = (value: unknown) => {
@@ -147,8 +148,7 @@ export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operati
 
 // A display title never changes the Run directory, task goals or native sessions.
 export function renameRun(dir: string, value: string) {
-  const title = value.trim()
-  need(text(title) && !/[\u0080-\u009f\u2028-\u202e\u2066-\u2069]/u.test(title), 'Use a nonempty, single-line title')
+  const title = threadTitle(value)
   return edit(dir, (s) => (s.title = title))
 }
 

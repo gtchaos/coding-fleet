@@ -12,6 +12,7 @@ import { askOwner, explainWork, followWork, start, startWork, reply } from '../s
 import { callers } from '../src/orchestration/caller.ts'
 import { audit, gate } from '../src/governance/audit.ts'
 import { managedLeader, edit, findRunById, read, selectRuns } from '../src/store/store.ts'
+import { settings, update } from '../src/store/settings.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { storage } from '../src/store/storage.ts'
 import { confirm } from '../src/orchestration/protocol.ts'
@@ -911,7 +912,8 @@ test('send and settlement are atomic on storage failure, including the first inp
     )
   const resume = () => transaction((db) => db.exec('DROP TRIGGER full'))
   fail()
-  assert.throws(() => chat.send(first), /out of space/)
+  assert.throws(() => chat.send({ ...first, options: { permissions: 'auto', remember: true } }), /out of space/)
+  assert.deepEqual(settings(), {})
   assert.equal(
     query((db) => db.prepare('SELECT count(*) AS n FROM conversations').get()?.n),
     0,
@@ -1015,4 +1017,47 @@ test('missing image data prevents a text-only submission or snapshot', async (t)
   await assert.rejects(snapshot('manual'), /Incomplete conversation images/)
   transaction((db) => db.exec('DROP TABLE conversation_images'))
   await assert.rejects(snapshot('manual'), /Incomplete Fleet snapshot/)
+})
+
+test('the first receipt pins the timeout and permissions, even after new defaults are saved', (t) => {
+  const { chat, ws } = setup(t)
+  update((s) => {
+    s.notify = { events: ['done'] }
+  })
+  const options = { permissions: 'auto', remember: true, timeout: 42 } as const
+  const receipt = chat.send({ ...first, options })
+  assert.deepEqual(settings(), { chatPermissions: 'auto', notify: { events: ['done'] } })
+  update((s) => {
+    s.chatPermissions = 'ask'
+  })
+  assert.deepEqual(chat.send({ ...first, options }), receipt)
+  assert.equal(settings().chatPermissions, 'ask')
+  assert.throws(() => chat.send({ ...first, options: { ...options, timeout: 43 } }), /Request changed/)
+  assert.throws(() => chat.send({ ...first, options: { ...options, permissions: 'ask' } }), /Request changed/)
+  assert.throws(
+    () => chat.send({ ...first, request: 'stale', options: { permissions: 'auto', defaultPermissions: true } }),
+    /Permissions changed/,
+  )
+  const { conversation } = receipt
+  assert.throws(() => chat.send({ ...first, conversation, request: 'change', options }), /Cannot change/)
+  assert.throws(() => conversations(ws, 'other').rename(conversation, 'foreign'), /Unknown conversation/)
+  assert.throws(() => chat.rename(conversation, 'bad\ntitle'), /single-line/)
+  assert.equal(chat.rename(conversation, '  Updated  '), 'Updated')
+  assert.equal(chat.list()[0].opening, first.body)
+  const turn = chat.claim(conversation)!
+  assert.equal(turn.timeout, 42)
+  assert.equal(turn.auto, true)
+})
+test('git init keeps folder messages accessible without granting any Run authority', (t) => {
+  const r = testFolder(t)
+  const initial = conversations(workspace(r.cwd), 'owner')
+  const { conversation } = initial.send(first)
+  r.git(r.cwd, 'init', '-q')
+  const chat = conversations(workspace(r.cwd), 'owner')
+  assert.equal(chat.list()[0].conversation, conversation)
+  assert.equal(chat.history(conversation)?.[0].body, first.body)
+  assert.equal(chat.work()[0].conversation, conversation)
+  assert.throws(() => chat.origin(conversation, 'work', 'base'), /Unknown conversation/)
+  chat.send({ conversation, request: 'next', body: 'Continue' })
+  assert.equal(chat.claim(conversation)?.body, first.body)
 })

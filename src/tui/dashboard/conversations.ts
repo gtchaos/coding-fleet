@@ -12,10 +12,12 @@ type Client = ReturnType<typeof conversationClient>
 function transcript(items: ConversationItem[]): Block[] {
   const replies = new Map(items.filter((item) => item.replyTo).map((item) => [item.replyTo, item]))
   const blocks: Block[] = []
+  let busy = false
   for (const item of items) {
     if (item.replyTo) continue
     const mine = item.from === 'user'
-    const late = mine && !item.phase
+    const late = busy && mine && !item.phase
+    if (item.phase === 'claimed' || item.phase === 'submitting' || (mine && !item.phase)) busy = true
     const label =
       item.from === 'work'
         ? 'Work'
@@ -32,7 +34,7 @@ function transcript(items: ConversationItem[]): Block[] {
         : item.phase === 'abandoned'
           ? 'Stopped'
           : late
-            ? 'Queued'
+            ? 'You · waiting'
             : ''
     blocks.push({
       id: item.id,
@@ -72,7 +74,16 @@ export function conversationScreen(
     draw()
   }
   async function reload() {
+    if (disposed || screen.disconnected) return
     const current = ++revision
+    try {
+      await loadHistory(current)
+    } catch (error) {
+      // A lost connection can reject an earlier read after the disconnect notice is visible.
+      if (!disposed && current === revision) throw error
+    }
+  }
+  async function loadHistory(current: number) {
     const items: ConversationItem[] = []
     let before: string | undefined
     let unread: string | undefined
@@ -98,6 +109,7 @@ export function conversationScreen(
         )?.id
       : undefined
     if (ui.thread === screen) {
+      ui.row.state = screen.queued ? 'queued' : 'idle'
       ui.renderedRow = undefined
       draw()
     }
@@ -127,8 +139,11 @@ export function conversationScreen(
       turn = undefined
       screen.stream = undefined
       screen.disconnected = true
+      read = undefined
+      // Invalidate in-flight reads. The Runtime that would answer another read
+      // may itself be shutting down. Reconcile history on explicit reconnect.
+      revision++
       problem('Conversation disconnected · reopen with /resume')
-      void reload().catch(problem)
     }
     void next.gone.then(disconnected, disconnected)
     await next.admitted
@@ -143,7 +158,10 @@ export function conversationScreen(
       return {
         id: 'resume-' + id,
         from: 'Fleet',
-        question: 'This snapshot was restored. Resume queued messages in a fresh native session?',
+        question:
+          saved.permissions === 'auto'
+            ? 'Resume queued messages in a fresh native session with automatic approvals and full access?'
+            : 'This snapshot was restored. Resume queued messages in a fresh native session?',
         options: ['Resume conversation'],
       }
     if (pending)
@@ -176,6 +194,9 @@ export function conversationScreen(
   const screen = {
     id,
     title: saved.title,
+    get queued(): boolean {
+      return !paused && !pending && screen.items.some((i) => i.from === 'user' && (!i.phase || i.phase === 'claimed'))
+    },
     disconnected: false,
     stream: undefined as LiveStreamState | undefined,
     blocks: [] as Block[],
@@ -185,10 +206,15 @@ export function conversationScreen(
     reload,
     watch,
     markRead() {
-      if (!read) return
+      if (!read || disposed || screen.disconnected) return
       const marker = read
       read = undefined
-      work.track(client.markRead(id, marker).catch(problem))
+      const active = connection
+      work.track(
+        client.markRead(id, marker).catch((error) => {
+          if (connection === active && !screen.disconnected) problem(error)
+        }),
+      )
     },
     stop() {
       const attempt = screen.stream?.turnId

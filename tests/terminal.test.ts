@@ -769,12 +769,12 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   s.type('3')
   await s.see('~custom-model ~medium')
   assert.equal(r.call('list').length, 1)
-  s.type('new question\r')
+  s.type('@leader new question\r')
   const prompt = await s.see('Agent permissions for new chats')
   assert.match(prompt, /Ask me[\s\S]*Auto/)
   assert.equal(r.call('list').length, 1)
   s.type('2\x1b')
-  await s.see('❯ new question')
+  await s.see('❯ @leader new question')
   assert.equal(r.call('list').length, 1)
   s.type('\r')
   await s.see('Enter save and send')
@@ -876,7 +876,7 @@ test('first chat preserves notification settings and a startup override leaves t
   assert.deepEqual(settings(), { notify, chatPermissions: 'auto' })
   const second = open('--permissions ask')
   await second.see('Ask Fleet anything')
-  second.type('second question\r')
+  second.type('@leader second question\r')
   await second.see('received once')
   second.type('\x04')
   assert.equal(await second.exited, 0)
@@ -887,7 +887,7 @@ test('first chat preserves notification settings and a startup override leaves t
   await third.see('Ask Fleet anything')
   third.type('/permissions\r')
   await third.see('Choose permissions when you send')
-  third.type('third question\r')
+  third.type('@leader third question\r')
   await third.see('Agent permissions for new chats')
   assert.equal(settings().chatPermissions, 'auto')
   third.type('\r')
@@ -1357,7 +1357,7 @@ test('a multi-line paste is one message and an agent report keeps its Markdown',
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('\x1b[200~第一行\rsecond line\r/quit\x1b[201~')
+  s.type('@leader \x1b[200~第一行\rsecond line\r/quit\x1b[201~')
   await s.see('second line')
   assert.equal(r.call('list').length, 0)
   s.type('你')
@@ -1447,12 +1447,18 @@ for (const width of [60, 120])
     const r = repo(t)
     r.stub(
       'codex',
-      [
-        "if(process.argv[2]==='app-server') process.exit(1)",
-        "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}))",
-        "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'**检查完成**'}}))",
-        "console.log(JSON.stringify({type:'turn.completed'}))",
-      ].join('\n'),
+      `
+      const send=m=>console.log(JSON.stringify(m))
+      require('readline').createInterface({input:process.stdin}).on('line',line=>{
+        const {id,method}=JSON.parse(line)
+        if(method==='initialize') return send({id,result:{}})
+        if(method==='thread/start') return send({id,result:{thread:{id:'${sid}'}}})
+        if(method!=='turn/start') return
+        send({id,result:{turn:{id:'t',status:'inProgress'}}})
+        send({method:'item/completed',params:{turnId:'t',item:{type:'agentMessage',text:'**检查完成**'}}})
+        send({method:'turn/completed',params:{turn:{id:'t',status:'completed'}}})
+      })
+    `,
     )
     const s = openScreen('node "' + cli + '" --permissions auto', width, 16, {
       cwd: r.cwd,
@@ -1968,7 +1974,7 @@ test('local shell streams into chat, recalls commands and never sends them to th
   s.type('\r')
   await s.see('$ !cat local.txt')
   assert.equal(s.text().match(/LOCAL_OUTPUT_只在本地/g)?.length, 1)
-  s.type('\x03normal request\r')
+  s.type('\x03@leader normal request\r')
   // The live activity preview can contain the same words before the reply is committed.
   const done = await s.see(/^\s*ordinary reply\s*$/m)
   assert.match(done, /LOCAL_OUTPUT_只在本地[\s\S]*❯ normal request/)
@@ -3017,7 +3023,7 @@ test('/fork uses Codex native worktree mode and never resumes the source on fail
   await s.see('Ask a question')
   s.type('/fork\r')
   await s.see('Open a saved conversation')
-  s.type('\x15hello\r')
+  s.type('\x15@leader hello\r')
   await s.see('Original result')
   const before = r.call('history')
   s.type('/for')
