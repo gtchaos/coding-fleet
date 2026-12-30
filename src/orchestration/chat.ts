@@ -15,17 +15,8 @@ import { claimSession, sessionStorage } from './session.ts'
 // viewer. Closing a subscription must neither close it nor release its writer.
 export function chatHost(ws: ReturnType<typeof workspace>, owner: string, selected: Route) {
   const agent = { ...selected }
-  const storage = () => JSON.stringify([agent.tool, sessionStorage(agent.tool)])
-  const scope = storage()
-  const route = JSON.stringify([
-    agent.tool,
-    agent.transport,
-    agent.vendor,
-    agent.provider,
-    agent.model,
-    agent.effort,
-    agent.binary,
-  ])
+  const storage = () => chatBinding(agent).storage
+  const { route, storage: scope } = chatBinding(agent)
   const store = conversations(ws, owner, { route, storage: scope })
   const logs = path.join(path.dirname(databaseFile()), 'chat-logs')
   const log = (attempt: string) => path.join(logs, attempt + '.log')
@@ -172,6 +163,7 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     markRead: store.markRead,
     firstUnread: store.firstUnread,
     work: store.work,
+    list: store.list,
     held: store.held,
     abandon: store.abandon,
     resume: store.resume,
@@ -198,6 +190,21 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
       return replyPreview({ id: active.attempt, log: log(active.attempt), state: 'running', live: active.attempt })
     },
   }
+}
+
+// A conversation is bound to the route it started on. Saved in this order.
+const routeFields = ['tool', 'transport', 'vendor', 'provider', 'model', 'effort', 'binary'] as const
+/** What a conversation is bound to: its route, and where that tool keeps sessions in this process's environment. */
+export function chatBinding(agent: Route) {
+  return {
+    route: JSON.stringify(routeFields.map((field) => agent[field])),
+    storage: JSON.stringify([agent.tool, sessionStorage(agent.tool)]),
+  }
+}
+/** The route a conversation was started on, read back as chatHost saved it. */
+export function savedRoute(route: string) {
+  const saved: unknown[] = JSON.parse(route)
+  return Object.fromEntries(routeFields.map((field, at) => [field, saved[at] ?? undefined])) as unknown as Route
 }
 
 // The owner's own words go to the agent as they are. Anything a Run sends is

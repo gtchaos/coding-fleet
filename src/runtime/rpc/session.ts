@@ -5,11 +5,11 @@ import type { Socket } from 'node:net'
 import type { Fields } from '../../types.ts'
 import { need } from '../../governance/git.ts'
 import { openRuntime, UncertainDelivery } from './client.ts'
-import { requestLimit, type SessionRequest } from './protocol.ts'
+import { requestLimit, type ChatStreamRequest, type SessionRequest } from './protocol.ts'
 
 // A connection owns a single subscription. Wait for admission before sending
 // commands so a coalesced first packet cannot change the initial request.
-export function sessionChannel(request: SessionRequest, receive: (message: Fields) => void) {
+export function sessionChannel(request: SessionRequest | ChatStreamRequest, receive: (message: Fields) => void) {
   let peer: Socket | undefined,
     ready = false,
     closed = false

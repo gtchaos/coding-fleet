@@ -56,6 +56,12 @@ export async function dispatch(
     shutdown.throwIfAborted()
     return { value: await inspect(req, signal, emit) }
   }
+  if ('workspace' in req && req.method === 'conversation') {
+    need(req.role === undefined && !req.turn, 'Only a user can use a conversation')
+    const { chatRequest } = await import('./chat.ts')
+    shutdown.throwIfAborted()
+    return chatRequest(req, wakeEnv)
+  }
   const result: RuntimeResult = await route(req, signal, shutdown)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {
     const dir =
