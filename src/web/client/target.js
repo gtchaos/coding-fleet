@@ -28,6 +28,31 @@ globalThis.fleetTarget = (() => {
       if (saved?.info.origin === location.origin && key(saved.info) === selected) return saved
     } catch {}
   }
+  function scoped(kind) {
+    const saved = load()
+    if (!saved || saved.token !== credential) throw Error('Pairing changed')
+    return key(saved.info).replace('fleet.grant.v1.', 'fleet.view.v1.') + '.' + kind
+  }
+  function recall(kind) {
+    try {
+      return JSON.parse(localStorage.getItem(scoped(kind)))
+    } catch {
+      return null
+    }
+  }
+  function remember(kind, value) {
+    const storage = scoped(kind)
+    if (value === undefined) localStorage.removeItem(storage)
+    else localStorage.setItem(storage, JSON.stringify(value))
+  }
+  function matches(expected, actual) {
+    return (
+      expected.origin === location.origin &&
+      actual.page === location.origin &&
+      key(expected) === key(actual) &&
+      expected.revision === actual.revision
+    )
+  }
   function forget() {
     const old = load()
     if (old) localStorage.removeItem(key(old.info))
@@ -57,10 +82,10 @@ globalThis.fleetTarget = (() => {
       if (row) add(section, 'pre', row)
     }
   }
-  return { active, load, forget, save, recover }
+  return { active, load, forget, save, recover, remember, recall, matches }
 })()
-globalThis.fleetResource = async (url, body, signal) => {
-  const token = credential
+globalThis.fleetResource = async (url, body, signal, token = credential) => {
+  if (!token || token !== credential) throw Error('Pairing changed')
   const res = await fetch(url, {
     method: body === undefined ? 'GET' : 'POST',
     credentials: 'omit',
