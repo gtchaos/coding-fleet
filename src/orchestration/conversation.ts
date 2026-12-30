@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { cleanEnv, identified, witness } from '../agents/agents.ts'
-import { stopGrace } from '../agents/stream.ts'
+import { type LiveHooks, stopGrace } from '../agents/stream.ts'
 import { openLiveSession, type LiveSession } from '../agents/live.ts'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
@@ -11,6 +11,9 @@ import type { workspace } from '../store/workspace.ts'
 import type { Attempt, Route } from '../types.ts'
 import { replyPreview, replyPreviewLimit } from './logs.ts'
 import { claimSession, sessionStorage } from './session.ts'
+
+/** What a viewer may follow of a turn while it runs. */
+export type TurnView = Pick<LiveHooks, 'onDelta' | 'onPhase' | 'onProgress' | 'onTool'>
 
 /** The owner stopped this turn. It is over, without a reply. */
 export class TurnStopped extends Error {
@@ -125,7 +128,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
 
   // How to stop the turn each conversation is running now.
   const stops = new Map<string, () => void>()
-  async function turn(conversation: string, onDelta?: (delta: string) => void) {
+  async function turn(conversation: string, view?: TurnView) {
     const save = pending.get(conversation)
     if (save) return save()
     const claim = store.claim(conversation)
@@ -146,7 +149,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     try {
       return await run(
         claim,
-        onDelta,
+        view,
         (opened) => (live = opened),
         () => stopped,
       )
@@ -158,7 +161,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
 
   async function run(
     claim: NonNullable<ReturnType<typeof store.claim>>,
-    onDelta: ((delta: string) => void) | undefined,
+    view: TurnView | undefined,
     opened: (live: LiveSession) => void,
     stopped: () => boolean,
   ) {
@@ -178,6 +181,17 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
     const preview = previewWriter(log(claim.attempt))
     previews.set(claim.attempt, preview)
+    // What another session says is not this turn's to show, and a view that fails does not fail the turn.
+    const shown =
+      <A extends unknown[]>(show?: (...event: A) => void) =>
+      (...event: A) => {
+        if (attempt.evidence === 'mismatch') return
+        try {
+          show?.(...event)
+        } catch {
+          /* Display failures are not turn failures. */
+        }
+      }
     let result
     try {
       result = await live.turn(
@@ -189,12 +203,11 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
           onDelta(text) {
             if (attempt.evidence === 'mismatch') return
             preview.append(text)
-            try {
-              onDelta?.(text)
-            } catch {
-              /* Display failures are not turn failures. */
-            }
+            shown(view?.onDelta)(text)
           },
+          onPhase: shown(view?.onPhase),
+          onProgress: shown(view?.onProgress),
+          onTool: shown(view?.onTool),
         },
         900000,
       )

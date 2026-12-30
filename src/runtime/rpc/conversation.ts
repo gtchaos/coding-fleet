@@ -7,20 +7,13 @@ import type { workspace } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
 import { callRuntime } from './client.ts'
 import type { ConversationArgs } from './arguments.ts'
+import type { TurnEnd } from '../../orchestration/conversation-host.ts'
+import { applyUpdate, endTurn, type LiveStreamState, restingStream } from '../../orchestration/live-stream.ts'
 import type { ConversationUpdate } from './methods/conversation.ts'
 import { sessionChannel } from './session.ts'
 
 type Store = ReturnType<typeof conversations>
 type Receipt = ReturnType<Store['send']>
-
-/** How a turn ended: with the saved reply's item, stopped by the owner, or with a failure to show. */
-export type TurnEnd = Exclude<ConversationUpdate, { working: boolean } | { append: string }>
-
-/** The reply a conversation's agent is writing now, as far as it has come. */
-export interface ConversationStream {
-  working: boolean
-  text: string
-}
 
 /** A person's side of the conversations in one workspace. The Runtime owns their turns. */
 export function conversationClient(ws: ReturnType<typeof workspace>) {
@@ -74,17 +67,16 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       await call({ op: 'resume', conversation, storage: await storage(conversation) }, cleanEnv())
     },
     /** Follow the turn in progress. Detaching leaves the turn running. `gone` settles only if the host leaves first. */
-    async watch(conversation: string, onChange: (stream: ConversationStream, ended?: TurnEnd) => void) {
-      const stream: ConversationStream = { working: false, text: '' }
+    async watch(conversation: string, onChange: (stream: LiveStreamState, ended?: TurnEnd) => void) {
+      const stream = restingStream()
       const from = await storage(conversation)
       const channel = sessionChannel(
         { method: 'conversationStream', root: ws.root, conversation, storage: from, env: cleanEnv(), role, turn },
         (update: Fields) => {
           const event = update as ConversationUpdate
-          if ('append' in event) stream.text += event.append
-          else if ('working' in event) Object.assign(stream, event)
-          else stream.text = ''
-          onChange(stream, 'working' in event || 'append' in event ? undefined : event)
+          if ('stream' in event) applyUpdate(stream, event.stream)
+          else endTurn(stream)
+          onChange(stream, 'stream' in event ? undefined : event)
         },
       )
       return { stream, admitted: channel.admitted, gone: channel.done, detach: channel.detach }

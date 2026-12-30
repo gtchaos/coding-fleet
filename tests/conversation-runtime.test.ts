@@ -46,6 +46,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     if(${fate === 'lost'}) process.exit(1)
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
+    if(prompt.startsWith('Run ')) send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',id:'cmd',command:prompt.slice(4)}}})
     send({method:'item/started',params:{turnId:id,item}})
     send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:'Re: '}})
     const timer=setInterval(()=>{
@@ -127,7 +128,7 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
   t.after(() => late.detach())
   await late.admitted
   await until(() => late.stream.text === 'Re: ', 'the reply so far')
-  assert.equal(late.stream.working, true)
+  assert.equal(late.stream.streaming, true)
   late.detach()
   // The host outlives its last viewer for as long as the reply takes.
   await new Promise((resolve) => setTimeout(resolve, 300))
@@ -141,7 +142,7 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
   // A viewer from the start hears the turn begin, its text and its end, in that order.
   const heard: string[] = []
   const view = await client.watch(conversation, (stream, ended) => {
-    heard.push(ended ? Object.keys(ended)[0] : (stream.working ? 'working:' : 'idle:') + stream.text)
+    heard.push(ended ? Object.keys(ended)[0] : (stream.streaming ? 'working:' : 'idle:') + stream.text)
   })
   t.after(() => view.detach())
   await view.admitted
@@ -156,7 +157,7 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
   // A reply that has been saved is history. Nobody who looks now sees it as text in progress.
   const seen: string[] = []
   const after = await client.watch(conversation, (stream) =>
-    seen.push((stream.working ? 'working:' : 'idle:') + stream.text),
+    seen.push((stream.streaming ? 'working:' : 'idle:') + stream.text),
   )
   await until(() => seen.length, 'the view after the reply')
   assert.equal(seen[0], 'idle:')
@@ -198,7 +199,7 @@ test('an unconfirmed reply is reported and held, and what waits behind it starts
   let rests = 0
   const view = await client.watch(conversation, (stream, ended) => {
     if (ended && 'failed' in ended) failures.push(ended.failed)
-    else if (!stream.working) rests++
+    else if (!stream.streaming) rests++
   })
   t.after(() => view.detach())
   await until(() => failures.length, 'the failure')
@@ -284,6 +285,36 @@ test('an agent that cannot start leaves the message waiting, and looking at the 
   assert.deepEqual(prompts().filter(Boolean), ['Hello'])
 })
 
+test('a viewer sees what the turn is doing and since when, and nothing of it once it is over', {
+  timeout: 60000,
+}, async (t) => {
+  const { client, agent, finish, saved } = setup(t)
+  const before = Date.now()
+  const { conversation } = await client.send('Run ls -la', { agent }, 'first')
+  const phases: string[] = []
+  const view = await client.watch(conversation, (stream) => {
+    if (stream.phase !== phases.at(-1)) phases.push(stream.phase)
+  })
+  t.after(() => view.detach())
+  await until(() => view.stream.text === 'Re: ', 'the reply to start')
+  assert.deepEqual(view.stream.tools, ['$ ls -la'])
+  assert.equal(view.stream.phase, 'streaming')
+  assert.ok(view.stream.startedAt >= before && view.stream.startedAt <= Date.now())
+  // Someone who looks later sees the same turn, not one that starts when they arrive.
+  const late = await client.watch(conversation, () => {})
+  t.after(() => late.detach())
+  await until(() => late.stream.streaming, 'the late view')
+  assert.deepEqual(late.stream, view.stream)
+
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(conversation)?.at(-1)?.from === 'agent', 'the reply')
+  await until(() => !view.stream.streaming, 'the turn to end')
+  const resting = { streaming: false, phase: '', progress: '', startedAt: 0, text: '', tools: [] }
+  assert.deepEqual({ progress: '', ...view.stream }, resting)
+  assert.deepEqual({ progress: '', ...late.stream }, resting)
+  assert.deepEqual(phases.filter(Boolean).slice(-2), ['running tool', 'streaming'])
+})
+
 test('stopping a reply ends its turn without one, and what waits behind it starts', {
   timeout: 60000,
 }, async (t) => {
@@ -292,7 +323,7 @@ test('stopping a reply ends its turn without one, and what waits behind it start
   const { conversation } = await client.send('First', { agent }, 'first')
   const heard: string[] = []
   const view = await client.watch(conversation, (stream, ended) => {
-    heard.push(ended ? Object.keys(ended)[0] : (stream.working ? 'working:' : 'idle:') + stream.text)
+    heard.push(ended ? Object.keys(ended)[0] : (stream.streaming ? 'working:' : 'idle:') + stream.text)
   })
   t.after(() => view.detach())
   await until(() => view.stream.text === 'Re: ', 'the reply to start')
@@ -345,7 +376,7 @@ test('a stop holds against an agent that ignores it, and before anything was sen
   await client.send('Third', { conversation }, 'third')
   const view = await client.watch(conversation, () => {})
   t.after(() => view.detach())
-  await until(() => view.stream.working, 'the host to open a session')
+  await until(() => view.stream.streaming, 'the host to open a session')
   assert.equal(await client.stop(conversation), true)
   fs.writeFileSync(finish + 'start', '')
   await until(() => phase(conversation, 3) === 'abandoned', 'the unsent turn to end', Boolean, 12000)
@@ -363,7 +394,7 @@ test('a host that dies during a reply is replaced, and its turn is held instead 
   const heard: string[] = []
   const view = await client.watch(conversation, (stream, ended) => {
     const failed = ended && 'failed' in ended ? 'failed:' + ended.failed : ended && Object.keys(ended)[0]
-    heard.push(failed ?? (stream.working ? 'working:' : 'idle:') + stream.text)
+    heard.push(failed ?? (stream.streaming ? 'working:' : 'idle:') + stream.text)
   })
   t.after(() => view.detach())
   let over = false

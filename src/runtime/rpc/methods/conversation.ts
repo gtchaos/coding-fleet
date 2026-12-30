@@ -3,7 +3,14 @@ import type { Socket } from 'node:net'
 import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
 import { savedRoute } from '../../../orchestration/conversation.ts'
-import { type ConversationEvent, otherStorage } from '../../../orchestration/conversation-host.ts'
+import { type ConversationEvent, otherStorage, type TurnEnd } from '../../../orchestration/conversation-host.ts'
+import {
+  applyUpdate,
+  endTurn,
+  type LiveStreamState,
+  restingStream,
+  type StreamUpdate,
+} from '../../../orchestration/live-stream.ts'
 import { conversations } from '../../../store/db/conversations.ts'
 import { workspace } from '../../../store/workspace.ts'
 import { startHost } from '../../jobs/scheduler.ts'
@@ -12,9 +19,8 @@ import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '.
 /** The person at this profile. A paired phone or a rule will be a different owner. */
 const localOwner = 'owner'
 
-/** What a viewer hears about the turn in progress. */
-export type ConversationUpdate =
-  { working: boolean; text: string } | { append: string } | { settled: string } | { stopped: true } | { failed: string }
+/** What a viewer hears: the turn in progress as far as it has come, or how a turn ended. */
+export type ConversationUpdate = { stream: StreamUpdate } | TurnEnd
 
 interface Viewer {
   hear(update: ConversationUpdate): void
@@ -22,14 +28,13 @@ interface Viewer {
   end(error?: Error): void
 }
 
-/** One host per conversation, shared by everyone who watches it. It keeps the reply so far for a late viewer. */
+/** One host per conversation, shared by everyone who watches it. It keeps the turn so far for a late viewer. */
 interface Hosted {
   child: ChildProcess
   /** It started and accepted its conversation. Commands wait for that. */
   ready: boolean
   viewers: Set<Viewer>
-  working: boolean
-  text: string
+  stream: LiveStreamState
   /** Wakes sent, and the last one the host has dealt with. */
   wakes: number
   answered: number
@@ -46,8 +51,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
     child,
     ready: false,
     viewers: previous?.viewers ?? new Set(),
-    working: false,
-    text: '',
+    stream: restingStream(),
     wakes: 0,
     answered: 0,
     leaving: false,
@@ -57,6 +61,11 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   const tell = (update: ConversationUpdate) => {
     for (const viewer of hosted.viewers) viewer.hear(update)
   }
+  // No turn is in progress any more, and every viewer shows that.
+  function rest() {
+    Object.assign(hosted.stream, restingStream())
+    tell({ stream: restingStream() })
+  }
   let refusal: string | undefined
   child.on('message', (event: ConversationEvent) => {
     if ('ready' in event) {
@@ -64,22 +73,17 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
       if (hosted.wakes) child.send(hosted.wakes, () => {})
       else letGo(hosted)
     } else if ('refused' in event) refusal = event.refused
-    else if ('working' in event) {
-      hosted.working = true
+    else if ('stream' in event) {
       hosted.leaving = false
-      hosted.text = ''
-      tell({ working: true, text: '' })
-    } else if ('delta' in event) {
-      hosted.text += event.delta
-      tell({ append: event.delta })
+      applyUpdate(hosted.stream, event.stream)
+      tell(event)
     } else if ('settled' in event || 'stopped' in event || 'failed' in event) {
-      hosted.text = ''
+      endTurn(hosted.stream)
       tell(event)
     } else if ('idle' in event) {
-      hosted.working = false
       hosted.unproven = false
       hosted.answered = event.idle
-      tell({ working: false, text: '' })
+      rest()
       letGo(hosted)
     }
   })
@@ -88,13 +92,13 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
     if (over) return
     over = true
     if (hosts.get(conversation) === hosted) hosts.delete(conversation)
-    const owed = hosted.working || hosted.answered < hosted.wakes
+    const owed = hosted.stream.streaming || hosted.answered < hosted.wakes
     // A host that leaves just as someone arrives, or dies in the middle of a turn, gets one successor.
     // The successor finds what the dead one left: it holds a turn that may have been sent and runs what is queued.
     if (hosted.ready && !hosted.unproven && (hosted.viewers.size || owed)) {
-      if (hosted.working) {
+      if (hosted.stream.streaming) {
         tell({ failed: 'The chat host stopped during this reply. Check the turn before sending again.' })
-        tell({ working: false, text: '' })
+        rest()
       }
       wake(start(root, conversation, env, hosted))
       return
@@ -115,7 +119,8 @@ function wake(hosted: Hosted) {
 
 /** An idle host nobody watches gives its session back. One with work goes on, and is asked again when it is done. */
 function letGo(hosted: Hosted) {
-  if (!hosted.ready || hosted.leaving || hosted.viewers.size || hosted.working || hosted.answered < hosted.wakes) return
+  const owed = hosted.stream.streaming || hosted.answered < hosted.wakes
+  if (!hosted.ready || hosted.leaving || hosted.viewers.size || owed) return
   hosted.leaving = true
   if (hosted.child.connected) hosted.child.send('leave', () => {})
 }
@@ -163,7 +168,7 @@ export function conversationRequest(
       )
       // Only a turn in progress can be stopped. Nothing is started to stop one.
       const hosted = hosts.get(a.conversation)
-      const asked = !!hosted?.working && hosted.child.connected
+      const asked = !!hosted?.stream.streaming && hosted.child.connected
       if (asked) hosted.child.send('stop', () => {})
       return { value: asked }
     }
@@ -216,7 +221,7 @@ export function serveConversation(request: ConversationStreamRequest, peer: Sock
     const hosted = hosts.get(conversation) ?? start(ws.root, conversation, env)
     hosted.viewers.add(viewer)
     peer.write(JSON.stringify({ id, ready: true }) + '\n')
-    viewer.hear({ working: hosted.working, text: hosted.text })
+    viewer.hear({ stream: { ...hosted.stream } })
     // Whatever was queued while nobody hosted this conversation starts now.
     wake(hosted)
     signal.addEventListener(

@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url'
 import type { Fields } from '../types.ts'
 import { background } from '../runtime/jobs/client.ts'
 import { cleanEnv } from '../agents/agents.ts'
-import { createLiveLeader, type LiveStreamState } from './live-leader.ts'
+import { createLiveLeader } from './live-leader.ts'
+import { applyUpdate, type LiveStreamState, restingStream, streamUpdates } from './live-stream.ts'
 import { listen } from './notify.ts'
 
 /** How long an idle host may take to close its agent and exit. */
@@ -33,7 +34,7 @@ export function connectLeader(
   onState: () => void,
   runId?: string,
 ): LeaderConnection {
-  const stream: LiveStreamState = { streaming: false, phase: '', startedAt: 0, text: '', tools: [] }
+  const stream = restingStream()
   let watching = true,
     handover = false,
     refused: (() => void) | undefined
@@ -49,11 +50,7 @@ export function connectLeader(
   const channel = sessionChannel({ method: 'leaderStream', dir, runId, env: cleanEnv() }, (message: Fields) => {
     if (!watching) return
     if (message.busy) return refused?.()
-    if (message.stream) {
-      const { append, ...state } = message.stream
-      Object.assign(stream, state)
-      if (append) stream.text += append
-    }
+    if (message.stream) applyUpdate(stream, message.stream)
     if (message.changed) onState()
     else onStream()
   })
@@ -102,20 +99,15 @@ export function connectLeader(
 }
 
 async function host(dir: string) {
-  let sent = ''
   const report = (changed: boolean) => {
-    if (!process.connected) return
-    const { text, ...state } = live.stream
-    // Send only what was added. A long reply would otherwise cross the channel again on every token.
-    const body = text.startsWith(sent) ? { append: text.slice(sent.length) } : { text }
-    sent = text
-    process.send!({ stream: { ...state, ...body }, changed }, undefined, undefined, () => {})
+    if (process.connected) process.send!({ stream: update(), changed }, undefined, undefined, () => {})
   }
   const live = createLiveLeader(
     dir,
     () => report(false),
     () => report(true),
   )
+  const update = streamUpdates(live.stream)
   const end = () => {
     live.close()
     // Wait for the native child to exit before handing over to another CLI.
