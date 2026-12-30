@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { grantRepository, type GrantRef } from '../../../store/grants/repository.ts'
 import type { IPty } from '@lydell/node-pty'
 import { need } from '../../../governance/git.ts'
 import {
@@ -15,6 +16,8 @@ import { launchShell, viewport } from './pty.ts'
 
 type Shell = {
   owner: string
+  grant?: GrantRef
+  checkTimer?: NodeJS.Timeout
   info: TerminalInfo
   generation: number
   writer?: Controller & { until: number; next: number }
@@ -28,6 +31,23 @@ type Receipt = { digest: string; status: 'accepted' | 'refused' | 'unknown'; exp
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 
 export function inventory(daemonEpoch: string, now = () => performance.now(), spawn = launchShell) {
+  const grants = grantRepository()
+  function inspect(shell: Shell) {
+    if (!shell.grant || shell.info.state !== 'running') return
+    const evidence = grants.evidence(shell.grant)
+    clearTimeout(shell.checkTimer)
+    const delay = evidence.state === 'allowed' ? Math.min(1000, evidence.grant.expires - Date.now()) : 1000
+    shell.checkTimer = setTimeout(() => inspect(shell), Math.max(1, delay)).unref()
+    if (evidence.state === 'unavailable') return
+    if (evidence.state === 'denied' || !evidence.grant.allow.includes('terminal')) {
+      shell.stop()
+      return
+    }
+    if (shell.grant.revision !== evidence.grant.revision) {
+      shell.grant.revision = evidence.grant.revision
+      shell.writer = undefined
+    }
+  }
   const shells = new Map<string, Shell>()
   const creates = new Map<string, Create>()
   const writes = new Map<string, Receipt>()
@@ -69,6 +89,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     const info: TerminalInfo = { daemonEpoch, terminalId: randomUUID(), pid: child.pid, state: 'running' }
     const shell: Shell = {
       owner: request.owner,
+      grant: request.grant && { ...request.grant },
       info,
       generation: 0,
       screen: undefined,
@@ -91,6 +112,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     shells.set(info.terminalId, shell)
     child.onExit(() => {
       clearTimeout(force)
+      clearTimeout(shell.checkTimer)
       info.state = 'exited'
       shell.writer = undefined
       shell.screen = undefined
@@ -104,21 +126,33 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
       shell.stop()
       return { status: 'failed' }
     }
+    if (shell.grant) inspect(shell)
     receipt.shell = shell
     return { status: 'ready', ...info }
   }
   function execute(request: Request): Reply {
     sweep()
-    const { call: a, owner } = request
+    const { call: a, owner, grant } = request
+    if (grant !== undefined) {
+      const evidence = grants.evidence(grant)
+      need(evidence.state !== 'unavailable', 'Terminal authorization unavailable')
+      need(
+        evidence.state === 'allowed' &&
+          evidence.grant.allow.includes('terminal') &&
+          evidence.grant.revision === grant.revision,
+        'Terminal access denied',
+      )
+    }
+    function visible(shell: Shell) {
+      return shell.owner === owner && (!grant || shell.grant?.id === grant.id)
+    }
     if (a.op === 'list')
       return {
         status: 'list',
-        items: [...shells.values()]
-          .filter((s) => s.owner === owner && s.info.state !== 'exited')
-          .map((s) => ({ ...s.info })),
+        items: [...shells.values()].filter((s) => visible(s) && s.info.state !== 'exited').map((s) => ({ ...s.info })),
       }
     if (a.op === 'create' || a.op === 'lookup') {
-      const key = JSON.stringify([owner, a.requestId])
+      const key = JSON.stringify([owner, grant?.id, a.requestId])
       if (a.op === 'create') return create(request, key)
       const found = creates.get(key)
       return !found
@@ -129,7 +163,11 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     }
     need('terminalId' in a && a.daemonEpoch === daemonEpoch, 'Terminal lost')
     const shell = shells.get(a.terminalId)
-    need(shell && shell.owner === owner, 'Terminal unavailable')
+    need(shell && visible(shell) && (grant || !shell.grant || a.op === 'stop'), 'Terminal unavailable')
+    if (grant && grant.revision !== shell.grant?.revision) {
+      inspect(shell)
+      need(grant.revision === shell.grant?.revision, 'Terminal access denied')
+    }
     if (a.op === 'stop') shell.stop()
     let key = ''
     if (a.op === 'input' || a.op === 'receipt') {

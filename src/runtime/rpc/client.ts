@@ -161,9 +161,10 @@ export async function independentTerminal(
   workspace: RuntimeRequest<'shell'>['workspace'],
   args: RuntimeRequest<'shell'>['args'],
   env = process.env,
+  grant?: RuntimeRequest<'shell'>['grant'],
 ) {
   need(!process.env.FLEET_ROLE && !process.env.FLEET_TURN, 'Only a user can use an independent terminal')
-  const { value } = await callRuntime({ method: 'shell', workspace, args, wakeEnv: env })
+  const { value } = await callRuntime({ method: 'shell', workspace, args, wakeEnv: env, grant })
   return value as import('../terminal/protocol.ts').Reply
 }
 
