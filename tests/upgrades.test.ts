@@ -10,6 +10,7 @@ import {
   application,
   checkVersion,
   minimumVersion,
+  schemaVersion,
   upgradeOnOpen,
   type Schema,
 } from '../src/store/db/schema/upgrade.ts'
@@ -78,12 +79,24 @@ function inspect(file: string, complete: boolean) {
     assert.equal(db.prepare('SELECT id FROM owner').get()?.id, 42)
     if (complete) {
       assert.equal(db.prepare('SELECT id FROM item INDEXED BY item_lookup').get()?.id, 42)
-      assert.throws(() => checkVersion(db), /Unknown Fleet database version/)
     } else assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='item'").get(), undefined)
   } finally {
     db.close()
   }
 }
+test('the next unsupported version is refused without opening a writer', (t) => {
+  const file = fixture(t)
+  const future = new DatabaseSync(file)
+  try {
+    future.exec('PRAGMA user_version=' + (schemaVersion + 1))
+    assert.throws(() => checkVersion(future), /Unknown Fleet database version/)
+    assert.throws(() => upgradeOnOpen(future, () => assert.fail('unexpected write')), /Unknown Fleet database version/)
+    assert.equal(future.prepare('PRAGMA user_version').get()?.user_version, schemaVersion + 1)
+  } finally {
+    future.close()
+  }
+})
+
 test('a read open upgrades committed WAL rows once and rereads the version after election', (t) => {
   const file = fixture(t)
   open(file, schema, () => open(file))

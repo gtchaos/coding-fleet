@@ -270,7 +270,8 @@ export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers
     'Stop PR monitoring first',
   )
   need(
-    !leader?.gate &&
+    !leader?.attachment &&
+      !leader?.gate &&
       leader?.state !== 'running' &&
       !leader?.attempts?.at(-1)?.live &&
       state.audits?.at(-1)?.state !== 'running',
@@ -283,7 +284,7 @@ export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers
           schema +
           '.tasks t LEFT JOIN ' +
           schema +
-          ".task_claims c ON t.id=c.task_id WHERE t.run_id=? AND (c.id IS NOT NULL OR t.status='running' OR json_extract(t.data,'$.gate') IS NOT NULL OR json_extract(t.data,'$.checking') IS NOT NULL)",
+          ".task_claims c ON t.id=c.task_id WHERE t.run_id=? AND (c.id IS NOT NULL OR t.status='running' OR json_extract(t.data,'$.gate') IS NOT NULL OR json_extract(t.data,'$.attachment') IS NOT NULL OR json_extract(t.data,'$.checking') IS NOT NULL)",
       )
       .get(id),
     'Finish workers and decisions first',

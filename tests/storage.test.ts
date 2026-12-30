@@ -197,3 +197,26 @@ test('a backup from active work is readable but cannot restore a live owner or a
   r.fail('storage', 'delete', 'demo', '--confirm')
   assert.equal(r.call('storage', 'archived').length, 1)
 })
+
+test('a snapshot cannot restore an attached native session after its owner has released it', async (t) => {
+  const r = repo(t)
+  r.init()
+  const dir = r.cwd + '/.git/fleet-node/demo'
+  edit(dir, (s) => {
+    s.tasks[0].attachment = {
+      version: 1,
+      kind: 'process',
+      id: 'lease',
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    }
+  })
+  const busy = await snapshot('manual')
+  assert.ok(busy)
+  assert.equal(busy.historyOnly, true)
+  edit(dir, (s) => {
+    delete s.tasks[0].attachment
+  })
+  await assert.rejects(restore(busy.id, new AbortController().signal), /active work/)
+  assert.equal((await snapshot('manual'))?.historyOnly, false)
+})

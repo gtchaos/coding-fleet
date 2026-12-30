@@ -602,7 +602,55 @@ test('a v14 number patched onto a v13 layout cannot checkpoint its WAL or restor
   fs.writeFileSync(file, main)
   fs.writeFileSync(file + '-wal', wal, { mode: 0o600 })
   assert.throws(() => transaction(() => assert.fail('wrong schema')), /Unexpected Fleet schema/)
-  assert.throws(() => openSnapshot(file), /Unexpected Fleet schema/)
+  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
   assert.deepEqual(fs.readFileSync(file), main)
   assert.deepEqual(fs.readFileSync(file + '-wal'), wal)
 })
+
+for (const legacy of [13, 14])
+  test(
+    'v' + legacy + ' rejects unresolved native attachments and upgrades after the old owner releases them',
+    async (t) => {
+      repo(t)
+      const { version14 } = await import('../src/store/db/schema/014-remote-source.ts')
+      const { version15 } = await import('../src/store/db/schema/015-native-attachments.ts')
+      const { application } = await import('../src/store/db/schema/upgrade.ts')
+      const file = databaseFile()
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      const db = new DatabaseSync(file)
+      t.after(() => db.close())
+      fs.chmodSync(file, 0o600)
+      db.exec(legacy === 13 ? version14.source : version15.source)
+      db.exec('PRAGMA application_id=' + application + ';PRAGMA journal_mode=WAL;PRAGMA user_version=' + legacy)
+      const attachment = { pid: 99123, id: 'reservation', startedAt: 'old' }
+      const meta = JSON.stringify({ leader: { attachment } })
+      const worker = JSON.stringify({ attachment })
+      db.prepare(
+        "INSERT INTO runs(id,home,name,directory,updated_at,metadata) VALUES('r','home','run','dir','now',?)",
+      ).run(meta)
+      db.prepare("INSERT INTO tasks(id,run_id,name,position,status,data) VALUES('t','r','work',0,'pending',?)").run(
+        worker,
+      )
+      const version = () => db.prepare('PRAGMA user_version').get()?.user_version
+      assert.throws(() => query(() => assert.fail()), /Unresolved native attachment.*@leader/)
+      assert.equal(version(), legacy)
+      assert.equal(db.prepare('SELECT metadata FROM runs').get()?.metadata, meta)
+      assert.equal(
+        !!db.prepare("SELECT 1 FROM pragma_table_info('conversation_items') WHERE name='remote_source'").get(),
+        legacy === 14,
+      )
+      db.exec("UPDATE runs SET metadata='{}'")
+      assert.throws(() => transaction(() => assert.fail()), /Unresolved native attachment.*@work/)
+      assert.equal(db.prepare('SELECT data FROM tasks').get()?.data, worker)
+      assert.equal(version(), legacy)
+      db.exec("UPDATE tasks SET data='{}'")
+      assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
+      assert.equal(version(), legacy)
+      assert.equal(
+        query((db) => db.prepare('SELECT data FROM tasks').get()?.data),
+        '{}',
+      )
+      assert.equal(version(), schemaVersion)
+      assert.equal(db.prepare('SELECT metadata FROM runs').get()?.metadata, '{}')
+    },
+  )
