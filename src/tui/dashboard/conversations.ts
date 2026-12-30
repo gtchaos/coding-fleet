@@ -74,7 +74,16 @@ export function conversationScreen(
     draw()
   }
   async function reload() {
+    if (disposed || screen.disconnected) return
     const current = ++revision
+    try {
+      await loadHistory(current)
+    } catch (error) {
+      // A lost connection can reject an earlier read after the disconnect notice is visible.
+      if (!disposed && current === revision) throw error
+    }
+  }
+  async function loadHistory(current: number) {
     const items: ConversationItem[] = []
     let before: string | undefined
     let unread: string | undefined
@@ -130,8 +139,11 @@ export function conversationScreen(
       turn = undefined
       screen.stream = undefined
       screen.disconnected = true
+      read = undefined
+      // Invalidate in-flight reads. The Runtime that would answer another read
+      // may itself be shutting down. Reconcile history on explicit reconnect.
+      revision++
       problem('Conversation disconnected · reopen with /resume')
-      void reload().catch(problem)
     }
     void next.gone.then(disconnected, disconnected)
     await next.admitted
@@ -194,10 +206,15 @@ export function conversationScreen(
     reload,
     watch,
     markRead() {
-      if (!read) return
+      if (!read || disposed || screen.disconnected) return
       const marker = read
       read = undefined
-      work.track(client.markRead(id, marker).catch(problem))
+      const active = connection
+      work.track(
+        client.markRead(id, marker).catch((error) => {
+          if (connection === active && !screen.disconnected) problem(error)
+        }),
+      )
     },
     stop() {
       const attempt = screen.stream?.turnId

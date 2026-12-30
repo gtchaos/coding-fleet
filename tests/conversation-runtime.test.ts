@@ -1,3 +1,7 @@
+import { DashboardState } from '../src/tui/dashboard/state.ts'
+import { pendingWork } from '../src/tui/dashboard/work.ts'
+import { conversationScreen } from '../src/tui/dashboard/conversations.ts'
+import { restingStream } from '../src/orchestration/live-stream.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -1127,6 +1131,52 @@ test('the dashboard resumes a Conversation, redraws permission and stream events
     query((db) => db.prepare('SELECT count(*) AS n FROM runs').get()?.n),
     0,
   )
+})
+
+test('a late history failure cannot replace the reconnect action after a disconnect', async (t) => {
+  const { r, client, saved, agent } = setup(t)
+  saved.send({ request: 'first', body: 'First' })
+  const ui = new DashboardState({
+    repo: r.cwd,
+    cmd: 'fleet',
+    dir: '',
+    options: {},
+    draftAgent: agent,
+    catalog: { names: [], prior: [], access: 'ok' },
+  })
+  const draw = () => {}
+  const gone = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
+  const delayed = Promise.withResolvers<Awaited<ReturnType<typeof client.history>>>()
+  let reads = 0
+  const thread = conversationScreen(
+    ui,
+    {
+      ...client,
+      async watch() {
+        return { stream: restingStream(), admitted: Promise.resolve(), gone: gone.promise, detach() {} }
+      },
+      async history() {
+        reads++
+        reading.resolve()
+        return delayed.promise
+      },
+    },
+    saved.list()[0],
+    pendingWork(ui, { draw }),
+    draw,
+  )
+  ui.thread = thread
+  const opening = thread.watch()
+  await reading.promise
+  gone.resolve()
+  await until(() => ui.notice.includes('/resume'), 'the reconnect action')
+  delayed.reject(Error('late history error'))
+  await opening
+  await thread.reload() // A send started before disconnection may just have returned.
+  assert.equal(reads, 1)
+  assert.match(ui.notice, /Conversation disconnected.*resume/)
+  assert.ok(thread.disconnected)
 })
 
 test('the dashboard clears a lost permission and reconnects to the same Conversation through /resume', {
