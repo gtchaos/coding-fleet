@@ -38,7 +38,7 @@ export type ConversationArgs =
   | { op: 'stop'; conversation: string; attempt: string }
   | ({ op: 'answer' } & PermissionAnswer & Bound)
   | ({ op: 'resume' } & Bound)
-  | ({ op: 'send'; request: string; body: string } & (
+  | ({ op: 'send'; request: string; body: string; images?: EncodedImage[] } & (
       | { binding: ReturnType<typeof conversationBinding>; conversation?: never; storage?: never }
       | (Bound & { binding?: never })
     ))

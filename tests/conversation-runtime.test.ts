@@ -29,13 +29,14 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     const msg=JSON.parse(line)
     if(msg.method==='initialize') return send({id:msg.id,result:{}})
     // Every conversation has a session of its own.
-    if(msg.method==='thread/start'){
-      const open=()=>send({id:msg.id,result:{thread:{id:require('crypto').randomUUID()}}})
+    if(msg.method==='thread/start'||msg.method==='thread/resume'){
+      const thread=msg.method==='thread/start'?require('crypto').randomUUID():msg.params.threadId
+      const open=()=>send({id:msg.id,result:{thread:{id:thread}}})
       if(!${fate === 'slow'}) return open()
+      fs.writeFileSync(${JSON.stringify(finish)}+'opening','')
       const wait=setInterval(()=>fs.existsSync(${JSON.stringify(finish)}+'start')&&(clearInterval(wait),open()),25)
       return
     }
-    if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:msg.params.threadId}}})
     if(msg.method==='turn/interrupt'&&running) fs.writeFileSync(${JSON.stringify(finish)}+'interrupted','')
     if(msg.method==='turn/interrupt'&&running&&!${fate === 'deaf'}){
       clearInterval(running.timer)
@@ -45,6 +46,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     if(msg.id==='permit' && msg.result) fs.appendFileSync(${JSON.stringify(finish)}+'answers', msg.result.decision+'\n')
     if(msg.method!=='turn/start') return
     const prompt=msg.params.input[0].text
+    if(msg.params.input.length>1)fs.writeFileSync(${JSON.stringify(finish)}+'images',JSON.stringify(msg.params.input.slice(1)))
     fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid,prompt})+'\n')
     if(${fate === 'lost'}) process.exit(1)
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
@@ -372,7 +374,7 @@ test('stopping a reply ends its turn without one, and what waits behind it start
 test('a stop holds against an agent that ignores it, and before anything was sent the agent never sees the input', {
   timeout: 60000,
 }, async (t) => {
-  const { r, ws, client, agent, turns, finish, prompts, saved } = setup(t)
+  const { r, ws, client, agent, turns, finish, prompts, saved, leaves } = setup(t)
   const phase = (conversation: string, at: number) => saved.history(conversation)?.[at]?.phase
   r.stub('codex', agentStub(turns, finish, 'deaf'))
   const { conversation } = await client.send('First', { agent }, 'first')
@@ -390,15 +392,17 @@ test('a stop holds against an agent that ignores it, and before anything was sen
   fs.writeFileSync(finish + '1', '')
   await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Second', 'the second reply')
 
+  // Replace the CLI only after the host has retired its reusable process.
+  await leaves(1, 'the previous host to leave')
   r.stub('codex', agentStub(turns, finish, 'slow'))
   fs.rmSync(finish + '1')
   await client.send('Third', { conversation }, 'third')
   const view = await client.watch(conversation, () => {})
   t.after(() => view.detach())
-  await until(() => view.stream.streaming, 'the host to open a session')
+  await until(() => view.stream.turnId && fs.existsSync(finish + 'opening'), 'the CLI to begin opening a session')
   assert.equal(await client.stop(conversation, view.stream.turnId!), true)
-  fs.writeFileSync(finish + 'start', '')
   await until(() => phase(conversation, 3) === 'abandoned', 'the unsent turn to end', Boolean, 12000)
+  fs.writeFileSync(finish + 'start', '')
   await client.send('Fourth', { conversation }, 'fourth')
   fs.writeFileSync(finish + '1', '')
   await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Fourth', 'the fourth reply')
@@ -859,4 +863,105 @@ test('ACP options need distinct names and only the native process sees option ID
   assert.ok(await client.answer(conversation, turnId!, permission!.id, 0))
   await until(() => saved.history(conversation)?.length === 2, 'the reply')
   assert.equal(fs.readFileSync(finish, 'utf8'), 'cancelledcancelledcancelledprivate-0')
+})
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const photo = { index: 1, mimeType: 'image/png', bytes: Buffer.from(png, 'base64') }
+
+test('a conversation delivers an image once and exposes only its marker in history', async (t) => {
+  const { client, agent, saved, finish, prompts } = setup(t)
+  const send = () => client.send('See [Image #1]', { agent }, 'photo', [photo])
+  const receipt = await send()
+  assert.deepEqual(await send(), receipt)
+  await assert.rejects(client.send('See [Image #1]', { agent }, 'photo'), /Request changed/)
+  await until(() => fs.existsSync(finish + 'images'), 'the image')
+  assert.deepEqual(JSON.parse(fs.readFileSync(finish + 'images', 'utf8')), [
+    { type: 'image', url: 'data:image/png;base64,' + png },
+  ])
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(receipt.conversation)?.length === 2, 'the reply')
+  const { items } = await client.history(receipt.conversation)
+  assert.deepEqual(items?.[0].images, [1])
+  assert.ok(!JSON.stringify(items).includes(png))
+  assert.deepEqual(prompts(), ['See [Image #1]'])
+})
+
+for (const accepts of [true, false]) {
+  test(
+    'an ACP conversation ' + (accepts ? 'sends the image' : 'rejects unsupported images before sending any text'),
+    async (t) => {
+      const { client, r, saved, finish } = setup(t)
+      r.stub(
+        'gemini',
+        `
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,params}=JSON.parse(line)
+      const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+      if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{promptCapabilities:{image:${accepts}}}})
+      if(method==='session/new')return reply({sessionId:'native'})
+      if(method==='session/prompt'){
+        require('fs').writeFileSync(${JSON.stringify(finish)},JSON.stringify(params.prompt))
+        reply({stopReason:'end_turn'})
+      }
+    })`,
+      )
+      const agent = route({ tool: 'gemini', transport: 'acp' })
+      const { conversation } = await client.send('Look', { agent }, 'photo', [photo])
+      await until(
+        () => saved.history(conversation)?.[0].phase === (accepts ? 'settled' : 'abandoned'),
+        'the final state',
+      )
+      if (accepts)
+        assert.deepEqual(JSON.parse(fs.readFileSync(finish, 'utf8')), [
+          { type: 'text', text: 'Look' },
+          { type: 'image', mimeType: 'image/png', data: png },
+        ])
+      else assert.ok(!fs.existsSync(finish))
+    },
+  )
+}
+
+test('an unsupported image between text messages preserves the live ACP session and its queue', async (t) => {
+  const { r, client, finish, turns, saved } = setup(t)
+  r.stub(
+    'gemini',
+    `
+    const fs=require('fs')
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,params}=JSON.parse(line)
+      const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+      if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{}})
+      if(method==='session/new')return reply({sessionId:'native'})
+      if(method==='session/prompt'){
+        fs.appendFileSync(${JSON.stringify(turns)},params.prompt[0].text)
+        const wait=setInterval(()=>{
+          if(fs.existsSync(${JSON.stringify(finish)})){
+            clearInterval(wait)
+            reply({stopReason:'end_turn'})
+          }
+        },25)
+      }
+    })`,
+  )
+  const agent = route({ tool: 'gemini', transport: 'acp' })
+  const { conversation } = await client.send('First', { agent }, 'first')
+  let error = ''
+  const view = await client.watch(conversation, (_, end) => {
+    if (end && 'failed' in end) error = end.failed
+  })
+  t.after(() => view.detach())
+  await until(() => fs.existsSync(turns), 'the text prompt')
+  await client.send('Look', { conversation }, 'image', [photo])
+  await client.send('Next', { conversation }, 'next')
+  fs.writeFileSync(finish, '')
+  await until(() => saved.history(conversation)?.length === 5 && error, 'the next reply and image refusal')
+  assert.match(error, /does not accept images/)
+  assert.equal(fs.readFileSync(turns, 'utf8'), 'FirstNext')
+  assert.deepEqual(
+    saved
+      .history(conversation)
+      ?.filter((x) => x.from === 'user')
+      .map((x) => x.phase),
+    ['settled', 'abandoned', 'settled'],
+  )
 })

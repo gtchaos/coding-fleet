@@ -19,6 +19,12 @@ export type TurnView = { onStart?: (attempt: string) => void } & Pick<
   'onDelta' | 'onPhase' | 'onProgress' | 'onTool' | 'permit'
 >
 
+export class UnsupportedImages extends Error {
+  constructor() {
+    super('This agent does not accept images. The message was not sent.')
+  }
+}
+
 /** The owner stopped this turn. It is over, without a reply. */
 export class TurnStopped extends Error {
   constructor() {
@@ -142,7 +148,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
   // Recovery skips a living controller. Keep its final write until it commits,
   // including a release before submission or a hold after a lost reply.
   const pending = new Map<string, () => string>()
-  function failed(conversation: string, write: () => void, error: unknown): never {
+  function failed(conversation: string, write: () => void, error: unknown, keepSession = false): never {
     function save() {
       write()
       pending.delete(conversation)
@@ -152,7 +158,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       throw error
     })
     try {
-      close(conversation)
+      if (!keepSession) close(conversation)
     } finally {
       save()
     }
@@ -216,15 +222,21 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
   ) {
     const { conversation } = claim
     let live: LiveSession
+    let images
     try {
+      images = store.images(claim)
       live = await open(conversation, claim.session)
       need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
       // Stopped before anything was sent: the agent never sees this input.
       if (stopped()) throw new TurnStopped()
+      if (images.length && !live.acceptsImages) throw new UnsupportedImages()
       store.submitting(claim, live.sessionId ?? live.requestedId)
       opened(live)
     } catch (error) {
       if (stopped()) failed(conversation, () => store.stop(claim, 'claimed'), new TurnStopped())
+      // No prompt crossed the wire. An existing session can still answer queued text, even without resume.
+      if (error instanceof UnsupportedImages)
+        failed(conversation, () => store.stop(claim, 'claimed'), error, !!claim.session)
       failed(conversation, () => store.release(claim), error)
     }
     const attempt: Attempt = {
@@ -268,6 +280,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
           onTool: shown(view?.onTool),
         },
         900000,
+        images,
       )
       // Claude may echo the reserved ID in the result without seeing it on the wire.
       // Only onSession confirms that reservation.

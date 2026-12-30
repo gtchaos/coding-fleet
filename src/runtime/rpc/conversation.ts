@@ -1,3 +1,5 @@
+import { encodeImages } from './protocol.ts'
+import type { DraftImage } from '../../store/images.ts'
 import { randomUUID } from 'node:crypto'
 import { cleanEnv } from '../../agents/stream.ts'
 import { need } from '../../governance/git.ts'
@@ -47,12 +49,17 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       }
     },
     /** Send a message. Without a conversation it starts one with this agent. A lost reply is retried under the same request. */
-    async send(body: string, target: { conversation: string } | { agent: Route }, request: string = randomUUID()) {
+    async send(
+      body: string,
+      target: { conversation: string } | { agent: Route },
+      request: string = randomUUID(),
+      images?: DraftImage[],
+    ) {
       const to =
         'agent' in target
           ? { binding: conversationBinding(target.agent) }
           : { ...target, storage: await storage(target.conversation) }
-      return (await call({ op: 'send', ...to, request, body }, cleanEnv())) as Receipt
+      return (await call({ op: 'send', ...to, request, body, images: encodeImages(images) }, cleanEnv())) as Receipt
     },
     async markRead(conversation: string, item: string) {
       await call({ op: 'markRead', conversation, item })

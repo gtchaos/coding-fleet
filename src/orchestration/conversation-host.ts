@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
 import { workspace } from '../store/workspace.ts'
-import { conversationBinding, conversationHost, savedRoute, TurnStopped } from './conversation.ts'
+import { conversationBinding, conversationHost, savedRoute, TurnStopped, UnsupportedImages } from './conversation.ts'
 import {
   answersPermission,
   coalesced,
@@ -122,9 +122,10 @@ function host(root: string, owner: string, conversation: string) {
             if (reply === undefined) break
             ended({ settled: reply })
           } catch (error) {
-            // A stopped turn is over, not failed. What waits behind it goes on.
-            if (!(error instanceof TurnStopped)) throw error
-            ended({ stopped: true })
+            // Both outcomes are final for this input. Keep draining the queue.
+            if (error instanceof TurnStopped) ended({ stopped: true })
+            else if (error instanceof UnsupportedImages) ended({ failed: error.message })
+            else throw error
           }
         }
       } catch (error) {

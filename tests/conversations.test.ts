@@ -958,3 +958,60 @@ test('receipts are bound to caller, original target, text and workspace, and sur
   assert.throws(() => replacement.send(first), /Unknown conversation/)
   assert.throws(() => replacement.history(conversation), /Unknown conversation/)
 })
+
+test('image receipts cover bytes, marker and order and restore the exact queued prompt', async (t) => {
+  const { chat, ws } = setup(t)
+  const bytes = Uint8Array.from([255, 216, 255, 1])
+  const image = { index: 3, mimeType: 'image/jpeg', bytes }
+  const other = { ...image, index: 1 }
+  const message = { ...first, images: [image, other] }
+  const { conversation, input } = chat.send(message)
+  assert.throws(() => chat.send({ ...first, images: [image, image] }), /Invalid image number/)
+  assert.throws(
+    () => chat.send({ ...first, images: [{ ...image, mimeType: 'image/png' }] }),
+    /Invalid image attachment/,
+  )
+  for (const images of [
+    [],
+    [other, image],
+    [image, { ...other, index: 2 }],
+    [{ ...image, bytes: Uint8Array.from([255, 216, 255, 2]) }, other],
+  ]) {
+    assert.throws(() => chat.send({ ...first, images }), /Request changed/)
+  }
+  const saved = await snapshot('manual')
+  assert.ok(saved)
+  chat.send({ conversation, request: 'later', body: 'Later', images: [image] })
+  await restore(saved.id, new AbortController().signal)
+  const restored = conversations(ws, 'owner')
+  assert.deepEqual(restored.send(message), { conversation, input })
+  const history = restored.history(conversation)!
+  assert.equal(history.length, 1)
+  assert.deepEqual(history[0].images, [3, 1])
+  assert.ok(!JSON.stringify(history).includes('bytes'))
+  restored.resume(conversation)
+  const claim = restored.claim(conversation)!
+  assert.deepEqual(restored.images(claim), message.images)
+  assert.throws(() => conversations(ws, 'other').images(claim), /Unknown conversation/)
+  assert.equal(
+    query((db) => db.prepare('SELECT count(*) AS n FROM conversation_images').get()?.n),
+    2,
+  )
+  restored.release(claim)
+})
+
+test('missing image data prevents a text-only submission or snapshot', async (t) => {
+  const { chat } = setup(t)
+  const { conversation } = chat.send({
+    ...first,
+    images: [{ index: 1, mimeType: 'image/jpeg', bytes: Uint8Array.from([255, 216, 255]) }],
+  })
+  transaction((db) => db.exec('DELETE FROM conversation_images'))
+  assert.throws(() => chat.send(first), /Request changed/)
+  const turn = chat.claim(conversation)!
+  assert.throws(() => chat.images(turn), /Incomplete conversation images/)
+  chat.release(turn)
+  await assert.rejects(snapshot('manual'), /Incomplete conversation images/)
+  transaction((db) => db.exec('DROP TABLE conversation_images'))
+  await assert.rejects(snapshot('manual'), /Incomplete Fleet snapshot/)
+})

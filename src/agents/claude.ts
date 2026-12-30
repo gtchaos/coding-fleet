@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import {
   killGroup,
   startAgent,
+  imageData,
   classifyFailure,
   extractTokens,
   permissionQueue,
@@ -13,7 +14,7 @@ import {
   type LiveHooks,
   type OpenLive,
 } from './stream.ts'
-import fs, { readFileSync } from 'node:fs'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -239,6 +240,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
   return {
     tool: 'claude',
     token: opts.token,
+    acceptsImages: true,
     requestedId: requested,
     get sessionId() {
       return sessionId
@@ -256,7 +258,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
             { type: 'text', text: prompt },
             ...images.map((image) => ({
               type: 'image',
-              source: { type: 'base64', media_type: image.mimeType, data: readFileSync(image.path, 'base64') },
+              source: { type: 'base64', media_type: image.mimeType, data: imageData(image) },
             })),
           ]
         : prompt

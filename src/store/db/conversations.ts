@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { imageType, type DraftImage } from '../images.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
@@ -12,6 +14,33 @@ interface Send {
   conversation?: string
   request: string
   body: string
+  images?: DraftImage[]
+}
+
+function imageReceipt(images: DraftImage[]) {
+  const markers = new Set<number>()
+  return images.map(({ index, mimeType, bytes }) => {
+    need(Number.isSafeInteger(index) && index > 0 && !markers.has(index), 'Invalid image number')
+    markers.add(index)
+    need(
+      bytes instanceof Uint8Array && typeof mimeType === 'string' && imageType(bytes) === mimeType,
+      'Invalid image attachment',
+    )
+    return { index, mimeType, digest: createHash('sha256').update(bytes).digest('hex') }
+  })
+}
+
+function matchesImages(db: DatabaseSync, input: string, images: ReturnType<typeof imageReceipt>) {
+  const saved = db
+    .prepare('SELECT marker,mime_type,digest FROM conversation_images WHERE item_id=? ORDER BY position')
+    .all(input)
+  return (
+    saved.length === images.length &&
+    saved.every(
+      (row, i) =>
+        row.marker === images[i].index && row.mime_type === images[i].mimeType && row.digest === images[i].digest,
+    )
+  )
 }
 
 interface Turn {
@@ -43,6 +72,9 @@ const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conve
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
 const timeline = `SELECT i.id,i.kind,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,
+  CASE WHEN i.image_count>0 THEN (
+    SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
+  ) END AS markers,
   coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
   FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
   LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id
@@ -53,6 +85,7 @@ export interface ConversationItem {
   createdAt: string
   from: 'user' | 'agent' | 'work' | 'leader' | 'result'
   body?: string
+  images?: number[]
   phase?: string
   run?: string | null
   question?: string | null
@@ -94,7 +127,7 @@ function spent(db: DatabaseSync, owner: string, request: string) {
   )
   return db
     .prepare(
-      'SELECT id,conversation_id,kind,body,run_id,message_id FROM conversation_items WHERE caller=? AND request_id=?',
+      'SELECT id,conversation_id,kind,body,run_id,message_id,image_count FROM conversation_items WHERE caller=? AND request_id=?',
     )
     .get(owner, request)
 }
@@ -253,13 +286,14 @@ export function conversations(
     return { target, name }
   }
 
-  function send({ conversation, request, body }: Send) {
+  function send({ conversation, request, body, images = [] }: Send) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     need(
       typeof body === 'string' && body.isWellFormed() && body.length <= 4000 && text(body.replace(/[\t\n]/g, ' ')),
       'Expected a message of 1–4000 characters',
     )
+    const receipt = imageReceipt(images)
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
@@ -268,7 +302,11 @@ export function conversations(
         const id = String(prior.conversation_id)
         recipient(db, id, false)
         need(
-          prior.kind === kind && prior.body === body && (conversation === undefined || conversation === id),
+          prior.kind === kind &&
+            prior.body === body &&
+            (conversation === undefined || conversation === id) &&
+            prior.image_count === receipt.length &&
+            matchesImages(db, String(prior.id), receipt),
           'Request changed',
         )
         return { conversation: id, input: String(prior.id) }
@@ -284,8 +322,15 @@ export function conversations(
         )
       else recipient(db, id)
       const input = generateId('input')
-      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id)
-        VALUES(?,?,?,?,?,?)`).run(input, id, kind, body, owner, request)
+      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count)
+        VALUES(?,?,?,?,?,?,?)`).run(input, id, kind, body, owner, request, receipt.length)
+      if (receipt.length) {
+        const insert = db.prepare(
+          'INSERT INTO conversation_images(item_id,position,marker,mime_type,digest,data) VALUES(?,?,?,?,?,?)',
+        )
+        for (const [position, { index, mimeType, digest }] of receipt.entries())
+          insert.run(input, position, index, mimeType, digest, images[position].bytes)
+      }
       return { conversation: id, input }
     })
   }
@@ -334,6 +379,33 @@ export function conversations(
             : undefined
       return { conversation, attempt, input: String(item.id), body: String(item.body), session, source }
     })
+  }
+
+  // Read the bytes after the claim commits, without holding SQLite's writer.
+  function images(turn: Turn): DraftImage[] {
+    checkWorkspace()
+    const rows = query((db) => {
+      recipient(db, turn.conversation)
+      return db
+        .prepare(`SELECT i.image_count,x.marker,x.mime_type,x.digest,x.data FROM conversation_attempts a
+        JOIN conversation_items i ON i.id=a.input_id
+        LEFT JOIN conversation_images x ON x.item_id=a.input_id
+        WHERE a.conversation_id=? AND a.id=? AND a.phase='claimed' ORDER BY x.position`)
+        .all(turn.conversation, turn.attempt)
+    })
+    need(rows?.length, 'Stale conversation claim')
+    const count = rows[0].marker === null ? 0 : rows.length
+    need(count === rows[0].image_count, 'Incomplete conversation images')
+    if (!count) return []
+    const files = rows.map((row) => {
+      need(row.data instanceof Uint8Array, 'Missing image')
+      return { index: Number(row.marker), mimeType: String(row.mime_type), bytes: row.data }
+    })
+    need(
+      imageReceipt(files).every((image, i) => image.digest === rows[i].digest),
+      'Image content changed',
+    )
+    return files
   }
 
   function move(db: DatabaseSync, { conversation, attempt }: Turn, from: string, to: string, controller: number) {
@@ -590,13 +662,15 @@ export function conversations(
               phase,
             }
           if (row.kind === 'reply') return { ...item, from: 'agent', body }
-          return { ...item, from: 'user', body, phase }
+          const images: number[] = row.markers === null ? [] : JSON.parse(String(row.markers))
+          return { ...item, from: 'user', body, phase, ...(images.length ? { images } : {}) }
         })
     })
   }
 
   return {
     send,
+    images,
     binding(conversation: unknown) {
       checkWorkspace()
       need(text(conversation), 'Unknown conversation')
