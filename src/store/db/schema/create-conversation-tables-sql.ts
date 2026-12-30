@@ -1,7 +1,7 @@
 import { archivedTable } from './optional.ts'
 
-// An incompatible experiment, not a production v3 migration. Old Fleet hosts
-// check user_version inside each transaction, including retained connections.
+// Marks a profile that holds conversations. An older Fleet build refuses it:
+// it checks user_version inside each transaction, including retained connections.
 export const conversationVersion = 0x43484154 // CHAT
 export const replyIndex = `CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply'`
 // A conversation runs one turn at a time. An uncertain or mismatched attempt
@@ -10,7 +10,7 @@ export const activeTurn = `phase NOT IN ('released','settled','abandoned')`
 export const turnIndex = `CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
   WHERE ${activeTurn}`
 
-// Only a first chat send can start a new profile with these tables.
+// Installed by a first chat message: with a new profile, or added to an ordinary one.
 export const conversationTables = `
 ${archivedTable};
 CREATE TABLE conversations (

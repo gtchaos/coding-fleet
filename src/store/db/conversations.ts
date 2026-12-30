@@ -4,7 +4,7 @@ import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import type { workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
-import { query, transaction, sendTransaction } from './orchestration-connection.ts'
+import { chatQuery, chatTransaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 
@@ -184,7 +184,7 @@ export function conversations(
     checkWorkspace()
     need(ws.repository && text(base), 'Work requires a committed Git base')
     need(text(request) && request.isWellFormed(), 'Missing request ID')
-    const found = query((db) => {
+    const found = chatQuery((db) => {
       access(db, scope, owner, conversation)
       const prior = db
         .prepare('SELECT conversation_id,kind,run_id FROM conversation_items WHERE caller=? AND request_id=?')
@@ -203,7 +203,7 @@ export function conversations(
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     const target = { scope, owner, conversation, run, request }
-    const name = query((db) => linkedRun(db, target))
+    const name = chatQuery((db) => linkedRun(db, target))
     need(name, 'Unknown work item')
     return { target, name }
   }
@@ -216,7 +216,7 @@ export function conversations(
       'Expected a message of 1–4000 characters',
     )
     const kind = conversation === undefined ? 'first' : 'send'
-    return sendTransaction(kind, (db) => {
+    return chatTransaction((db) => {
       checkWorkspace()
       const prior = db
         .prepare(`SELECT id,conversation_id,kind,body FROM conversation_items
@@ -245,7 +245,7 @@ export function conversations(
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id)
         VALUES(?,?,?,?,?,?)`).run(input, id, kind, body, owner, request)
       return { conversation: id, input }
-    })
+    }, kind === 'first')
   }
 
   // An unclaimed input is a durable wake. A running turn blocks another claim
@@ -253,7 +253,7 @@ export function conversations(
   function work() {
     checkWorkspace()
     return (
-      query((db) =>
+      chatQuery((db) =>
         db
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
@@ -272,7 +272,7 @@ export function conversations(
 
   function claim(conversation: string) {
     checkWorkspace()
-    return transaction((db) => {
+    return chatTransaction((db) => {
       const session = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
@@ -328,7 +328,7 @@ export function conversations(
   function recover() {
     checkWorkspace()
     const candidates =
-      query((db) =>
+      chatQuery((db) =>
         db
           .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
       FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
@@ -340,7 +340,7 @@ export function conversations(
       const controller = Number(row.controller_pid)
       if (alive(controller, String(row.created_at))) continue
       const turn = { conversation: String(row.conversation_id), attempt: String(row.id) }
-      const changed = transaction((db) => {
+      const changed = chatTransaction((db) => {
         const current = db
           .prepare(
             `SELECT 1 FROM conversation_attempts WHERE id=? AND conversation_id=? AND phase=? AND controller_pid=? AND created_at=?`,
@@ -361,7 +361,7 @@ export function conversations(
   function held() {
     checkWorkspace()
     return (
-      query((db) =>
+      chatQuery((db) =>
         db
           .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
       JOIN conversation_attempts a ON a.conversation_id=c.id
@@ -381,7 +381,7 @@ export function conversations(
   // This needs no route: the decision is about the record, not the session.
   function abandon({ conversation, attempt }: Turn) {
     checkWorkspace()
-    transaction((db) => {
+    chatTransaction((db) => {
       access(db, scope, owner, conversation)
       const held = db
         .prepare('SELECT phase FROM conversation_attempts WHERE conversation_id=? AND id=?')
@@ -394,7 +394,7 @@ export function conversations(
 
   function settle(turn: Turn, body: string, tokens?: number) {
     need(typeof body === 'string' && body.isWellFormed() && !body.includes('\0'), 'Invalid reply')
-    return transaction((db) => {
+    return chatTransaction((db) => {
       recipient(db, turn.conversation, false)
       const previous = db
         .prepare(`SELECT id,body FROM conversation_items WHERE conversation_id=? AND attempt_id=? AND kind='reply'`)
@@ -423,7 +423,7 @@ export function conversations(
   // only an explicit action advances the cursor, never a mailbox receipt.
   function markRead(conversation: string, item: string) {
     checkWorkspace()
-    transaction((db) => {
+    chatTransaction((db) => {
       access(db, scope, owner, conversation)
       const target = db
         .prepare(`SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=? AND ${incoming}`)
@@ -439,7 +439,7 @@ export function conversations(
 
   function firstUnread(conversation: string) {
     checkWorkspace()
-    return query((db) => {
+    return chatQuery((db) => {
       const position = access(db, scope, owner, conversation).owner_read_through
       const row = db
         .prepare(`SELECT id FROM conversation_items WHERE conversation_id=? AND sequence>? AND ${incoming}
@@ -452,7 +452,7 @@ export function conversations(
   function history(conversation: string, before?: string, limit = 50) {
     checkWorkspace()
     need(Number.isInteger(limit) && limit > 0 && limit <= 100, 'Invalid page size')
-    return query((db) => {
+    return chatQuery((db) => {
       access(db, scope, owner, conversation)
       const end =
         before === undefined
@@ -502,7 +502,7 @@ export function conversations(
     claim,
     recover,
     release(turn: Turn) {
-      transaction((db) => {
+      chatTransaction((db) => {
         recipient(db, turn.conversation, false)
         releaseClaim(db, turn)
       })
@@ -512,7 +512,7 @@ export function conversations(
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string) {
       checkWorkspace()
-      transaction((db) => {
+      chatTransaction((db) => {
         const input = advance(db, turn, 'claimed', 'submitting')
         need(
           db.prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND ${eligible}`).get(input),
@@ -528,13 +528,13 @@ export function conversations(
       })
     },
     hold(turn: Turn, reason: 'mismatch' | 'uncertain') {
-      transaction((db) => {
+      chatTransaction((db) => {
         advance(db, turn, 'submitting', reason)
       })
     },
     accepted(turn: Turn) {
       need(!native, 'Live acceptance requires a final result')
-      transaction((db) => {
+      chatTransaction((db) => {
         advance(db, turn, 'submitting', 'accepted')
       })
     },

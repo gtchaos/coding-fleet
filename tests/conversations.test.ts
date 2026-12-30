@@ -769,22 +769,57 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   })
 })
 
-test('first send refuses to modify a pre-existing non-chat profile', (t) => {
+function ordinaryProfile(t: TestContext) {
   const { cwd } = testFolder(t)
   const chat = conversations(workspace(cwd), 'owner')
   transaction((db) => db.exec('CREATE TABLE marker (id INTEGER); INSERT INTO marker VALUES(42)'))
   const db = new DatabaseSync(databaseFile())
-  try {
-    for (const v of [2, 1]) {
-      db.exec('PRAGMA user_version=' + v)
-      assert.throws(() => chat.send(first), /fresh Fleet profile/)
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, v)
-      assert.equal(db.prepare('SELECT id FROM marker').get()?.id, 42)
-      assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='conversations'").get(), undefined)
-    }
-  } finally {
-    db.close()
-  }
+  t.after(() => db.close())
+  const profile = () => ({
+    version: db.prepare('PRAGMA user_version').get()?.user_version,
+    marker: db.prepare('SELECT id FROM marker').get()?.id,
+    chatTables: db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'conversation%'").get()?.n,
+  })
+  return { chat, db, profile }
+}
+
+test('an ordinary profile has no conversations until a first message adds them in one write', (t) => {
+  const { chat, db, profile } = ordinaryProfile(t)
+  const ordinary = { version: 2, marker: 42, chatTables: 0 }
+  assert.deepEqual(chat.work(), [])
+  assert.deepEqual(chat.recover(), [])
+  assert.deepEqual(chat.held(), [])
+  assert.equal(chat.history('conversation_missing'), undefined)
+  assert.equal(chat.firstUnread('conversation_missing'), undefined)
+  assert.throws(() => chat.send({ ...first, conversation: 'conversation_missing' }), /Unknown conversation/)
+  assert.throws(() => chat.claim('conversation_missing'), /Unknown conversation/)
+  assert.throws(
+    () => chat.abandon({ conversation: 'conversation_missing', attempt: 'attempt_missing' }),
+    /Unknown conversation/,
+  )
+  assert.throws(() => chat.send({ ...first, body: ' ' }), /Expected a message/)
+  assert.deepEqual(profile(), ordinary)
+  // A failed install leaves nothing behind.
+  db.exec('CREATE INDEX one_reply ON marker(id)')
+  assert.throws(() => chat.send(first), /already exists/)
+  assert.deepEqual(profile(), ordinary)
+  db.exec('DROP INDEX one_reply')
+  const receipt = chat.send(first)
+  assert.deepEqual(chat.send(first), receipt)
+  assert.equal(profile().version, conversationVersion)
+  assert.equal(profile().marker, 42)
+  assert.deepEqual(chat.work(), [{ conversation: receipt.conversation, attempt: null, phase: 'queued' }])
+  transaction((db) => db.exec('INSERT INTO marker VALUES(43)'))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
+test('a first message to a version 1 profile renames its fields and adds conversations in the same write', (t) => {
+  const { chat, db, profile } = ordinaryProfile(t)
+  db.exec('PRAGMA user_version=1')
+  const receipt = chat.send(first)
+  assert.equal(profile().version, conversationVersion)
+  assert.equal(profile().marker, 42)
+  assert.equal(chat.history(receipt.conversation)?.[0].body, first.body)
 })
 
 test('release fences its own claim; possible submission holds the queue until settlement', (t) => {
