@@ -121,6 +121,9 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   })
   const scripts = [
     'markdown.js',
+    '../shared/connection/policy.js',
+    '../shared/pairing/invitation.js',
+    '../shared/terminal/policy.js',
     'client/target.js',
     'client/conversations.js',
     'inbox.js',
@@ -199,7 +202,11 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       timers.add(timer)
       return timer
     },
-    clearTimeout,
+    clearTimeout(this: { document?: unknown } | undefined, timer: ReturnType<typeof setTimeout>) {
+      // Browser timers reject an arbitrary object as their receiver.
+      if (this) assert.equal(this.document, document)
+      clearTimeout(timer)
+    },
     TextDecoderStream,
     window,
   })

@@ -95,7 +95,7 @@ globalThis.fleetResource = async (url, body, signal, token = credential) => {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     body: JSON.stringify(body),
-    signal: signal ?? AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
   })
   if (!res.ok || token !== credential) throw Error(String(res.status))
   return res.json()
