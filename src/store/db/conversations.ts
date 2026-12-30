@@ -1283,6 +1283,45 @@ export function conversations(
         }) ?? []
       )
     },
+    // A recovery pass inspects the actual queue head, including active owners.
+    // Filter by Device only after choosing that head, never skip local work.
+    deviceRecovery() {
+      checkWorkspace()
+      return query((db) => {
+        const waiting = db
+          .prepare(`SELECT c.id,c.route,c.native_scope,a.controller_pid,a.created_at,a.phase,
+        i.request_id,i.remote_source FROM conversations c
+        LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
+        JOIN conversation_items i ON i.id=coalesce(a.input_id,
+          (SELECT i.id FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued} ORDER BY i.sequence LIMIT 1))
+        WHERE c.workspace=? AND c.owner=? AND c.paused=0
+        AND EXISTS(SELECT 1 FROM conversation_items x WHERE x.conversation_id=c.id AND x.remote_source IS NOT NULL
+         AND x.kind IN ('first','send') AND (x.attempt_id IS NULL OR x.attempt_id=a.id))
+        LIMIT 128`)
+          .all(scope, owner)
+        const proposals = db
+          .prepare(`SELECT r.conversation_id,r.id,i.request_id,i.remote_source,i.id AS input FROM conversation_items r
+          JOIN conversations c ON c.id=r.conversation_id
+          JOIN conversation_attempts a ON a.id=r.attempt_id
+          JOIN conversation_items i ON i.id=a.input_id
+          WHERE c.workspace=? AND c.owner=? AND c.paused=0 AND r.kind='reply' AND r.proposal=1
+          AND i.remote_source IS NOT NULL ORDER BY r.sequence DESC LIMIT 128`)
+          .all(scope, owner)
+        const pending = proposals.filter((row) => {
+          const request = proposalKey(owner, scope, String(row.conversation_id), String(row.input))
+          const linked = db
+            .prepare(`SELECT r.id,
+             r.history_count=0 AND json_extract(r.metadata,'$.leader.state')='queued'
+             AND json_array_length(r.metadata,'$.leader.attempts')=0
+             AND NOT EXISTS(SELECT 1 FROM archived_runs WHERE run_id=r.id) AS pending
+             FROM conversation_items w LEFT JOIN runs r ON w.run_id=r.id
+             WHERE w.caller=? AND w.request_id=?`)
+            .get(owner, request)
+          return !linked || linked.pending === 1
+        })
+        return { waiting, pending }
+      })
+    },
     proposal(conversation: string, reply: string) {
       checkWorkspace()
       return query((db) => {

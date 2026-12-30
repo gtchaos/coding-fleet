@@ -30,6 +30,7 @@ export type MailboxArgs = {
 }
 
 export type ConversationArgs =
+  | { op: 'recoverDevices'; grant: import('../../store/grants/repository.ts').GrantRef }
   | {
       op: 'device'
       grant: import('../../store/grants/repository.ts').GrantRef
