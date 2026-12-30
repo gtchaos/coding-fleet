@@ -1,7 +1,6 @@
-import type { Schedule } from '../../store/db/automation-schedules.ts'
-import type { AutomationDestination, ConversationOptions } from '../../store/db/conversations.ts'
-import type { PermissionAnswer } from '../orchestration/live-stream.ts'
-import type { conversationBinding } from '../orchestration/conversation.ts'
+import type { AutomationAction } from '../automations/rules.ts'
+import type { ConversationAction, Bound } from '../conversations/actions.ts'
+import type { PermissionAnswer } from '../agent-session/live-stream.ts'
 import type { RemoteMethod } from '../../shared/protocol/actions.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { UsageScope } from '../../store/usage.ts'
@@ -30,55 +29,11 @@ export type MailboxArgs = {
   gates: { sub?: undefined } | ({ sub: 'create'; message: string } & GateOptions) | { sub: 'resolve'; message: string }
 }
 
-type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
-  | ({ op: 'automations' } & Bound)
-  | ({ op: 'scheduleAutomation'; automation: string; schedule: Schedule; previous?: string; vendors?: string } & Bound)
-  | ({ op: 'pauseSchedule'; automation: string; generation: string } & Bound)
-  | ({ op: 'retryReports'; automation: string } & Bound)
-  | ({
-      op: 'saveAutomation'
-      workBase?: string
-      publication?: import('../../types.ts').WorkPublication
-      resultChat?: string
-      instruction: string
-      destination: AutomationDestination
-      vendors?: string
-    } & Bound)
-  | ({ op: 'runAutomation'; automation: string; request: string; vendors?: string } & Bound)
-  | ({ op: 'revokeAutomation'; automation: string } & Bound)
-  | { op: 'mode'; mode: import('../../store/settings.ts').WorkMode; agent?: Route }
-  | ({ op: 'workPlan'; request: string } & Bound)
-  | ({ op: 'startWork'; request: string; goal: string; base: string; vendors?: string } & Bound)
-  | ({
-      op: 'followWork'
-      run: string
-      request: string
-      transferId: string | null
-      question?: string
-      body: string
-    } & Bound)
-  | ({ op: 'linked'; previous?: string } & Bound)
-  | { op: 'rename'; conversation: string; title: string }
-  | { op: 'binding' | 'summary'; conversation: string }
-  | { op: 'list' }
-  | { op: 'history'; conversation: string; before?: string; limit?: number }
-  | { op: 'markRead'; conversation: string; item: string }
-  | ({ op: 'abandon'; attempt: string } & Bound)
+  | AutomationAction
+  | ConversationAction<EncodedImage>
   | { op: 'stop'; conversation: string; attempt: string }
   | ({ op: 'answer' } & PermissionAnswer & Bound)
-  | ({ op: 'resume' } & Bound)
-  | ({
-      op: 'send'
-      vendors?: string
-      options?: ConversationOptions
-      request: string
-      body: string
-      images?: EncodedImage[]
-    } & (
-      | { binding: ReturnType<typeof conversationBinding>; conversation?: never; storage?: never }
-      | (Bound & { binding?: never })
-    ))
 
 type Device = { device: string; origin: string }
 export type Inspection =

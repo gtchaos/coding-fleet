@@ -11,7 +11,7 @@ import { attachArgs, attached, cleanEnv, discover, forkArgs, identified } from '
 import { commit, git, need, safeWorkspace, snapshot } from '../../governance/git.ts'
 import { edit, id, read, task } from '../../store/store.ts'
 import { background } from '../jobs/client.ts'
-import { claiming } from './session.ts'
+import { claiming } from '../agent-session/session.ts'
 import { waiting } from './protocol.ts'
 
 function participant(s: Run, name: string) {

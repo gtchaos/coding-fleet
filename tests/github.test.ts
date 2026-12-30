@@ -15,7 +15,7 @@ import { workspace } from '../src/store/workspace.ts'
 import { transaction } from '../src/store/db/orchestration-connection.ts'
 import { runId } from '../src/store/db/runs/run-store.ts'
 import { checks, publicationRepo } from '../src/integrations/github.ts'
-import { launchWork } from '../src/runtime/orchestration/automation.ts'
+import { launchWork } from '../src/runtime/automations/automation.ts'
 import { update } from '../src/store/settings.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'

@@ -7,7 +7,7 @@ Coding Fleet is a terminal workspace for native coding agents. Treat Fleet as a 
 - **TUI First.** Design everyday workflows around conversation, slash commands and discoverable shortcuts in `src/tui`. A simple question should get one direct reply. Keep routine receipts quiet, show progress separately and surface decisions, failures and uncertain delivery. Keep ordinary messages and recovery in the Conversation. Start a Run for explicit managed work.
 - **CLI Internal.** Treat subcommands primarily as a protocol for agents, automation, diagnostics and recovery. Prefer exposing an existing runtime action in the TUI over adding a parallel user workflow. Preserve existing commands, flags, exit codes and machine-readable output. Any deprecation needs an explicit migration plan.
 - **Native Agent First.** Let the selected agent own reasoning, tool selection and execution, context management and model retries. Keep adapters in `src/agents` focused on process and session control, protocol translation, permission requests and usage events.
-- **Runtime Independent.** Keep rendering and input in the TUI. Put turn ownership, message delivery, wake-ups, recovery and state transitions in `src/runtime/orchestration` and `src/store`. Share lifecycle rules across live and background execution while keeping transport differences explicit. Closing the dashboard must preserve active work. Interrupting it is a separate user action.
+- **Runtime Independent.** Keep rendering and input in the TUI. Keep Conversation turns in `src/runtime/conversations`, rule admission in `src/runtime/automations`, native writer claims in `src/runtime/agent-session` and Run coordination in `src/runtime/orchestration`. Bind transport and wake-ups in RPC or Jobs. Commit state transitions in `src/store`. Share lifecycle rules across live and background execution while keeping transport differences explicit. Closing the dashboard must preserve active work. Interrupting it is a separate user action.
 
 ## Where a change belongs
 
@@ -16,7 +16,7 @@ Coding Fleet is a terminal workspace for native coding agents. Treat Fleet as a 
 | TUI (`src/tui`) | Translate keystrokes and slash commands into actions. Render snapshots and events. Keep drafts, selection and scrolling local. Give a new dashboard behavior to the part in `src/tui/dashboard` that owns it and keep `dashboard.ts` to assembly and drawing. Share state through `DashboardState` only when several parts need it. |
 | Native terminals (`src/terminal`) | Own the PTY, socket and screen. Keep pane selection and layout in `src/tui`. |
 | CLI (`bin/fleet.ts`, `src/cli`) | Parse flags, validate command syntax and format text, JSON and exit codes for callers. |
-| Shared runtime (`src/runtime/orchestration`, `src/store`) | Own business validation, state transitions, persistence, retries, wake-up policy and message delivery. |
+| Shared runtime (`src/runtime`, `src/store`) | Own business validation, state transitions, persistence, retries, wake-up policy and message delivery. |
 | Governance (`src/governance`, `src/runtime/orchestration/delivery.ts`) | Enforce authorization and evidence requirements regardless of entry point. |
 
 For a new action, find the existing runtime operation first. Put any missing business rule there once. Give each entry point only the input and output it needs. Avoid parsing another interface's display text or adding a second implementation for a shortcut.

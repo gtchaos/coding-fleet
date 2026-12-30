@@ -2,12 +2,19 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { Permit } from '../../agents/stream.ts'
-import { permissionPrompt } from './protocol.ts'
+import { permissionPrompt } from '../orchestration/protocol.ts'
 import { fileURLToPath } from 'node:url'
 import { need } from '../../governance/git.ts'
 import { conversations } from '../../store/db/conversations.ts'
 import { workspace } from '../../store/workspace.ts'
-import { conversationBinding, conversationHost, savedRoute, TurnStopped, UnsupportedImages } from './conversation.ts'
+import {
+  otherStorage,
+  conversationBinding,
+  conversationHost,
+  savedRoute,
+  TurnStopped,
+  UnsupportedImages,
+} from './conversation.ts'
 import {
   answersPermission,
   coalesced,
@@ -16,7 +23,7 @@ import {
   type StreamUpdate,
   streamHooks,
   streamUpdates,
-} from './live-stream.ts'
+} from '../agent-session/live-stream.ts'
 
 /** How a turn ended: with the saved reply's item, stopped by the owner without one, or with a failure to show. */
 export type TurnEnd = { settled: string } | { stopped: true } | { failed: string }
@@ -36,8 +43,6 @@ export type ConversationEvent =
 const lookEvery = 10000
 /** How long a host that has given its session back may take to exit before it stops waiting. */
 const lingerLimit = 5000
-
-export const otherStorage = 'This conversation started with different agent storage. Open it from that environment.'
 
 const tell = (event: ConversationEvent, sent = () => {}) => {
   if (process.connected) process.send!(event, undefined, undefined, sent)

@@ -1,17 +1,10 @@
 import type { ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
-import { publicationRepo } from '../../../integrations/github.ts'
 import { npmBuild } from '../../../paths.ts'
 import { endpoint } from '../endpoint.ts'
 import type { Socket } from 'node:net'
-import { requireWorkers } from '../../../agents/live.ts'
-import { update } from '../../../store/settings.ts'
-import { stateAccess } from '../../../agents/doctor.ts'
-import { vendorList } from '../../../agents/agents.ts'
-import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
-import { savedRoute } from '../../orchestration/conversation.ts'
-import { type ConversationEvent, otherStorage, type TurnEnd } from '../../orchestration/conversation-host.ts'
+import type { ConversationEvent, TurnEnd } from '../../conversations/conversation-host.ts'
 import {
   answersPermission,
   applyUpdate,
@@ -19,22 +12,21 @@ import {
   type LiveStreamState,
   restingStream,
   type StreamUpdate,
-} from '../../orchestration/live-stream.ts'
+} from '../../agent-session/live-stream.ts'
 import { conversations } from '../../../store/db/conversations.ts'
 import path from 'node:path'
-import { withWriteSlot } from '../../../store/lock.ts'
-import { id } from '../../../store/store.ts'
-import { requireProject, workspaceHead, workspace } from '../../../store/workspace.ts'
+import { workspace } from '../../../store/workspace.ts'
 import { hostSchedule, online, stopSchedule } from '../../jobs/automations.ts'
 import { randomUUID } from 'node:crypto'
 import { ensureWake } from '../../jobs/wake.ts'
-import { launchWork, checkWorkspace } from '../../orchestration/automation.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
 
-/** The person at this profile. A paired phone or a rule will be a different owner. */
-export const localOwner = 'owner'
+import { id } from '../../../store/store.ts'
+import { applyRule } from '../../automations/rules.ts'
+import { launchWork } from '../../automations/automation.ts'
+import { bound, localOwner, applyConversation } from '../../conversations/actions.ts'
 
 /** What a viewer hears: the turn in progress as far as it has come, or how a turn ended. */
 export type ConversationUpdate = { stream: StreamUpdate } | TurnEnd
@@ -92,7 +84,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   // Keep the original caller environment for a successor after a host crash.
   const hostEnv = cache ? { ...env, NODE_COMPILE_CACHE: cache } : env
   if (cache) args.push('--runtime-compile-cache')
-  const child = startHost('./runtime/orchestration/conversation-host', root, hostEnv, args)
+  const child = startHost('./runtime/conversations/conversation-host', root, hostEnv, args)
   const hosted: Hosted = {
     child,
     ready: false,
@@ -171,21 +163,12 @@ function letGo(hosted: Hosted) {
   if (hosted.child.connected) hosted.child.send('leave', () => {})
 }
 
-/** The conversation as saved, for a caller whose agent keeps sessions where this conversation's are.
- *  A host runs in its caller's environment, so one started from anywhere else could not reach them. */
-function bound(store: ReturnType<typeof conversations>, conversation: unknown, storage: unknown) {
-  const saved = store.binding(conversation)
-  need(storage === saved.storage, otherStorage)
-  return saved
-}
-
 /** Everything a person asks of a conversation. A change that can free queued input wakes the host, watched or not. */
 export async function conversationRequest(
   { workspace: ws, args: a }: RuntimeRequest<'conversation'>,
   signal: AbortSignal,
   env?: NodeJS.ProcessEnv,
 ): Promise<RuntimeResult> {
-  const store = conversations(ws, localOwner)
   function rouse(conversation: string) {
     need(env, 'Missing caller environment')
     wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
@@ -198,168 +181,49 @@ export async function conversationRequest(
     case 'saveAutomation':
     case 'runAutomation':
     case 'revokeAutomation': {
-      const binding = bound(store, a.conversation, a.storage)
-      need(binding.route && binding.storage, 'Unknown agent')
-      const target = conversations(ws, localOwner, { route: binding.route, storage: binding.storage })
-      if (a.op === 'automations') {
-        const rules = target.automations(a.conversation)
-        for (const rule of rules) if (rule.schedule) rule.schedule.online = online(rule.id, rule.schedule.generation)
-        return { value: rules }
-      }
-      if (a.op === 'retryReports') return { value: target.retryReports(a.conversation, a.automation) }
-      if (a.op === 'pauseSchedule') {
-        target.schedules.pause(a.conversation, a.automation, a.generation)
-        stopSchedule(a.automation)
-        return { value: null }
-      }
-      if (a.op === 'revokeAutomation') {
-        target.revokeAutomation(a.conversation, a.automation)
-        stopSchedule(a.automation)
-        return { value: null }
-      }
-      const agent = savedRoute(binding.route)
-      requireWorkers(agent)
-      requireProject(ws)
-      const allowed = vendorList(a.vendors)
-      need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      const vendors = allowed.sort().join(',') || undefined
-      if (a.op === 'saveAutomation') {
-        if (a.workBase !== undefined) need(a.workBase === workspaceHead(ws), 'Work base changed')
-        if (a.publication !== undefined)
-          need(
-            a.workBase && a.publication && a.publication.repo === publicationRepo(ws.root),
-            'Publication repository changed',
+      if (a.op === 'runAutomation' || a.op === 'scheduleAutomation') need(env, 'Missing caller environment')
+      const result = await applyRule(ws, a, online)
+      if (result.stop) stopSchedule(result.stop)
+      if (result.rouse) rouse(result.rouse)
+      if (result.work || result.timer) {
+        need(env, 'Missing caller environment')
+        const wake = (name: string, run: string) => ensureWake(path.join(ws.home, id(name)), run, env)
+        if (result.work) wake(result.work.name, result.work.run)
+        if (result.timer) {
+          const { rule, ...timer } = result.timer
+          hostSchedule(
+            {
+              ...timer,
+              env,
+              wake: rouse,
+              work: rule?.work
+                ? {
+                    base: rule.work.base,
+                    repo: rule.work.publication?.repo,
+                    wake,
+                    launch: async (tick) => {
+                      const receipt = await launchWork(
+                        timer.store,
+                        ws,
+                        localOwner,
+                        timer.conversation,
+                        rule,
+                        randomUUID(),
+                        tick,
+                      )
+                      wake(receipt.name, receipt.run)
+                    },
+                  }
+                : undefined,
+            },
+            signal,
           )
-        const work = a.workBase === undefined ? undefined : { base: a.workBase, vendors, publication: a.publication }
-        return { value: target.saveAutomation(a.conversation, a.instruction, a.destination, a.resultChat, work) }
-      }
-      need(env, 'Missing caller environment')
-      const access = stateAccess(ws.home)
-      need(access === 'ok', access + '. Run fleet doctor.')
-      const rule = target.automations(a.conversation).find((r) => r.id === a.automation)
-      const wake = (name: string, run: string) => ensureWake(path.join(ws.home, id(name)), run, env)
-      if (!rule && a.op === 'runAutomation') {
-        const prior = target.workReceipt(a.conversation, a.automation, a.request)
-        if (prior) return { value: prior }
-      }
-      if (rule?.work) {
-        need(vendors === rule.work.vendors, 'Work vendor policy changed')
-        if (a.op === 'runAutomation') {
-          const receipt = await launchWork(target, ws, localOwner, a.conversation, rule, a.request)
-          wake(receipt.name, receipt.run)
-          return { value: receipt }
         }
-        checkWorkspace(ws, rule.work.base, rule.work.publication?.repo)
       }
-      if (a.op === 'scheduleAutomation') {
-        checkWorkspace(ws, a.schedule?.base)
-        const schedule = target.schedules.configure(a.conversation, a.automation, a.schedule, a.previous)
-        hostSchedule(
-          {
-            store: target,
-            conversation: a.conversation,
-            id: a.automation,
-            ws,
-            schedule,
-            env,
-            wake: rouse,
-            work: rule?.work
-              ? {
-                  base: rule.work.base,
-                  repo: rule.work.publication?.repo,
-                  wake,
-                  launch: async (tick) => {
-                    const receipt = await launchWork(target, ws, localOwner, a.conversation, rule, randomUUID(), tick)
-                    wake(receipt.name, receipt.run)
-                  },
-                }
-              : undefined,
-          },
-          signal,
-        )
-        return { value: null }
-      }
-      const receipt = target.runAutomation(a.conversation, a.automation, a.request)
-      rouse(receipt.conversation)
-      return { value: receipt }
+      return { value: result.value }
     }
-    case 'mode': {
-      need(a.mode === 'self' || a.mode === 'workers', 'Invalid work mode')
-      if (a.mode === 'workers') {
-        requireWorkers(a.agent)
-        requireProject(ws)
-      }
-      update((profile) => {
-        profile.workMode = a.mode
-      })
-      return { value: a.mode }
-    }
-    case 'linked': {
-      bound(store, a.conversation, a.storage)
-      const snapshot = store.linked(a.conversation, a.previous)
-      return { value: snapshot }
-    }
-    case 'workPlan': {
-      const saved = bound(store, a.conversation, a.storage)
-      need(saved.route, 'Unknown agent')
-      requireProject(ws)
-      const base = workspaceHead(ws)
-      store.origin(a.conversation, a.request, base)
-      return { value: { base, agent: savedRoute(saved.route) } }
-    }
-    case 'startWork':
-    case 'followWork': {
-      need(env, 'Missing caller environment')
-      const saved = bound(store, a.conversation, a.storage)
-      need(saved.route, 'Unknown agent')
-      const agent = savedRoute(saved.route)
-      need(agent.tool !== 'native' && Object.hasOwn(adapters, agent.tool), 'Unknown agent')
-      const { startWork, followWork } = await import('../../orchestration/leader.ts')
-      if (a.op === 'followWork') {
-        const { name } = store.follow(a.conversation, a.run, a.request)
-        const dir = path.join(ws.home, id(name))
-        const value = await withWriteSlot(dir, () => followWork(ws.root, localOwner, a), signal)
-        return { value, runId: value.run, wake: dir }
-      }
-      const value = await startWork(
-        ws.root,
-        localOwner,
-        { ...a, agent: agent.tool },
-        {
-          home: ws.home,
-          agent,
-          vendors: a.vendors,
-          authorize: () => bound(store, a.conversation, a.storage),
-        },
-      )
-      const { name } = store.follow(a.conversation, value.run, a.request)
-      return { value, runId: value.run, wake: path.join(ws.home, id(name)) }
-    }
-    case 'rename':
-      return { value: store.rename(a.conversation, a.title) }
-    case 'summary':
-      need(text(a.conversation), 'Unknown conversation')
-      return { value: store.list(a.conversation)[0] }
-    case 'binding':
-      return { value: store.binding(a.conversation) }
-    case 'list':
-      return { value: { conversations: store.list(), held: store.held() } }
-    case 'history':
-      return {
-        value: {
-          items: store.history(a.conversation, a.before, a.limit),
-          unread: store.firstUnread(a.conversation),
-        },
-      }
-    case 'markRead':
-      return { value: store.markRead(a.conversation, a.item) }
-    case 'abandon':
-      bound(store, a.conversation, a.storage)
-      store.abandon({ conversation: a.conversation, attempt: a.attempt })
-      rouse(a.conversation)
-      return { value: null }
     case 'answer': {
-      bound(store, a.conversation, a.storage)
+      bound(conversations(ws, localOwner), a.conversation, a.storage)
       const hosted = hosts.get(a.conversation)
       if (!hosted?.child.connected || hosted.answeredPermission === a.request || !answersPermission(hosted.stream, a))
         return { value: false }
@@ -368,7 +232,7 @@ export async function conversationRequest(
       return { value: true }
     }
     case 'stop': {
-      store.binding(a.conversation)
+      conversations(ws, localOwner).binding(a.conversation)
       // Only a turn in progress can be stopped. Nothing is started to stop one.
       const hosted = hosts.get(a.conversation)
       need(text(a.attempt), 'Missing turn to stop')
@@ -376,43 +240,17 @@ export async function conversationRequest(
       if (asked) hosted.child.send({ stop: a.attempt }, () => {})
       return { value: asked }
     }
-    case 'resume':
-      bound(store, a.conversation, a.storage)
-      store.resume(a.conversation)
-      rouse(a.conversation)
-      return { value: null }
-    case 'send': {
-      need(env, 'Missing caller environment')
-      const access = stateAccess(ws.home)
-      need(access === 'ok', access + '. Run fleet doctor.')
-      // The first message binds the conversation to the caller's agent and to where that agent keeps sessions.
-      // Both depend on the caller's environment. Every later message goes where the conversation is bound.
-      const binding = a.conversation === undefined ? a.binding : bound(store, a.conversation, a.storage)
-      need(text(binding?.route) && text(binding?.storage), 'Unknown agent')
-      const agent = savedRoute(binding.route)
-      need(Object.hasOwn(adapters, agent.tool), 'Unknown agent')
-      if (a.options?.workMode === 'workers') {
-        requireWorkers(agent)
-        need(
-          ws.repository && workspaceHead(ws),
-          'Workers needs a committed Git base. Choose /mode self to edit in a folder.',
-        )
-        requireProject(ws)
-      }
-      const allowed = vendorList(a.vendors)
-      need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send({
-        conversation: a.conversation,
-        request: a.request,
-        body: a.body,
-        images: images(a.images),
-        options: a.options,
-      })
-      rouse(receipt.conversation)
-      return { value: receipt }
+
+    default: {
+      if (a.op === 'send' || a.op === 'startWork' || a.op === 'followWork') need(env, 'Missing caller environment')
+      const { rouse: target, ...result } = await applyConversation(
+        ws,
+        a.op === 'send' ? { ...a, images: images(a.images) } : a,
+        signal,
+      )
+      if (target) rouse(target)
+      return result
     }
-    default:
-      throw Error('Unknown conversation request')
   }
 }
 

@@ -29,14 +29,8 @@ import { confirm } from '../src/runtime/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, schemaVersion, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
-import {
-  launchWork,
-  checkFirst,
-  tick,
-  recoverSchedule,
-  type TimerJob,
-} from '../src/runtime/orchestration/automation.ts'
-import { conversationPrompt } from '../src/runtime/orchestration/conversation.ts'
+import { launchWork, checkFirst, tick, recoverSchedule, type TimerJob } from '../src/runtime/automations/automation.ts'
+import { conversationPrompt } from '../src/runtime/conversations/conversation.ts'
 
 function setup(t: TestContext) {
   const { cwd, env } = testFolder(t)

@@ -1,7 +1,7 @@
 import type { Fields, Run, Route } from '../types.ts'
 import { version } from '../paths.ts'
 import { rowDetail } from '../runtime/rpc/run.ts'
-import type { LiveStreamState } from '../runtime/orchestration/live-stream.ts'
+import type { LiveStreamState } from '../runtime/agent-session/live-stream.ts'
 import type { Block, Conversation } from './chat.ts'
 import { clean, fit, hung } from './format.ts'
 import { outcome, recap, lasted, transcript } from './thread.ts'

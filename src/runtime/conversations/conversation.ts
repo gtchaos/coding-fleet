@@ -11,8 +11,8 @@ import { AutomationRevoked, conversations, SessionConflict } from '../../store/d
 import { databaseFile } from '../../store/db/orchestration-connection.ts'
 import { workspaceHead, type workspace } from '../../store/workspace.ts'
 import type { Attempt, Route } from '../../types.ts'
-import { replyPreview, replyPreviewLimit } from './logs.ts'
-import { claimSession, sessionStorage } from './session.ts'
+import { replyPreview, replyPreviewLimit } from '../orchestration/logs.ts'
+import { claimSession, sessionStorage } from '../agent-session/session.ts'
 
 /** What a viewer may follow of a turn while it runs. */
 export type TurnView = { onStart?: (attempt: string) => void } & Pick<
@@ -548,3 +548,5 @@ function previewWriter(file: string) {
     },
   }
 }
+
+export const otherStorage = 'This conversation started with different agent storage. Open it from that environment.'

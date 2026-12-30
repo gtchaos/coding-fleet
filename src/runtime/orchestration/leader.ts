@@ -78,7 +78,7 @@ import {
   vendorList,
 } from '../../agents/agents.ts'
 
-import { claiming, SessionBusy } from './session.ts'
+import { claiming, SessionBusy } from '../agent-session/session.ts'
 import { references } from '../../paths.ts'
 const workflow = fileURLToPath(new URL('fleet.md', references))
 

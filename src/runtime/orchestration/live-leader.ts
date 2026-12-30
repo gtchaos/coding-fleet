@@ -23,8 +23,8 @@ import {
   loseTurn,
   remindUnfinished,
 } from './leader.ts'
-import { coalesced, type LiveStreamState, restingStream, streamHooks } from './live-stream.ts'
-import { claimSession, SessionBusy } from './session.ts'
+import { coalesced, type LiveStreamState, restingStream, streamHooks } from '../agent-session/live-stream.ts'
+import { claimSession, SessionBusy } from '../agent-session/session.ts'
 import { waiting, resting, noteStalled, permission, promptBatch } from './protocol.ts'
 
 export interface LiveLeaderController {
