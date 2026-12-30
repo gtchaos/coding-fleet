@@ -42,6 +42,13 @@ const agentStub = (turns: string, finish: string, lose = false) => String.raw`
     },25)
   })`
 
+// An agent that notes who tried it and dies before it says anything.
+const brokenAgent = (turns: string) => String.raw`
+  if(process.argv[2]==='app-server'){
+    require('fs').appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,prompt:''})+'\n')
+    process.exit(7)
+  }`
+
 function alive(pid: number) {
   try {
     process.kill(pid, 0)
@@ -99,6 +106,7 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
 
   // Someone who looks later sees the reply as far as it has come.
   const late = chat.watch(conversation, () => {})
+  t.after(() => late.detach())
   await late.admitted
   await until(() => late.stream.text === 'Re: ', 'the reply so far')
   assert.equal(late.stream.working, true)
@@ -197,7 +205,8 @@ test('an unconfirmed reply is reported and held, and what waits behind it starts
   await assert.rejects(chat.send('Extra', { conversation }, 'extra'), /paused/)
   assert.deepEqual(prompts(), ['Lost', 'Next'])
   await chat.resume(conversation)
-  await until(() => prompts().length === 3, 'the turn that waited for the resume')
+  // Resuming starts it. An idle host would only find it at its next look, which is later than this wait.
+  await until(() => prompts().length === 3, 'the turn that waited for the resume', Boolean, 5000)
   assert.deepEqual(prompts(), ['Lost', 'Next', 'More'])
   assert.equal(failures.length, 1)
 })
@@ -227,6 +236,26 @@ test('with nobody watching, a failed host leaves and abandoning its turn starts 
   await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Second', 'its reply')
   await leaves(1, 'the second host to leave')
   assert.deepEqual(prompts(), ['First', 'Second'])
+})
+
+test('an agent that cannot start leaves the message waiting, and looking at the conversation starts it', {
+  timeout: 60000,
+}, async (t) => {
+  const { r, chat, agent, turns, finish, started, prompts, saved, leaves } = setup(t)
+  r.stub('codex', brokenAgent(turns))
+  const { conversation } = await chat.send('Hello', { agent }, 'first')
+  await until(() => started().length, 'the agent to be tried')
+  // Nothing reached the agent, so nothing is held. The host does not wait around for a repair.
+  await leaves(0, 'the host to leave')
+  assert.deepEqual(saved.held(), [])
+  assert.equal(saved.history(conversation)?.length, 1)
+
+  r.stub('codex', agentStub(turns, finish))
+  fs.writeFileSync(finish + '1', '')
+  const view = chat.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Hello', 'the reply', Boolean, 8000)
+  assert.deepEqual(prompts().filter(Boolean), ['Hello'])
 })
 
 test('a host that dies during a reply is replaced, and its turn is held instead of sent again', {
