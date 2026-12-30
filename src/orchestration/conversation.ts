@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { cleanEnv, identified, witness } from '../agents/agents.ts'
+import { stopGrace } from '../agents/stream.ts'
 import { openLiveSession, type LiveSession } from '../agents/live.ts'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
@@ -10,6 +11,24 @@ import type { workspace } from '../store/workspace.ts'
 import type { Attempt, Route } from '../types.ts'
 import { replyPreview, replyPreviewLimit } from './logs.ts'
 import { claimSession, sessionStorage } from './session.ts'
+
+/** The owner stopped this turn. It is over, without a reply. */
+export class TurnStopped extends Error {
+  constructor() {
+    super('Turn stopped')
+  }
+}
+/** How long a turn that was asked to stop may run on before its session is closed under it. */
+const stopLimit = 5000
+
+function running(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
 
 // Phase 0, local text only. This controller belongs to the host, not to a
 // viewer. Closing a subscription must neither close it nor release its writer.
@@ -24,11 +43,14 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
 
   const previews = new Map<string, ReturnType<typeof previewWriter>>()
   const opening = new Map<string, AbortController>()
+  // The process of a session this controller closed. It keeps the session until it is gone.
+  const leaving = new Map<string, number>()
   function close(id: string) {
     opening.get(id)?.abort()
     const session = sessions.get(id)
     if (!session) return
     sessions.delete(id)
+    if (session.live.pid) leaving.set(id, session.live.pid)
     try {
       session.live.close()
     } finally {
@@ -41,6 +63,11 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     const current = sessions.get(conversation)
     if (current && !current.live.closed && old && current.live.sessionId === old) return current.live
     close(conversation)
+    // Opening the session again while its last process is still exiting would find it taken.
+    const last = leaving.get(conversation)
+    for (const end = Date.now() + stopGrace; last && running(last) && Date.now() < end; )
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    leaving.delete(conversation)
     const token = randomUUID()
     let writer = claimSession(conversation, 'chat', agent, old, { live: true })
     let live: LiveSession | undefined
@@ -79,7 +106,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
   // Recovery skips a living controller. Keep its final write until it commits,
   // including a release before submission or a hold after a lost reply.
   const pending = new Map<string, () => string>()
-  function failed(conversation: string, write: () => void, error: unknown): never {
+  function failed(conversation: string, write: () => void, error: unknown, keep = false): never {
     function save() {
       write()
       pending.delete(conversation)
@@ -89,24 +116,63 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       throw error
     })
     try {
-      close(conversation)
+      if (!keep) close(conversation)
     } finally {
       save()
     }
     throw error
   }
 
+  // How to stop the turn each conversation is running now.
+  const stops = new Map<string, () => void>()
   async function turn(conversation: string, onDelta?: (delta: string) => void) {
     const save = pending.get(conversation)
     if (save) return save()
     const claim = store.claim(conversation)
     if (!claim) return
+    let live: LiveSession | undefined
+    let stopped = false
+    let pressing: NodeJS.Timeout | undefined
+    stops.set(conversation, () => {
+      if (stopped) return
+      stopped = true
+      const since = Date.now()
+      // An agent that has not named its turn yet cannot be interrupted, and one that has may not confirm.
+      // Ask until the turn is over. Past the limit, closing the session ends it.
+      const press = () => (Date.now() - since < stopLimit ? live?.interrupt() : close(conversation))
+      pressing = setInterval(press, 300)
+      press()
+    })
+    try {
+      return await run(
+        claim,
+        onDelta,
+        (opened) => (live = opened),
+        () => stopped,
+      )
+    } finally {
+      clearInterval(pressing)
+      stops.delete(conversation)
+    }
+  }
+
+  async function run(
+    claim: NonNullable<ReturnType<typeof store.claim>>,
+    onDelta: ((delta: string) => void) | undefined,
+    opened: (live: LiveSession) => void,
+    stopped: () => boolean,
+  ) {
+    const { conversation } = claim
     let live: LiveSession
     try {
       live = await open(conversation, claim.session)
       need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
+      // Stopped before anything was sent: the agent never sees this input.
+      if (stopped()) throw new TurnStopped()
       store.submitting(claim, live.sessionId)
+      opened(live)
     } catch (error) {
+      if (stopped()) failed(conversation, () => store.stop(claim, 'claimed'), new TurnStopped())
       failed(conversation, () => store.release(claim), error)
     }
     const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
@@ -137,8 +203,12 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       need(result.ok, 'Chat reply unconfirmed. Abandon the turn to continue')
     } catch (error) {
       previews.delete(claim.attempt)
-      const reason = attempt.evidence === 'mismatch' ? 'mismatch' : 'uncertain'
-      failed(conversation, () => store.hold(claim, reason), error)
+      // A session that answered as another one is held whoever stopped the turn: the owner has to see that.
+      if (attempt.evidence === 'mismatch') failed(conversation, () => store.hold(claim, 'mismatch'), error)
+      // An agent that confirmed the stop keeps its session for the next turn.
+      const confirmed = result !== undefined && !live.closed
+      if (stopped()) failed(conversation, () => store.stop(claim, 'submitting'), new TurnStopped(), confirmed)
+      failed(conversation, () => store.hold(claim, 'uncertain'), error)
     } finally {
       preview.close()
     }
@@ -181,6 +251,12 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       return attempts.length
     },
     turn,
+    /** Stop the turn this conversation is running. A reply that completes first stands. */
+    stop(conversation: string) {
+      const stop = stops.get(conversation)
+      stop?.()
+      return !!stop
+    },
     close,
     preview(conversation: string) {
       const active = store.work().find((item) => item.conversation === conversation)

@@ -2,6 +2,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { testFolder, until } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
@@ -13,12 +14,13 @@ import { query, transaction } from '../src/store/db/orchestration-connection.ts'
 import { workspace } from '../src/store/workspace.ts'
 
 // A chat agent that starts each reply at once. The test says when turn n ends: a file named finish+n completes
-// it, and finish+n+'x' takes the agent down in the middle of it.
-const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers') => String.raw`
+// it, and finish+n+'x' takes the agent down in the middle of it. A 'deaf' one ignores a request to interrupt
+// its turn, and a 'slow' one opens no session until finish+'start' exists.
+const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'deaf' | 'slow') => String.raw`
   const fs=require('fs'), rl=require('readline')
   if(process.argv[2]!=='app-server'||process.env.FLEET_ROLE!==':chat'||process.env.FLEET_RUN) process.exit(9)
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
-  let n=0
+  let n=0, running
   // Something an agent starts can outlive it and keep its output open.
   if(${fate === 'lingers'}) require('child_process').spawn('sleep',['20'],{detached:true,stdio:['ignore','inherit','ignore']}).unref()
   setTimeout(()=>process.exit(8),30000) // A failed test leaves nothing behind.
@@ -26,8 +28,18 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers') => 
     const msg=JSON.parse(line)
     if(msg.method==='initialize') return send({id:msg.id,result:{}})
     // Every conversation has a session of its own.
-    if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:require('crypto').randomUUID()}}})
+    if(msg.method==='thread/start'){
+      const open=()=>send({id:msg.id,result:{thread:{id:require('crypto').randomUUID()}}})
+      if(!${fate === 'slow'}) return open()
+      const wait=setInterval(()=>fs.existsSync(${JSON.stringify(finish)}+'start')&&(clearInterval(wait),open()),25)
+      return
+    }
     if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:msg.params.threadId}}})
+    if(msg.method==='turn/interrupt'&&running&&!${fate === 'deaf'}){
+      clearInterval(running.timer)
+      send({method:'turn/completed',params:{turn:{id:running.id,status:'interrupted'}}})
+      running=undefined
+    }
     if(msg.method!=='turn/start') return
     const prompt=msg.params.input[0].text
     fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,prompt})+'\n')
@@ -40,10 +52,12 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers') => 
       if(fs.existsSync(${JSON.stringify(finish)}+n+'x')) process.exit(1)
       if(!fs.existsSync(${JSON.stringify(finish)}+n)) return
       clearInterval(timer)
+      running=undefined
       send({method:'item/agentMessage/delta',params:{turnId:id,itemId:item.id,delta:prompt}})
       send({method:'item/completed',params:{turnId:id,item:{type:'agentMessage',text:'Re: '+prompt}}})
       send({method:'turn/completed',params:{turn:{id,status:'completed'}}})
     },25)
+    running={id,timer}
   })`
 
 // An agent that notes who tried it and dies before it says anything.
@@ -126,8 +140,8 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
 
   // A viewer from the start hears the turn begin, its text and its end, in that order.
   const heard: string[] = []
-  const view = await client.watch(conversation, (stream, settled, failed) => {
-    heard.push(settled ? 'settled' : failed ? 'failed' : (stream.working ? 'working:' : 'idle:') + stream.text)
+  const view = await client.watch(conversation, (stream, ended) => {
+    heard.push(ended ? Object.keys(ended)[0] : (stream.working ? 'working:' : 'idle:') + stream.text)
   })
   t.after(() => view.detach())
   await view.admitted
@@ -182,8 +196,8 @@ test('an unconfirmed reply is reported and held, and what waits behind it starts
   const { conversation } = await client.send('Lost', { agent }, 'lost')
   const failures: string[] = []
   let rests = 0
-  const view = await client.watch(conversation, (stream, _, failed) => {
-    if (failed) failures.push(failed)
+  const view = await client.watch(conversation, (stream, ended) => {
+    if (ended && 'failed' in ended) failures.push(ended.failed)
     else if (!stream.working) rests++
   })
   t.after(() => view.detach())
@@ -270,16 +284,86 @@ test('an agent that cannot start leaves the message waiting, and looking at the 
   assert.deepEqual(prompts().filter(Boolean), ['Hello'])
 })
 
+test('stopping a reply ends its turn without one, and what waits behind it starts', {
+  timeout: 60000,
+}, async (t) => {
+  const { client, agent, finish, prompts, saved, leaves } = setup(t)
+  const told = (conversation: string) => saved.history(conversation)?.map((item) => [item.from, item.body, item.phase])
+  const { conversation } = await client.send('First', { agent }, 'first')
+  const heard: string[] = []
+  const view = await client.watch(conversation, (stream, ended) => {
+    heard.push(ended ? Object.keys(ended)[0] : (stream.working ? 'working:' : 'idle:') + stream.text)
+  })
+  t.after(() => view.detach())
+  await until(() => view.stream.text === 'Re: ', 'the reply to start')
+  await client.send('Second', { conversation }, 'second')
+  assert.equal(await client.stop(conversation), true)
+  await until(() => prompts().length === 2, 'the turn that waited', Boolean, 8000)
+  // The stopped turn is over for good: nothing is held for the owner to decide, and its text is gone from the view.
+  assert.deepEqual(saved.held(), [])
+  assert.deepEqual(told(conversation)?.[0], ['user', 'First', 'abandoned'])
+  const stopped = heard.indexOf('stopped')
+  assert.deepEqual(heard.slice(stopped - 1, stopped + 2), ['working:Re: ', 'stopped', 'working:'])
+  // The agent confirmed the stop, so the next turn is the second one in the same session.
+  fs.writeFileSync(finish + '2', '')
+  await until(() => heard.at(-1) === 'idle:' && heard.includes('settled'), 'the second reply')
+  assert.deepEqual(told(conversation), [
+    ['user', 'First', 'abandoned'],
+    ['user', 'Second', 'settled'],
+    ['agent', 'Re: Second', undefined],
+  ])
+  assert.equal(heard.includes('failed'), false)
+
+  // With no reply in progress there is nothing to stop, and asking starts nothing.
+  assert.equal(await client.stop(conversation), false)
+  await assert.rejects(conversationClient(workspace(os.tmpdir())).stop(conversation), /Unknown conversation/)
+  assert.deepEqual(prompts(), ['First', 'Second'])
+  view.detach()
+  await leaves(1, 'the host to leave')
+})
+
+test('a stop holds against an agent that ignores it, and before anything was sent the agent never sees the input', {
+  timeout: 60000,
+}, async (t) => {
+  const { r, client, agent, turns, finish, prompts, saved } = setup(t)
+  const phase = (conversation: string, at: number) => saved.history(conversation)?.[at]?.phase
+  r.stub('codex', agentStub(turns, finish, 'deaf'))
+  const { conversation } = await client.send('First', { agent }, 'first')
+  await until(() => prompts().length === 1, 'the first turn')
+  await client.send('Second', { conversation }, 'second')
+  // Nobody has to be watching to stop a reply. The session is closed under an agent that does not answer,
+  // and the message that waited starts in a new one.
+  assert.equal(await client.stop(conversation), true)
+  await until(() => prompts().length === 2, 'the turn that waited', Boolean, 12000)
+  assert.equal(phase(conversation, 0), 'abandoned')
+  assert.deepEqual(saved.held(), [])
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Second', 'the second reply')
+
+  r.stub('codex', agentStub(turns, finish, 'slow'))
+  fs.rmSync(finish + '1')
+  await client.send('Third', { conversation }, 'third')
+  const view = await client.watch(conversation, () => {})
+  t.after(() => view.detach())
+  await until(() => view.stream.working, 'the host to open a session')
+  assert.equal(await client.stop(conversation), true)
+  fs.writeFileSync(finish + 'start', '')
+  await until(() => phase(conversation, 3) === 'abandoned', 'the unsent turn to end', Boolean, 12000)
+  await client.send('Fourth', { conversation }, 'fourth')
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Fourth', 'the fourth reply')
+  assert.deepEqual(prompts(), ['First', 'Second', 'Fourth'])
+})
+
 test('a host that dies during a reply is replaced, and its turn is held instead of sent again', {
   timeout: 60000,
 }, async (t) => {
   const { client, agent, finish, started, prompts, saved } = setup(t)
   const { conversation } = await client.send('First', { agent }, 'first')
   const heard: string[] = []
-  const view = await client.watch(conversation, (stream, settled, failed) => {
-    heard.push(
-      settled ? 'settled' : failed ? 'failed:' + failed : (stream.working ? 'working:' : 'idle:') + stream.text,
-    )
+  const view = await client.watch(conversation, (stream, ended) => {
+    const failed = ended && 'failed' in ended ? 'failed:' + ended.failed : ended && Object.keys(ended)[0]
+    heard.push(failed ?? (stream.working ? 'working:' : 'idle:') + stream.text)
   })
   t.after(() => view.detach())
   let over = false
