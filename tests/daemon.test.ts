@@ -265,3 +265,38 @@ test('offline grant checks isolate real shells through renewal, lost evidence an
     await Promise.allSettled([targetA, targetB].map((h) => call({ ...h, op: 'stop' })))
   }
 })
+
+test('terminal maintenance fences creates across builds while writers and isolated stop keep working', async (t) => {
+  const { call, attach, see, dir } = setup(t)
+  const { terminalInventory } = await import('../src/runtime/terminal/client.ts')
+  const { drainTerminals, fenceTerminalSwitch } = await import('../src/runtime/terminal/maintenance.ts')
+  const { compatibleTerminals } = await import('../src/server/supervisor.ts')
+  const { fileURLToPath } = await import('node:url')
+  assert.equal(compatibleTerminals('launcher', fileURLToPath(new URL('../package.json', import.meta.url))), true)
+  assert.equal(compatibleTerminals('launcher', path.join(dir, 'missing')), false)
+  assert.deepEqual(await terminalInventory(), { active: 0, present: false })
+  const create = () => call({ op: 'create', requestId: randomUUID() })
+  const unlock = fenceTerminalSwitch()
+  const first = create()
+  await wait(100)
+  assert.equal(discover(dir), undefined)
+  unlock()
+  const shell = await first
+  assert.equal(shell.status, 'ready')
+  const handle = { terminalId: shell.terminalId, daemonEpoch: shell.daemonEpoch }
+  const resume = drainTerminals()
+  try {
+    await assert.rejects(create(), /maintenance/)
+    assert.deepEqual(await terminalInventory(), { active: 1, present: true })
+    assert.throws(fenceTerminalSwitch, /still active/)
+    const writer = await attach(handle)
+    assert.equal((await call({ ...writer, op: 'input', input: 'echo running-$$\r', sequence: 0 })).status, 'accepted')
+    await see(writer, 'running-' + shell.pid)
+  } finally {
+    resume()
+    await call({ ...handle, op: 'stop' })
+  }
+  const next = await create()
+  assert.equal(next.status, 'ready')
+  await call({ op: 'stop', terminalId: next.terminalId, daemonEpoch: next.daemonEpoch })
+})

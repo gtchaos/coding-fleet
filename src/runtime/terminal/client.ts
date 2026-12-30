@@ -1,3 +1,5 @@
+import { acquire } from '../../store/lock.ts'
+import { grantVersion } from '../../store/grants/repository.ts'
 import { createConnection } from 'node:net'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -73,10 +75,32 @@ async function start(dir: string) {
 
 export async function callDaemon(request: Request): Promise<Reply> {
   const dir = terminalDirectory()
-  if (request.call.op === 'create') return election(dir, async () => exchange(await start(dir), request))
+  if (request.call.op === 'create')
+    return election(dir, async () => {
+      const available = acquire(dir, 'draining', false)
+      need(available, 'Terminal maintenance in progress')
+      available()
+      return exchange(await start(dir), request)
+    })
   const owner = discover(dir)
   if (owner) return exchange(owner, request)
   if (request.call.op === 'list') return { status: 'list', items: [] }
   if (request.call.op === 'lookup' || request.call.op === 'receipt') return { status: 'unknown' }
   throw Error('Terminal lost')
+}
+
+// A maintenance probe must never launch a Daemon, renew a writer or
+// postpone the retirement of a reader of the old grant format.
+export async function terminalInventory() {
+  const owner = discover(terminalDirectory())
+  if (!owner) return { active: 0, present: false }
+  const reply = await exchange(owner, { owner: '', inventory: true, call: { op: 'list' } })
+  need(
+    reply.status === 'inventory' &&
+      reply.grants === grantVersion &&
+      Number.isSafeInteger(reply.active) &&
+      reply.active >= 0,
+    'Terminal inventory unavailable',
+  )
+  return { active: reply.active, present: true }
 }

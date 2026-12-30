@@ -32,7 +32,8 @@ export interface Grant extends GrantRef {
   revoked?: number
 }
 type Stored = Grant & { digest?: string }
-type Registry = { version: 1; host: string; devices: Stored[] }
+export const grantVersion = 1
+type Registry = { version: typeof grantVersion; host: string; devices: Stored[] }
 const lifetime = 30 * 86400000
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const digest = /^[0-9a-f]{64}$/
@@ -122,7 +123,7 @@ export function grantRepository(dir = deviceDirectory(), now = Date.now) {
     )
     const data: Registry = JSON.parse(fs.readFileSync(file, 'utf8'))
     need(
-      data.version === 1 &&
+      data.version === grantVersion &&
         typeof data.host === 'string' &&
         idPattern.test(data.host) &&
         Array.isArray(data.devices) &&
@@ -163,7 +164,7 @@ export function grantRepository(dir = deviceDirectory(), now = Date.now) {
         () => {
           if (fs.lstatSync(file, { throwIfNoEntry: false })) return load().host
           const host = randomUUID()
-          save({ version: 1, host, devices: [] })
+          save({ version: grantVersion, host, devices: [] })
           return host
         },
         'grants.lock',

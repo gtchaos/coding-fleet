@@ -9,6 +9,9 @@ import { acquire } from '../store/lock.ts'
 import type { Fields } from '../types.ts'
 import { deviceDirectory } from '../store/grants/devices.ts'
 
+import { fenceTerminalSwitch } from '../runtime/terminal/maintenance.ts'
+import { protocolVersion } from '../runtime/terminal/protocol.ts'
+import { grantVersion } from '../store/grants/repository.ts'
 const upstream = 'https://github.com/gtchaos/coding-fleet.git'
 const build = /^[a-f0-9]{40}$/
 const run = promisify(execFile)
@@ -37,6 +40,18 @@ function slot(head: string) {
   need(build.test(head), 'Invalid build')
   return path.join(deviceDirectory(), 'build-' + head)
 }
+// Read compatibility data without loading any code from the candidate.
+export function compatibleTerminals(head: string, launcher?: string) {
+  try {
+    const file = head === 'launcher' ? launcher : path.join(slot(head), 'package.json')
+    if (!file) return false
+    const format = JSON.parse(fs.readFileSync(file, 'utf8')).fleetTerminal
+    return format?.protocol === protocolVersion && format?.grants === grantVersion
+  } catch {
+    return false
+  }
+}
+
 export async function prepare(head: string, signal: AbortSignal) {
   const target = slot(head)
   const tmp = fs.mkdtempSync(path.join(deviceDirectory(), 'candidate-'))
@@ -69,6 +84,7 @@ export interface Installation {
   result?: string
 }
 export interface Manager extends Installation {
+  launcher?: string
   relaunch: boolean
   activate: (head: string) => void
 }
@@ -85,6 +101,8 @@ export async function supervise(args: Fields) {
     fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx', flush: true })
     fs.renameSync(tmp, file)
   }
+  const launcher = path.resolve(path.dirname(entryPoint('./server/managed-child')), '../../package.json')
+  let unlock: (() => void) | undefined
   let stopped = false
   let stopChild = () => {}
   function stop() {
@@ -99,6 +117,15 @@ export async function supervise(args: Fields) {
     let recovering = false
     let relaunch = false
     while (!stopped) {
+      if (!compatibleTerminals(next.current, launcher) || !compatibleTerminals(proven.current, launcher)) {
+        try {
+          unlock = fenceTerminalSwitch()
+        } catch (error) {
+          if (next.current === proven.current) throw error
+          next = { ...proven, result: 'Build switch blocked by terminal activity.' }
+          continue
+        }
+      }
       const entry =
         next.current === 'launcher'
           ? entryPoint('./server/managed-child')
@@ -117,6 +144,8 @@ export async function supervise(args: Fields) {
           if (msg.ready && !ready) {
             clearTimeout(deadline)
             try {
+              unlock?.()
+              unlock = undefined
               save(next)
               proven = next
               ready = true
@@ -126,7 +155,7 @@ export async function supervise(args: Fields) {
           }
           if (ready && (msg.activate === 'launcher' || build.test(msg.activate))) activation = msg.activate
         })
-        child.send({ args, installation: next, relaunch })
+        child.send({ args, installation: { ...next, launcher }, relaunch })
         relaunch = true
       })
         .catch(() => {
@@ -134,6 +163,8 @@ export async function supervise(args: Fields) {
           return null
         })
         .finally(() => clearTimeout(deadline))
+      unlock?.()
+      unlock = undefined
       if (stopped) break
       if (!ready && !recovering && (next.current !== proven.current || proven.previous)) {
         recovering = true
@@ -147,6 +178,7 @@ export async function supervise(args: Fields) {
       next = { current: activation, previous: proven.current, result: 'Activated ' + activation.slice(0, 12) }
     }
   } finally {
+    unlock?.()
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)
     release()

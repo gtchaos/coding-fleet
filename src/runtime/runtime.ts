@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { createServer, type Socket } from 'node:net'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { terminalInventory } from './terminal/client.ts'
 import { endpoint } from './rpc/endpoint.ts'
 import { requestLimit, requestTimeout, type RpcRequest } from './rpc/protocol.ts'
 import { UncertainDelivery } from './rpc/client.ts'
@@ -161,9 +162,13 @@ export async function serve(idleMs = 60000) {
           inFlight > 0 ||
           [...clients].some((other) => other !== peer && !polling.has(other) && !other.writableEnded)
         if (parsed.request.method === 'runtimeStatus' || parsed.request.method === 'restartIdle') {
+          const inventory =
+            parsed.request.method === 'runtimeStatus' && parsed.request.args.inventory
+              ? await terminalInventory().catch(() => null)
+              : undefined
           const busy = occupied()
           const retiring = parsed.request.method === 'restartIdle' && !busy && parsed.request.args.instance === instance
-          peer.end(JSON.stringify({ id, result: { value: { instance, busy, retiring } } }) + '\n')
+          peer.end(JSON.stringify({ id, result: { value: { instance, busy, retiring, inventory } } }) + '\n')
           if (retiring) stop()
           return
         }

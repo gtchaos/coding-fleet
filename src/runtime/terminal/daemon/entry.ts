@@ -32,7 +32,7 @@ export function serve() {
       try {
         const { version, request, expected } = JSON.parse(raw)
         need(version === protocolVersion && expected === epoch, 'Incompatible terminal daemon')
-        last = performance.now()
+        if (!request.inventory) last = performance.now()
         const reply = sessions.execute(request)
         const frame = JSON.stringify({ ...identity, reply }) + '\n'
         need(Buffer.byteLength(frame) <= maxFrame, 'Terminal frame too large')
