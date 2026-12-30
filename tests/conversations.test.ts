@@ -16,7 +16,8 @@ import { storage } from '../src/store/storage.ts'
 import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
-import { query, transaction } from '../src/store/db/orchestration-connection.ts'
+import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
+import { snapshot, restore } from '../src/store/db/backups.ts'
 
 function setup(t: TestContext) {
   const { cwd, env } = testFolder(t)
@@ -75,6 +76,74 @@ test('only explicitly reading an incoming item advances the owner across restart
     query((db) => db.prepare('SELECT count(*) AS n FROM runs').get()?.n),
     0,
   )
+})
+
+test('restore a text snapshot into empty staging with pending input and receipt history paused', async (t) => {
+  const { ws } = setup(t)
+  const native = { route: 'test', storage: 'test' }
+  const chat = conversations(ws, 'owner', native)
+  const receipt = chat.send(first)
+  const { conversation } = receipt
+  const input = chat.claim(conversation)!
+  chat.submitting(input, 'original-session')
+  const answer = 'first' + '蓝'.repeat(9000) + 'last'
+  const reply = chat.settle(input, answer)
+  chat.markRead(conversation, reply)
+  const pending = { request: 'pending', conversation, body: 'Do not replay' }
+  const queued = chat.send(pending)
+  const saved = await snapshot('manual')
+  assert.ok(saved && !saved.historyOnly)
+  const later = { request: 'later', conversation, body: 'Do not rewind' }
+  const extra = chat.send(later)
+  const signal = new AbortController().signal
+  await assert.rejects(restore(saved.id, signal), /empty conversation storage/)
+  assert.deepEqual(chat.send(later), extra)
+  fs.renameSync(databaseFile(), databaseFile() + '.original')
+  transaction((db) =>
+    db.exec(
+      conversationTables +
+        `CREATE TABLE user_settings(id INTEGER PRIMARY KEY,chat_permissions TEXT,notify TEXT); INSERT INTO user_settings VALUES(1,'ask',NULL)`,
+    ),
+  )
+  await assert.rejects(restore(saved.id, signal), /text-only profile/)
+  assert.equal(
+    query((db) => db.prepare('SELECT chat_permissions FROM user_settings').get()?.chat_permissions),
+    'ask',
+  )
+  transaction((db) => db.exec('DROP TABLE user_settings'))
+  await restore(saved.id, signal)
+  const restored = conversations(ws, 'owner', native)
+  assert.deepEqual(restored.send(first), receipt)
+  assert.deepEqual(restored.send(pending), queued)
+  assert.equal(restored.history(conversation)?.[1].body, answer)
+  assert.equal(restored.firstUnread(conversation), undefined)
+  assert.deepEqual(restored.work(), [])
+  assert.throws(() => restored.claim(conversation), /paused/)
+  assert.throws(() => restored.send(later), /paused/)
+  assert.throws(() => conversations(ws, 'other', native).history(conversation), /Unknown conversation/)
+  assert.deepEqual(
+    query((db) => db.prepare('PRAGMA foreign_key_check').all()),
+    [],
+  )
+})
+
+test('active and uncertain chat snapshots never become recovery points or authorize deletion', async (t) => {
+  const { ws } = setup(t)
+  const chat = conversations(ws, 'owner', { route: 'test', storage: 'test' })
+  const { conversation } = chat.send(first)
+  const input = chat.claim(conversation)!
+  const check = async () => {
+    const saved = await snapshot('manual')
+    assert.ok(saved?.historyOnly)
+    await assert.rejects(restore(saved.id, new AbortController().signal), /active work/)
+    await assert.rejects(snapshot('safety'), /active chat turns/)
+  }
+  await check()
+  chat.submitting(input, 'session')
+  await check()
+  chat.hold(input, 'uncertain')
+  await check()
+  assert.equal(chat.work()[0]?.phase, 'uncertain')
 })
 
 test('one discussion starts two independent Runs, and launch retry keeps the approved objective and base', async (t) => {
@@ -267,9 +336,10 @@ test('gate withdrawal or source deletion after claim fences the result before su
   const signal = new AbortController().signal
   await storage(ws, { action: 'archive', target }, signal)
   assert.throws(() => chat.submitting(next), /stale/)
-  await storage(ws, { action: 'delete', target, confirm: true }, signal)
-  assert.throws(() => chat.submitting(next), /stale/)
+  await assert.rejects(storage(ws, { action: 'delete', target, confirm: true }, signal), /active chat turns/)
   chat.release(next)
+  await storage(ws, { action: 'delete', target, confirm: true }, signal)
+  assert.throws(() => chat.submitting(next), /Stale/)
   assert.deepEqual(chat.work(), [])
   const item = chat.history(conversation)!.at(-1)!
   assert.equal(item.run, null)
@@ -438,9 +508,10 @@ test('a new attempt on the same warm session retires the draft; deleting the sou
   })
   const signal = new AbortController().signal
   await storage(ws, { action: 'archive', target }, signal)
-  await storage(ws, { action: 'delete', target, confirm: true }, signal)
-  assert.throws(() => chat.submitting(reclaim), /Work input removed/)
+  await assert.rejects(storage(ws, { action: 'delete', target, confirm: true }, signal), /active chat turns/)
   chat.release(reclaim)
+  await storage(ws, { action: 'delete', target, confirm: true }, signal)
+  assert.throws(() => chat.submitting(reclaim), /Stale/)
   assert.deepEqual(chat.work(), [])
   assert.equal(chat.history(conversation)?.at(-1)?.body, '')
 })
@@ -462,7 +533,15 @@ test('archiving fences new follow-ups, deleting a Run retires the launch and fol
   await storage(ws, { action: 'archive', target }, signal)
   assert.deepEqual(send('fix'), receipt)
   assert.throws(() => send('another'), /archived/)
+  const linked = await snapshot('manual')
   await storage(ws, { action: 'delete', target, confirm: true }, signal)
+  const retired = await snapshot('manual')
+  assert.ok(linked && retired)
+  assert.throws(() => send('fix'), /Unknown work item/)
+  fs.renameSync(databaseFile(), databaseFile() + '.original')
+  transaction((db) => db.exec(conversationTables))
+  await assert.rejects(restore(linked.id, signal), /offline reconciliation/)
+  await restore(retired.id, signal)
   assert.throws(() => send('fix'), /Unknown work item/)
   await assert.rejects(startWork(r.cwd, 'owner', request), /deleted/)
   assert.throws(() => chat.send({ conversation, request: 'fix', body: 'new' }), /Request changed/)

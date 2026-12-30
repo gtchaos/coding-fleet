@@ -113,10 +113,12 @@ export async function snapshot(kind: 'auto' | 'manual' | 'safety') {
     }
     fs.chmodSync(file, 0o600)
     let historyOnly = false
+    let schemaVersion
     const copy = new DatabaseSync(file)
     try {
       copy.exec('PRAGMA journal_mode=DELETE')
       verify(copy)
+      schemaVersion = copy.prepare('PRAGMA user_version').get()!.user_version
       try {
         checkSettled(copy)
       } catch (error) {
@@ -128,7 +130,12 @@ export async function snapshot(kind: 'auto' | 'manual' | 'safety') {
     }
     fs.writeFileSync(
       path.join(temp, 'manifest.json'),
-      JSON.stringify({ profile: directory(path.dirname(root())), historyOnly, sha256: await digest(file) }),
+      JSON.stringify({
+        profile: directory(path.dirname(root())),
+        schemaVersion,
+        historyOnly,
+        sha256: await digest(file),
+      }),
       { mode: 0o600 },
     )
     fs.renameSync(temp, path.join(root(), id))
@@ -196,6 +203,31 @@ export function table(db: DatabaseSync, name: string, schema = 'main') {
 }
 function checkSettled(db: DatabaseSync) {
   for (const row of db.prepare('SELECT id FROM runs').all()) idle(db, String(row.id), 'main', false)
+  checkChatIdle(db, 'main')
+}
+
+function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved') {
+  if (table(db, 'conversation_attempts', schema))
+    need(
+      !db.prepare(`SELECT 1 FROM ${schema}.conversation_attempts WHERE phase NOT IN ('released','settled')`).get(),
+      'Finish or reconcile active chat turns first',
+    )
+}
+
+// Phase 0: restore only into an explicitly provisioned, empty staging profile.
+// Never let an older snapshot rewind receipts, revive a Run or resume a session.
+function stageConversations(db: DatabaseSync) {
+  if (!table(db, 'conversations') && !table(db, 'conversations', 'saved')) return []
+  const names = ['conversations', 'conversation_items', 'conversation_attempts', 'conversation_results']
+  for (const name of names) {
+    const schema = table(db, name)
+    need(schema && schema === table(db, name, 'saved'), 'Restore requires matching conversation schemas')
+    need(!db.prepare('SELECT 1 FROM main.' + name).get(), 'Restore requires empty conversation storage')
+  }
+  checkChatIdle(db, 'saved')
+  for (const schema of ['main', 'saved'])
+    need(!db.prepare('SELECT 1 FROM ' + schema + '.runs').get(), 'Linked work requires offline reconciliation')
+  return names
 }
 export function idle(db: DatabaseSync, id: string, schema = 'main', checkViewers = true) {
   const row = db.prepare('SELECT metadata FROM ' + schema + '.runs WHERE id=?').get(id)
@@ -279,6 +311,13 @@ export async function restore(id: string, signal: AbortSignal) {
   need(!manifest.historyOnly, 'This snapshot contains active work. Use fleet storage import with its file path.')
   const source = openSnapshot(item.file)
   try {
+    if (manifest.schemaVersion !== undefined || table(source, 'conversations'))
+      need(
+        manifest.schemaVersion === source.prepare('PRAGMA user_version').get()!.user_version,
+        'Backup schema version changed',
+      )
+    if (table(source, 'conversations'))
+      need(fs.existsSync(databaseFile()), 'Restore requires matching conversation schemas')
     checkSettled(source)
   } finally {
     source.close()
@@ -302,6 +341,7 @@ export async function restore(id: string, signal: AbortSignal) {
       for (const schema of ['main', 'saved']) {
         for (const row of db.prepare('SELECT id FROM ' + schema + '.runs').all()) idle(db, String(row.id), schema)
       }
+      const chat = stageConversations(db)
       const names = [
         'runs',
         'messages',
@@ -325,24 +365,36 @@ export async function restore(id: string, signal: AbortSignal) {
         'deleted_launches',
         'discarded_requests',
         'retired_revisions',
+        ...chat,
       ]
+      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions'])
       for (const schema of ['main', 'saved']) {
         for (const row of db
           .prepare('SELECT name FROM ' + schema + ".sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-          .all())
-          need(names.includes(String(row.name)), 'Unknown profile table. Restore with the matching version.')
+          .all()) {
+          const name = String(row.name)
+          need(names.includes(name), 'Unknown profile table. Restore with the matching version.')
+          if (chat.length && !chat.includes(name) && !merge.has(name))
+            need(
+              !db.prepare(`SELECT 1 FROM ${schema}.${name}`).get(),
+              'Conversation staging requires a text-only profile',
+            )
+        }
       }
       db.exec('PRAGMA defer_foreign_keys=ON')
       if (!table(db, 'run_visits')) db.exec(activityTables)
       for (const sql of Object.values(optional)) db.exec(sql)
       rememberRemoved(db)
-      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions'])
       for (const name of names.slice().reverse()) if (!merge.has(name)) db.exec('DELETE FROM main.' + name)
       for (const name of names) {
         if (!table(db, name, 'saved') || name === 'run_viewers') continue
         db.exec(
           (merge.has(name) ? 'INSERT OR IGNORE' : 'INSERT') + ' INTO main.' + name + ' SELECT * FROM saved.' + name,
         )
+      }
+      if (chat.length) {
+        db.exec('UPDATE conversations SET paused=1')
+        need(!db.prepare('PRAGMA main.foreign_key_check').get(), 'Invalid restored conversation references')
       }
       db.exec(`DELETE FROM deleted_launches WHERE (home,launch_key) IN (SELECT home,launch_key FROM runs WHERE launch_key IS NOT NULL);
         DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts)`)
