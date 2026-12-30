@@ -86,9 +86,23 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
     async pauseSchedule(conversation: string, automation: string, generation: string) {
       await call({ op: 'pauseSchedule', conversation, automation, generation, storage: await storage(conversation) })
     },
-    async saveAutomation(conversation: string, instruction: string, destination: AutomationDestination) {
+    async retryReports(conversation: string, automation: string) {
+      return (await call({
+        op: 'retryReports',
+        conversation,
+        automation,
+        storage: await storage(conversation),
+      })) as number
+    },
+    async saveAutomation(
+      conversation: string,
+      instruction: string,
+      destination: AutomationDestination,
+      resultChat?: string,
+    ) {
       return (await call({
         op: 'saveAutomation',
+        resultChat,
         conversation,
         instruction,
         destination,

@@ -31,7 +31,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
 
-**Development branch:** Schema v10 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
+**Development branch:** Schema v11 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz

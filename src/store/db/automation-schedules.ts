@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Checks } from '../../types.ts'
 import { need, validChecks } from '../../governance/git.ts'
 import { query, transaction } from './orchestration-connection.ts'
+import { approvedTargets, checkResultTarget } from './automation-reports.ts'
 import { generateId } from './generated-id.ts'
 
 export interface Schedule {
@@ -96,6 +97,7 @@ export function schedules(access: Access, enqueue: Enqueue) {
         db.prepare('SELECT 1 FROM automations WHERE id=? AND conversation_id=? AND revoked=0').get(id, conversation),
         'Unknown or revoked automation',
       )
+      checkResultTarget(db, id)
       const current = scheduleStatus(db, id)
       const generation = randomUUID()
       const interval = spec.minutes * 60000
@@ -177,6 +179,7 @@ export function schedules(access: Access, enqueue: Enqueue) {
           .get(id, slot)
       )
         return
+      if (!approvedTargets(db, id)) refusal = { outcome: 'rejected', detail: 'target or approval changed' }
       const receipt = refusal ? undefined : enqueue(db, String(rule.conversation_id), id, generateId('tick'))
       db.prepare(
         `UPDATE automation_occurrences SET outcome=?,detail=?,finished_at=?,input_id=? WHERE automation_id=? AND slot=?`,
@@ -201,7 +204,10 @@ export function schedules(access: Access, enqueue: Enqueue) {
   // when another request has already paused or revoked the rule.
   function supervise(id: string, generation: string, slot: number, record?: import('../../types.ts').Supervision) {
     transaction((db) => {
-      if (record) need(active(db, id, generation), 'Schedule changed')
+      if (record) {
+        need(active(db, id, generation), 'Schedule changed')
+        if (!record.pid) checkResultTarget(db, id)
+      }
       const saved = db
         .prepare(`UPDATE automation_occurrences SET supervision=? WHERE automation_id=? AND slot=?
         AND (? IS NULL OR outcome='checking')`)

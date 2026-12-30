@@ -35,7 +35,14 @@ export type ConversationArgs =
   | ({ op: 'automations' } & Bound)
   | ({ op: 'scheduleAutomation'; automation: string; schedule: Schedule; previous?: string; vendors?: string } & Bound)
   | ({ op: 'pauseSchedule'; automation: string; generation: string } & Bound)
-  | ({ op: 'saveAutomation'; instruction: string; destination: AutomationDestination; vendors?: string } & Bound)
+  | ({ op: 'retryReports'; automation: string } & Bound)
+  | ({
+      op: 'saveAutomation'
+      resultChat?: string
+      instruction: string
+      destination: AutomationDestination
+      vendors?: string
+    } & Bound)
   | ({ op: 'runAutomation'; automation: string; request: string; vendors?: string } & Bound)
   | ({ op: 'revokeAutomation'; automation: string } & Bound)
   | { op: 'mode'; mode: import('../../store/settings.ts').WorkMode; agent?: Route }

@@ -11,7 +11,7 @@ import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
 
 export const databaseFile = () => path.join(os.homedir(), '.coding-fleet', 'orchestration.db')
-export const schemaVersion = 10
+export const schemaVersion = 11
 const application = 0x464c4554
 
 // Concurrent launches can race on a new profile. Publish a complete, closed

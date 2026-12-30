@@ -1,4 +1,5 @@
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
+import { checkResultTarget, deliverReports, recordReport, reportAllowed } from './automation-reports.ts'
 import { schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
 import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
@@ -25,6 +26,8 @@ export interface Automation {
   id: string
   instruction: string
   destination: AutomationDestination
+  resultChat?: string
+  pendingReports?: number
   schedule?: ScheduledRule
   latest?: { conversation: string; input: string; phase: string }
 }
@@ -104,6 +107,7 @@ const currentAutomation = `EXISTS (
   SELECT 1 FROM automations rule JOIN conversations origin ON origin.id=rule.conversation_id
   JOIN conversations target ON target.id=i.conversation_id
   WHERE rule.id=i.automation_id AND rule.revoked=0 AND origin.paused=0
+  AND origin.work_mode='workers' AND origin.permissions='ask' AND ${reportAllowed}
   AND target.work_mode='workers' AND target.permissions='ask'
   AND origin.workspace=target.workspace AND origin.owner=target.owner
   AND origin.route=target.route AND origin.native_scope=target.native_scope
@@ -114,14 +118,16 @@ const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='resul
  AND (i.kind!='automation' OR ${currentAutomation})`
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
-const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
+const incoming = `(kind IN ('reply','report') OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
 const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,tick.slot,tick.detail AS tick_detail,schedule.base AS check_base,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
-  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,rule.instruction,i.body) AS body
+  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,source.conversation_id AS reported_from,coalesce(source.body,m.body,x.body,rule.instruction,i.body) AS body
   FROM conversation_items i LEFT JOIN automations rule ON rule.id=i.automation_id
+  LEFT JOIN automation_reports report ON i.kind='report' AND report.item_id=i.id
+  LEFT JOIN conversation_items source ON source.id=report.source_id
   LEFT JOIN automation_occurrences tick ON tick.input_id=i.id
   LEFT JOIN automation_schedules schedule ON schedule.automation_id=tick.automation_id
   LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
@@ -131,7 +137,8 @@ const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,tick.slot,tick
 export interface ConversationItem {
   id: string
   createdAt: string
-  from: 'user' | 'agent' | 'work' | 'leader' | 'result' | 'automation'
+  from: 'user' | 'agent' | 'work' | 'leader' | 'result' | 'automation' | 'report'
+  reportedFrom?: string
   automation?: string
   scheduled?: true
   body?: string
@@ -370,7 +377,10 @@ export function conversations(
         JOIN runs r ON i.run_id=r.id LEFT JOIN archived_runs a ON a.run_id=r.id
         WHERE i.conversation_id=? AND i.kind='work' ORDER BY i.sequence`)
         .all(conversation)
-      const version = JSON.stringify(links.map((r) => [r.id, r.revision, !!r.archived]))
+      const lastReport = db
+        .prepare("SELECT max(sequence) AS latest FROM conversation_items WHERE conversation_id=? AND kind='report'")
+        .get(conversation)
+      const version = JSON.stringify([lastReport?.latest, links.map((r) => [r.id, r.revision, !!r.archived])])
       if (previous === version) return { version }
       const details = db.prepare(`SELECT
         (SELECT body FROM messages WHERE run_id=r.id AND type='objective' AND from_handle='user'
@@ -503,7 +513,8 @@ export function conversations(
       query((db) => {
         automationTarget(db, conversation, false)
         return db
-          .prepare(`SELECT a.id,a.instruction,a.destination,i.id AS input,i.conversation_id,t.phase FROM automations a
+          .prepare(`SELECT a.id,a.instruction,a.destination,a.result_chat,
+ (SELECT count(*) FROM automation_reports p WHERE p.automation_id=a.id AND p.item_id IS NULL) AS pending,i.id AS input,i.conversation_id,t.phase FROM automations a
         LEFT JOIN conversation_items i ON i.sequence=(SELECT max(sequence) FROM conversation_items WHERE automation_id=a.id)
         LEFT JOIN conversation_attempts t ON t.id=i.attempt_id
         WHERE a.conversation_id=? AND a.revoked=0 ORDER BY a.rowid DESC`)
@@ -513,6 +524,7 @@ export function conversations(
             instruction: String(row.instruction),
             destination: row.destination as AutomationDestination,
             schedule: scheduleStatus(db, String(row.id)),
+            ...(row.result_chat ? { resultChat: String(row.result_chat), pendingReports: Number(row.pending) } : {}),
             ...(row.input
               ? {
                   latest: {
@@ -527,7 +539,12 @@ export function conversations(
     )
   }
 
-  function saveAutomation(conversation: string, instruction: string, destination: AutomationDestination) {
+  function saveAutomation(
+    conversation: string,
+    instruction: string,
+    destination: AutomationDestination,
+    resultChat?: string,
+  ) {
     need(destination === 'current' || destination === 'new', 'Invalid automation destination')
     need(
       text(instruction) && instruction.isWellFormed() && instruction.length <= 4000,
@@ -535,17 +552,21 @@ export function conversations(
     )
     return transaction((db) => {
       automationTarget(db, conversation)
+      if (resultChat !== undefined) {
+        need(text(resultChat) && (destination === 'new' || resultChat !== conversation), 'Invalid result destination')
+        automationTarget(db, resultChat)
+      }
       const prior = db
-        .prepare('SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND revoked=0')
-        .get(conversation, destination, instruction)
+        .prepare(
+          'SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND result_chat IS ? AND revoked=0',
+        )
+        .get(conversation, destination, instruction, resultChat ?? null)
       if (prior) return String(prior.id)
       const id = generateId('automation')
-      db.prepare('INSERT INTO automations(id,conversation_id,instruction,destination) VALUES(?,?,?,?)').run(
-        id,
-        conversation,
-        instruction,
-        destination,
-      )
+      db.prepare(
+        'INSERT INTO automations(id,conversation_id,instruction,destination,result_chat) VALUES(?,?,?,?,?)',
+      ).run(id, conversation, instruction, destination, resultChat ?? null)
+      checkResultTarget(db, id)
       return id
     })
   }
@@ -582,6 +603,7 @@ export function conversations(
     }
     chatAccess(db, conversation, true)
     need(rule && !rule.revoked, 'Unknown or revoked automation')
+    checkResultTarget(db, id)
     let target = conversation
     if (rule.destination === 'new') {
       target = generateId('conversation')
@@ -866,13 +888,14 @@ export function conversations(
       }
       // The live protocol confirms acceptance with its final result. Store both
       // facts in this commit; no accepted-but-missing reply on a failed insert.
-      advance(db, turn, native ? 'submitting' : 'accepted', 'settled')
+      const input = advance(db, turn, native ? 'submitting' : 'accepted', 'settled')
       if (tokens !== undefined)
         db.prepare('UPDATE conversation_attempts SET tokens=? WHERE id=?').run(tokens, turn.attempt)
       const reply = generateId('reply')
       db.prepare(
         `INSERT INTO conversation_items(id,conversation_id,kind,body,attempt_id,proposal) VALUES(?,?,'reply',?,?,?)`,
       ).run(reply, turn.conversation, body, turn.attempt, Number(proposal))
+      recordReport(db, String(input), reply)
       return reply
     })
   }
@@ -941,6 +964,8 @@ export function conversations(
             run = row.run_id === null ? null : String(row.run_id)
           // An input reports how far its turn got. A queued input has none yet.
           const phase = row.phase === null ? undefined : String(row.phase)
+          if (row.kind === 'report')
+            return { ...item, from: 'report', reportedFrom: String(row.reported_from), passive: true, body }
           if (row.kind === 'automation')
             return {
               ...item,
@@ -989,6 +1014,21 @@ export function conversations(
     send,
     automations,
     saveAutomation,
+    retryReports(conversation: string, id: string) {
+      return transaction((db) => {
+        automationTarget(db, conversation)
+        need(
+          db
+            .prepare(
+              'SELECT 1 FROM automations WHERE id=? AND conversation_id=? AND revoked=0 AND result_chat IS NOT NULL',
+            )
+            .get(id, conversation),
+          'Unknown or revoked automation',
+        )
+        checkResultTarget(db, id)
+        return deliverReports(db, id)
+      })
+    },
     runAutomation,
     schedules: schedules(automationTarget, enqueueAutomation),
     revokeAutomation,
