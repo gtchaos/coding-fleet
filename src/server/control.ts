@@ -6,7 +6,7 @@ import { imageProtocol, pairing } from './pairing.ts'
 import { tailscale } from './tailscale.ts'
 import { grantRepository, type AgentPolicy } from '../store/grants/repository.ts'
 import { grants } from './access.ts'
-import { conversationGrants } from '../shared/protocol/actions.ts'
+import { capabilities } from '../shared/protocol/actions.ts'
 import path from 'node:path'
 import net from 'node:net'
 import { once } from 'node:events'
@@ -163,9 +163,10 @@ export async function remote(action: string | undefined, id: string | undefined,
   need(action, 'Use fleet pair --help')
   const all = a['allow-all']
   need(!all || a.allow === undefined, 'Choose either --allow or --allow-all')
-  need(!all || !a['agent-policy'], 'Use --agent-policy with explicit --allow chat,create')
+  need(!all || !a['agent-policy'], '--allow-all already includes --agent-policy')
+  const policy = all || a['agent-policy']
   need(!a.renew || (!all && a.allow === undefined && !a['agent-policy']), 'Renewal preserves the original permissions')
-  const allow = all ? conversationGrants.join(',') : a.allow
+  const allow = all ? capabilities.join(',') : a.allow
   const access = grants(allow)
   need(
     !a['agent-policy'] || (access.includes('chat') && access.includes('create')),
@@ -177,7 +178,7 @@ export async function remote(action: string | undefined, id: string | undefined,
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
   if (action === 'devices' || action === 'revoke') return devicesCommand(dir, socket, action, id)
-  if (action === 'pair') return command(socket, action, id, allow, a.origin, a.qr, a['agent-policy'], a.renew)
+  if (action === 'pair') return command(socket, action, id, allow, a.origin, a.qr, policy, a.renew)
   need(action === 'serve', 'Unknown Server operation')
   if (a.managed && !manager) return supervise(a)
   const ws = workspace(a.workspace ?? '.')

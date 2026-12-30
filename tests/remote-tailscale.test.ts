@@ -37,8 +37,13 @@ async function setup(t: TestContext) {
  else{
    fs.writeFileSync(record,args)
    if(args!=='serve --https=443 '+target)process.exit(2)
-   process.on('SIGTERM',()=>{fs.writeFileSync(state,'null');process.exit()})
-   fs.writeFileSync(state,JSON.stringify({Foreground:{session:route}}))
+   // The status command can read the route while Serve is starting.
+   function update(data){
+     fs.writeFileSync(state+'.next',JSON.stringify(data))
+     fs.renameSync(state+'.next',state)
+   }
+   process.on('SIGTERM',()=>{update(null);process.exit()})
+   update({Foreground:{session:route}})
    setInterval(()=>{},1000)
  }
  `,
@@ -103,15 +108,19 @@ test('matching private background Serve stays intact and redirected startup neve
     assert.match(raw, /Read, Chat, New chats, Decisions, Stop attempts/)
     assert.match(raw, protocol === 'kitty' ? /c=20;iVBORw0KGgo/ : /width=20:iVBORw0KGgo/)
     assert.doesNotMatch(raw, /█|#pair=/)
-    assert.equal(raw.trim().split('\n').length, 5)
+    assert.match(raw, /^Warning · Full OS account access/)
+    assert.ok(raw.indexOf('Agent policy') < raw.indexOf('iVBORw0KGgo'))
   }
   const full = r.invoke('pair', '--qr', '--allow-all')
   assert.equal(full.status, 0, full.stderr)
   assert.match(full.stdout, /Read, Chat, New chats, Decisions, Stop attempts/)
-  assert.doesNotMatch(full.stdout, /Tool approvals|Full OS account|Agent policy/)
+  assert.match(full.stdout, /^Warning · Full OS account access/)
+  assert.match(full.stdout, /Tool approvals.*Publish and merge.*Full host shell/)
+  assert.match(full.stdout, /Agent policy .*vendors/)
+  assert.ok(full.stdout.indexOf('Agent policy') < full.stdout.indexOf('█'))
   const reply = r.invoke('pair', '--qr')
   assert.equal(reply.status, 0, reply.stderr)
-  assert.doesNotMatch(reply.stdout, /Trusted devices|Full mobile access/)
+  assert.doesNotMatch(reply.stdout, /Trusted devices|Full mobile access|Full OS account|Agent policy/)
   assert.match(reply.stdout, /Status only/)
   assert.match(reply.stdout, /█/)
   const done = once(proc, 'exit')

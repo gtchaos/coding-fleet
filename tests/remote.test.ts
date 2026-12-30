@@ -902,24 +902,43 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.deepEqual((await value(status, '/descriptor')).allow, [])
   for (const path of ['/events', '/conversations', '/terminals', '/runs', '/actions/pushKey'])
     assert.equal((await call(status, path, path.startsWith('/actions') ? {} : undefined)).status, 403, path)
-  const all = await (await exchange(pair('--allow-all'))).text()
-  const descriptor = await value(all, '/descriptor')
+  const limited = await (await exchange(pair('--allow', 'read,chat,create,decision,stop'))).text()
+  const descriptor = await value(limited, '/descriptor')
   assert.deepEqual(descriptor.allow, ['read', 'chat', 'create', 'decision', 'stop'])
   assert.equal(descriptor.policy, undefined)
   const { endpoint } = await import('../src/runtime/rpc/endpoint.ts')
-  const subscription = (await call(all, '/events')).body!.pipeThrough(new TextDecoderStream()).getReader()
+  const subscription = (await call(limited, '/events')).body!.pipeThrough(new TextDecoderStream()).getReader()
   assert.match((await subscription.read()).value!, /event: stale/)
   assert.ok(!fs.existsSync(endpoint().socket))
-  await value(all, '/runs')
+  await value(limited, '/runs')
   let frame = ''
   for (let i = 0; i < 5 && !frame.includes('data: {'); i++) frame += (await subscription.read()).value
   assert.match(frame, /"runs":\[\]/)
   await subscription.cancel()
-  const offer = pair('--allow', 'chat,create,approval,terminal', '--agent-policy')
+  const scoped = await (await exchange(pair('--allow', 'chat,create', '--agent-policy'))).text()
+  const explicit = await value(scoped, '/descriptor')
+  assert.deepEqual(explicit.allow, ['chat', 'create'])
+  assert.deepEqual(explicit.policy, { mode: 'self', permissions: 'ask', vendors: [] })
+  const offer = pair('--allow-all')
   assert.match(offer, /Full OS account access.*127\.0\.0\.1/)
   assert.match(offer, /Agent policy .*vendors/)
   const original = await (await exchange(offer)).text()
   const grant = await value(original, '/descriptor')
+  assert.deepEqual(grant.allow, [
+    'read',
+    'chat',
+    'create',
+    'decision',
+    'stop',
+    'approval',
+    'maintain',
+    'code',
+    'publish',
+    'terminal',
+    'agents',
+    'projects',
+  ])
+  assert.deepEqual(grant.policy, explicit.policy)
   const renew = pair('--renew', grant.id)
   assert.match(renew, /Full OS account access/)
   assert.equal((await exchange(renew)).status, 401)
@@ -928,52 +947,56 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const fresh = await value(token, '/descriptor')
   assert.equal(fresh.id, grant.id)
   assert.equal(fresh.revision, grant.revision + 1)
-  assert.deepEqual(await value(all, '/conversations/agents'), ['claude'])
+  assert.deepEqual(fresh.allow, grant.allow)
+  assert.deepEqual(fresh.policy, grant.policy)
+  assert.deepEqual(await value(limited, '/descriptor'), descriptor)
+  assert.equal((await call(limited, '/terminals')).status, 403)
+  assert.deepEqual(await value(limited, '/conversations/agents'), ['claude'])
   const requestId = randomUUID()
-  const receipt = await value(all, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
-  assert.deepEqual(await value(all, '/conversations/receipts/' + requestId), receipt)
+  const receipt = await value(limited, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
+  assert.deepEqual(await value(limited, '/conversations/receipts/' + requestId), receipt)
   const path = '/conversations/' + receipt.conversation + '/history'
-  assert.equal((await value(all, path)).send, true)
+  assert.equal((await value(limited, path)).send, true)
   for (let i = 0; ; i++) {
-    const history = await value(all, path)
+    const history = await value(limited, path)
     if (history.items.some((item: { body: string }) => item.body === 'Hello from a stub')) break
     assert.ok(i < 100, JSON.stringify(history))
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  assert.deepEqual(await value(all, '/runs'), [])
+  assert.deepEqual(await value(limited, '/runs'), [])
   const a = await value(token, '/terminals', { requestId: randomUUID() })
   const b = await value(token, '/terminals', { requestId: randomUUID() })
   assert.notEqual(a.pid, b.pid)
   const first = '/conversations/' + receipt.conversation
   const sibling =
     '/conversations/' +
-    (await value(all, '/conversations', { requestId: randomUUID(), agent: 'claude', body: 'hold the turn' }))
+    (await value(limited, '/conversations', { requestId: randomUUID(), agent: 'claude', body: 'hold the turn' }))
       .conversation
   async function running(chat: string, previous?: string): Promise<string> {
     for (let i = 0; i < 120; i++) {
-      const { stream } = await value(all, chat + '/history')
+      const { stream } = await value(limited, chat + '/history')
       if (stream?.text === 'working' && stream.turnId && stream.turnId !== previous) return stream.turnId
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
     throw Error('Expected a streaming attempt in ' + chat)
   }
-  const message = () => value(all, first + '/messages', { requestId: randomUUID(), body: 'hold the turn' })
+  const message = () => value(limited, first + '/messages', { requestId: randomUUID(), body: 'hold the turn' })
   await message()
   const attempt = await running(first)
   const other = await running(sibling)
   await message()
-  assert.equal(await value(all, first + '/stop', { attempt }), true)
+  assert.equal(await value(limited, first + '/stop', { attempt }), true)
   const next = await running(first, attempt)
-  assert.equal(await value(all, first + '/stop', { attempt }), false)
+  assert.equal(await value(limited, first + '/stop', { attempt }), false)
   assert.equal(await running(first), next)
   assert.equal(await running(sibling), other)
-  assert.deepEqual(await value(all, '/runs'), [])
+  assert.deepEqual(await value(limited, '/runs'), [])
   await stop()
   const again = await start()
   assert.equal(await running(first), next)
   assert.equal(await running(sibling), other)
-  assert.equal(await value(all, first + '/stop', { attempt: next }), true)
-  assert.equal(await value(all, sibling + '/stop', { attempt: other }), true)
+  assert.equal(await value(limited, first + '/stop', { attempt: next }), true)
+  assert.equal(await value(limited, sibling + '/stop', { attempt: other }), true)
   const list = await value(token, '/terminals')
   for (const s of [a, b]) {
     assert.ok(

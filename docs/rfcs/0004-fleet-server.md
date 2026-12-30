@@ -37,14 +37,15 @@ Follow Orca's [serve][orca-cli-serve] and [pair][orca-cli-pair] structure. Start
 | `fleet pair --qr --allow chat,create --agent-policy` | Also allow autonomous execution within the policy displayed on the Host. |
 | `fleet pair --qr --allow chat,approval` | Send messages and answer individual tool prompts. Each approval is single-use. |
 | `fleet pair --qr --allow terminal` | Grant independent shells. Add `terminal` to an explicit capability list to combine the two workflows. |
+| `fleet pair --qr --allow-all` | Grant every capability and the workspace Agent policy, including full OS account access. |
 | `fleet pair --page-origin ORIGIN --allow read` | P3. Bind this invitation to one page origin allowed by the running Server. |
 | `fleet pair devices` | List grants even when offline. Show verified Server status and the supervisor PID for managed launches (§6). |
 | `fleet pair revoke DEVICE_ID` | Revoke locally without opening a listener (§5). |
 | Ctrl+C or service manager stop | Stop remote access only (§6). |
 
-**Full OS account access.** Treat shell access, autonomous Self execution and even a single command approval as full access to the Host user’s account. Show the account, target and this warning before issuing `terminal`, `--agent-policy` or `approval`. Require a separate opt-in for each at pairing. No extra confirmation during work already covered by the Agent policy.
+**Full OS account access.** Treat shell access, autonomous Self execution and even a single command approval as full access to the Host user’s account. Show the account, target and this warning before issuing `terminal`, `--agent-policy` or `approval`. Grant these individually or together through explicit `--allow-all`. No extra confirmation during work already covered by the Agent policy.
 
-In P2, `--allow-all` expands only to `read,chat,create,decision,stop`. Remove `approval` from the [current expansion][fleet-actions]. Never include `terminal` or `--agent-policy`. Reject combinations of `--allow-all` with `--allow` or `--agent-policy`. Require explicit `chat,create` for `--agent-policy` and effective read access for `approval`, `stop` and `decision`. Validate all flags before side effects.
+In P2, `--allow-all` includes [every capability](../../src/shared/protocol/actions.ts) and the workspace Agent policy so the flag matches its name. Expand the flag when creating a new invitation. Existing and renewed grants keep their recorded scope. Use `--allow read,chat,create,decision,stop` for the former limited scope. Reject combinations of `--allow-all` with `--allow` or `--agent-policy`. Require explicit `chat,create` for `--agent-policy` and effective read access for `approval`, `stop` and `decision`. Validate all flags before side effects.
 
 Help works offline. Issuing and renewing invitations require the running Server's [local control socket][fleet-control]. Never start Server implicitly. Bare `fleet` opens the TUI. `fleet stop TASK` still targets a managed attempt.
 
@@ -407,7 +408,7 @@ Pair the app independently with each target. Never copy browser grants, imperson
 | Device with terminal grant G for this target | Hidden | List, attach, use, detach and stop | Existing authorized agent operations only |
 | Any other Device or target | Hidden | Hidden | Existing authorized agent operations only |
 
-These are API visibility rules. A [terminal grant][fleet-actions] permits commands with the Host user’s full OS privileges, including access outside a worktree. It remains separately granted and excluded from allow-all. Fleet cannot enforce application-level isolation against arbitrary shell commands by the same OS user. Keep publication, decision and approval checks independent.
+These are API visibility rules. A [terminal grant](../../src/shared/protocol/actions.ts) permits commands with the Host user’s full OS privileges, including access outside a worktree. Grant it through `--allow terminal` or `--allow-all`. Fleet cannot enforce application-level isolation against arbitrary shell commands by the same OS user. Keep publication, decision and approval checks independent.
 
 ### Grant lifecycle
 
@@ -546,7 +547,7 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 - **Managed panes** — race reserve, spawn and bind with Runtime exit. Interrupt the TUI stream while resizing and verify attach-only recovery with one writer. Lose or delay an exit past a new attempt. Confirm exact cleanup and checkout retention. Block competing launches and maintenance after Daemon death with an unresolved child.
 - **Remote Conversations** — extend [Runtime coverage][fleet-conv-tests] and `tests/conversations.test.ts`. Lose a first receipt and race duplicate sends. Verify one input and zero Runs. Reject changed content. Reuse the same client ID across two grants without collision and across renewal without duplication. Race local and remote sends. Link two Runs, lose the delegation response and reject stale stops.
 - **Agent autonomy** — compare TUI and trusted phone on the same goal and policy. Require zero extra remote confirmations for an in-scope edit, test, repair and delegated review. Race distinct proposals and retry the same input after a crash. At most one automatic Run may result. Verify many Tasks inside it. An ambiguous destination asks once. Present one native prompt to both views and accept one answer. Keep shell and publication permissions independent.
-- **Remote authority** — under `--allow-all`, send a message that raises a tool prompt. Verify the same Device cannot answer it or inherit auto-approval. With explicit `approval`, accept one answer and reject reuse. Race revocation with claim, submission and a prompt. Ensure no unauthorized launch or cancellation of submitted work.
+- **Remote authority** — under `--allow read,chat,create,decision,stop`, send a message that raises a tool prompt. Verify the same Device cannot answer it or inherit auto-approval. With `approval`, accept one answer and reject reuse. Verify that `--allow-all` shows the full account warning before the code, grants all capabilities and preserves the Host policy. Race revocation with claim, submission and a prompt. Ensure no unauthorized launch or cancellation of submitted work.
 - **Read-only access** — hide private content by default. With `read`, follow a TUI Conversation and saved Run directly and by link. Deny write operations and verify no read-cursor movement or Agent wake. With `chat`, continue the same Conversation. Isolate workspaces.
 - **Remote recovery** — crash after commit before wake and recover once without viewers. Mix local and remote inputs in both orders. Stop at the first local item even after a successful remote claim. Local-only startup executes nothing. Hold uncertain attempts. An idle tab must never launch Runtime or activate timers. Detect a later Runtime and resume from the cursor.
 - **Web Push** — opt in again at cutover. While viewing B from A, retain A's key and subscription. Verify no push from B via A. Suppress delivery after revocation and retry passive result delivery without another execution.
