@@ -65,9 +65,10 @@ CREATE TABLE conversation_attempts (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL,
   input_id TEXT NOT NULL,
+  controller_pid INTEGER NOT NULL CHECK(controller_pid>0),
   phase TEXT NOT NULL CHECK(phase IN ('claimed','submitting','accepted','released','settled','uncertain','mismatch')),
   tokens INTEGER CHECK(tokens>=0),
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT NOT NULL,
   UNIQUE(conversation_id,id),
   FOREIGN KEY(conversation_id,input_id) REFERENCES conversation_items(conversation_id,id)
 ) STRICT;

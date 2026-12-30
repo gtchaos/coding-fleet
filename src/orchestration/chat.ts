@@ -98,8 +98,11 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
       need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
       store.submitting(claim, live.sessionId)
     } catch (error) {
-      close(conversation)
-      store.release(claim)
+      try {
+        close(conversation)
+      } finally {
+        store.release(claim)
+      }
       throw error
     }
     const attempt: Attempt = { id: claim.attempt, requested: live.sessionId, resuming: !!claim.session }
@@ -161,6 +164,19 @@ export function chatHost(ws: ReturnType<typeof workspace>, owner: string, select
     markRead: store.markRead,
     firstUnread: store.firstUnread,
     work: store.work,
+    recover() {
+      need(scope === storage(), 'Native storage changed')
+      const attempts = store.recover()
+      for (const attempt of attempts) {
+        if (!/^attempt_[0-9a-f]{24}$/.test(attempt)) continue
+        try {
+          fs.unlinkSync(log(attempt))
+        } catch {
+          /* Recovery does not depend on a preview. */
+        }
+      }
+      return attempts.length
+    },
     turn,
     close,
     preview(conversation: string) {
