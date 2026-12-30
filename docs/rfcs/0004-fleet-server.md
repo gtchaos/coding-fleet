@@ -30,15 +30,21 @@ Follow Orca's [serve][orca-cli-serve] and [pair][orca-cli-pair] structure. Start
 | --- | --- |
 | `fleet serve` | Start Fleet Server in the foreground with a loopback listener. |
 | `fleet serve --tailscale` | Start with private HTTPS through Tailscale Serve. Keep the listener on loopback. |
+| `fleet serve --tailscale --allow-page-origin ORIGIN` | P3. Accept a trusted HTTPS page origin on this target. Repeat for additional origins. |
 | `fleet pair` or `fleet pair --qr` | Issue a single-use invitation for status only. QR requires a configured HTTPS origin. |
+| `fleet pair --qr --allow read` | Follow Conversations and Runs without sending instructions or changing work. |
 | `fleet pair --qr --allow chat,create` | Continue or start Conversations in the selected workspace (§3). |
 | `fleet pair --qr --allow chat,create --agent-policy` | Also allow autonomous execution within the policy displayed on the Host. |
+| `fleet pair --qr --allow chat,approval` | Send messages and answer individual tool prompts. Each approval is single-use. |
 | `fleet pair --qr --allow terminal` | Grant independent shells. Add `terminal` to an explicit capability list to combine the two workflows. |
-| `fleet pair devices` | List grants on this Host, including when Server is offline. |
+| `fleet pair --page-origin ORIGIN --allow read` | P3. Bind this invitation to one page origin allowed by the running Server. |
+| `fleet pair devices` | List grants even when offline. Show verified Server status and the supervisor PID for managed launches (§6). |
 | `fleet pair revoke DEVICE_ID` | Revoke locally without opening a listener (§5). |
 | Ctrl+C or service manager stop | Stop remote access only (§6). |
 
-**Full OS account access.** A shell and a Self agent running with automatic tool permission can both execute arbitrary commands as the Host user. Treat `terminal` and `--agent-policy` as equally sensitive. Show the account, target and this warning before issuing either invitation. Require explicit opt-in for each. Neither is included in `--allow-all`. Reject `--agent-policy` without explicit `--allow` containing both `chat` and `create`, or with `--allow-all`. Reject invalid combinations before creating an invitation or changing state.
+**Full OS account access.** Treat shell access, autonomous Self execution and even a single command approval as full access to the Host user’s account. Show the account, target and this warning before issuing `terminal`, `--agent-policy` or `approval`. Require a separate opt-in for each at pairing. No extra confirmation during work already covered by the Agent policy.
+
+In P2, `--allow-all` expands only to `read,chat,create,decision,stop`. Remove `approval` from the [current expansion][fleet-actions]. Never include `terminal` or `--agent-policy`. Reject combinations of `--allow-all` with `--allow` or `--agent-policy`. Require explicit `chat,create` for `--agent-policy` and effective read access for `approval`, `stop` and `decision`. Validate all flags before side effects.
 
 Help works offline. Issuing and renewing invitations require the running Server's [local control socket][fleet-control]. Never start Server implicitly. Bare `fleet` opens the TUI. `fleet stop TASK` still targets a managed attempt.
 
@@ -103,10 +109,10 @@ src/
     jobs/                  # background execution, timers and wake-ups
     automations/           # rule admission, occurrences and result delivery
     conversations/         # messages, turns, history and Run links
+    orchestration/         # Runs, Tasks, Dispatch, Workers and mailbox
     agent-session/         # native bindings, single writer and recovery
     terminal/              # service.ts and private Daemon client.ts
       daemon/              # entry, inventory, attachments, pty.ts and screen.ts
-  orchestration/           # Runtime domain for Runs, Tasks, Dispatch and mailbox
   agents/                  # native CLI adapters and ACP
   governance/              # checks, approvals and delivery gates
   integrations/            # external systems
@@ -117,7 +123,7 @@ src/
 mobile/                    # future app shell and platform transport
 ```
 
-The Runtime owns the existing `src/orchestration/` domain regardless of its directory depth. Keep that path. Create a directory only when it has an implementation. Use Host for a machine, Conversation process for the agent driver and pane process for the current native terminal helper. Keep these contracts separate.
+Runtime owns all execution domains, including `src/runtime/orchestration/`. Create a directory only when it has an implementation. Use Host for a machine, Conversation process for the agent driver and pane process for the current native terminal helper. Existing filenames such as `conversation-host.ts`, `leader-host.ts` and `terminal/host.ts` are exempt from this vocabulary rule. No separate cleanup for process filenames. Keep these contracts separate.
 
 | Contract | Consumers | Boundary |
 | --- | --- | --- |
@@ -148,11 +154,14 @@ The Runtime owns the existing `src/orchestration/` domain regardless of its dire
 | Stage | Change of ownership |
 | --- | --- |
 | P0 | Add the private Terminal service and Daemon, extracting PTY and screen operations. No public CLI change. |
-| P1 first, isolated change | Remove the five reverse imports in [arguments.ts][fleet-conv-args], [routing.ts][fleet-router], [runs/remote.ts][fleet-remote-rpc] and [remote-code.ts][fleet-code]. Use portable action definitions and the local grant reader. No directory shuffle in this change. |
-| P1 | Extract [Conversation logic][fleet-conv-method], [native ownership][fleet-writers] and Automation decisions where ownership changes. Keep [leader][fleet-leader] and Run code under `src/orchestration/`. Bind transport callbacks in RPC or Jobs. |
+| P1.1 · Reverse imports | Remove the five reverse imports in [arguments.ts][fleet-conv-args], [routing.ts][fleet-router], [runs/remote.ts][fleet-remote-rpc] and [remote-code.ts][fleet-code]. Use portable action definitions and the local grant reader. No directory shuffle in this change. |
+| P1.2 · Mechanical move | In a standalone change between features, use `git mv src/orchestration src/runtime/orchestration`. Update imports and source references only, including tests. No behavioral changes, extractions, forwarding modules or old-path aliases. |
+| P1.3 · Domain extraction | Extract [Conversation logic][fleet-conv-method], [native ownership][fleet-writers] and Automation decisions where ownership changes. Leave the [leader][fleet-leader] and Run logic in `src/runtime/orchestration/`. Bind transport callbacks in RPC or Jobs. |
 | P2 | Move [HTTP][fleet-server], [control][fleet-control] and [Device administration][fleet-devices] to Server and Store. Move browser assets to Web. Replace [HTTP-owned shells][fleet-shell] with Terminal. Route [Host actions][fleet-host], [worktrees][fleet-projects] and [Agent maintenance][fleet-updater] through Runtime. |
 | P3 | Extend Web connections per target. Reuse public contracts and per-Host handlers. |
 | P4 | Route [native panes][fleet-panes] through Runtime and retire the per-pane process (§7). |
+
+Before P1.2, check open changes touching either path and coordinate the move between feature merges. The pinned tree has 26 files. Recount importers at implementation time. Update the ownership table in `AGENTS.md` and current-tree references in `docs/design.md`, `docs/glossary.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md` and RFCs 0001–0003 in the same change. Keep historical commit links pinned. Verify the rename diff and typecheck before P1.3. Migrate remaining external callers to the RPC client in the behavioral stages, never in the mechanical move.
 
 ## 3. Implementation and remote Conversations
 
@@ -189,24 +198,28 @@ Keep the existing JavaScript UI and serve its built assets from Fleet Server. Mo
 ### Which Conversations a Device can see
 
 - **Status only** is the default. Show the authenticated Host, workspace, supported features and connectivity. Return no Conversation or Run identifiers, counts, titles, messages, previews, prompts, notifications, attachments or shell inventory. A terminal-only Device gains only its own shells (§5).
-- **Workspace chat** is the visibility boundary. `chat` covers all of the Owner's past and future Conversations in the exact paired workspace, including Self history and chats started later in the TUI. Display this scope when pairing. No per-chat ACL or additional pairing per Conversation. A restricted execution policy may limit sending without hiding readable history.
-- Apply the same scope to list, lookup, mark-read, streams, attachments and linked summaries. Recheck the destination before disclosing referenced content. A link cannot reveal another workspace, private Run mail or native transcripts. Action permissions alone cannot reveal hidden chats. Return the same result for an invisible ID and a missing one.
+- **Read-only progress** uses `read`. Show the Owner's past and future Conversations and saved Runs in the exact paired workspace, including Self history and work started later in the TUI. Display this scope when pairing. Allow listing, history, streams, visible attachments and result summaries. Reading alone cannot send, start, mark read, decide, approve, stop, wake an agent or attach to a PTY.
+- **Workspace chat** adds sending to an eligible Conversation. `chat` implies `read`, so existing chat examples need no extra flag. `create` still requires `chat`. A Session may be readable even when its execution policy prevents a send.
+- Apply scope checks to every resource and linked result. Links never expose other workspaces, private Run mail or native transcripts. Action permissions alone confer no visibility. Return the same result for invisible and missing IDs.
 
 | Public resource in one workspace | Behavior and authority |
 | --- | --- |
-| `GET /conversations` | List only conversations visible to this grant. Return stable IDs, summaries, unread state and allowed actions. Opening New Chat creates a local draft only. |
+| `GET /conversations` | Require `read` and filter by workspace. Return stable IDs, summaries, unread state and allowed actions. Opening New Chat creates a local draft only. |
 | `POST /conversations` | Require `chat` and `create`. Send the first message with a request ID and an allowed agent choice. Runtime binds the route and storage, creates the Conversation and queues its input atomically. |
 | `POST /conversations/{id}/messages` | Require `chat`, a visible destination and a compatible execution policy. Enqueue behind any active Turn using the same writer as the TUI. |
-| `GET /conversations/receipts/{requestId}` | Look up the original send under its grant, even before the phone knows the Conversation ID. Return the accepted Conversation and input IDs, or an unknown outcome. Never enqueue. |
-| `GET /conversations/{id}/history` and `GET /conversations/{id}/events` | Authorize observation. Page durable items by cursor and stream the active attempt. Only an explicit mark-read with `chat` advances the owner cursor. Scrolling position stays local. |
-| `POST /conversations/{id}/permissions` | Require `approval` and the current Turn, prompt ID and offered choice. Recheck policy. Reject duplicate, stale or broadened choices. A chat message cannot grant permission. |
+| `GET /conversations/receipts/{requestId}` | Require `chat`. Look up the original send under its grant, even before the phone knows the Conversation ID. Return the accepted Conversation and input IDs, or an unknown outcome. Never enqueue. |
+| `GET /conversations/{id}/history` and `GET /conversations/{id}/events` | Require `read`. Page durable items by cursor and stream the active attempt. Only an explicit mark-read with `chat` advances the owner cursor. Scrolling position stays local. |
+| `POST /conversations/{id}/permissions` | Require `read` and explicit `approval`. Match the active Turn, prompt ID and one offered choice. Consume the answer once across all views. Reject persistent escalation, mismatches and stale prompts. |
 | `POST /conversations/{id}/stop` | Require `stop` and the exact active attempt. Report requested, stale or already finished. Never stop a successor, a linked Run or a shell. |
-| `/runs/{id}` | Follow an authorized work link to its own history and addressed actions. Require the exact participant and attempt where applicable. Check decision, approval and cancellation permissions separately. |
+| `GET /runs`, `GET /runs/{id}` and Run history and event streams | Require `read` for both direct and linked access. Apply the same workspace filter as Conversation reads, including saved Runs without a Conversation link. |
+| Run actions | Require `read` plus the specific permission for each addressed action. Verify participant and attempt where applicable. A decision cannot substitute for command approval. |
 | `/terminals` | Independent shell operations only (§4). No chat or Run routing. |
 
 ### Autonomous execution
 
-The optional `--agent-policy` flag means **Use this workspace’s Agent policy**. Snapshot the workspace identity, work mode (Self or Workers), allowed vendors and maximum permission mode (`ask` or `auto`) at pairing. Display all four. Follow the selected mode and vendor limits within that ceiling. A later settings change cannot widen it. Publication and merge are never included. Ordinary `chat` can use an enforceable restricted Session but cannot borrow an existing auto-approval. Neither flag changes local defaults.
+The optional `--agent-policy` flag means **Use this workspace’s Agent policy**. Snapshot the workspace identity, work mode (Self or Workers), allowed vendors and maximum permission mode (`ask` or `auto`) at pairing. Display all four. Follow the selected mode and vendor limits within that ceiling. A later settings change cannot widen it. Publication and merge are never included. These choices leave local defaults unchanged.
+
+For ordinary `chat` without `--agent-policy`, require an adapter that can enforce `ask` for execution and writes without inheriting standing approvals. Otherwise keep read access and decline the send. A pending prompt can go to the local Owner or a Device explicitly granted `approval`. That grant answers one prompt without changing the Session policy. Neither `chat` nor `--agent-policy` alone lets a Device answer a pending prompt. Covered automatic actions continue without prompting.
 
 | User intent | Behavior within the approved scope |
 | --- | --- |
@@ -240,9 +253,10 @@ Keep [rules and schedules][fleet-conv-rfc] under `runtime/automations/`. A saved
 
 ### Recovery without a viewer
 
-1. After durable admission, Jobs wakes the Conversation process and retains a work hold until the queue is drained or explicitly held. Reconcile outstanding inputs after process exit or a missed wake. Use the existing [queue and attempt records][fleet-conv-store]. Never enqueue a replacement message.
-2. At `fleet serve` startup, request one bounded recovery pass for each served workspace with chat access. Track the Runtime instance handling writes independently of viewers. On unexpected loss during a write or pending work, coalesce a recovery request with backoff. That control request may start Runtime even with no phone connected. Normal idle retirement, HTTP reads and subscriptions never schedule recovery. If both processes stop, the next Server start or explicit local work entry resumes reconciliation.
-3. Jobs checks the existing database without creating one. Limit the scan to the verified workspace and admitted work. Skip shell-only startup. Reconstruct the approved route and storage on the Host, recheck the grant and claim eligible input atomically. Skip live attempts, hold uncertain submissions, reject revoked pending requests and surface missing launch context for owner recovery. Reconcile queued Runs by their existing keys. No replay of prompts, timers or PTY input.
+1. After durable admission, Jobs wakes the Conversation process and holds pending work until drained or held. Use the existing [queue and attempt records][fleet-conv-store]. Never enqueue a replacement message.
+2. At `fleet serve` startup, Server asks Jobs for one bounded recovery pass per served workspace with chat grants. Only Jobs inspects work records. Track writes independently of viewers. On unexpected Runtime loss with outstanding remote work, coalesce recovery with backoff. These control requests can start Runtime. Idle retirement, reads and passive subscriptions cannot trigger recovery.
+3. **Recover only grant-originated work.** Open the existing database only if present. Never scan on a shell-only launch. Match persisted remote provenance to the target and original grant. Recheck scope, route, storage and current authority at every atomic claim, including retries and subsequent iterations of the drain loop. A Conversation ID alone is insufficient. Skip live attempts, hold uncertain submissions and reject confirmed revocations. Reconcile only Runs linked to those remote inputs by their original keys.
+4. Preserve queue order. If local TUI input, an Automation or an item with unknown origin is next, stop this recovery pass for that Conversation. Never execute it, skip ahead or wake a general queue drain. Leave local work for its normal trigger and report remote input waiting behind it. Never restart timers or replay PTY input.
 
 ### Runtime integration
 
@@ -344,9 +358,9 @@ The UI owns drafts and reading position. The platform client reconciles pending 
 ### Pair one machine at a time
 
 1. **Reachability.** Run `fleet serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
-2. **One trusted page.** Open A's private HTTPS page. Opt into multi-host mode in Fleet Web. On B and C the owner explicitly allows the exact page origin of A. Keep same-origin access as the default. This setting authorizes browser requests from that origin only. It grants no Device permissions.
-3. **Add and pair.** In A's page, enter B's canonical HTTPS origin and alias. On B issue `fleet pair --page-origin https://a.example` with the actual approved origin and desired permissions. Exchange directly with B. Repeat for C. Never reuse A's token or approval on another Host.
-4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, including for observe-only clients. Bind the saved entry to that identity and check it before enabling actions. Require the expected Host and workspace on target-aware requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
+2. **Authorize the page on each target.** Open A’s HTTPS page and enable its Host picker. Separately start B and C with `fleet serve --tailscale --allow-page-origin https://a.example` using A’s actual origin. The repeatable flag defines the Server’s exact allowlist for this invocation. Without it, only same-origin access is available. The browser setting controls UI only.
+3. **Add and pair.** Enter B’s canonical HTTPS origin in A’s page. On B run `fleet pair --page-origin https://a.example --allow read` for monitoring or choose the needed capabilities. Local control must verify that the running Server allows the exact origin before creating the invitation. Omission means same-origin only. Exchange directly with B. Repeat for C. Never share credentials between Hosts.
+4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, even for a status-only grant. Bind the saved entry to that identity and check it before enabling actions. Require the expected Host and workspace on target-aware requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
 
 Keep the existing Device pairing scope per Host, origin and workspace. Reconnecting reuses a valid pairing. Adding a different origin requires its own pairing.
 
@@ -360,17 +374,17 @@ Replace [bookmark links][fleet-workbench] and the [global credential][fleet-app]
 
 ### Browser security boundary
 
-**Trust the page explicitly.** Same-origin is the default, including for terminal and autonomous work. To keep one-page multi-host control, P3 allows those capabilities across origins only when the owner of B explicitly names A's exact approved HTTPS page origin on that invitation and opts into each powerful capability (§1). Reject `--page-origin` outside multi-host mode. A general origin allowlist is insufficient. Reject mismatches before issuing or redeeming a code. Display that compromised code on A could act as the OS user on B. Use B's own page when that trust is inappropriate. Never export credentials to Host lists, URLs, logs or diagnostics.
+**Trust the page explicitly.** Same-origin is the default, including for approval, terminal and autonomous work. To keep one-page multi-host control, P3 allows those capabilities across origins only when the owner of B explicitly names A's exact approved HTTPS page origin on that invitation and opts into each powerful capability (§1). Reject `--page-origin` unless it appears in the running target’s `--allow-page-origin` list. Enabling the picker alone grants no access. Reject mismatches before issuing or redeeming a code. Display that compromised code on A could act as the OS user on B. Use B's own page when that trust is inappropriate. Never export credentials to Host lists, URLs, logs or diagnostics.
 
-The [current server][fleet-server] enforces same-origin requests. Opt-in multi-host mode must satisfy both [Content Security Policy](https://www.w3.org/TR/CSP3/#directive-connect-src) and [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol).
+The [current server][fleet-server] enforces same-origin requests. Cross-origin requests must satisfy both [Content Security Policy](https://www.w3.org/TR/CSP3/#directive-connect-src) and [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol).
 
-- **Page policy on A.** Keep scripts and application assets same-origin. In multi-host mode restrict `connect-src` to self and HTTPS under the owner’s specific tailnet DNS suffix. Never allow all of `*.ts.net`. Within that boundary the client contacts only user-added exact origins. Accept only HTTPS origins. Reject embedded credentials, non-root paths, queries, fragments and redirects. Never derive an endpoint from an agent response or terminal output.
-- **Request policy on B.** Retain B's own Host header and workspace checks. Allow only explicitly configured HTTPS page origins for pairing, authorized observations and typed actions. Match the full origin. Reject wildcard, null and unapproved origins. Reject a missing Origin on cross-origin grants. Answer CORS preflight only for allowed paths, methods and headers. Use the matched origin for `Access-Control-Allow-Origin`, set `Vary: Origin` and expose `X-Fleet-Device` only when needed. Keep local administration private.
+- **Page policy on A.** Keep scripts and application assets same-origin. On pages that support the Host picker, restrict `connect-src` to self and HTTPS under the owner’s specific tailnet DNS suffix. Never allow all of `*.ts.net`. Within that boundary the client contacts only user-added exact origins. Accept only HTTPS origins. Reject embedded credentials, non-root paths, queries, fragments and redirects. Never derive an endpoint from an agent response or terminal output.
+- **Request policy on B.** Retain B's own Host header and workspace checks. Allow only explicitly configured HTTPS page origins for pairing, scoped reads and typed actions. Match the full origin. Reject wildcard, null and unapproved origins. Reject a missing Origin on cross-origin grants. Answer CORS preflight only for allowed paths, methods and headers. Use the matched origin for `Access-Control-Allow-Origin`, set `Vary: Origin` and expose `X-Fleet-Device` only when needed. Keep local administration private.
 - **Every actual request.** Use the destination's bearer token after pairing, omit ambient cookies and check permissions again before sending protected output. A preflight or tailnet connection supplies no application authority. Bind new cross-origin grants to their approved page origin. Removing that trust disables those grants and closes their streams and affected shells on that Host. Preserve unrelated same-origin grants.
 
 ### Web Push
 
-P2 retains opt-in [Web Push][fleet-push] on the serving origin. At cutover discard old server subscriptions and clear the old browser subscription on first load. After pairing, offer fresh registration for an eligible grant on that origin. Check status and visibility before each delivery. Stop on revocation. Keep notification payloads free of message bodies and credentials.
+P2 retains opt-in [Web Push][fleet-push] on the serving origin. At cutover discard old server subscriptions and clear the old browser subscription on first load. After pairing, offer fresh registration for a grant with `read` on that origin. Check status and visibility before each delivery. Stop on revocation. Keep notification payloads free of message bodies and credentials.
 
 P3 keeps the [service worker registration][fleet-inbox] and application server key local to the page origin. A's page receives push only from A. Switching to B or C never replaces A's subscription or shares its endpoint. Use live updates for other targets while connected. For background push from B, open B's own page and opt in there. No relay or shared signing keys.
 
@@ -423,7 +437,7 @@ With Server down, `fleet pair devices` and `fleet pair revoke DEVICE_ID` still w
 
 ### Stopping remote access
 
-In the foreground press Ctrl+C. For a service unit, use its service manager's stop operation. For a detached or `--managed` launch, send SIGTERM to the supervisor PID printed at startup, never to a supervised child. The [supervisor][fleet-supervisor] disables restart before signalling its Server. For an unsupervised process SIGTERM goes to Server directly.
+In the foreground press Ctrl+C. For a service unit, use its service manager. For a detached launch, `fleet pair devices` queries live local control for the launch mode and stop PID. Use the [supervisor][fleet-supervisor] PID for `--managed` and the Server PID for an unsupervised process. Verify the process identity before SIGTERM. Never suggest a cached PID or a managed child. Report offline or unknown when the target cannot be verified. A managed stop suppresses restart before signalling the child.
 
 Refuse new requests, close listeners and streams, release this instance's temporary forwarding resources and exit. Do not stop Tailscale or touch unrelated routes. Repeated signals are harmless.
 
@@ -471,13 +485,13 @@ Ship P0–P2 as one single-host workflow. Follow the source changes in §2 at ea
 | Stage | Deliverable | Acceptance |
 | --- | --- | --- |
 | P0 | Terminal Daemon | One Daemon, two shells in the same directory, separate children and snapshots, isolated stop and bounded output. |
-| P1 | Runtime integration | With Server disabled and zero Runs, retire Runtime and reattach to both shells. Verify startup election, admission and maintenance. Exercise Conversation handlers without a Run. |
+| P1 | Runtime integration | Complete P1.1–P1.3 in §2 in order. With Server disabled and zero Runs, retire Runtime and reattach to both shells. Verify startup election, admission and maintenance. Exercise Conversation handlers without a Run. |
 | P2 | Fleet Server and Web on one Host | Pair, open a fresh Conversation, send and recover its first reply. Use two shells with zero Runs. Verify automatic delegation for an authorized goal and independent cancellation. |
 | P2.1 | Real-phone resilience checks | Pass the single-host scenarios below before enabling multi-host work. |
 | P3 | Direct multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
 | P4 | Managed native panes | Use the same Daemon after passing ownership and maintenance tests. Preserve TUI behavior and structured provider I/O. |
 
-**One-time P2 cutover.** Pair every Device again. Old records lack the approved origin, policy and revision. Do not convert them or accept old bearer tokens. Clear stale push registrations and quarantine unsent drafts for manual recovery. Keep durable work and unrelated settings. Ordinary Server restarts after cutover keep valid grants. Drain live children before replacing their owner in P2 and P4. Remove superseded commands and launch paths with their replacements. No implicit adoption, fallback or parallel storage.
+**One-time P2 cutover.** Pair every Device again. To retain the [previous Observe workflow][fleet-remote], use `fleet pair --qr --allow read`. A bare pairing now shows status only. Request `approval` explicitly if needed. Old records lack the approved origin, policy and revision. Do not convert them or accept old bearer tokens. Clear stale push registrations and quarantine unsent drafts for manual recovery. Keep durable work and unrelated settings. Ordinary Server restarts after cutover keep valid grants. Drain live children before replacing their owner in P2 and P4. Remove superseded commands and launch paths with their replacements. No implicit adoption, fallback or parallel storage.
 
 ### P2.1 — single-host checks required before P3
 
@@ -492,8 +506,8 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 
 ### Additional verification
 
-- **Server CLI** — verify offline help, user-only commands, managed stop without restart, QR pairing and issuance with no listener restart. Reject retired commands, invalid flags, implicit high-risk grants and unapproved page origins before side effects. Test offline listing and revocation against simultaneous startup and renewal. No network listener may open for either operation.
-- **Dependency boundaries** — check imports and re-exports. Fail on public access to private IPC, Server execution or Run storage, domain imports of RPC handlers or schedulers, Orchestration callbacks into Conversations, and Daemon imports of Server, orchestration or the work database. Keep portable modules free of platform imports. Verify a missed post-commit wake recovers without duplicating a result.
+- **Server CLI** — verify offline help, user-only commands, verified supervisor PID, offline listing without stale PIDs, managed stop without restart, QR pairing and issuance with no listener restart. Reject retired commands, invalid flags, implicit high-risk grants and unapproved page origins before side effects. Test offline listing and revocation against simultaneous startup and renewal. No network listener may open for either operation.
+- **Dependency boundaries** — check imports and re-exports. In the target layout, production modules outside `src/runtime/` access Runtime domains only through `src/runtime/rpc/client.ts`. Track remaining callers through the staged cutover and reject new bypasses. Fail on public access to private IPC, Server execution or Run storage, domain imports of RPC handlers or schedulers, Orchestration callbacks into Conversations, and Daemon imports of Server, orchestration or the work database. Keep portable modules free of platform imports. Verify a missed post-commit wake recovers without duplicating a result.
 - **Platform clients (P2)** — exercise portable policies without a DOM using a fake clock and transport. Run [Web regressions][fleet-web-tests] against browser wiring. Race foreground signals with a stale stream. Verify one active subscription per view, no duplicate chat submission, no replayed keys and no stop on disposal.
 - **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
@@ -501,11 +515,12 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 - **Managed panes** — race reserve, spawn and bind with Runtime exit. Interrupt the TUI stream while resizing and verify attach-only recovery with one writer. Lose or delay an exit past a new attempt. Confirm exact cleanup and checkout retention. Block competing launches and maintenance after Daemon death with an unresolved child.
 - **Remote Conversations** — extend [Runtime coverage][fleet-conv-tests] and `tests/conversations.test.ts`. Lose a first receipt and race duplicate sends. Verify one input and zero Runs. Reject changed content. Reuse the same client ID across two grants without collision and across renewal without duplication. Race local and remote sends. Link two Runs, lose the delegation response and reject stale stops.
 - **Agent autonomy** — compare TUI and trusted phone on the same goal and policy. Require zero extra remote confirmations for an in-scope edit, test, repair and delegated review. Race distinct proposals and retry the same input after a crash. At most one automatic Run may result. Verify many Tasks inside it. An ambiguous destination asks once. Present one native prompt to both views and accept one answer. Keep shell and publication permissions independent.
-- **Remote authority** — verify a narrower grant cannot acquire local auto-approval. Race revocation with claim, submission and a prompt. Verify no unauthorized launch, replay, approval or cancellation of submitted work.
-- **Visibility and recovery** — hide all private content under a default pairing. Open a TUI Conversation after pairing and continue it from a chat-enabled phone. Isolate workspaces. Crash after commit but before wake and recover once with no viewers. Hold uncertain attempts. Leave a passive tab open across multiple idle intervals and verify zero launches, locks or timer activations. Detect a later local Runtime and resume the cursor.
+- **Remote authority** — under `--allow-all`, send a message that raises a tool prompt. Verify the same Device cannot answer it or inherit auto-approval. With explicit `approval`, accept one answer and reject reuse. Race revocation with claim, submission and a prompt. Ensure no unauthorized launch or cancellation of submitted work.
+- **Read-only access** — hide private content by default. With `read`, follow a TUI Conversation and saved Run directly and by link. Deny write operations and verify no read-cursor movement or Agent wake. With `chat`, continue the same Conversation. Isolate workspaces.
+- **Remote recovery** — crash after commit before wake and recover once without viewers. Mix local and remote inputs in both orders. Stop at the first local item even after a successful remote claim. Local-only startup executes nothing. Hold uncertain attempts. An idle tab must never launch Runtime or activate timers. Detect a later Runtime and resume from the cursor.
 - **Web Push** — opt in again at cutover. While viewing B from A, retain A's key and subscription. Verify no push from B via A. Suppress delivery after revocation and retry passive result delivery without another execution.
 - **Independent shells** — with only terminal access and no agent login, list, create, attach and stop two shells. The [orchestration database][fleet-store] stays absent on a fresh profile. A first chat afterwards works normally. Confirm the terminal API cannot target a native pane and chat access cannot open a shell.
-- **Multi-host browser** — use three HTTPS origins. Test allowed and denied preflight, actual requests, pairing, event streams and expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. With colliding Device, Conversation, Run and terminal IDs, prove that credentials, drafts, receipts and keystrokes for B never reach C.
+- **Multi-host browser** — use three HTTPS origins. Test absent, repeated and removed `--allow-page-origin` values. Reject an unlisted `--page-origin` before invitation creation even when the picker is enabled. Test allowed and denied preflight, actual requests, pairing, event streams and expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. With colliding Device, Conversation, Run and terminal IDs, prove that credentials, drafts, receipts and keystrokes for B never reach C.
 - **End to end** — load the page on A. With no A-to-B, A-to-C or B-to-C connectivity, create two shells on B alongside an agent. Switch to C with a colliding terminal label and delay B’s response. Verify input, output and drafts remain scoped. Disconnect B, keep using C, reconnect B and verify the original children. Revoke B and confirm A and C are unaffected. Take A offline and exercise C from the loaded page. Check reload behavior separately.
 
 Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [current CLI guide][fleet-remote] for deployed behavior.
