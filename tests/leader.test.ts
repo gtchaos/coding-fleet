@@ -1447,7 +1447,7 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
   s.type('/new\r')
   assert.doesNotMatch(await s.see('Ask a question'), /TEAM \(Tab switch/)
   assert.equal(r.call('list').length, 1)
-  s.type('another question\r')
+  s.type('@leader another question\r')
   await s.see('❯ another question')
   const name = fs.readdirSync(path.join(r.cwd, '.git/fleet-node')).find((n) => n.startsWith('run-'))!
   await dispatch(name)

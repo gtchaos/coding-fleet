@@ -1447,12 +1447,18 @@ for (const width of [60, 120])
     const r = repo(t)
     r.stub(
       'codex',
-      [
-        "if(process.argv[2]==='app-server') process.exit(1)",
-        "console.log(JSON.stringify({type:'thread.started',thread_id:'" + sid + "'}))",
-        "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'**检查完成**'}}))",
-        "console.log(JSON.stringify({type:'turn.completed'}))",
-      ].join('\n'),
+      `
+      const send=m=>console.log(JSON.stringify(m))
+      require('readline').createInterface({input:process.stdin}).on('line',line=>{
+        const {id,method}=JSON.parse(line)
+        if(method==='initialize') return send({id,result:{}})
+        if(method==='thread/start') return send({id,result:{thread:{id:'${sid}'}}})
+        if(method!=='turn/start') return
+        send({id,result:{turn:{id:'t',status:'inProgress'}}})
+        send({method:'item/completed',params:{turnId:'t',item:{type:'agentMessage',text:'**检查完成**'}}})
+        send({method:'turn/completed',params:{turn:{id:'t',status:'completed'}}})
+      })
+    `,
     )
     const s = openScreen('node "' + cli + '" --permissions auto', width, 16, {
       cwd: r.cwd,
@@ -1968,7 +1974,7 @@ test('local shell streams into chat, recalls commands and never sends them to th
   s.type('\r')
   await s.see('$ !cat local.txt')
   assert.equal(s.text().match(/LOCAL_OUTPUT_只在本地/g)?.length, 1)
-  s.type('\x03normal request\r')
+  s.type('\x03@leader normal request\r')
   // The live activity preview can contain the same words before the reply is committed.
   const done = await s.see(/^\s*ordinary reply\s*$/m)
   assert.match(done, /LOCAL_OUTPUT_只在本地[\s\S]*❯ normal request/)
