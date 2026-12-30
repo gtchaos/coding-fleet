@@ -1,3 +1,4 @@
+import { type RemoteSource, readSource, encodedSource, sameGrant } from '../grants/source.ts'
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
 import { checkResultTarget, deliverReports, recordReport, reportAllowed } from './automation-reports.ts'
 import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
@@ -135,7 +136,7 @@ const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','r
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind IN ('reply','report') OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,tick.slot,tick.detail AS tick_detail,schedule.base AS check_base,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
+const timeline = `SELECT i.id,i.request_id,i.remote_source,i.kind,i.automation_id,rule.revoked,tick.slot,tick.detail AS tick_detail,schedule.base AS check_base,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
@@ -204,6 +205,7 @@ function itemTime(value: unknown) {
 }
 
 export interface WorkOrigin {
+  remote?: RemoteSource
   scope: string
   owner: string
   conversation: string
@@ -214,16 +216,19 @@ export interface WorkOrigin {
 
 // What a request key already created. A key stays spent after a restore removed
 // its item, so a late retry cannot send the same thing a second time.
-function spent(db: DatabaseSync, owner: string, request: string) {
+function spent(db: DatabaseSync, owner: string, request: string, remote?: RemoteSource) {
+  encodedSource(request, remote)
   need(
     !db.prepare('SELECT 1 FROM retired_chat_requests WHERE caller=? AND request_id=?').get(owner, request),
     'Request removed by a restore',
   )
-  return db
+  const prior = db
     .prepare(
-      'SELECT id,conversation_id,kind,body,run_id,message_id,image_count,automation_id FROM conversation_items WHERE caller=? AND request_id=?',
+      'SELECT id,conversation_id,kind,body,run_id,message_id,image_count,automation_id,remote_source FROM conversation_items WHERE caller=? AND request_id=?',
     )
     .get(owner, request)
+  if (prior) need(sameGrant(readSource(request, prior.remote_source), remote), 'Request changed')
+  return prior
 }
 
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false, folder = scope) {
@@ -253,7 +258,7 @@ function executionChat(db: DatabaseSync, conversation: string, fresh: boolean) {
 export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, state?: import('../../types.ts').NewRun) {
   const { scope, owner, conversation, request, automation } = origin
   const source = access(db, scope, owner, conversation, true)
-  need(!spent(db, owner, request), 'Request changed')
+  need(!spent(db, owner, request, origin.remote), 'Request changed')
   let target = conversation
   if (automation) {
     need(state, 'Missing work state')
@@ -275,8 +280,16 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, stat
     target = executionChat(db, conversation, rule.destination === 'new')
   }
   const item = generateId('item')
-  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id,automation_id)
- VALUES(?,?,'work','',?,?,?,?)`).run(item, target, owner, request, run, automation?.id ?? null)
+  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id,automation_id,remote_source)
+ VALUES(?,?,'work','',?,?,?,?,?)`).run(
+    item,
+    target,
+    owner,
+    request,
+    run,
+    automation?.id ?? null,
+    encodedSource(request, origin.remote),
+  )
   if (automation?.tick) {
     const { generation, slot } = automation.tick
     need(
@@ -383,7 +396,7 @@ export function checkFollowUp(db: DatabaseSync, target: FollowUp, run: string, r
   need(target.run === run, 'Work item changed')
   linkedRun(db, target)
   const { owner, scope, conversation, request } = target
-  const prior = spent(db, owner, request)
+  const prior = spent(db, owner, request, target.remote)
   // A repair started from the CLI already has the same per-head mailbox
   // receipt, but no chat pointer. Recheck access and let send verify the replay.
   if (prior || (replay && !target.repair))
@@ -396,13 +409,14 @@ export function checkFollowUp(db: DatabaseSync, target: FollowUp, run: string, r
 
 export function recordFollowUp(db: DatabaseSync, target: FollowUp, run: string, message: string) {
   checkFollowUp(db, target, run)
-  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,message_id)
-    VALUES(?,?,'follow','',?,?,?)`).run(
+  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,message_id,remote_source)
+    VALUES(?,?,'follow','',?,?,?,?)`).run(
     generateId('follow'),
     target.conversation,
     target.owner,
     target.request,
     message,
+    encodedSource(target.request, target.remote),
   )
 }
 
@@ -412,6 +426,7 @@ export function conversations(
   ws: ReturnType<typeof workspace>,
   owner: string,
   native?: { route: string; storage: string },
+  authority?: { remoteOnly?: boolean; check(source: RemoteSource): 'allowed' | 'denied' | 'unavailable' },
 ) {
   need(text(owner), 'Missing conversation owner')
   const route = native?.route ?? null
@@ -441,13 +456,19 @@ export function conversations(
     }
   }
 
-  function origin(conversation: string, request: string, base: string, automation?: WorkTrigger): WorkOrigin {
+  function origin(
+    conversation: string,
+    request: string,
+    base: string,
+    automation?: WorkTrigger,
+    remote?: RemoteSource,
+  ): WorkOrigin {
     checkWorkspace()
     need(ws.repository && text(base), 'Work requires a committed Git base')
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     const found = query((db) => {
       access(db, scope, owner, conversation)
-      const prior = spent(db, owner, request)
+      const prior = spent(db, owner, request, remote)
       if (prior) {
         need(
           prior.kind === 'work' &&
@@ -464,7 +485,15 @@ export function conversations(
       return true
     })
     need(found, 'Unknown conversation')
-    return { scope, owner, conversation, request, base, ...(automation ? { automation } : {}) }
+    return {
+      scope,
+      owner,
+      conversation,
+      request,
+      base,
+      ...(remote ? { remote } : {}),
+      ...(automation ? { automation } : {}),
+    }
   }
 
   // Poll only the links and revisions. Never load a Run's mail or past attempts for progress.
@@ -524,16 +553,16 @@ export function conversations(
     })!
   }
 
-  function follow(conversation: string, run: string, request: string) {
+  function follow(conversation: string, run: string, request: string, remote?: RemoteSource) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
-    const target = { scope, owner, conversation, run, request }
+    const target = { scope, owner, conversation, run, request, ...(remote ? { remote } : {}) }
     const name = query((db) => linkedRun(db, target))
     need(name, 'Unknown work item')
     return { target, name }
   }
 
-  function send({ conversation, request, body, images = [], options }: Send) {
+  function send({ conversation, request, body, images = [], options }: Send, remote?: RemoteSource) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     need(
@@ -551,7 +580,7 @@ export function conversations(
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
-      const prior = spent(db, owner, request)
+      const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)
         const saved = recipient(db, id, false)
@@ -591,8 +620,17 @@ export function conversations(
         ).run(id, scope, owner, route, storage, permissions, timeout, workMode)
       } else recipient(db, id)
       const input = generateId('input')
-      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count)
-        VALUES(?,?,?,?,?,?,?)`).run(input, id, kind, body, owner, request, receipt.length)
+      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count,remote_source)
+        VALUES(?,?,?,?,?,?,?,?)`).run(
+        input,
+        id,
+        kind,
+        body,
+        owner,
+        request,
+        receipt.length,
+        encodedSource(request, remote),
+      )
       if (receipt.length) {
         const insert = db.prepare(
           'INSERT INTO conversation_images(item_id,position,marker,mime_type,digest,data) VALUES(?,?,?,?,?,?)',
@@ -782,10 +820,18 @@ export function conversations(
         ORDER BY i.sequence LIMIT 1`)
         .get(conversation)
       if (!item) return
+      const remote = readSource(item.request_id, item.remote_source)
+      if (!remote && authority?.remoteOnly) return
+      const permission = remote ? (authority?.check(remote) ?? 'unavailable') : 'allowed'
+      if (permission === 'unavailable') return
       const attempt = generateId('attempt')
       db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
         VALUES(?,?,?,?,?,'claimed')`).run(attempt, conversation, item.id, process.pid, new Date().toISOString())
       db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
+      if (permission === 'denied') {
+        move(db, { conversation, attempt }, 'claimed', 'abandoned', process.pid)
+        return
+      }
       const source =
         item.kind === 'result'
           ? { run: String(item.run_id), audit: String(item.audit_id) }
@@ -856,6 +902,14 @@ export function conversations(
 
   function releaseClaim(db: DatabaseSync, turn: Turn, controller = process.pid) {
     const input = move(db, turn, 'claimed', 'released', controller)
+    if (authority) {
+      const row = db.prepare('SELECT request_id,remote_source FROM conversation_items WHERE id=?').get(input)!
+      const remote = readSource(row.request_id, row.remote_source)
+      if (remote && authority.check(remote) === 'denied') {
+        db.prepare("UPDATE conversation_attempts SET phase='abandoned' WHERE id=?").run(turn.attempt)
+        return
+      }
+    }
     const restored = db
       .prepare('UPDATE conversation_items SET attempt_id=NULL WHERE id=? AND attempt_id=?')
       .run(input, turn.attempt)
@@ -1217,6 +1271,16 @@ export function conversations(
           .get(scope, folder, owner),
       )
     },
+    receipt(request: string, remote: RemoteSource) {
+      checkWorkspace()
+      return query((db) => {
+        const row = spent(db, owner, request, remote)
+        if (!row || (row.kind !== 'send' && row.kind !== 'first')) return
+        const conversation = String(row.conversation_id)
+        chatAccess(db, conversation)
+        return { conversation, input: String(row.id) }
+      })
+    },
     binding(conversation: unknown) {
       checkWorkspace()
       need(text(conversation), 'Unknown conversation')
@@ -1252,10 +1316,14 @@ export function conversations(
       transaction((db) => {
         const input = advance(db, turn, 'claimed', 'submitting')
         const item = db
-          .prepare(`SELECT kind,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`)
+          .prepare(
+            `SELECT kind,i.remote_source,i.request_id,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`,
+          )
           .get(input)
         if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
         need(item?.eligible, 'Work input removed or stale')
+        const remote = readSource(item.request_id, item.remote_source)
+        need(remote ? authority?.check(remote) === 'allowed' : !authority?.remoteOnly, 'Remote access unavailable')
         // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
           if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')

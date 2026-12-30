@@ -1626,3 +1626,52 @@ test('git init keeps folder messages accessible without granting any Run authori
   chat.send({ conversation, request: 'next', body: 'Continue' })
   assert.equal(chat.claim(conversation)?.body, first.body)
 })
+
+test('remote input and receipt share one grant across rotations and never acquire local authority', async (t) => {
+  const { ws, chat } = setup(t)
+  const { requestKey, sourceOf, checkSource } = await import('../src/store/grants/source.ts')
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const repo = grantRepository()
+  const origin = 'https://test.example'
+  const target = { host: repo.initialize(), workspace: 'a'.repeat(64), origin, page: origin }
+  const { grant, token } = repo.issue(target, ['chat', 'create'])
+  const source = sourceOf(grant)
+  const id = crypto.randomUUID(),
+    request = requestKey(source, id)
+  const message = { ...first, request }
+  assert.throws(() => chat.send(message), /Missing remote source/)
+  const receipt = chat.send(message, source)
+  assert.deepEqual(chat.receipt(request, source), receipt)
+  assert.equal(chat.claim(receipt.conversation), undefined)
+  const fresh = sourceOf(repo.renew(grant, token).grant)
+  assert.equal(requestKey(fresh, id), request)
+  assert.deepEqual(chat.send(message, fresh), receipt)
+  assert.throws(() => chat.send({ ...message, body: 'other' }, fresh), /Request changed/)
+  const other = sourceOf(repo.issue(target, ['chat', 'create']).grant)
+  assert.notEqual(requestKey(other, id), request)
+  assert.throws(() => chat.receipt(request, other), /Request changed/)
+  assert.equal(chat.receipt(requestKey(other, id), other), undefined)
+  const host = conversations(ws, 'owner', undefined, { remoteOnly: true, check: (s) => checkSource(repo, s) })
+  const local = chat.send({ conversation: receipt.conversation, request: 'local', body: 'local' })
+  const later = chat.send(
+    { conversation: receipt.conversation, request: requestKey(other, crypto.randomUUID()), body: 'later' },
+    other,
+  )
+  const turn = host.claim(receipt.conversation)!
+  repo.revoke(source.id)
+  assert.throws(() => host.submitting(turn), /Remote access unavailable/)
+  host.release(turn)
+  assert.equal(host.claim(receipt.conversation), undefined)
+  const next = chat.claim(receipt.conversation)!
+  assert.equal(next.input, local.input)
+  chat.submitting(next)
+  chat.accepted(next)
+  chat.settle(next, 'done')
+  assert.equal(host.claim(receipt.conversation)?.input, later.input)
+  const saved = query(
+    (db) => db.prepare('SELECT remote_source FROM conversation_items WHERE id=?').get(receipt.input)?.remote_source,
+  )
+  assert.deepEqual(JSON.parse(String(saved)), source)
+  transaction((db) => db.prepare('UPDATE conversation_items SET remote_source=NULL WHERE id=?').run(receipt.input))
+  assert.throws(() => chat.receipt(request, source), /Missing remote source/)
+})
