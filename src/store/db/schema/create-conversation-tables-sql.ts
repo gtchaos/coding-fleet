@@ -25,7 +25,7 @@ CREATE TABLE conversation_items (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question')),
+  kind TEXT NOT NULL CHECK(kind IN ('first','send','reply','work','follow','question','result')),
   -- Deletion removes the destination, not the caller's spent request key.
   message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
   run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE SET NULL,
@@ -38,16 +38,28 @@ CREATE TABLE conversation_items (
   UNIQUE(conversation_id,id),
   FOREIGN KEY(conversation_id,caller) REFERENCES conversations(id,owner),
   FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
-  CHECK((kind IN ('reply','question'))=(caller IS NULL)),
-  CHECK((kind IN ('reply','question'))=(request_id IS NULL)),
+  CHECK((kind IN ('reply','question','result'))=(caller IS NULL)),
+  CHECK((kind IN ('reply','question','result'))=(request_id IS NULL)),
   CHECK(kind!='reply' OR attempt_id IS NOT NULL),
   CHECK(kind='work' OR run_id IS NULL),
   CHECK(kind IN ('follow','question') OR message_id IS NULL),
   CHECK(kind NOT IN ('work','follow') OR attempt_id IS NULL)
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
-CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question');
+CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result');
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
+
+-- Delete the Run-owned summary with its source, not the timeline position
+-- or the record of a turn that already consumed it.
+CREATE TABLE conversation_results (
+  item_id TEXT PRIMARY KEY REFERENCES conversation_items(id),
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  audit_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  rationale TEXT,
+  passive INTEGER NOT NULL CHECK(passive IN (0,1)),
+  UNIQUE(run_id,audit_id)
+) STRICT;
 
 CREATE TABLE conversation_attempts (
   id TEXT PRIMARY KEY,

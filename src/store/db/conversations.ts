@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { Run } from '../../types.ts'
 import { need, text } from '../../governance/git.ts'
 import type { workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
@@ -29,11 +30,20 @@ const currentQuestion = `EXISTS (
   AND json_extract(r.metadata,'$.leader.state') IN ('running','idle')
   AND NOT EXISTS (SELECT 1 FROM tasks WHERE run_id=r.id)
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
-const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question')
-  AND (i.kind!='question' OR ${currentQuestion})`
-const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL))`
-const timeline = `SELECT i.id,i.kind,i.message_id,coalesce(i.run_id,m.run_id) AS run_id,coalesce(m.body,i.body) AS body
-  FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id`
+const currentResult = `EXISTS (
+  SELECT 1 FROM conversation_results x JOIN runs r ON r.id=x.run_id
+  WHERE x.item_id=i.id AND x.passive=0 AND x.audit_id=json_extract(r.metadata,'$.gated')
+  AND x.audit_id=json_extract(r.metadata,'$.audits[#-1].id')
+  AND json_extract(r.metadata,'$.audits[#-1].state')='pass'
+  AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
+const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})`
+const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result') AND ${eligible}`
+const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
+  OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
+const timeline = `SELECT i.id,i.kind,i.message_id,x.audit_id,x.passive,x.rationale,
+  coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,i.body) AS body
+  FROM conversation_items i LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
+  LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id`
 
 export interface WorkOrigin {
   scope: string
@@ -61,6 +71,45 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string) {
   access(db, scope, owner, conversation, true)
   db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id)
     VALUES(?,?,'work','',?,?,?)`).run(generateId('item'), conversation, owner, request, run)
+}
+
+// A local work request authorizes delivery of a gated commit, not publication.
+// Project only the approved objective and typed evidence, never worker mail,
+// review prose, check output or a leader's private transcript.
+export function recordWorkResult(db: DatabaseSync, run: string, state: Run) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_items'").get()) return
+  const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
+  if (!card) return
+  const audit = state.audits.at(-1)
+  need(audit && audit.id === state.gated && !audit.plan && audit.state === 'pass', 'Missing gated work result')
+  if (db.prepare('SELECT 1 FROM conversation_results WHERE run_id=? AND audit_id=?').get(run, audit.id)) return
+  const objective = db
+    .prepare(
+      `SELECT body FROM messages WHERE run_id=? AND type='objective' AND from_handle='user' AND to_handle='leader' ORDER BY sequence LIMIT 1`,
+    )
+    .get(run)
+  need(objective, 'Missing work objective')
+  const pr = state.pr?.head === audit.commit && Number.isSafeInteger(state.pr.number) ? state.pr.number : undefined
+  const body = JSON.stringify({
+    objective: objective.body,
+    outcome: 'gate_passed',
+    commit: audit.commit,
+    checksPassed: audit.checks.length,
+    pr,
+  })
+  const item = generateId('result')
+  db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body) VALUES(?,?,'result','')`).run(
+    item,
+    card.conversation_id,
+  )
+  // Do not automatically admit PR repair context until its provenance is verified.
+  const passive = state.pr || state.follow ? 1 : 0
+  // An explanation is for display only. It never enters the automatic prompt.
+  const note = state.leader?.rationale
+  const rationale = note?.audit === audit.id ? note.body : null
+  db.prepare(
+    `INSERT INTO conversation_results(item_id,run_id,audit_id,body,rationale,passive) VALUES(?,?,?,?,?,?)`,
+  ).run(item, run, audit.id, body, rationale, passive)
 }
 
 export type FollowUp = Omit<WorkOrigin, 'base'> & { run: string }
@@ -237,7 +286,11 @@ export function conversations(
       )
       db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
       const source =
-        item.kind === 'question' ? { run: String(item.run_id), question: String(item.message_id) } : undefined
+        item.kind === 'result'
+          ? { run: String(item.run_id), audit: String(item.audit_id) }
+          : item.kind === 'question'
+            ? { run: String(item.run_id), question: String(item.message_id) }
+            : undefined
       return { conversation, attempt, input: String(item.id), body: String(item.body), session, source }
     })
   }
@@ -338,19 +391,24 @@ export function conversations(
         ORDER BY i.sequence DESC LIMIT ?`)
         .all(conversation, end, limit)
         .reverse()
-        .map((row) =>
-          row.kind === 'work'
-            ? { id: String(row.id), from: 'work', run: row.run_id === null ? null : String(row.run_id) }
-            : row.kind === 'question'
-              ? {
-                  id: String(row.id),
-                  from: 'leader',
-                  run: row.run_id,
-                  question: row.message_id,
-                  body: String(row.body),
-                }
-              : { id: String(row.id), from: row.kind === 'reply' ? 'agent' : 'user', body: String(row.body) },
-        )
+        .map((row) => {
+          const id = String(row.id),
+            body = String(row.body),
+            run = row.run_id === null ? null : String(row.run_id)
+          if (row.kind === 'work') return { id, from: 'work', run }
+          if (row.kind === 'question') return { id, from: 'leader', run, question: row.message_id, body }
+          if (row.kind === 'result')
+            return {
+              id,
+              from: 'result',
+              run,
+              audit: row.audit_id,
+              body,
+              rationale: row.rationale,
+              passive: row.passive !== 0,
+            }
+          return { id, from: row.kind === 'reply' ? 'agent' : 'user', body }
+        })
     })
   }
 
@@ -370,10 +428,8 @@ export function conversations(
       transaction((db) => {
         const input = advance(db, turn, 'claimed', 'submitting')
         need(
-          !db
-            .prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND i.kind='question' AND NOT ${currentQuestion}`)
-            .get(input),
-          'Question removed or stale',
+          db.prepare(`SELECT 1 FROM conversation_items i WHERE i.id=? AND ${eligible}`).get(input),
+          'Work input removed or stale',
         )
         if (native) {
           need(text(session) && session.isWellFormed(), 'Missing session identity')

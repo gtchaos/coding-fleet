@@ -412,6 +412,30 @@ export function chatSendLeader(dir: string, body: string, { transferId, images }
   )
 }
 
+// Only an explicit explanation may accompany the gated result. Never use
+// a turn's last answer, which may contain private implementation details.
+export function explainWork(dir: string, audit: string, body: string) {
+  need(
+    text(body) && body.isWellFormed() && body.length <= 2000,
+    'Expected a one-line explanation of up to 2000 characters',
+  )
+  return edit(dir, (s) => {
+    need(actor(s) === 'leader', 'Only a running leader can explain work')
+    const latest = s.audits.at(-1)
+    need(
+      latest && !latest.plan && latest.id === audit && latest.state === 'pass',
+      'Expected the current passing code audit',
+    )
+    const previous = s.leader.rationale
+    if (previous?.audit === audit) {
+      need(previous.body === body, 'Explanation changed')
+      return
+    }
+    need(!s.leader.userStopped && !s.leader.gate && s.gated !== audit, 'Cannot explain this result')
+    s.leader.rationale = { audit, body }
+  })
+}
+
 // Unlike a worker's blocking ask, a leader leaves a question and ends
 // its turn. Bind to the attempt, not the token of a warm process.
 export function askOwner(dir: string, body: string, key: string) {
