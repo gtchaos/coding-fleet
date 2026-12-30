@@ -4,7 +4,7 @@
 
 ## 1. Decision
 
-**Fleet Server** runs on each target Host. It serves **Fleet Web** and exposes the authorized API. **Fleet Client** is shared code inside the browser or a future app. It connects directly to each Server, using Tailscale for private reachability across Hosts.
+**Fleet Server** runs on each target Host. It serves **Fleet Web** and exposes the authorized API. **Fleet Client** is the connection code shared by Fleet Web and future mobile apps. It runs inside the browser page or app shell and connects directly to each Server over the user's network. Users have no separate client to install, start or pair. The local TUI talks directly to Runtime.
 
 **Stopping remote access leaves work running.** Pressing Ctrl+C in the `fleet serve` terminal closes the Server’s listeners, disconnects clients and exits the Server. It never cancels an agent, terminates a PTY, clears a pairing or stops Runtime or the Terminal Daemon. Grant expiry and revocation remain independent of Server availability (§5–6).
 
