@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { snapshot } from '../src/store/db/backups.ts'
+import { openSnapshot, snapshot } from '../src/store/db/backups.ts'
 import { settings, update } from '../src/store/settings.ts'
 import { repo, task } from './helpers.ts'
 import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
@@ -461,4 +461,23 @@ test('a retained reader and writer recheck the profile version at every transact
     other.close()
     close()
   }
+})
+
+test('reject an old profile without checkpointing its outstanding WAL on first write', (t) => {
+  create(repo(t).tmp)
+  const file = databaseFile()
+  const wal = file + '-wal'
+  const db = new DatabaseSync(file)
+  db.exec('PRAGMA user_version=3')
+  // Reproduce a stopped host with committed changes still in the WAL.
+  const original = fs.readFileSync(file)
+  const pending = fs.readFileSync(wal)
+  db.close()
+  fs.writeFileSync(file, original)
+  fs.writeFileSync(wal, pending, { mode: 0o600 })
+  assert.throws(() => transaction(() => assert.fail('unexpected write')), /Unknown Fleet database version/)
+  assert.throws(() => query(() => assert.fail('unexpected read')), /Unknown Fleet database version/)
+  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
+  assert.ok(fs.readFileSync(file).equals(original))
+  assert.ok(fs.readFileSync(wal).equals(pending))
 })

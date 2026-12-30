@@ -61,6 +61,9 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
     previous.db.close()
     retained?.delete(mode)
   }
+  // Even a rolled-back writer can checkpoint an old WAL on close. Refuse
+  // incompatible profiles read-only first, then recheck inside the edit.
+  if (mode === 'write' && !retained?.has(mode)) withDatabase('read', () => {})
   const db =
     retained?.get(mode)?.db ?? new DatabaseSync(file, { readOnly: mode === 'read', enableForeignKeyConstraints: true })
   try {
