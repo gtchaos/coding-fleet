@@ -71,6 +71,39 @@ CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHER
 CREATE INDEX automation_history ON conversation_items(automation_id,sequence) WHERE automation_id IS NOT NULL;
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
+-- Only the active Runtime knows the caller's launch environment. A replacement
+-- must obtain a new generation before admitting a scheduled turn.
+CREATE TABLE automation_schedules (
+  automation_id TEXT PRIMARY KEY REFERENCES automations(id),
+  minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 10080),
+  precheck TEXT CHECK(precheck IS NULL OR json_valid(precheck)),
+  base TEXT,
+  generation TEXT NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+  next_at INTEGER NOT NULL,
+  CHECK((precheck IS NULL)=(base IS NULL))
+) STRICT;
+
+-- A gap is one row even after a long absence. Its first due time and slot
+-- count identify the skipped interval. Never replay an interrupted check.
+CREATE TABLE automation_occurrences (
+  automation_id TEXT NOT NULL REFERENCES automation_schedules(automation_id),
+  slot INTEGER NOT NULL,
+  slots INTEGER NOT NULL DEFAULT 1 CHECK(slots>0),
+  outcome TEXT NOT NULL CHECK(outcome IN ('checking','skipped','rejected','admitted')),
+  detail TEXT,
+  finished_at INTEGER,
+  supervision TEXT CHECK(supervision IS NULL OR json_valid(supervision)),
+  input_id TEXT UNIQUE REFERENCES conversation_items(id),
+  PRIMARY KEY(automation_id,slot),
+  CHECK(outcome!='admitted' OR input_id IS NOT NULL),
+  CHECK(input_id IS NULL OR outcome IN ('admitted','rejected')),
+  CHECK((outcome='checking')=(finished_at IS NULL))
+) STRICT;
+
+CREATE INDEX active_prechecks ON automation_occurrences(automation_id) WHERE supervision IS NOT NULL;
+CREATE INDEX last_admission ON automation_occurrences(automation_id,slot) WHERE outcome='admitted';
+
 -- Keep bytes out of history and receipt reads. Marker numbers need not be in paste order.
 CREATE TABLE conversation_images (
   item_id TEXT NOT NULL REFERENCES conversation_items(id) ON DELETE CASCADE,

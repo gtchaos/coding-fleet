@@ -81,6 +81,7 @@ export function commandHandlers(
     const ready: Partial<Record<CommandName, boolean>> = {
       mode: ui.startsConversation,
       automation: ui.thread?.workMode === 'workers' && !ui.thread.disconnected,
+      schedule: ui.thread?.workMode === 'workers' && !ui.thread.disconnected,
       work: !!ui.thread,
       follow: !!ui.thread,
       answer: !!ui.thread,

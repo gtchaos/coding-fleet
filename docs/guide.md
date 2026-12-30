@@ -29,9 +29,27 @@ In a Workers chat, enter `/automation Summarize the project structure`. Choose w
 - **This chat** queues a turn behind the current reply. Claude can use the full session. The answer appears here.
 - **New chat each time** opens a fresh Claude session for each confirmed request. It receives the instruction without the source chat's history or linked Runs. The reply stays in that new chat. Use `/resume` and match the eight characters shown after **Automation** to open it.
 
-Both choices allow project file reads. A rule cannot start a Run, edit files or publish changes. To run it, enter `/automation` in the original chat, choose the rule and review **Run once**. The default is **Cancel**. A retry of the same request returns its original destination.
+Both choices allow project file reads. The Workers turn cannot start a Run, edit files or publish changes. To run it, enter `/automation` in the original chat, choose the rule and review **Run once**. The default is **Cancel**. A retry of the same request returns its original destination.
 
 The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A submitted turn can finish. To interrupt it, open the chat where it is running and press Esc there. Restoring a snapshot disables all saved rules. Save a new rule to use it again.
+
+### Scheduled automation
+
+Save a rule in a Workers chat first. Enter `/schedule 60`, pick the rule and review **Enable timer** to run it hourly. The interval can be 1–10,080 minutes. The first turn is due one interval after confirmation. **Cancel** is selected first. Each scheduled turn can incur model charges.
+
+The local Runtime stays available after you close Fleet. In the original chat, open `/automation` to see the next due time, latest outcome and last admission. **Pause timer** prevents further scheduled turns while leaving manual runs and already queued turns available. **Revoke rule** also cancels waiting turns. To change an interval or check, revoke the rule and save a replacement.
+
+If the Runtime exits or the machine restarts, the timer shows **Offline here**. Another Fleet installation may still be running the timer. **Pause timer** stops further scheduling across installations. Choose **Resume timer** to reconnect using the current environment. Fleet recovers committed work, records missed intervals as skipped and resumes on the original cadence. It never runs a backlog of missed checks.
+
+An optional check can prevent an unnecessary model call. For example, to run only when the tracked working tree has no unstaged changes, enter
+
+```text
+/schedule 60 {"clean":["git","diff","--quiet"]}
+```
+
+Review the exact command and Git commit. Use one named array of arguments. Fleet runs the command directly in the project as your OS user, without a Fleet identity, with a 30-second timeout. **The command can modify files and access your environment.** Choose a trusted program and keep credentials out of the arguments and output. Only exit code 0 admits the scheduled turn. A failure or timeout records a skip. A changed commit blocks the checked turn. The check pins HEAD, while files in the working tree can still change. **Run once** skips this check.
+
+The prompt never includes command output. Fleet retains the latest private stdout and stderr previews per rule under `~/.coding-fleet/automation-logs/`, up to 64 KiB each. Wait for running checks to finish before restoring a snapshot.
 
 ### Team tasks
 
@@ -88,6 +106,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
+| `/schedule minutes [check JSON]` | Set a recurring timer for a saved Workers rule. |
 | `/automation [instruction]` | Save a rule for this Workers chat or a fresh chat each time. Review, run once or revoke a saved rule. |
 | `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
 | `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |

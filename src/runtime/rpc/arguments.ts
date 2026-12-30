@@ -1,3 +1,4 @@
+import type { Schedule } from '../../store/db/automation-schedules.ts'
 import type { AutomationDestination, ConversationOptions } from '../../store/db/conversations.ts'
 import type { PermissionAnswer } from '../../orchestration/live-stream.ts'
 import type { conversationBinding } from '../../orchestration/conversation.ts'
@@ -32,6 +33,8 @@ export type MailboxArgs = {
 type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
   | ({ op: 'automations' } & Bound)
+  | ({ op: 'scheduleAutomation'; automation: string; schedule: Schedule; previous?: string; vendors?: string } & Bound)
+  | ({ op: 'pauseSchedule'; automation: string; generation: string } & Bound)
   | ({ op: 'saveAutomation'; instruction: string; destination: AutomationDestination; vendors?: string } & Bound)
   | ({ op: 'runAutomation'; automation: string; request: string; vendors?: string } & Bound)
   | ({ op: 'revokeAutomation'; automation: string } & Bound)

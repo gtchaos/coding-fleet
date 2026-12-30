@@ -11,7 +11,7 @@ import type { runSession } from './run.ts'
 import type { DashboardState } from './state.ts'
 import type { pendingWork } from './work.ts'
 
-type Action = 'automation' | 'work' | 'follow' | 'answer' | 'fix'
+type Action = 'automation' | 'schedule' | 'work' | 'follow' | 'answer' | 'fix'
 type Target = { run: LinkedWork; question?: { id: string; body: string } }
 
 export function linkedCommands(
@@ -105,10 +105,11 @@ export function linkedCommands(
     }
     work.queue(async () => {
       check()
-      if (action === 'automation') {
+      if (action === 'automation' || action === 'schedule') {
         if (thread.workMode !== 'workers')
           throw Error('Use /mode workers in a blank chat with Claude, then send a message first.')
         return automationMenu(client, id, thread.title, body, {
+          scheduling: action === 'schedule',
           show,
           draw,
           confirm,
@@ -191,6 +192,7 @@ export function linkedCommands(
   }
   return {
     automation: (body: string) => choose('automation', body),
+    schedule: (body: string) => choose('schedule', body),
     work: (body: string) => choose('work', body),
     follow: (body: string) => choose('follow', body),
     answer: (body: string) => choose('answer', body),

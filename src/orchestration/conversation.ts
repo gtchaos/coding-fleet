@@ -9,7 +9,7 @@ import { autoAllow } from '../governance/approval.ts'
 import { need } from '../governance/git.ts'
 import { AutomationRevoked, conversations, SessionConflict } from '../store/db/conversations.ts'
 import { databaseFile } from '../store/db/orchestration-connection.ts'
-import type { workspace } from '../store/workspace.ts'
+import { workspaceHead, type workspace } from '../store/workspace.ts'
 import type { Attempt, Route } from '../types.ts'
 import { replyPreview, replyPreviewLimit } from './logs.ts'
 import { claimSession, sessionStorage } from './session.ts'
@@ -25,6 +25,8 @@ export class UnsupportedImages extends Error {
     super('This agent does not accept images. The message was not sent.')
   }
 }
+
+class StaleCheck extends Error {}
 
 /** The owner stopped this turn. It is over, without a reply. */
 export class TurnStopped extends Error {
@@ -317,9 +319,20 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       // Stopped before anything was sent: the agent never sees this input.
       if (stopped()) throw new TurnStopped()
       if (images.length && !live.acceptsImages) throw new UnsupportedImages()
+      // The approved check may have passed hours before this queue position.
+      if (claim.checkBase) {
+        let current = false
+        try {
+          current = workspaceHead(ws) === claim.checkBase
+        } catch {
+          /* Missing checkout also closes admission. */
+        }
+        if (!current) throw new StaleCheck()
+      }
       store.submitting(claim, live.sessionId ?? live.requestedId)
       opened(live)
     } catch (error) {
+      if (error instanceof StaleCheck) failed(conversation, () => store.rejectScheduled(claim), new TurnStopped())
       if (stopped() || error instanceof AutomationRevoked)
         failed(conversation, () => store.stop(claim, 'claimed'), new TurnStopped())
       // No prompt crossed the wire. An existing session can still answer queued text, even without resume.
@@ -479,12 +492,19 @@ export function conversationPrompt({
   body,
   source,
   automation,
+  scheduled,
 }: {
   body: string
   source?: { run: string; audit?: string }
   automation?: string
+  scheduled?: boolean
 }) {
-  if (automation) return 'Manual automation. Answer in this chat without starting work or making changes.\n' + body
+  if (automation)
+    return (
+      (scheduled ? 'Scheduled' : 'Manual') +
+      ' automation. Answer in this chat without starting work or making changes.\n' +
+      body
+    )
   if (!source) return body
   const [label, content] = source.audit
     ? ['Historical work result. Do not infer a rationale or publication.', body]

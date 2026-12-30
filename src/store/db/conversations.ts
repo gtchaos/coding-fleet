@@ -1,4 +1,5 @@
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
+import { schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
 import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
 import { imageType, type DraftImage } from '../images.ts'
@@ -24,6 +25,7 @@ export interface Automation {
   id: string
   instruction: string
   destination: AutomationDestination
+  schedule?: ScheduledRule
   latest?: { conversation: string; input: string; phase: string }
 }
 
@@ -114,12 +116,14 @@ const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','r
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind='reply' OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
-const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
+const timeline = `SELECT i.id,i.kind,i.automation_id,rule.revoked,tick.slot,tick.detail AS tick_detail,schedule.base AS check_base,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
   ) END AS markers,
   coalesce(i.run_id,m.run_id,x.run_id) AS run_id,coalesce(m.body,x.body,rule.instruction,i.body) AS body
   FROM conversation_items i LEFT JOIN automations rule ON rule.id=i.automation_id
+  LEFT JOIN automation_occurrences tick ON tick.input_id=i.id
+  LEFT JOIN automation_schedules schedule ON schedule.automation_id=tick.automation_id
   LEFT JOIN messages m ON i.kind='question' AND m.id=i.message_id
   LEFT JOIN conversation_results x ON i.kind='result' AND x.item_id=i.id
   LEFT JOIN conversation_attempts a ON a.id=i.attempt_id`
@@ -129,6 +133,7 @@ export interface ConversationItem {
   createdAt: string
   from: 'user' | 'agent' | 'work' | 'leader' | 'result' | 'automation'
   automation?: string
+  scheduled?: true
   body?: string
   images?: number[]
   proposal?: true
@@ -507,6 +512,7 @@ export function conversations(
             id: String(row.id),
             instruction: String(row.instruction),
             destination: row.destination as AutomationDestination,
+            schedule: scheduleStatus(db, String(row.id)),
             ...(row.input
               ? {
                   latest: {
@@ -551,6 +557,7 @@ export function conversations(
         db.prepare('UPDATE automations SET revoked=1 WHERE conversation_id=? AND id=?').run(conversation, id).changes,
         'Unknown automation',
       )
+      retireCheck(db, id, 'revoked', Date.now())
     })
   }
 
@@ -558,35 +565,37 @@ export function conversations(
   // the execution and delivery records, including after a lost RPC response.
   function runAutomation(conversation: string, id: string, request: string) {
     need(text(request) && request.isWellFormed(), 'Missing request ID')
-    return transaction((db) => {
-      automationTarget(db, conversation, false)
-      const rule = db
-        .prepare('SELECT destination,revoked FROM automations WHERE conversation_id=? AND id=?')
-        .get(conversation, id)
-      const prior = spent(db, owner, request)
-      if (prior) {
-        need(rule && prior.kind === 'automation' && prior.automation_id === id, 'Request changed')
-        const target = String(prior.conversation_id)
-        automationTarget(db, target, false)
-        return { conversation: target, input: String(prior.id) }
-      }
-      chatAccess(db, conversation, true)
-      need(rule && !rule.revoked, 'Unknown or revoked automation')
-      let target = conversation
-      if (rule.destination === 'new') {
-        target = generateId('conversation')
-        // Copy only the pinned execution policy. No native session, history or linked work follows.
-        db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
+    return transaction((db) => enqueueAutomation(db, conversation, id, request))
+  }
+
+  function enqueueAutomation(db: DatabaseSync, conversation: string, id: string, request: string) {
+    automationTarget(db, conversation, false)
+    const rule = db
+      .prepare('SELECT destination,revoked FROM automations WHERE conversation_id=? AND id=?')
+      .get(conversation, id)
+    const prior = spent(db, owner, request)
+    if (prior) {
+      need(rule && prior.kind === 'automation' && prior.automation_id === id, 'Request changed')
+      const target = String(prior.conversation_id)
+      automationTarget(db, target, false)
+      return { conversation: target, input: String(prior.id) }
+    }
+    chatAccess(db, conversation, true)
+    need(rule && !rule.revoked, 'Unknown or revoked automation')
+    let target = conversation
+    if (rule.destination === 'new') {
+      target = generateId('conversation')
+      // Copy only the pinned execution policy. No native session, history or linked work follows.
+      db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
           SELECT ?,workspace,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
-          target,
-          conversation,
-        )
-      }
-      const input = generateId('input')
-      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,automation_id,body,caller,request_id)
+        target,
+        conversation,
+      )
+    }
+    const input = generateId('input')
+    db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,automation_id,body,caller,request_id)
         VALUES(?,?,'automation',?,'',?,?)`).run(input, target, id, owner, request)
-      return { conversation: target, input }
-    })
+    return { conversation: target, input }
   }
 
   // An unclaimed input is a durable wake. A running turn blocks another claim
@@ -637,6 +646,8 @@ export function conversations(
         input: String(item.id),
         body: String(item.body),
         ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
+        scheduled: item.slot !== null,
+        checkBase: item.check_base ? String(item.check_base) : undefined,
         session,
         source,
         workMode,
@@ -935,8 +946,9 @@ export function conversations(
               ...item,
               from: 'automation',
               automation: String(row.automation_id),
+              ...(row.slot !== null ? { scheduled: true as const } : {}),
               body,
-              phase: phase ?? (row.revoked ? 'cancelled' : undefined),
+              phase: row.tick_detail ? String(row.tick_detail) : (phase ?? (row.revoked ? 'cancelled' : undefined)),
             }
           if (row.kind === 'work') return { ...item, from: 'work', run }
           if (row.kind === 'question')
@@ -978,6 +990,7 @@ export function conversations(
     automations,
     saveAutomation,
     runAutomation,
+    schedules: schedules(automationTarget, enqueueAutomation),
     revokeAutomation,
     images,
     rename(conversation: string, value: string) {
@@ -1041,6 +1054,18 @@ export function conversations(
           if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')
           else bindSession(db, turn, session)
         }
+      })
+    },
+    rejectScheduled(turn: Turn) {
+      transaction((db) => {
+        const input = advance(db, turn, 'claimed', 'abandoned')
+        need(
+          db
+            .prepare(`UPDATE automation_occurrences SET outcome='rejected',detail='check base changed',finished_at=?
+          WHERE input_id=? AND outcome='admitted'`)
+            .run(Date.now(), input).changes,
+          'Stale scheduled turn',
+        )
       })
     },
     // The owner stopped the turn. It ends without a reply, and its input is not sent again.

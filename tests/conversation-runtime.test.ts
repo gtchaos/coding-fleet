@@ -14,6 +14,8 @@ import path from 'node:path'
 import { testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
 import { conversationBinding, conversationHost, TurnStopped } from '../src/orchestration/conversation.ts'
+import { tick } from '../src/orchestration/automation.ts'
+import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { conversationClient } from '../src/runtime/rpc/conversation.ts'
 import { sessionChannel } from '../src/runtime/rpc/session.ts'
 import { conversations } from '../src/store/db/conversations.ts'
@@ -649,6 +651,7 @@ test('only a person at this workspace reaches a conversation', { timeout: 60000 
     })
     const agentSide = conversationClient(workspace(r.cwd))
     await assert.rejects(agentSide.answer(conversation, 'attempt', 'request', 0), /Only a user/)
+    await assert.rejects(agentSide.scheduleAutomation(conversation, 'rule', { minutes: 1 }), /Only a user/)
     await assert.rejects(agentSide.runAutomation(conversation, 'rule'), /Only a user/)
     await assert.rejects(agentSide.list(), /Only a user/)
     await assert.rejects(agentSide.send('Hi', { conversation }, 'agent'), /Only a user/)
@@ -1504,6 +1507,105 @@ test('manual automation retries deliver one labelled Workers turn and no work pr
   assert.match(sent[1], /^Manual automation\..*\nSummarize$/)
 })
 
+test('a checked scheduled prompt cannot follow a checkout change while queued', async (t) => {
+  const { ws, claude, r, turns, client } = await workersRuntime(t)
+  const host = conversationHost(ws, 'owner', claude)
+  const store = conversations(ws, 'owner', conversationBinding(claude))
+  const { conversation } = host.send({
+    request: 'initial',
+    body: 'Hello',
+    options: { workMode: 'workers', permissions: 'ask' },
+  })
+  t.after(() => host.close(conversation))
+  await host.turn(conversation)
+  const id = store.saveAutomation(conversation, 'Never send', 'current')
+  const plan = client.schedulePlan(1, { ready: ['git', 'diff', '--quiet'] })
+  const schedule = store.schedules.configure(conversation, id, plan, undefined, 0)
+  await tick({ ws, id, conversation, store, schedule, env: r.env, wake() {} }, new AbortController().signal, 60000)
+  assert.equal(store.automations(conversation)[0].schedule?.last?.outcome, 'admitted')
+  r.git(
+    r.cwd,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'new head',
+  )
+  const next = host.send({ conversation, request: 'after', body: 'Next' })
+  await assert.rejects(host.turn(conversation), TurnStopped)
+  assert.equal(store.automations(conversation)[0].schedule?.last?.detail, 'check base changed')
+  await host.turn(conversation)
+  assert.equal(host.history(conversation)?.at(-1)?.replyTo, next.input)
+  assert.doesNotMatch(fs.readFileSync(turns, 'utf8'), /Never send/)
+})
+
+test('a managed timer wakes a fresh Workers chat once and releasing it keeps manual runs available', {
+  timeout: 30000,
+}, async (t) => {
+  const { client, claude, saved, turns, ws } = await workersRuntime(t)
+  const { conversation } = await client.send('Hello', {
+    agent: claude,
+    options: { workMode: 'workers', permissions: 'ask' },
+  })
+  await until(() => saved.history(conversation)?.length === 2, 'opening reply')
+  const id = await client.saveAutomation(conversation, 'Summary', 'new')
+  const plan = client.schedulePlan(5, { ready: [process.execPath, '-e', "console.log('not the prompt')"] })
+  const status = async () => (await client.automations(conversation))[0].schedule!
+  await client.scheduleAutomation(conversation, id, plan)
+  t.after(async () => {
+    await client.revokeAutomation(conversation, id).catch(() => {})
+  })
+  const timer = await status()
+  assert.equal(timer.online, true)
+  const runtime = async () =>
+    (await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })).value as {
+      instance: string
+      busy: boolean
+    }
+  let statusBefore = await runtime()
+  for (let i = 0; statusBefore.busy && i < 100; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    statusBefore = await runtime()
+  }
+  assert.equal(statusBefore.busy, false)
+  await callRuntime({ method: 'restartIdle', workspace: ws, args: { instance: statusBefore.instance } })
+  assert.notEqual((await runtime()).instance, statusBefore.instance)
+  assert.equal((await status()).online, false)
+  await client.pauseSchedule(conversation, id, timer.generation)
+  const paused = await status()
+  assert.equal(paused.online, false)
+  assert.equal(paused.paused, true)
+  await assert.rejects(client.scheduleAutomation(conversation, id, plan, timer.generation), /Schedule changed/)
+  // Move the next slot closer while the host is off. The Runtime's actual timer drives the wake.
+  transaction((db) =>
+    db.prepare('UPDATE automation_schedules SET next_at=? WHERE automation_id=?').run(Date.now() + 2000, id),
+  )
+  await client.scheduleAutomation(conversation, id, plan, paused.generation)
+  await until(
+    () => saved.list().find((row) => row.conversation !== conversation && row.state === 'idle'),
+    'scheduled reply',
+    Boolean,
+    12000,
+  )
+  const active = await status()
+  assert.equal(active.last?.outcome, 'admitted')
+  await client.pauseSchedule(conversation, id, active.generation)
+  const receipt = await client.runAutomation(conversation, id)
+  await until(() => saved.history(receipt.conversation)?.length === 2, 'manual turn')
+  const sent = fs
+    .readFileSync(turns, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.equal(sent.length, 3)
+  assert.match(sent[1], /^Scheduled automation\..*\nSummary$/)
+  assert.match(sent[2], /^Manual automation\..*\nSummary$/)
+  assert.equal(saved.history(conversation)?.length, 2)
+})
+
 test('new chat automation retries share one receipt and distinct requests use independent sessions', async (t) => {
   const { client, claude, saved, turns } = await workersRuntime(t)
   const { conversation } = await client.send('Private original', {
@@ -1582,7 +1684,7 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   skip: !typesKeys,
   timeout: 45000,
 }, async (t) => {
-  const { r, client, claude, saved } = await workersRuntime(t)
+  const { r, client, claude, saved, ws } = await workersRuntime(t)
   const { conversation } = await client.send('Hello', {
     agent: claude,
     options: { permissions: 'ask', workMode: 'workers' },
@@ -1608,7 +1710,7 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   assert.equal(saved.history(conversation)?.length, 2)
   async function choose() {
     screen.type('/automation\r')
-    await screen.see('Manual automations')
+    await screen.see('Automations')
     screen.type('\r')
     await screen.see('Revoke rule')
   }
@@ -1624,7 +1726,41 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   screen.type('2\r')
   await screen.see('Automation report')
   await screen.see('Automation · settled')
+  screen.type('/schedule 60 {"ready":["git","diff","--quiet"]}\r')
+  await screen.see('Choose a rule to schedule')
+  screen.type('\r')
+  await screen.see('Enable scheduled turns?')
+  await screen.see('Every 60 minutes')
+  await screen.see('["git","diff","--quiet"]')
+  screen.type('2\r')
+  await screen.see('Timer enabled')
   await choose()
+  await screen.see('Pause timer')
+  screen.type('3\r')
+  await screen.see('Pause timer?')
+  screen.type('2\r')
+  await screen.see('Timer paused')
+  const [rule] = await client.automations(conversation)
+  const timer = rule.schedule!
+  assert.equal(timer.paused, true)
+  // A different installation shares this profile but has its own Runtime.
+  conversations(ws, 'owner', conversationBinding(claude)).schedules.configure(
+    conversation,
+    rule.id,
+    timer,
+    timer.generation,
+  )
+  await choose()
+  await screen.see('Another Runtime may still')
+  await screen.see('Resume timer')
+  await screen.see('Pause timer')
+  screen.type('3\r')
+  await screen.see('Pause timer?')
+  screen.type('2\r')
+  await screen.see('Timer paused')
+  assert.equal((await client.automations(conversation))[0].schedule?.paused, true)
+  await choose()
+  await screen.see('Resume timer')
   screen.type('2\r')
   await screen.see('Revoke automation?')
   screen.type('2\r')

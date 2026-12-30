@@ -59,7 +59,8 @@ function transcript(items: ConversationItem[], runs: LinkedWork[]): Block[] {
             : ''
     const held = item.phase === 'uncertain' || item.phase === 'mismatch'
     const head = automation
-      ? 'Automation · ' + (held ? 'reply unconfirmed' : (item.phase ?? 'queued'))
+      ? (item.scheduled ? 'Scheduled automation · ' : 'Automation · ') +
+        (held ? 'reply unconfirmed' : (item.phase ?? 'queued'))
       : label
         ? label +
           ' · ' +

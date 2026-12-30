@@ -6,7 +6,8 @@ import { need } from '../../governance/git.ts'
 import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
 import type { AutomationDestination, conversations, ConversationOptions } from '../../store/db/conversations.ts'
 import { checkStart, checkSandbox } from '../../agents/doctor.ts'
-import { workspace } from '../../store/workspace.ts'
+import { validateSchedule, type Schedule } from '../../store/db/automation-schedules.ts'
+import { workspace, workspaceHead } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
 import { UncertainDelivery, callRuntime } from './client.ts'
 import type { ConversationArgs } from './arguments.ts'
@@ -62,6 +63,28 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
       return (await call({ op: 'automations', conversation, storage: await storage(conversation) })) as ReturnType<
         Store['automations']
       >
+    },
+    schedulePlan(minutes: number, check?: Schedule['check']): Schedule {
+      const spec = check === undefined ? { minutes } : { minutes, check, base: workspaceHead(ws) }
+      validateSchedule(spec)
+      return spec
+    },
+    async scheduleAutomation(conversation: string, automation: string, schedule: Schedule, previous?: string) {
+      await call(
+        {
+          op: 'scheduleAutomation',
+          conversation,
+          automation,
+          schedule,
+          previous,
+          vendors,
+          storage: await storage(conversation),
+        },
+        cleanEnv(),
+      )
+    },
+    async pauseSchedule(conversation: string, automation: string, generation: string) {
+      await call({ op: 'pauseSchedule', conversation, automation, generation, storage: await storage(conversation) })
     },
     async saveAutomation(conversation: string, instruction: string, destination: AutomationDestination) {
       return (await call({
