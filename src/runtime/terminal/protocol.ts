@@ -1,5 +1,6 @@
 // Private Runtime ↔ Daemon protocol. No CLI arguments or credentials.
-export const protocolVersion = 1
+import type { GrantRef } from '../../store/grants/repository.ts'
+export const protocolVersion = 2
 export const leaseMs = 15000
 export const receiptMs = 60000
 export const maxInput = 4096
@@ -31,6 +32,7 @@ export interface Launch {
 }
 export interface Request {
   owner: string
+  grant?: GrantRef
   call: TerminalCall
   launch?: Launch
 }

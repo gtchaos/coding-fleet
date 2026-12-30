@@ -1,3 +1,6 @@
+import { grantRepository, type GrantRef } from '../../store/grants/repository.ts'
+import { scope } from '../../store/grants/devices.ts'
+import { workspace } from '../../store/workspace.ts'
 import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -41,12 +44,24 @@ function validate(call: TerminalCall) {
   }
 }
 
-export function terminal(root: string, call: TerminalCall, environment: NodeJS.ProcessEnv) {
+export function terminal(root: string, call: TerminalCall, environment: NodeJS.ProcessEnv, grant?: GrantRef) {
   validate(call)
   const cwd = fs.realpathSync(root)
   const identity = directory(cwd)
   const owner = JSON.stringify(['local', cwd, identity])
-  if (call.op !== 'create') return callDaemon({ owner, call })
+  if (grant !== undefined) {
+    const evidence = grantRepository().evidence(grant)
+    need(
+      evidence.state === 'allowed' &&
+        evidence.grant.allow.includes('terminal') &&
+        evidence.grant.revision === grant.revision &&
+        grant.workspace === scope(workspace(cwd), grant.origin),
+      'Terminal access denied',
+    )
+    const { host, workspace: boundary, origin, page, id, revision } = evidence.grant
+    grant = { host, workspace: boundary, origin, page, id, revision }
+  }
+  if (call.op !== 'create') return callDaemon({ owner, call, grant })
   const shell = environment.SHELL || '/bin/sh'
   need(path.isAbsolute(shell), 'Invalid login shell')
   fs.accessSync(shell, fs.constants.X_OK)
@@ -55,5 +70,5 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
     const value = environment[k]
     if (value !== undefined) env[k] = value
   }
-  return callDaemon({ owner, call, launch: { cwd, directory: identity, shell, env } })
+  return callDaemon({ owner, call, grant, launch: { cwd, directory: identity, shell, env } })
 }

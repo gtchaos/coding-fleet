@@ -37,7 +37,7 @@ export async function dispatch(
     need(wakeEnv && !wakeEnv.FLEET_ROLE && !wakeEnv.FLEET_TURN, 'Missing user environment')
     const { terminal } = await import('../../terminal/service.ts')
     shutdown.throwIfAborted()
-    return { value: await terminal(req.workspace.root, req.args, wakeEnv) }
+    return { value: await terminal(req.workspace.root, req.args, wakeEnv, req.grant) }
   }
   if (isRemote(req)) {
     const { remoteRequest } = await import('./runs/remote.ts')

@@ -203,3 +203,65 @@ test('an incompatible endpoint cannot receive a launch or trigger a replacement'
     release()
   }
 })
+
+test('offline grant checks isolate real shells through renewal, lost evidence and revocation', async (t) => {
+  const { cwd, env } = testFolder(t)
+  const { scope, deviceDirectory } = await import('../src/store/grants/devices.ts')
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { callDaemon } = await import('../src/runtime/terminal/client.ts')
+  const { directory } = await import('../src/runtime/terminal/directory.ts')
+  const repo = grantRepository()
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(workspace(cwd), origin) }
+  const first = repo.issue(target, ['terminal'])
+  const second = repo.issue(target, ['terminal'])
+  const read = repo.issue(target, ['read'])
+  const call = (a: TerminalCall, ref?: typeof first.grant) => terminal(cwd, a, { ...env, SHELL: '/bin/sh' }, ref)
+  const create = { op: 'create' as const, requestId: randomUUID() }
+  assert.throws(() => call(create, read.grant), /denied/)
+  assert.throws(() => call(create, { ...first.grant, workspace: 'b'.repeat(64) }), /denied/)
+  const a = await call(create, first.grant)
+  const b = await call(create, second.grant)
+  assert.equal(a.status, 'ready')
+  assert.equal(b.status, 'ready')
+  const local = async () => {
+    const l = await call({ op: 'list' })
+    assert.equal(l.status, 'list')
+    return l.items.map((i) => i.pid)
+  }
+  const targetA = { terminalId: a.terminalId, daemonEpoch: a.daemonEpoch }
+  const targetB = { terminalId: b.terminalId, daemonEpoch: b.daemonEpoch }
+  const attach = { op: 'attach' as const, ...targetA }
+  const direct = (grant: typeof first.grant) =>
+    callDaemon({ owner: JSON.stringify(['local', cwd, directory(cwd)]), grant, call: attach })
+  try {
+    assert.notEqual(a.pid, b.pid)
+    assert.deepEqual(await local(), [a.pid, b.pid])
+    await assert.rejects(call(attach), /unavailable/)
+    await assert.rejects(call(attach, second.grant), /unavailable/)
+    const writer = await call(attach, first.grant)
+    assert.equal(writer.status, 'attached')
+    const rotated = repo.renew(first.grant, first.token)
+    assert.throws(() => call(attach, first.grant), /denied/)
+    await assert.rejects(direct(first.grant), /denied/)
+    assert.deepEqual(await call(create, rotated.grant), a)
+    assert.equal((await call(attach, rotated.grant)).status, 'attached')
+    const file = path.join(deviceDirectory(), 'grants.json')
+    fs.renameSync(file, file + '.missing')
+    try {
+      await assert.rejects(direct(rotated.grant), /authorization unavailable/)
+      await wait(2200)
+      assert.deepEqual(await local(), [a.pid, b.pid])
+    } finally {
+      fs.renameSync(file + '.missing', file)
+    }
+    repo.revoke(rotated.grant.id)
+    await wait(2750)
+    assert.deepEqual(await local(), [b.pid])
+    await assert.rejects(direct(rotated.grant), /denied/)
+    assert.equal((await call({ ...targetB, op: 'attach' }, second.grant)).status, 'attached')
+  } finally {
+    await Promise.allSettled([targetA, targetB].map((h) => call({ ...h, op: 'stop' })))
+  }
+})
