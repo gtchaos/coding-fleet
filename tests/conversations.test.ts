@@ -1007,6 +1007,7 @@ test('missing image data prevents a text-only submission or snapshot', async (t)
     images: [{ index: 1, mimeType: 'image/jpeg', bytes: Uint8Array.from([255, 216, 255]) }],
   })
   transaction((db) => db.exec('DELETE FROM conversation_images'))
+  assert.throws(() => chat.send(first), /Request changed/)
   const turn = chat.claim(conversation)!
   assert.throws(() => chat.images(turn), /Incomplete conversation images/)
   chat.release(turn)

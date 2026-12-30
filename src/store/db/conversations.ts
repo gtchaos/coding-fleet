@@ -127,7 +127,7 @@ function spent(db: DatabaseSync, owner: string, request: string) {
   )
   return db
     .prepare(
-      'SELECT id,conversation_id,kind,body,run_id,message_id FROM conversation_items WHERE caller=? AND request_id=?',
+      'SELECT id,conversation_id,kind,body,run_id,message_id,image_count FROM conversation_items WHERE caller=? AND request_id=?',
     )
     .get(owner, request)
 }
@@ -305,6 +305,7 @@ export function conversations(
           prior.kind === kind &&
             prior.body === body &&
             (conversation === undefined || conversation === id) &&
+            prior.image_count === receipt.length &&
             matchesImages(db, String(prior.id), receipt),
           'Request changed',
         )
