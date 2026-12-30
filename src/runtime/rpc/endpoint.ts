@@ -10,8 +10,3 @@ export function endpoint() {
   const dir = runtimeDirectory([cli, version(), protocolVersion])
   return { dir, socket: path.join(dir, 'runtime.sock') }
 }
-
-export function agentLockFile() {
-  // Launcher and managed installations use the same native accounts.
-  return path.join(runtimeDirectory(['agents']), 'access.db')
-}

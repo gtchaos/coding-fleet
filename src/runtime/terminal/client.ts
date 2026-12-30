@@ -10,8 +10,12 @@ import { need } from '../../governance/git.ts'
 import { discover, election, terminalDirectory } from './endpoint.ts'
 import { maxFrame, protocolVersion, type Request, type Reply } from './protocol.ts'
 
+import type { NativeRequest, NativeReply } from './native.ts'
+
 type Peer = NonNullable<ReturnType<typeof discover>>
-async function exchange(owner: Peer, request: Request): Promise<Reply> {
+function exchange(owner: Peer, request: Request): Promise<Reply>
+function exchange(owner: Peer, request: { native: NativeRequest }): Promise<NativeReply>
+async function exchange(owner: Peer, request: Request | { native: NativeRequest }): Promise<Reply | NativeReply> {
   const socket = fs.lstatSync(owner.socket)
   need(socket.isSocket() && socket.uid === process.getuid?.() && !(socket.mode & 0o077), 'Unsafe terminal socket')
   const frame = JSON.stringify({ version: protocolVersion, expected: owner.epoch, request }) + '\n'
@@ -75,13 +79,7 @@ async function start(dir: string) {
 
 export async function callDaemon(request: Request): Promise<Reply> {
   const dir = terminalDirectory()
-  if (request.call.op === 'create')
-    return election(dir, async () => {
-      const available = acquire(dir, 'draining', false)
-      need(available, 'Terminal maintenance in progress')
-      available()
-      return exchange(await start(dir), request)
-    })
+  if (request.call.op === 'create') return admit(dir, async () => exchange(await start(dir), request))
   const owner = discover(dir)
   if (owner) return exchange(owner, request)
   if (request.call.op === 'list') return { status: 'list', items: [] }
@@ -103,4 +101,28 @@ export async function terminalInventory() {
     'Terminal inventory unavailable',
   )
   return { active: reply.active, present: true }
+}
+
+// Resolve the epoch before taking any Run or session lock. Only admission
+// can start a Daemon. Even a launch must reach the already reserved epoch.
+export async function nativeEpoch() {
+  const dir = terminalDirectory()
+  return admit(dir, async () => (await start(dir)).epoch)
+}
+export async function callNative(native: NativeRequest) {
+  const dir = terminalDirectory()
+  function send() {
+    const owner = discover(dir)
+    need(owner && owner.epoch === native.daemonEpoch, 'Native terminal owner unavailable')
+    return exchange(owner, { native })
+  }
+  return native.op === 'launch' ? admit(dir, send) : send()
+}
+function admit<T>(dir: string, send: () => Promise<T>) {
+  return election(dir, async () => {
+    const available = acquire(dir, 'draining', false)
+    need(available, 'Terminal maintenance in progress')
+    available()
+    return send()
+  })
 }

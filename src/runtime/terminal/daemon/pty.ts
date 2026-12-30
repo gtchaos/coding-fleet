@@ -17,7 +17,7 @@ export function launchShell({ cwd, directory: identity, shell, env }: Launch) {
 
 // The pinned Unix binding queues writes even if the child stops reading.
 // There is no drain event on IPty. Refuse before enqueue on unknown bindings.
-function canWrite(child: IPty, bytes: number) {
+export function canWrite(child: IPty, bytes: number) {
   const stream = (child as IPty & { _writeStream?: { _writeQueue?: { buffer: Buffer }[] } })._writeStream
   const queue = stream?._writeQueue
   return (

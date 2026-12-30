@@ -5,6 +5,7 @@ import { acquire } from '../../../store/lock.ts'
 import { need } from '../../../governance/git.ts'
 import { discover, terminalDirectory } from '../endpoint.ts'
 import { protocolVersion, maxFrame } from '../protocol.ts'
+import { nativePanes } from './native.ts'
 import { inventory } from './inventory.ts'
 
 export function serve() {
@@ -17,6 +18,7 @@ export function serve() {
   need(owner && owner.pid === process.pid, 'Invalid terminal owner')
   const { socket, epoch, profile, pid } = owner
   const sessions = inventory(epoch)
+  const panes = nativePanes(epoch)
   let last = performance.now()
   const server = createServer((peer) => {
     peer.setTimeout(5000, () => peer.destroy())
@@ -33,7 +35,8 @@ export function serve() {
         const { version, request, expected } = JSON.parse(raw)
         need(version === protocolVersion && expected === epoch, 'Incompatible terminal daemon')
         if (!request.inventory) last = performance.now()
-        const reply = sessions.execute(request)
+        const reply = request.native ? panes.execute(request.native) : sessions.execute(request)
+        if (reply.status === 'inventory') reply.active += panes.count()
         const frame = JSON.stringify({ ...identity, reply }) + '\n'
         need(Buffer.byteLength(frame) <= maxFrame, 'Terminal frame too large')
         peer.end(frame)
@@ -56,7 +59,7 @@ export function serve() {
   })
   // An idle daemon and a creator must agree on which process owns the profile.
   setInterval(() => {
-    if (!sessions.sweep() || performance.now() - last < 15000) return
+    if (!sessions.sweep() || !panes.sweep() || performance.now() - last < 15000) return
     const unlock = acquire(dir, 'election', false)
     if (!unlock) return
     process.once('exit', unlock)
