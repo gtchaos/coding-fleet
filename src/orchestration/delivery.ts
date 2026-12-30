@@ -3,7 +3,7 @@ import { runId } from '../store/db/runs/run-store.ts'
 import { workspace, requirePlan } from '../store/workspace.ts'
 import type { Fields, Run, Publication, PullRequest } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { github, checks } from '../integrations/github.ts'
+import { github, checks, publicationRepo } from '../integrations/github.ts'
 import { planRef, commit, git, need, text } from '../governance/git.ts'
 import { gate, requireDetached } from '../governance/audit.ts'
 import { reviewAction } from './follow-pr.ts'
@@ -21,6 +21,17 @@ interface Monitor {
 
 export function sameMonitor(current: Monitor, expected: Monitor) {
   return current.pid === expected.pid && current.startedAt === expected.startedAt
+}
+
+// Standing publication authority comes from the saved rule. Personal one-off
+// approvals remain bound to their own exact audit and target.
+export function checkRulePublication(state: Run, repo?: string) {
+  const rule = state.startRequest?.automation
+  if (!rule) return
+  need(state.autoPublish === rule.publication?.mode, 'Automation publication policy changed')
+  if (!rule.publication) return
+  need(rule.active, 'Automation publication revoked')
+  need((repo ?? publicationRepo(state.root)) === rule.publication.repo, 'Publication repository changed')
 }
 
 function checkMonitor(s: Run, monitor?: Monitor) {
@@ -42,6 +53,7 @@ function authorize(
 ): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     checkMonitor(s, monitor)
+    checkRulePublication(s, grant.repo)
     need(
       commit(s.root, planRef(s)) === grant.head &&
         s.audits.at(-1)?.id === grant.audit &&
@@ -140,6 +152,7 @@ export function delivery(
     const g = gate(dir)
     const state = read(dir)
     checkMonitor(state, monitor)
+    checkRulePublication(state)
     need(
       g.state === 'pass' && g.commit === head && state.audits.at(-1)?.id === s.audits.at(-1)?.id,
       'Require a passing gate for this commit',
@@ -167,6 +180,7 @@ export function delivery(
   }
   if (row) validate(row)
   if (create) {
+    if (s.startRequest?.automation?.publication) need(base === primary, 'Automation requires the default branch')
     if (automatic) {
       need(
         s.leader && !a.draft && base === primary && !row?.isDraft,
@@ -208,11 +222,12 @@ export function delivery(
     }
     need(remote() === head, 'Remote SHA changed')
     verify()
+    let created: string | undefined
     if (!row) {
       try {
         // Unless the caller wrote one, the PR opens with the evidence the gate just verified for this commit.
         const report = { ...deliveryReport(read(dir), head), publication: authority! }
-        client.create(base, title, a.body ?? reportMarkdown(report), a.draft)
+        created = client.create(base, title, a.body ?? reportMarkdown(report), a.draft)
       } catch (error) {
         if (!(error instanceof Error)) throw error
         // An interrupted gh request may already have committed on GitHub.
@@ -222,6 +237,13 @@ export function delivery(
     }
     row = lookup()
     validate(row)
+    // A different caller can open a PR on the same head between lookup
+    // and create. Its existence cannot substitute for our creation receipt.
+    if (automatic && !s.follow)
+      need(
+        created?.toLowerCase() === row.url.toLowerCase(),
+        'PR creation unconfirmed. Check GitHub. Automatic merge was not started.',
+      )
     need(
       row.state === 'OPEN' && row.headRefOid === head && (!a.draft || row.isDraft),
       'Verify PR state and SHA on GitHub',
@@ -245,6 +267,7 @@ export function delivery(
   }
   const start = edit(dir, (state) => {
     checkMonitor(state, monitor)
+    if (create) checkRulePublication(state, repo)
     need(
       commit(state.root, planRef(state)) === head && (!state.pr || state.pr.url === row.url),
       'Delivery changed. Refresh fleet pr.',

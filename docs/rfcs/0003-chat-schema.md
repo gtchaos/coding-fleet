@@ -8,6 +8,8 @@
 
 **Keep everything needed to execute and settle a turn in `orchestration.db`.** This revises the [two-file proposal](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8186455460). The [unread-input race](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8188932508) is a reason to put the queue and the attempt in one transaction, not to introduce a second verdict on a worker's pass.
 
+**Publication in schema v13.** Store the optional repository and publication mode on the rule. Resolve each Run through its immutable work link. Check the grant again in the transaction that claims a merge because revocation does not change the Run revision. Restoring a snapshot revokes the rule. Earlier profiles require their matching binary.
+
 **Automated work in schema v12.** The work card can reference an Automation. Commit its Run, request receipt, optional fresh destination and any timer admission in the Run creation transaction. A crash before the wake can leave one queued leader. Reuse that Run. On a passing gate, keep the result passive and use the audit result item as the version for authorized delivery.
 
 **Automation results in schema v11.** A rule may pin a second Conversation. The reply commits with one delivery record keyed by the immutable source item. A card references that source without copying its text. A missing card means delivery is pending. Recheck access on retry. Passive cards participate in history and read positions only.

@@ -6,6 +6,7 @@ import { execute } from '../agents/agents.ts'
 import { turnEnv } from '../agents/stream.ts'
 import { stateAccess } from '../agents/doctor.ts'
 import { need } from '../governance/git.ts'
+import { publicationRepo } from '../integrations/github.ts'
 import { databaseFile } from '../store/db/orchestration-connection.ts'
 import type { Automation, WorkTrigger, conversations } from '../store/db/conversations.ts'
 import type { ScheduledRule } from '../store/db/automation-schedules.ts'
@@ -22,6 +23,7 @@ export type TimerJob = {
   wake(conversation: string): void
   work?: {
     base: string
+    repo?: string
     launch(tick: { generation: string; slot: number }): Promise<void>
     wake(name: string, run: string): void
   }
@@ -42,7 +44,7 @@ export async function launchWork(
   if (prior) return prior
   const { route, storage } = store.binding(conversation)
   need(rule.work && route && storage, 'Unknown work rule')
-  checkWorkspace(ws, rule.work.base)
+  checkWorkspace(ws, rule.work.base, rule.work.publication?.repo)
   const { savedRoute } = await import('./conversation.ts')
   const agent = savedRoute(route)
   requireWorkers(agent)
@@ -57,7 +59,7 @@ export async function launchWork(
       agent,
       vendors: rule.work.vendors,
       authorize: () => checkWorkspace(ws, base),
-      automation: { id: rule.id, route, storage, tick },
+      automation: { id: rule.id, route, storage, tick, publication: rule.work.publication },
     },
   )
   const receipt = store.workReceipt(conversation, rule.id, request)
@@ -65,11 +67,12 @@ export async function launchWork(
   return receipt
 }
 
-export function checkWorkspace(ws: TimerJob['ws'], base?: string) {
+export function checkWorkspace(ws: TimerJob['ws'], base?: string, repo?: string) {
   const current = workspace(ws.root)
   need(current.root === ws.root && current.home === ws.home, 'Workspace changed')
   requireProject(current)
   need(stateAccess(ws.home) === 'ok', 'Workspace unavailable')
+  if (repo) need(publicationRepo(ws.root) === repo, 'Publication repository changed')
   if (base) need(workspaceHead(current) === base, 'Check base changed. Review a new rule.')
 }
 
@@ -109,7 +112,7 @@ export async function checkFirst(
 
 function authorize(job: TimerJob) {
   const { store, ws, conversation, id, schedule } = job
-  checkWorkspace(ws, schedule.base ?? job.work?.base)
+  checkWorkspace(ws, schedule.base ?? job.work?.base, job.work?.repo)
   const saved = store.automations(conversation).find((item) => item.id === id)?.schedule
   need(saved && !saved.paused && saved.generation === schedule.generation, 'Schedule changed')
 }

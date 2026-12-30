@@ -14,10 +14,12 @@ import { conversations, linkWork } from '../src/store/db/conversations.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { transaction } from '../src/store/db/orchestration-connection.ts'
 import { runId } from '../src/store/db/runs/run-store.ts'
-import { checks } from '../src/integrations/github.ts'
+import { checks, publicationRepo } from '../src/integrations/github.ts'
+import { launchWork } from '../src/orchestration/automation.ts'
+import { update } from '../src/store/settings.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'
-function githubRepo(t: Pick<import('node:test').TestContext, 'after'>) {
+function githubRepo(t: Pick<import('node:test').TestContext, 'after'>, initialize = true) {
   const r = repo(t)
   const bare = path.join(r.tmp, 'remote.git')
   r.git(r.cwd, 'init', '--bare', '-b', 'main', bare)
@@ -69,7 +71,7 @@ function githubRepo(t: Pick<import('node:test').TestContext, 'after'>) {
       '}else process.exit(7)',
     ].join('\n'),
   )
-  r.init()
+  if (initialize) r.init()
   const patch = (fields: object) =>
     fs.writeFileSync(r.env.PR!, JSON.stringify({ ...JSON.parse(fs.readFileSync(r.env.PR!, 'utf8')), ...fields }))
   const calls = () =>
@@ -597,6 +599,118 @@ test('PR refresh distinguishes pending review, closed and merged on the same com
   }
 })
 
+async function ruleRun(t: import('node:test').TestContext, mode: 'draft' | 'ready' | 'merge') {
+  const r = githubRepo(t, false)
+  const { PATH, PUSH } = process.env
+  Object.assign(process.env, { PATH: r.env.PATH, PUSH: r.env.PUSH })
+  t.after(() => {
+    process.env.PATH = PATH
+    if (PUSH === undefined) delete process.env.PUSH
+    else process.env.PUSH = PUSH
+  })
+  r.stub('claude', "throw Error('No model in publication tests')")
+  const ws = workspace(r.cwd)
+  const provider = 'anthropic'
+  const owner = conversations(ws, 'owner', {
+    route: JSON.stringify(['claude', null, provider, provider]),
+    storage: 'local',
+  })
+  update((p) => {
+    p.workMode = 'workers'
+  })
+  const { conversation } = owner.send({
+    request: 'opening',
+    body: 'Hello',
+    options: { workMode: 'workers', permissions: 'ask' },
+  })
+  const base = r.base
+  const publication = { repo: publicationRepo(r.cwd), mode }
+  const id = owner.saveAutomation(conversation, 'Implement', 'current', undefined, { base, publication })
+  const rule = owner.automations(conversation)[0]
+  assert.deepEqual(rule.work?.publication, publication)
+  const start = () => launchWork(owner, ws, 'owner', conversation, rule, 'once')
+  process.env.PUSH = 'other/other'
+  await assert.rejects(start(), /Push destination/)
+  process.env.PUSH = r.env.PUSH
+  const receipt = await start()
+  const { name } = receipt
+  assert.deepEqual(await start(), receipt)
+  const dir = path.join(ws.home, name)
+  const current = () => read(dir)
+  assert.equal(current().autoPublish, mode)
+  const reviewer = { tool: 'native', provider }
+  r.init({ name, reviewer, tasks: [task('api', reviewer)], singleVendorReason: 'Independent offline sessions' })
+  const head = r.develop()
+  assert.match(r.fail('pr', 'create').message, /audit|gate/i)
+  r.call('audit', '--review', r.review(head))
+  return { r, head, dir, current, revoke: () => owner.revokeAutomation(conversation, id) }
+}
+
+test('a matching PR without a creation receipt never starts an automatic merge', async (t) => {
+  const { r, current } = await ruleRun(t, 'merge')
+  r.env.LOST = '1'
+  assert.match(r.fail('pr', 'create').message, /PR creation unconfirmed/)
+  assert.equal(current().follow, undefined)
+  assert.match(r.fail('pr', 'create').message, /only follows a PR created by this Run/)
+  assert.equal(r.calls().filter((args) => args.includes('PUT')).length, 0)
+})
+
+test('revocation between a monitor snapshot and its merge claim wins', async (t) => {
+  const { dir, revoke, current, head } = await ruleRun(t, 'merge')
+  assert.throws(
+    () =>
+      edit(dir, (s) => {
+        assert.equal(s.startRequest?.automation?.active, true)
+        revoke()
+        s.follow = {
+          number: 42,
+          url,
+          repo: 'acme/example',
+          branch: 'integration',
+          base: 'main',
+          head,
+          audit: s.audits.at(-1)!.id,
+          rounds: [],
+          startRepairs: 0,
+          phase: 'merging',
+        }
+      }),
+    /merge authorization changed/,
+  )
+  assert.equal(current().follow, undefined)
+})
+
+test('a draft automation binds its publication to the audited head and cannot turn ready on retry', async (t) => {
+  const { r, dir, head, current, revoke } = await ruleRun(t, 'draft')
+  edit(dir, (s) => {
+    s.leader!.state = 'running'
+    s.leader!.attempts.push({
+      id: 'turn',
+      session: sid,
+      evidence: 'observed',
+      argv: [],
+      log: '',
+      state: 'running',
+      startedAt: new Date().toISOString(),
+    })
+  })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: current().name })
+  assert.match(r.invoke('pr', 'create').stderr, /draft PRs only/)
+  assert.equal(r.git(r.cwd, 'ls-remote', 'origin', 'refs/heads/integration'), '')
+  assert.equal(r.call('pr', 'create', '--draft').url, url)
+  assert.equal(current().pr?.head, head)
+  assert.equal(current().follow, undefined)
+  edit(dir, (s) => {
+    s.autoPublish = 'ready'
+  })
+  assert.match(r.invoke('pr', 'create').stderr, /publication policy changed/)
+  edit(dir, (s) => {
+    s.autoPublish = 'draft'
+  })
+  revoke()
+  assert.match(r.invoke('pr', 'create', '--draft').stderr, /publication revoked/)
+})
+
 for (const [mode, ready] of [
   ['draft', false],
   ['ready', true],
@@ -661,6 +775,7 @@ test('merge needs current independent approval, complete discussions and positiv
   assert.equal(decide({}), 'merge')
   assert.equal(decide({ latestOpinionatedReviews: reviewed('old').latestOpinionatedReviews }), 'review')
   assert.equal(decide({ author: { login: 'peer' } }), 'review')
+  assert.equal(decide({ author: { login: 'Peer' } }), 'review')
   assert.equal(decide({ reviewRequests: { totalCount: 1 } }), 'review')
   assert.equal(decide({ mergeStateStatus: 'BLOCKED' }), 'blocked')
   assert.equal(decide({ isDraft: true }), 'blocked')
@@ -696,6 +811,42 @@ function automated(r: ReturnType<typeof fixture>, rounds?: string[]) {
       { env: r.env, cwd: r.cwd, stdio: 'pipe', timeout: 30000 },
     )
   return { read, poll }
+}
+
+for (const ci of ['SUCCESS', 'FAILURE']) {
+  test(
+    'automation merge checks the exact reviewed commit and never takes instructions from PR feedback · ' + ci,
+    async (t) => {
+      const { r, dir, current, head } = await ruleRun(t, 'merge')
+      edit(dir, (s) => {
+        s.leader!.state = 'idle'
+        s.leader!.attempts.push({
+          id: 'leader',
+          session: sid,
+          state: 'passed',
+          startedAt: new Date().toISOString(),
+          argv: [],
+          log: '',
+        })
+        for (const item of s.mail) if (item.to === 'leader') item.status = 'processed'
+      })
+      r.env.REVIEW_DATA = JSON.stringify(reviewed(head, ci))
+      r.call('pr', 'create')
+      await until(
+        current,
+        'the monitor to settle',
+        (s) => ['merged', 'paused', 'failed'].includes(s.follow?.phase ?? ''),
+        18000,
+      )
+      const state = current()
+      assert.equal(state.follow?.phase, ci === 'SUCCESS' ? 'merged' : 'paused', state.follow?.error)
+      assert.equal(
+        state.mail.some((m) => m.kind === 'pr_feedback'),
+        false,
+      )
+      assert.equal(r.calls().filter((args) => args.includes('PUT')).length, ci === 'SUCCESS' ? 1 : 0)
+    },
+  )
 }
 
 test('opt-in publication starts a monitor, reconciles a lost merge reply and mentions the owner once', async (t) => {

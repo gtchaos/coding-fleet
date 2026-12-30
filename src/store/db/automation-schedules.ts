@@ -88,6 +88,22 @@ function skipGap(db: DatabaseSync, id: string, due: number, interval: number, no
   db.prepare('UPDATE automation_schedules SET next_at=? WHERE automation_id=?').run(due + slots * interval, id)
 }
 
+// Recovery reuses the exact Run. A subsequent turn belongs to the
+// leader's normal wake policy, even if the same rule runs again.
+export function queuedRuns(db: DatabaseSync, source: { conversation: string } | { rule: string }) {
+  const where = 'rule' in source ? 'a.id=?' : '(i.conversation_id=? OR a.conversation_id=?)'
+  const args = 'rule' in source ? [source.rule] : [source.conversation, source.conversation]
+  return db
+    .prepare(`SELECT r.name,r.id FROM conversation_items i
+ JOIN automations a ON a.id=i.automation_id JOIN runs r ON r.id=i.run_id
+ WHERE i.kind='work' AND ${where} AND a.revoked=0 AND r.history_count=0
+ AND json_extract(r.metadata,'$.leader.state')='queued'
+ AND json_array_length(r.metadata,'$.leader.attempts')=0
+ AND NOT EXISTS(SELECT 1 FROM archived_runs WHERE run_id=r.id)`)
+    .all(...args)
+    .map((r) => ({ name: String(r.name), run: String(r.id) }))
+}
+
 export function schedules(access: Access, enqueue: Enqueue) {
   function configure(conversation: string, id: string, spec: Schedule, previous?: string, now = Date.now()) {
     validateSchedule(spec)
@@ -204,13 +220,7 @@ export function schedules(access: Access, enqueue: Enqueue) {
     return (
       query((db) => {
         if (!active(db, id, generation)) return []
-        return db
-          .prepare(`SELECT r.name,r.id FROM automation_occurrences o JOIN conversation_items i ON i.id=o.input_id
-       JOIN runs r ON r.id=i.run_id WHERE o.automation_id=? AND o.outcome='admitted'
-       AND json_extract(r.metadata,'$.leader.state')='queued'
-       AND NOT EXISTS(SELECT 1 FROM archived_runs WHERE run_id=r.id)`)
-          .all(id)
-          .map((r) => ({ name: String(r.name), run: String(r.id) }))
+        return queuedRuns(db, { rule: id })
       }) ?? []
     )
   }

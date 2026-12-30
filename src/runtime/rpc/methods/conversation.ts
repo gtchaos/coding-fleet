@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
+import { publicationRepo } from '../../../integrations/github.ts'
 import { npmBuild } from '../../../paths.ts'
 import { endpoint } from '../endpoint.ts'
 import type { Socket } from 'node:net'
@@ -224,7 +225,12 @@ export async function conversationRequest(
       const vendors = allowed.sort().join(',') || undefined
       if (a.op === 'saveAutomation') {
         if (a.workBase !== undefined) need(a.workBase === workspaceHead(ws), 'Work base changed')
-        const work = a.workBase === undefined ? undefined : { base: a.workBase, vendors }
+        if (a.publication !== undefined)
+          need(
+            a.workBase && a.publication && a.publication.repo === publicationRepo(ws.root),
+            'Publication repository changed',
+          )
+        const work = a.workBase === undefined ? undefined : { base: a.workBase, vendors, publication: a.publication }
         return { value: target.saveAutomation(a.conversation, a.instruction, a.destination, a.resultChat, work) }
       }
       need(env, 'Missing caller environment')
@@ -243,7 +249,7 @@ export async function conversationRequest(
           wake(receipt.name, receipt.run)
           return { value: receipt }
         }
-        checkWorkspace(ws, rule.work.base)
+        checkWorkspace(ws, rule.work.base, rule.work.publication?.repo)
       }
       if (a.op === 'scheduleAutomation') {
         checkWorkspace(ws, a.schedule?.base)
@@ -260,6 +266,7 @@ export async function conversationRequest(
             work: rule?.work
               ? {
                   base: rule.work.base,
+                  repo: rule.work.publication?.repo,
                   wake,
                   launch: async (tick) => {
                     const receipt = await launchWork(target, ws, localOwner, a.conversation, rule, randomUUID(), tick)
@@ -415,8 +422,11 @@ export function serveConversation(request: ConversationStreamRequest, peer: Sock
   need(role === undefined && !turn, 'Only a user can watch a conversation')
   need(text(root) && text(conversation), 'Missing conversation')
   const ws = workspace(root)
-  bound(conversations(ws, localOwner), conversation, storage)
+  const store = conversations(ws, localOwner)
+  bound(store, conversation, storage)
   signal.throwIfAborted()
+  // The previous Runtime could have stopped between commit and wake.
+  for (const work of store.queuedRuns(conversation)) ensureWake(path.join(ws.home, work.name), work.run, env)
   return new Promise<RuntimeResult>((resolve, reject) => {
     const viewer: Viewer = {
       hear(update) {

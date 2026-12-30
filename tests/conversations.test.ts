@@ -121,6 +121,8 @@ test('a work rule starts one autonomous Run per request and shares only its gate
   const receipt = await start()
   assert.notEqual(receipt.conversation, conversation)
   assert.deepEqual(await start(), receipt)
+  assert.deepEqual(chat.queuedRuns(conversation), [{ name: receipt.name, run: receipt.run }])
+  assert.deepEqual(chat.queuedRuns(receipt.conversation), chat.queuedRuns(conversation))
   const dir = findRunById(selectRuns(ws), receipt.run)!
   const run = read(dir)
   assert.equal(run.permissions, 'auto')

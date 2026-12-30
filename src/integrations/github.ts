@@ -75,6 +75,12 @@ function origin(root: string, push = false) {
   return name
 }
 
+export function publicationRepo(root: string) {
+  const repo = origin(root)
+  need(origin(root, true) === repo, 'Push destination differs from origin')
+  return repo
+}
+
 // Status is advisory. Publication rechecks both URLs and the branch independently.
 export function hasGithubOrigin(root: string) {
   try {

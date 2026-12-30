@@ -33,11 +33,12 @@ CREATE TABLE automations (
   instruction TEXT NOT NULL,
   work_base TEXT,
   work_vendors TEXT,
+  work_publication TEXT CHECK(work_publication IS NULL OR (work_base IS NOT NULL AND json_valid(work_publication))),
   result_chat TEXT REFERENCES conversations(id),
   destination TEXT NOT NULL CHECK(destination IN ('current','new')),
   revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1))
 ) STRICT;
-CREATE UNIQUE INDEX active_automation ON automations(conversation_id,destination,ifnull(result_chat,''),ifnull(work_base,''),ifnull(work_vendors,''),instruction) WHERE revoked=0;
+CREATE UNIQUE INDEX active_automation ON automations(conversation_id,destination,ifnull(result_chat,''),ifnull(work_base,''),ifnull(work_vendors,''),ifnull(work_publication,''),instruction) WHERE revoked=0;
 
 -- For one text recipient the input is also its queue entry and immutable send receipt.
 -- The first send targets a blank chat; a retry targeting the resulting ID is not the same request.
