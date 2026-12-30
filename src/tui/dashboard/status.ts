@@ -27,7 +27,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   // Use the same target for the right-hand hint and F2. F2 only browses to it: the open thread stays open.
   const quietFooter = (talk: Conversation) => side.focused || !!talk.asked || talk.field.isShowingAutocomplete()
   function footerTarget() {
-    if (!ui.dir) return
+    if (ui.blank) return
     const pending = ui.data.tasks.filter(attention)
     if (pending.length) return { row: pending[0], pending: true, label: '! Needs You ' + pending.length }
     const active = sidebarRows().filter((t) => sidebarStatus(t) === 'Working')
@@ -97,7 +97,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   function mode() {
     const row = ui.row
     return !ui.dir
-      ? ui.opening === ui.navigation
+      ? ui.blank && ui.opening === ui.navigation
         ? 'Sending…'
         : ''
       : ui.changed()
@@ -124,7 +124,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   }
   function sidebarRows(): Fields[] {
     // The empty leader's onboarding hint is not an assignment.
-    const participants = ui.dir ? [...ui.data.tasks] : [{ ...ui.data.tasks[0], goal: undefined }]
+    const participants = !ui.blank ? [...ui.data.tasks] : [{ ...ui.data.tasks[0], goal: undefined }]
     const leader = participants[0]
     if (leader?.task === 'leader' && leader.state === 'idle' && run.liveFor(leader)?.streaming)
       participants[0] = { ...leader, state: 'running' }

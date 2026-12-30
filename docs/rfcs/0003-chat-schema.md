@@ -8,6 +8,8 @@
 
 **Keep everything needed to execute and settle a turn in `orchestration.db`.** This revises the [two-file proposal](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8186455460). The [unread-input race](https://github.com/gtchaos/coding-fleet/pull/240#issuecomment-8188932508) is a reason to put the queue and the attempt in one transaction, not to introduce a second verdict on a worker's pass.
 
+**Conversation settings in schema v6.** The first input pins its permission policy and timeout. Save an explicit change to the profile default in that transaction. Reject a stale default before accepting input. A title can change without changing the opening message or its receipt. Use a fresh profile and leave all older databases and snapshots untouched.
+
 **Image inputs in schema v5.** Store each image with the input in the same profile transaction. Match retries by position, marker, media type and content digest. Read bytes only for the claimed turn, outside the writer transaction. History exposes marker numbers. Profile snapshots include the images. Start with a fresh profile and reject earlier schemas without writing to them.
 
 **Implemented at [f871d0a](https://github.com/gtchaos/coding-fleet/commit/f871d0a).** [Schema v3](../../src/store/db/orchestration-connection.ts) includes [conversation tables](../../src/store/db/schema/create-conversation-tables-sql.ts) in ordinary profiles. A text input is its own receipt and queue entry. The [store](../../src/store/db/conversations.ts) records claims, complete replies, read positions and links to Runs. The tables below describe the target contract, including planned grants and events.

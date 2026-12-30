@@ -124,7 +124,7 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
     const others = row.task === 'leader' ? tasks.filter((t) => t.type && t.state === 'running').length : 0
     const pending = talk.queued
     let shortcut: [string, string] | undefined
-    if (tips && !live?.text) {
+    if (tips && !live?.text && phase !== 'queued') {
       if (tools.length > 1) shortcut = ['Ctrl+O', expanded ? 'collapse tool details' : 'expand tool details']
       else if (seconds >= 8 && interruptible && !talk.shell.running)
         shortcut =

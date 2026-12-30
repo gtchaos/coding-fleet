@@ -31,7 +31,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
 
-**Development branch:** Schema v4 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
+**Development branch:** Schema v6 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz
@@ -50,10 +50,12 @@ To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm 
 
 | In Fleet | What happens |
 | --- | --- |
+| Type a question | Start a Conversation with the selected agent. |
+| `/new Fix checkout retries` | Start a managed Run with a fresh leader. |
 | Press **←** at an empty prompt | Browse the team. Press **→** to return or **Enter** to open an agent. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
 | `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
-| `/resume` | Reopen a conversation. Managed tasks can keep running while Fleet is closed. |
+| `/resume` | Reopen a Conversation or Run. Managed tasks can keep running while Fleet is closed. |
 | `/usage` | Check [reported limits and token history](docs/guide.md#usage) for this project or across local projects. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 

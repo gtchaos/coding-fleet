@@ -8,9 +8,9 @@ Keep talking to the same teammate, retain the decisions behind a request, let se
 
 **Core architecture.** The chat agent routes. Each governed work item has one Run and [one fresh leader](0002-conversations.md#who-coordinates). Even a single developer uses a task, isolated worktree and independent review. Use [one database plus attempt logs](0003-chat-schema.md#prototype-b). Input, claims, receipts and settlement stay in orchestration. No display store participates in dispatch or a worker's pass.
 
-**Implemented** at [f871d0a](https://github.com/gtchaos/coding-fleet/commit/f871d0a): the [store](../../src/store/db/conversations.ts) and [conversation host](../../src/orchestration/conversation.ts) support Run-free text turns, read positions, several linked Runs, directed follow-ups, leader questions, gate results and [recovery](0003-chat-schema.md#source-and-scope). These are internal interfaces. The [dashboard RPC](../../src/runtime/rpc/methods/runs/dashboard.ts) still creates a Run for a new chat. A managed leader still dispatches even one developer.
+**Implemented.** The [store](../../src/store/db/conversations.ts) and [conversation host](../../src/orchestration/conversation.ts) support Run-free text turns, read positions, several linked Runs, directed follow-ups, leader questions, gate results and [recovery](0003-chat-schema.md#source-and-scope). The [TUI composer](../../src/tui/dashboard/composer.ts) starts an ordinary Conversation on the first message. Use `/new GOAL` for a separate Run. A managed leader still dispatches even one developer.
 
-**Planned**: connect Runtime and TUI to the Conversation queue, prove [Self and Workers](0002-conversations.md#who-edits) end to end, then add the capabilities below. The [exit criteria](#delivery-plan-and-exit-criteria) define acceptance, not a list of completed features.
+**Planned.** Prove [Self and Workers](0002-conversations.md#who-edits) end to end, then add the capabilities below. The [exit criteria](#delivery-plan-and-exit-criteria) define acceptance, not a list of completed features.
 
 **Bots.** A Bot is a durable identity and configuration, not a process. Give it a role, route, workspace grant and Home. Reuse the Runtime's queue, scheduler, session ownership and governance. Start with one active workspace per Bot.
 
@@ -235,7 +235,7 @@ Use [local Markdown for Bot knowledge](0001-storage.md) and the shared SQLite pr
 | `bot_document_revisions` · phase 1A | Bot ID, revision, parent, source, author and manifest digest. Approve use for a specific workspace generation, route and audience. Revert appends a revision. |
 | `bot_memory_policy` and `bot_memory_progress` · phase 2 | Source grants, route, limits, occurrence, policy version, learned head and per-Home checkpoints scoped to the workspace generation. Keep receipts and suppression references, never learned text. |
 
-[Schema v4](../../src/store/db/orchestration-connection.ts) keeps Conversations, Runs and leader history in one profile. Use a fresh profile. Refuse other versions before any data change, including on an implicit read. Keep existing profiles and snapshots with the Fleet version that created them. Recovery means [restoring a verified profile](0003-chat-schema.md#source-and-scope), not downgrading a binary. Stop admission, account for outstanding effects and surface uncertainty before resuming.
+[Schema v6](../../src/store/db/orchestration-connection.ts) keeps Conversations, Runs and leader history in one profile. Use a fresh profile. Refuse other versions before any data change, including on an implicit read. Keep existing profiles and snapshots with the Fleet version that created them. Recovery means [restoring a verified profile](0003-chat-schema.md#source-and-scope), not downgrading a binary. Stop admission, account for outstanding effects and surface uncertainty before resuming.
 
 ## Knowledge and unattended work
 

@@ -177,7 +177,7 @@ Commit the outcome and pending author notice together. Deduplicate by merge atte
 
 ## Client cutover
 
-**Implemented internally.** [Conversation turns](../../src/orchestration/conversation.ts) run without a Run. [Offline tests](../../tests/conversations.test.ts) cover separate linked Runs, directed replies, stale attempts, result delivery and recovery. This is not yet the default composer. The remaining checks concern the complete user path, not compatibility with prior releases.
+**Implemented.** [Conversation turns](../../src/orchestration/conversation.ts) run without a Run. [Offline tests](../../tests/conversations.test.ts) cover separate linked Runs, directed replies, stale attempts, result delivery and recovery. The [TUI composer](../../src/tui/dashboard/composer.ts) uses Conversations for ordinary messages and explicit Run actions for managed work. The remaining checks include delegated work from inside a Conversation and adapter qualification.
 
 | Current constraint | Proposed change and proof |
 | --- | --- |

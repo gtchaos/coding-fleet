@@ -1,3 +1,4 @@
+import { vendorList } from '../../agents/agents.ts'
 import { conversationScreen } from './conversations.ts'
 import type { conversationClient } from '../../runtime/rpc/conversation.ts'
 import type { ConversationSummary } from '../../store/db/conversations.ts'
@@ -92,7 +93,12 @@ export function runSession(
   /** Whether a participant's latest attempt is still taking steps. */
   function liveFor(row: Fields) {
     if (row.task !== 'leader' || row.userStopped) return
-    if (ui.thread) return ui.thread.stream
+    if (ui.thread) {
+      const stream = ui.thread.stream
+      if (stream?.streaming && stream.phase === 'thinking' && !stream.progress && ui.thread.queued)
+        return { ...stream, phase: 'queued' }
+      return stream
+    }
     const live = monitor.leader?.stream
     // The persisted reply can arrive before the host's final stream update.
     if (live?.turnId) {
@@ -180,6 +186,9 @@ export function runSession(
   }
   async function openConversation(saved: ConversationSummary, draft?: Conversation) {
     if (!saved.route) throw Error('Conversation has no agent')
+    const agent = savedRoute(saved.route)
+    const allowed = vendorList(ui.options.vendors)
+    if (allowed.length && !allowed.includes(agent.vendor)) throw Error('Agent outside authorized vendors')
     const origin = ui.navigation
     const thread = conversationScreen(ui, client, saved, work, draw)
     await thread.reload()
@@ -188,10 +197,11 @@ export function runSession(
       throw Error('Send or clear drafts before changing conversations')
     clearRun(draft)
     ui.dir = ''
-    setDraftAgent(savedRoute(saved.route))
+    setDraftAgent(agent)
     delete ui.options.members
     ui.thread = thread
     ui.row.goal = thread.title
+    ui.row.state = thread.queued ? 'queued' : 'idle'
     if (draft) ui.conversations.set(ui.chat, draft)
     draw()
     await thread.watch()

@@ -8,7 +8,7 @@ export interface Settings {
 }
 
 // Preferences belong to the OS profile. Opening a blank dashboard must not create a database.
-function readSettings(db: DatabaseSync): Settings {
+export function readSettings(db: DatabaseSync): Settings {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='user_settings'").get()) return {}
   const row = db.prepare('SELECT chat_permissions, notify FROM user_settings WHERE id=1').get()
   const saved: Settings = {}
@@ -29,14 +29,16 @@ export function chatPermissions() {
 }
 
 export function update(change: (current: Settings) => void) {
-  return transaction((db) => {
-    db.exec(user_settings)
-    const next = readSettings(db)
-    change(next)
-    db.prepare(`INSERT INTO user_settings(id,chat_permissions,notify) VALUES(1,?,?)
+  return transaction((db) => updateSettings(db, change))
+}
+
+export function updateSettings(db: DatabaseSync, change: (current: Settings) => void) {
+  db.exec(user_settings)
+  const next = readSettings(db)
+  change(next)
+  db.prepare(`INSERT INTO user_settings(id,chat_permissions,notify) VALUES(1,?,?)
       ON CONFLICT(id) DO UPDATE SET chat_permissions=excluded.chat_permissions,notify=excluded.notify`).run(
-      next.chatPermissions ?? null,
-      next.notify ? JSON.stringify(next.notify) : null,
-    )
-  })
+    next.chatPermissions ?? null,
+    next.notify ? JSON.stringify(next.notify) : null,
+  )
 }

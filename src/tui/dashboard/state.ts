@@ -37,7 +37,7 @@ export const emptyView = (agent?: Route): View => ({
       effort: agent?.effort ? '~' + agent.effort : '?',
       state: 'ready',
       tokens: '?',
-      goal: 'Enter a message to start a new Run',
+      goal: 'Enter a message to start a conversation',
     },
   ],
 })
@@ -113,7 +113,7 @@ export class DashboardState {
   navigation = 0
   /** Counts key presses, for work that any later key makes unwanted. */
   inputSequence = 0
-  /** The navigation a first message was sent from, until its Run opens. */
+  /** The navigation a first message was sent from, until its thread opens. */
   opening: number | undefined
   /** A native CLI has the terminal. */
   attaching = false

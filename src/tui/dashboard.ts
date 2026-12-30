@@ -145,7 +145,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const run = runSession(ui, {
     ...host,
     runtime,
-    client: conversationClient(ws),
+    client: conversationClient(ws, ui.options.vendors),
     monitor,
     panes,
     board,

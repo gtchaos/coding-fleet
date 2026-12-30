@@ -1,3 +1,4 @@
+import { conversations } from '../src/store/db/conversations.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -749,19 +750,20 @@ const running = (pid: number) => {
   }
 }
 
-test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace removes a marker', {
-  skip: !typesKeys,
-  timeout: 30000,
-}, async (t) => {
-  const r = repo(t),
-    go = path.join(r.tmp, 'go'),
-    starts = path.join(r.tmp, 'starts')
-  r.stub('codex', slowCodex(starts, go))
-  const mock = path.join(r.tmp, 'mock.mjs')
-  // Replace only Pi's native clipboard in the TUI process. Never touch the developer's clipboard.
-  fs.writeFileSync(
-    mock,
-    `
+for (const mode of ['Run', 'Conversation'])
+  test(mode + ' Ctrl+V attaches screenshots to only their own Codex turn and Backspace removes a marker', {
+    skip: !typesKeys,
+    timeout: 30000,
+  }, async (t) => {
+    const r = repo(t),
+      go = path.join(r.tmp, 'go'),
+      starts = path.join(r.tmp, 'starts')
+    r.stub('codex', slowCodex(starts, go))
+    const mock = path.join(r.tmp, 'mock.mjs')
+    // Replace only Pi's native clipboard in the TUI process. Never touch the developer's clipboard.
+    fs.writeFileSync(
+      mock,
+      `
     import {registerHooks} from 'node:module'
     const source="let reads=0; export const getNativeClipboard=()=>({getImage:async()=>++reads<=4?Buffer.from('${png}','base64'):null,getText:async()=>'literal [Image #1]'})"
     registerHooks({resolve(name,ctx,next){
@@ -769,62 +771,75 @@ test('Ctrl+V attaches screenshots to only their own Codex turn and Backspace rem
         return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(source)}
       return next(name,ctx)
     }})`,
-  )
-  const s = openScreen('node --import "' + mock + '" "' + cli + '"', 120, 24, {
-    cwd: r.cwd,
-    env: { ...r.env, TERM: 'xterm' },
+    )
+    const s = openScreen('node --import "' + mock + '" "' + cli + '"', 120, 24, {
+      cwd: r.cwd,
+      env: { ...r.env, TERM: 'xterm' },
+    })
+    t.after(() => s.child.kill())
+    await s.see('Ask a question')
+    s.type((mode === 'Run' ? '@leader ' : '') + '\x16\x16')
+    await s.see('[Image #2]')
+    s.type('\x7f')
+    await s.see(/^(?![\s\S]*Image #2)[\s\S]*\[Image #1\]/)
+    assert.deepEqual(r.call('list'), [])
+    s.type(' 对比\x16')
+    await s.see('对比[Image #2]')
+    s.type('\r')
+    await s.see('Agent permissions for new chats')
+    s.type('\x1b')
+    await s.see('对比[Image #2]')
+    s.type('\r')
+    await s.see('Enter save and send')
+    s.type('\x1b[B\r')
+    await s.see('working on it')
+    const turns = () =>
+      fs
+        .readFileSync(starts + '.inputs', 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    const [prompt, ...images] = turns()[0]
+    assert.match(prompt.text, /\[Image #1\] 对比\[Image #2\]/)
+    assert.equal(images.length, 2)
+    for (const image of images) {
+      if (mode === 'Run') {
+        assert.equal(image.type, 'localImage')
+        assert.equal(fs.readFileSync(image.path, 'base64'), png)
+        assert.equal(fs.statSync(image.path).mode & 0o077, 0)
+      } else assert.deepEqual(image, { type: 'image', url: 'data:image/png;base64,' + png })
+    }
+    if (mode === 'Run') assert.notEqual(images[0].path, images[1].path)
+    s.type('@leader\x16')
+    await s.see('@leader [Image #1]')
+    s.type('\t')
+    await s.see('You · waiting')
+    fs.writeFileSync(go, '')
+    await s.see('finished turn-2')
+    assert.equal(turns()[1].length, 2)
+    if (mode === 'Run') assert.notEqual(turns()[1][1].path, images[0].path)
+    else assert.deepEqual(turns()[1][1], images[0])
+    s.type('\x16')
+    await s.see('literal [Image #1]')
+    s.type('\r')
+    await s.see('finished turn-3')
+    assert.equal(turns()[2].length, 1)
+    s.type('\x04')
+    assert.equal(await s.exited, 0)
+    if (mode === 'Run') {
+      const state = r.call('history')
+      assert.doesNotMatch(JSON.stringify(state), new RegExp(png.slice(0, 15)))
+      assert.equal(state.mail[0].body, '[Image #1] 对比[Image #2]')
+      return
+    }
+    const chat = conversations(workspace(r.cwd), 'owner')
+    const messages = chat.history(chat.list()[0].conversation)!
+    assert.doesNotMatch(JSON.stringify(messages), new RegExp(png.slice(0, 15)))
+    assert.equal(messages[0].body, '[Image #1] 对比[Image #2]')
+    assert.deepEqual(messages[0].images, [1, 2])
+    assert.equal(chat.list().length, 1)
+    assert.deepEqual(r.call('list'), [])
   })
-  t.after(() => s.child.kill())
-  await s.see('Ask a question')
-  s.type('\x16\x16')
-  await s.see('[Image #2]')
-  s.type('\x7f')
-  await s.see(/^(?![\s\S]*Image #2)[\s\S]*\[Image #1\]/)
-  assert.deepEqual(r.call('list'), [])
-  s.type(' 对比\x16')
-  await s.see('对比[Image #2]')
-  s.type('\r')
-  await s.see('Agent permissions for new chats')
-  s.type('\x1b')
-  await s.see('对比[Image #2]')
-  s.type('\r')
-  await s.see('Enter save and send')
-  s.type('\x1b[B\r')
-  await s.see('working on it')
-  const turns = () =>
-    fs
-      .readFileSync(starts + '.inputs', 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line))
-  const [prompt, ...images] = turns()[0]
-  assert.match(prompt.text, /\[Image #1\] 对比\[Image #2\]/)
-  assert.equal(images.length, 2)
-  for (const image of images) {
-    assert.equal(image.type, 'localImage')
-    assert.equal(fs.readFileSync(image.path, 'base64'), png)
-    assert.equal(fs.statSync(image.path).mode & 0o077, 0)
-  }
-  assert.notEqual(images[0].path, images[1].path)
-  s.type('@leader\x16')
-  await s.see('@leader [Image #1]')
-  s.type('\t')
-  await s.see('You · waiting')
-  fs.writeFileSync(go, '')
-  await s.see('finished turn-2')
-  assert.equal(turns()[1].length, 2)
-  assert.notEqual(turns()[1][1].path, images[0].path)
-  s.type('\x16')
-  await s.see('literal [Image #1]')
-  s.type('\r')
-  await s.see('finished turn-3')
-  assert.equal(turns()[2].length, 1)
-  s.type('\x04')
-  assert.equal(await s.exited, 0)
-  const state = r.call('history')
-  assert.doesNotMatch(JSON.stringify(state), new RegExp(png.slice(0, 15)))
-  assert.equal(state.mail[0].body, '[Image #1] 对比[Image #2]')
-})
 
 test('a cold start keeps the first message above progress on the same row through completion', {
   skip: !typesKeys,
@@ -1054,7 +1069,7 @@ test('local shell Tab, /ps and Ctrl+C leave a live leader turn and its mailbox a
   })
   t.after(() => screen.child.kill())
   await screen.see('Ask a question')
-  screen.type('ordinary request\r')
+  screen.type('@leader ordinary request\r')
   await screen.see('working on it')
   screen.type('!printf "private_%s\\n" output; sleep 15\t')
   const draft = await screen.see('Shell · Enter run locally')
@@ -1181,7 +1196,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   const first = open()
   t.after(() => first.child.kill())
   await first.see('Ask a question')
-  first.type('build it\r')
+  first.type('@leader build it\r')
   assert.match(await first.see('working on it'), /· working on it/)
   first.type('\x04')
   assert.equal(await first.exited, 0)
@@ -1288,7 +1303,7 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('build it\r')
+  s.type('@leader build it\r')
   await s.see('working on it')
   s.type('\x04')
   await s.exited
@@ -1317,7 +1332,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('build it\r')
+  s.type('@leader build it\r')
   const first = await s.see('working on it')
   assert.match(first, /Working \((?:[1-9]\d*s · )?esc to interrupt\)/)
   const cursor = s.cursor()
@@ -1378,7 +1393,7 @@ test('attach observes the current turn and leaves its only writer running', {
   })
   t.after(() => s.child.kill())
   await s.see('Ask a question')
-  s.type('build it\r')
+  s.type('@leader build it\r')
   await s.see('working on it')
   const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
   const { owner, pid } = readManaged(dir).leader.attempts[0]
@@ -1673,7 +1688,7 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
   })
   t.after(() => s.child.kill())
   await s.see('Ask Fleet anything')
-  s.type('first\r')
+  s.type('@leader first\r')
   await s.see('Allow once')
   s.type('\x18as')
   await s.see('stop leader? y confirm / n cancel')
@@ -1783,49 +1798,63 @@ test('a session is handed over only while its leader is idle, and the answer nev
   await until(() => !running(owner) && !running(pid), 'the host and its agent to exit')
 })
 
-test('/new keeps the blank chat and draft when an earlier creation finishes late', {
-  skip: !typesKeys,
-  timeout: 30000,
-}, async (t) => {
-  const r = repo(t)
-  r.init()
-  r.stub(
-    'codex',
-    `
+for (const mode of ['Run', 'Conversation'])
+  test('/new keeps the blank chat and draft when creation finishes late for a ' + mode, {
+    skip: !typesKeys,
+    timeout: 30000,
+  }, async (t) => {
+    const r = repo(t)
+    r.init()
+    if (mode === 'Conversation') {
+      const go = path.join(r.tmp, 'go')
+      fs.writeFileSync(go, '')
+      r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
+    } else
+      r.stub(
+        'codex',
+        `
     console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
     console.log(JSON.stringify({type:'turn.completed'}))
   `,
-  )
-  const screen = openScreen(autoChat, 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
-  t.after(() => screen.child.kill())
-  await screen.see('Ask a question')
-  const db = new DatabaseSync(databaseFile())
-  try {
-    db.exec('BEGIN IMMEDIATE')
-    screen.type('start earlier work\r')
-    assert.doesNotMatch(await screen.see('Sending…'), /Queued/)
-    screen.type('/new\rkeep latest draft')
-    assert.doesNotMatch(await screen.see('keep latest draft'), /Sending…|Queued/)
-  } finally {
-    db.close()
-  }
-  const home = path.join(r.cwd, '.git/fleet-node')
-  await until(
-    () => {
-      const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
-      if (!name) return false
-      try {
-        const run = readManaged(path.join(home, name)).leader
-        return run.attempts.length === 1 && run.state === 'idle'
-      } catch {
-        return false
-      }
-    },
-    'background turn',
-    Boolean,
-    15000,
-  )
-  assert.match(await screen.see('keep latest draft'), /Ask a question/)
-  screen.type('\x03\x04')
-  assert.equal(await screen.exited, 0)
-})
+      )
+    const screen = openScreen(autoChat, 120, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+    t.after(() => screen.child.kill())
+    await screen.see('Ask a question')
+    const db = new DatabaseSync(databaseFile())
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      screen.type((mode === 'Run' ? '@leader ' : '') + 'start earlier work\r')
+      assert.doesNotMatch(await screen.see('Sending…'), /Queued/)
+      screen.type('/new\rkeep latest draft')
+      assert.doesNotMatch(await screen.see('keep latest draft'), /Sending…|Queued/)
+    } finally {
+      db.close()
+    }
+    if (mode === 'Conversation') {
+      const saved = conversations(workspace(r.cwd), 'owner')
+      await until(() => saved.list()[0]?.state === 'idle', 'background reply')
+      const messages = saved.history(saved.list()[0].conversation)!
+      assert.equal(messages[0].body, 'start earlier work')
+      assert.equal(messages[1].from, 'agent')
+    } else {
+      const home = path.join(r.cwd, '.git/fleet-node')
+      await until(
+        () => {
+          const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
+          if (!name) return false
+          try {
+            const run = readManaged(path.join(home, name)).leader
+            return run.attempts.length === 1 && run.state === 'idle'
+          } catch {
+            return false
+          }
+        },
+        'background turn',
+        Boolean,
+        15000,
+      )
+    }
+    assert.match(await screen.see('keep latest draft'), /Ask a question/)
+    screen.type('\x03\x04')
+    assert.equal(await screen.exited, 0)
+  })

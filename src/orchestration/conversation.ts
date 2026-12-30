@@ -5,6 +5,7 @@ import path from 'node:path'
 import { cleanEnv, execute, identified, invocation, observe, witness } from '../agents/agents.ts'
 import { type LiveHooks, stopGrace } from '../agents/stream.ts'
 import { openLiveSession, supportsLive, type LiveSession } from '../agents/live.ts'
+import { autoAllow } from '../governance/approval.ts'
 import { need } from '../governance/git.ts'
 import { conversations, SessionConflict } from '../store/db/conversations.ts'
 import { databaseFile } from '../store/db/orchestration-connection.ts'
@@ -83,7 +84,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     }
   }
 
-  async function open(conversation: string, old?: string) {
+  async function open(conversation: string, auto: boolean, old?: string) {
     need(scope === storage(), 'Native storage changed')
     const current = sessions.get(conversation)
     if (current && !current.live.closed && old && current.live.sessionId === old) return current.live
@@ -114,7 +115,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
         {
           old,
           token,
-          auto: false,
+          auto,
           signal,
           onSpawn(pid) {
             // Resume may be cancelled before the CLI returns a LiveSession.
@@ -240,7 +241,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
       need(scope === storage(), 'Native storage changed')
       if (store.images(claim).length) throw new UnsupportedImages()
       const previous = session ? { session, evidence: 'observed' as const } : undefined
-      const start = invocation(agent, previous, false, false, !ws.repository)
+      const start = invocation(agent, previous, false, claim.auto, !ws.repository)
       Object.assign(attempt, start)
       releases.get(conversation)?.()
       releases.delete(conversation)
@@ -257,7 +258,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
         [...start.argv, input],
         ws.root,
         file,
-        900,
+        claim.timeout,
         (pid) => writer?.track(pid),
         { ...cleanEnv(), FLEET_ROLE: ':chat', FLEET_TURN: claim.attempt },
         undefined,
@@ -310,7 +311,7 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     let images
     try {
       images = store.images(claim)
-      live = await open(conversation, claim.session)
+      live = await open(conversation, claim.auto, claim.session)
       need(!live.closed && sessions.get(conversation)?.live === live, 'Chat session closed')
       // Stopped before anything was sent: the agent never sees this input.
       if (stopped()) throw new TurnStopped()
@@ -357,14 +358,15 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
           },
           async permit(request, withdrawn) {
             if (stopped() || !identified(attempt) || withdrawn.aborted) return
-            const choice = await view?.permit?.(request, withdrawn)
+            const automatic = claim.auto ? autoAllow(request) : undefined
+            const choice = automatic ?? (await view?.permit?.(request, withdrawn))
             if (!stopped() && identified(attempt) && !withdrawn.aborted) return choice
           },
           onPhase: shown(view?.onPhase),
           onProgress: shown(view?.onProgress),
           onTool: shown(view?.onTool),
         },
-        900000,
+        claim.timeout * 1000,
         images,
       )
       // Claude may echo the reserved ID in the result without seeing it on the wire.

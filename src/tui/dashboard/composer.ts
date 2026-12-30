@@ -32,19 +32,48 @@ export function composer(
   { runtime, panes, tools, work, nav, run, chats, command, draw, refresh, show }: Deps,
 ) {
   let choosePermissions = false
-  function startNewRun(goal: string, agent: Route | undefined, fresh = false, images?: DraftImage[]) {
-    const opts = fresh
+  function startChat(
+    goal: string,
+    agent: Route | undefined,
+    fresh = false,
+    images?: DraftImage[],
+    kind: 'run' | 'conversation' = 'run',
+  ) {
+    const opts: DashboardState['options'] = fresh
       ? { ...ui.options, run: undefined, publish: undefined, key: undefined }
       : { ...ui.options, run: undefined }
     const draft = ui.blank && !fresh ? ui.conversations.get(ui.chat) : undefined
     function start(permissions: 'ask' | 'auto', remember = false) {
       const selected = agent ?? choose(ui.repo, { ...opts, catalog: ui.catalog })
+      if (kind === 'conversation' && tools.allowed.length && !tools.allowed.includes(selected.vendor))
+        throw Error('Agent outside authorized vendors')
       const origin = ui.navigation
       if (ui.opening !== undefined) throw Error('Opening a conversation. Wait for the first message.')
       ui.opening = origin
       work.queue(
         async (committed) => {
           try {
+            if (kind === 'conversation') {
+              const options = {
+                permissions,
+                remember,
+                timeout: opts.timeout,
+                defaultPermissions: !remember && !opts.permissions,
+              }
+              const receipt = await run.client.send(goal, { agent: selected, options }, undefined, images)
+              committed()
+              ui.catalog.hasConversations = true
+              if (remember) {
+                ui.catalog.permissions = permissions
+                choosePermissions = false
+              }
+              if (ui.navigation !== origin) return
+              const saved = await run.client.summary(receipt.conversation)
+              if (ui.navigation !== origin) return
+              if (!saved) throw Error('Conversation saved. Reopen with /resume.')
+              await run.openConversation(saved, draft)
+              return
+            }
             const next = await runtime.create(
               goal,
               selected,
@@ -158,12 +187,7 @@ export function composer(
         if (ui.options.model || ui.options.provider)
           throw Error('Start fleet --agent ' + name + ' with compatible model settings')
         if (cli.requiresModel) throw Error('Start fleet --agent ' + name + ' with explicit model settings')
-        return startNewRun(
-          body,
-          choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: name }),
-          !ui.blank,
-          images,
-        )
+        return startChat(body, choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: name }), !ui.blank, images)
       }
     }
     const row = ui.data.tasks[target]
@@ -186,7 +210,11 @@ export function composer(
       )
     }
     if (!ui.dir && !ui.draftAgent) throw Error('Choose an agent with /agents · /doctor checks installed agents')
-    if (!ui.dir) return startNewRun(body, ui.draftAgent, false, images)
+    if (ui.blank) {
+      // Addressed work and explicit project or publication requests still need a governed Run.
+      const governed = address || ui.options.members || ui.options.publish
+      return startChat(body, ui.draftAgent, false, images, governed ? 'run' : 'conversation')
+    }
     if (address && readOnly(row)) throw Error('@' + row.task + ' is read only · ask the leader about this task')
     // Whoever's thread is open gets the message, exactly as if it had been addressed to them by name.
     const worker = ui.snapshot.tasks.find((t) => t.id === row.task)
@@ -211,7 +239,7 @@ export function composer(
   }
   return {
     submit,
-    startNewRun,
+    startNewRun: startChat,
     /** Ask about permissions again before the next new chat starts. */
     askPermissions() {
       choosePermissions = true

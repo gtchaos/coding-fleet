@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { cleanEnv } from '../../agents/stream.ts'
 import { need } from '../../governance/git.ts'
 import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
-import type { conversations } from '../../store/db/conversations.ts'
-import type { workspace } from '../../store/workspace.ts'
+import type { conversations, ConversationOptions } from '../../store/db/conversations.ts'
+import { checkSandbox } from '../../agents/doctor.ts'
+import { workspace } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
 import { callRuntime } from './client.ts'
 import type { ConversationArgs } from './arguments.ts'
@@ -18,7 +19,7 @@ type Store = ReturnType<typeof conversations>
 type Receipt = ReturnType<Store['send']>
 
 /** A person's side of the conversations in one workspace. The Runtime owns their turns. */
-export function conversationClient(ws: ReturnType<typeof workspace>) {
+export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: string) {
   const role = process.env.FLEET_ROLE
   const turn = process.env.FLEET_TURN
   async function call(args: ConversationArgs, wakeEnv?: NodeJS.ProcessEnv) {
@@ -42,6 +43,12 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
   }
   return {
     list,
+    async summary(conversation: string) {
+      return (await call({ op: 'summary', conversation })) as ReturnType<Store['list']>[number] | undefined
+    },
+    async rename(conversation: string, title: string) {
+      return (await call({ op: 'rename', conversation, title })) as string
+    },
     async history(conversation: string, before?: string, limit?: number) {
       return (await call({ op: 'history', conversation, before, limit })) as {
         items: NonNullable<ReturnType<Store['history']>>
@@ -51,15 +58,25 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     /** Send a message. Without a conversation it starts one with this agent. A lost reply is retried under the same request. */
     async send(
       body: string,
-      target: { conversation: string } | { agent: Route },
+      target: { conversation: string } | { agent: Route; options?: ConversationOptions },
       request: string = randomUUID(),
       images?: DraftImage[],
     ) {
+      // Only a new conversation chooses a workspace. Follow-ups use its checked directory
+      // identity and native binding without running Git on the editor's event loop.
+      if ('agent' in target) {
+        const current = workspace(ws.root)
+        need(current.root === ws.root && current.home === ws.home, 'Workspace changed. Reopen Fleet before sending.')
+        checkSandbox(ws.root, target.agent, target.options?.permissions === 'auto')
+      }
       const to =
         'agent' in target
-          ? { binding: conversationBinding(target.agent) }
+          ? { binding: conversationBinding(target.agent), options: target.options }
           : { ...target, storage: await storage(target.conversation) }
-      return (await call({ op: 'send', ...to, request, body, images: encodeImages(images) }, cleanEnv())) as Receipt
+      return (await call(
+        { op: 'send', vendors, ...to, request, body, images: encodeImages(images) },
+        cleanEnv(),
+      )) as Receipt
     },
     async markRead(conversation: string, item: string) {
       await call({ op: 'markRead', conversation, item })

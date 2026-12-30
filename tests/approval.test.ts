@@ -166,6 +166,8 @@ test('the automatic policy allows once unless Fleet runs inside a shell or behin
   ])
     assert.equal(auto(line), 'once', line)
   assert.equal(auto(), 'once')
+  assert.equal(autoAllow({ options: [...options, { kind: 'allow_always', optionId: 'once' }] }), undefined)
+  assert.equal(autoAllow({ options: [{ kind: 'allow_once', optionId: '' }] }), undefined)
   assert.equal(autoAllow({ toolCall: { title: 'Write file' }, options }), 'once')
   for (const line of [
     'env -u FLEET_ROLE fleet approve --commit abc --reason ok',

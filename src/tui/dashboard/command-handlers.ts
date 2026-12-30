@@ -78,7 +78,7 @@ export function commandHandlers(
     const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
       project: ui.dir ? !!ui.snapshot.project : ui.blank && (hasMembers || !!ui.options.members),
-      rename: !!ui.dir,
+      rename: !ui.blank,
       attach: !!session?.attach,
       fork: !!session?.fork,
       diff: !!ui.snapshot.project || canDiff(ui.currentWorker()),
@@ -138,7 +138,7 @@ export function commandHandlers(
       confirmAction(
         show,
         'Start a new chat?',
-        'The current run keeps its agent and can be reopened with /resume.',
+        'The current thread keeps its agent and can be reopened with /resume.',
         'Use ' + agent.tool + ' · ' + (model ?? 'default'),
         () => session.resetComposer(agent),
       )
@@ -233,7 +233,7 @@ export function commandHandlers(
     },
     model() {
       if (!ui.blank) {
-        ui.notice = 'Model fixed for this run · use /new then /model'
+        ui.notice = 'Model fixed for this ' + (ui.thread ? 'conversation' : 'run') + ' · use /new then /model'
         return
       }
       if (!ui.draftAgent || ui.draftAgent.tool === 'native') {
@@ -243,7 +243,9 @@ export function commandHandlers(
       selectAgentTool(ui.draftAgent.tool, true)
     },
     permissions() {
-      if (!ui.blank) ui.notice = 'Permissions fixed for this run · use /new then /permissions'
+      if (!ui.blank)
+        ui.notice =
+          'Permissions fixed for this ' + (ui.thread ? 'conversation' : 'run') + ' · use /new then /permissions'
       else if (ui.options.permissions) ui.notice = 'Restart without --permissions to change the saved choice'
       else {
         compose.askPermissions()
@@ -277,10 +279,21 @@ export function commandHandlers(
     },
     ps: terminalMenu,
     rename(arg) {
-      if (!ui.dir) throw Error('Start or resume a thread before renaming it')
+      if (ui.blank) throw Error('Start or resume a thread before renaming it')
       const save = (value: string) => {
         const destination = ui.dir
+        const thread = ui.thread
         work.queue(async () => {
+          if (thread) {
+            const title = await session.client.rename(thread.id, value)
+            if (thread === ui.thread) {
+              thread.title = title
+              ui.row.goal = title
+              ui.notice = 'Renamed thread to ' + title
+              refresh()
+            }
+            return
+          }
           const title = await runtime.rename(destination, value)
           if (ui.dir === destination) {
             ui.noticeOnRefresh = 'Renamed thread to ' + title
@@ -296,7 +309,11 @@ export function commandHandlers(
           items: [],
           hint: 'Enter save · Esc cancel',
           initial: clean(
-            ui.snapshot.title ?? ui.snapshot.leader?.goal ?? ui.snapshot.tasks[0]?.goal ?? ui.data.run,
+            ui.thread?.title ??
+              ui.snapshot.title ??
+              ui.snapshot.leader?.goal ??
+              ui.snapshot.tasks[0]?.goal ??
+              ui.data.run,
           ).trim(),
           pick: save,
         })
@@ -383,7 +400,7 @@ export function commandHandlers(
           (item) => item.route && (item.conversation !== ui.thread?.id || ui.thread.disconnected),
         )
         const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.run !== ui.data.run))
-        if (!available.length && !threads.length) throw Error('No other runs in this repository')
+        if (!available.length && !threads.length) throw Error('No other conversations or Runs in this workspace')
         show({
           id: 'resume',
           title: threads.length ? 'Open a conversation or Run' : 'Open a run',

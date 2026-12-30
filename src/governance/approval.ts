@@ -95,11 +95,14 @@ function commandLine(request: Fields): string | null | undefined {
   if (!lines.length) return undefined
   return lines.some((x) => typeof x !== 'string' || x !== lines[0]) ? null : lines[0]
 }
-const once = (request: Fields) => {
-  const options = (Array.isArray(request?.options) ? request.options : []).filter(
-    (o: Fields) => o?.kind === 'allow_once' && typeof o.optionId === 'string',
-  )
-  return options.length === 1 ? (options[0].optionId as string) : undefined
+function once(request: Fields): string | undefined {
+  const options: Fields[] = Array.isArray(request?.options) ? request.options : []
+  const grants = options.filter((option) => option?.kind === 'allow_once')
+  if (grants.length !== 1) return
+  const id = grants[0].optionId
+  if (typeof id !== 'string' || !id.trim()) return
+  // The native reply carries just the ID. It must identify a single option.
+  return options.filter((option) => option?.optionId === id).length === 1 ? id : undefined
 }
 // The Fleet CLI as a word of its own: `fleet` or a path ending in fleet.ts or fleet.js. A worktree path or a branch name is not one.
 const namesFleet = /(?:^|[\s;&|(`$'"=/])fleet(?:\.[tj]s)?(?=$|[\s;&|)`'"])/
@@ -192,8 +195,5 @@ export function ownCommand(
     if (key === 'once' || !known.has(text ?? key)) return
     if (text !== undefined && (!fileText.has(text) || !ownFile(value, root, taskRoot))) return
   }
-  const once = (Array.isArray(request.options) ? request.options : []).filter(
-    (o: Fields) => o?.kind === 'allow_once' && typeof o.optionId === 'string',
-  )
-  return once.length === 1 ? once[0].optionId : undefined
+  return once(request)
 }
