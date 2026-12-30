@@ -63,6 +63,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   }
   // No turn is in progress any more, and every viewer shows that.
   function rest() {
+    delete hosted.stream.turnId
     Object.assign(hosted.stream, restingStream())
     tell({ stream: restingStream() })
   }
@@ -168,8 +169,9 @@ export function conversationRequest(
       )
       // Only a turn in progress can be stopped. Nothing is started to stop one.
       const hosted = hosts.get(a.conversation)
-      const asked = !!hosted?.stream.streaming && hosted.child.connected
-      if (asked) hosted.child.send('stop', () => {})
+      need(text(a.attempt), 'Missing turn to stop')
+      const asked = !!hosted?.stream.streaming && hosted.stream.turnId === a.attempt && hosted.child.connected
+      if (asked) hosted.child.send({ stop: a.attempt }, () => {})
       return { value: asked }
     }
     case 'resume':

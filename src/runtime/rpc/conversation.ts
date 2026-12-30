@@ -59,8 +59,8 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       await call({ op: 'abandon', conversation, attempt, storage: await storage(conversation) }, cleanEnv())
     },
     /** Stop the reply in progress. The turn ends without one, and what waits behind it starts. False if none ran. */
-    async stop(conversation: string) {
-      return (await call({ op: 'stop', conversation })) as boolean
+    async stop(conversation: string, attempt: string) {
+      return (await call({ op: 'stop', conversation, attempt })) as boolean
     },
     /** Let a conversation that a restore paused run again. */
     async resume(conversation: string) {

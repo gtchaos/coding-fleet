@@ -28,13 +28,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   const adapter = adapters[agent.tool as Tool],
     binary = discover()[agent.tool]
   need(binary && adapter?.acp && (!agent.binary || binary === agent.binary), 'ACP CLI unavailable')
-  const { child, end } = startAgent(
-    binary,
-    adapter.acp,
-    cwd,
-    adapter.env ? { ...env, ...adapter.env } : env,
-    opts.signal,
-  )
+  const { child, end } = startAgent(binary, adapter.acp, cwd, adapter.env ? { ...env, ...adapter.env } : env, opts)
   let closed = false,
     seq = 0,
     sessionId: string | undefined,
