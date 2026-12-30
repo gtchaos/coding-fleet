@@ -89,7 +89,7 @@ class Element extends EventTarget {
   }
 }
 
-function remotePage(t: TestContext, hash = '', shared = new Map<string, string>()) {
+function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(), features: string[] = []) {
   const location = { protocol: hash ? 'https:' : 'http:', hash, origin: 'https://dev.example.ts.net' }
 
   const elements = new Map<string, Element>()
@@ -119,9 +119,15 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  const scripts = ['markdown.js', 'client/target.js', 'inbox.js', 'workbench.js', 'team.js', 'app.js'].map((name) =>
-    readFileSync(new URL('../src/web/' + name, import.meta.url), 'utf8'),
-  )
+  const scripts = [
+    'markdown.js',
+    'client/target.js',
+    'client/conversations.js',
+    'inbox.js',
+    'workbench.js',
+    'team.js',
+    'app.js',
+  ].map((name) => readFileSync(new URL('../src/web/' + name, import.meta.url), 'utf8'))
   const entries: unknown[] = [null]
   runInNewContext(scripts.join('\n'), {
     AbortController,
@@ -152,7 +158,14 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
       },
       key: (i: number) => [...shared.keys()][i],
       getItem: (k: string) => {
-        const info = { origin: location.origin, host: 'server', workspace: 'test', id: 'phone', allow: ['read'] }
+        const info = {
+          origin: location.origin,
+          host: 'server',
+          workspace: 'test',
+          id: 'phone',
+          allow: ['read'],
+          features,
+        }
         const key = 'fleet.grant.v1.' + JSON.stringify([info.host, info.origin, info.workspace, info.id])
         return k === 'fleet.active.v1'
           ? key
@@ -1573,4 +1586,98 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   panel.find((e) => e.tag === 'button' && e.text.includes('Code'))!.onclick!()
   const refreshed = requests.findLast((r) => r.url === '/actions/repository')!
   assert.equal(JSON.parse(refreshed.body!).runId, 'another')
+})
+
+test('Web opens a local draft, recovers a lost first receipt and reconnects to the exact Conversation', async (t) => {
+  const storage = new Map<string, string>()
+  const info = {
+    host: 'server',
+    origin: 'https://dev.example.ts.net',
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create', 'stop', 'approval'],
+    features: ['conversations'],
+  }
+  const fresh = () => remotePage(t, '', storage, info.features)
+  const first = fresh()
+  const respond = async (page: typeof first, url: string, value: unknown) => {
+    const request = page.requests.at(-1)!
+    assert.equal(request.url, url)
+    request.reply(value instanceof Response ? value : Response.json(value))
+    await setImmediate()
+  }
+  first.stream(0)('Host', undefined, info.allow)
+  await setImmediate()
+  await respond(first, '/conversations', [])
+  click(first.element('#content'), '＋ New chat')
+  await respond(first, '/descriptor', info)
+  await respond(first, '/conversations/agents', ['claude'])
+  const editor = first.element('#dock')
+  const text = editor.querySelector('textarea')!
+  text.value = 'check this'
+  text.oninput!()
+  assert.ok(first.requests.every((r) => !r.body))
+  const sending = click(editor, 'Send')
+  const request = JSON.parse(first.requests.at(-1)!.body!)
+  assert.deepEqual(request, { agent: 'claude', body: 'check this', requestId: request.requestId })
+  await respond(first, '/conversations', new Response(null, { status: 503 }))
+  const receipt = '/conversations/receipts/' + request.requestId
+  await respond(first, receipt, null)
+  await sending
+  assert.match(editor.text, /unknown/)
+  const second = fresh()
+  await respond(second, '/descriptor', info)
+  await respond(second, '/conversations/agents', ['claude'])
+  await respond(second, receipt, { conversation: 'saved', input: 'i1' })
+  await respond(second, '/descriptor', info)
+  const history = { send: true, items: [{ id: 'i1', from: 'user', body: 'check this' }] }
+  await respond(second, '/conversations/saved/history', history)
+  assert.ok(second.requests.every((r) => !r.body))
+  assert.match(second.content(), /check this/)
+  const field = second.element('#dock').querySelector('textarea')!
+  field.value = 'next question'
+  field.oninput!()
+  let out!: ReadableStreamDefaultController<Uint8Array>
+  await respond(
+    second,
+    '/conversations/saved/events',
+    new Response(
+      new ReadableStream({
+        start(c) {
+          out = c
+        },
+      }),
+    ),
+  )
+  const emit = async (snapshot: object) => {
+    out.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ instance: 'runtime', snapshot }) + '\n\n'))
+    await setImmediate()
+  }
+  await emit({
+    last: 'i1',
+    state: 'running',
+    stream: {
+      turnId: 'try1',
+      streaming: true,
+      text: 'ongoing',
+      permission: { id: 'req', title: 'pwd', labels: ['Once', 'Always'], once: [0] },
+    },
+  })
+  assert.match(second.content(), /ongoing/)
+  assert.match(second.content(), /Once/)
+  assert.doesNotMatch(second.content(), /Always/)
+  await emit({ last: 'a1', state: 'idle' })
+  await respond(second, '/conversations/saved/history', {
+    ...history,
+    items: [...history.items, { id: 'a1', from: 'agent', body: 'finished reply' }],
+  })
+  assert.match(second.content(), /finished reply/)
+  assert.doesNotMatch(second.content(), /ongoing/)
+  assert.equal(field.value, 'next question')
+  const third = fresh()
+  await respond(third, '/descriptor', info)
+  await respond(third, '/conversations/saved/history', history)
+  assert.equal(third.element('#dock').querySelector('textarea')!.value, 'next question')
+  assert.ok(third.requests.every((r) => !r.body))
 })

@@ -1,6 +1,6 @@
-import { hostRoute } from '../../agents/agents.ts'
+import { discover, hostRoute } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
-import { conversations } from '../../store/db/conversations.ts'
+import { conversations, type ConversationSummary } from '../../store/db/conversations.ts'
 import { permits, type GrantRef, type Access } from '../../store/grants/repository.ts'
 import { sourceOf, requestKey } from '../../store/grants/source.ts'
 import { settings } from '../../store/settings.ts'
@@ -13,6 +13,7 @@ import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-st
 export type DeviceAction =
   | { op: 'preview'; conversation: string }
   | { op: 'list' }
+  | { op: 'agents' }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'receipt'; requestId: string }
   | { op: 'create'; requestId: string; body: string; agent: string }
@@ -23,6 +24,7 @@ export type DeviceAction =
 
 const rights: Record<DeviceAction['op'], Access> = {
   list: 'read',
+  agents: 'create',
   preview: 'read',
   history: 'read',
   receipt: 'chat',
@@ -55,24 +57,42 @@ export async function deviceAction(
   const profile = settings()
   const source = permits(grant, 'chat') ? sourceOf(grant) : undefined
   if ((a.op === 'send' || a.op === 'create') && source?.policy?.mode === 'workers') source.base = workspaceHead(ws)
+  function newAgent(tool: string) {
+    need(source && typeof tool === 'string', 'Device access denied')
+    need(env, 'Missing caller environment')
+    const agent = hostRoute({ tool }, env)
+    const mode = profile.workMode ?? 'self'
+    const auto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
+    if (mode === 'self' && !auto) agent.restricted = true
+    need(canSend(source, agent, { mode, auto, settings: profile }), 'Select an agent that supports this Device policy')
+
+    return { agent, mode, auto }
+  }
+  if (a.op === 'agents') {
+    need(env, 'Missing caller environment')
+    const agents = Object.keys(discover(env)).filter((tool) => {
+      try {
+        newAgent(tool)
+        return true
+      } catch {
+        return false
+      }
+    })
+    return { value: agents }
+  }
+  function eligible({ route, workMode, permissions }: ConversationSummary) {
+    return !!(
+      route &&
+      source &&
+      canSend(source, savedRoute(route), { mode: workMode ?? 'self', auto: permissions === 'auto', settings: profile })
+    )
+  }
   if (a.op === 'list') {
     return {
-      value: store.list().map(({ conversation, route, title, state, updatedAt, workMode, permissions }) => ({
-        conversation,
-        title,
-        state,
-        updatedAt,
-        unread: store.firstUnread(conversation),
-        send: !!(
-          route &&
-          source &&
-          canSend(source, savedRoute(route), {
-            mode: workMode ?? 'self',
-            auto: permissions === 'auto',
-            settings: profile,
-          })
-        ),
-      })),
+      value: store.list().map((item) => {
+        const { conversation, title, state, updatedAt } = item
+        return { conversation, title, state, updatedAt, unread: store.firstUnread(conversation), send: eligible(item) }
+      }),
     }
   }
   if (a.op === 'receipt') {
@@ -105,6 +125,7 @@ export async function deviceAction(
         return {
           value: {
             items: store.history(conversation, a.before, a.limit),
+            send: eligible(store.list(conversation)[0]),
             unread: store.firstUnread(conversation),
             ...(active?.streaming ? { stream: active } : {}),
           },
@@ -140,13 +161,8 @@ export async function deviceAction(
       }
     }
   }
-  need(source && typeof a.agent === 'string', 'Device access denied')
-  need(env, 'Missing caller environment')
-  const agent = hostRoute({ tool: a.agent }, env)
-  const mode = profile.workMode ?? 'self'
-  const auto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
-  if (mode === 'self' && !auto) agent.restricted = true
-  need(canSend(source, agent, { mode, auto, settings: profile }), 'Select an agent that supports this Device policy')
+  const { agent, mode, auto } = newAgent(a.agent)
+  need(source && env, 'Device access denied')
   const binding = conversationBinding(agent, env)
   return applyConversation(
     ws,

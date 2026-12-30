@@ -24,6 +24,7 @@ import { scope } from '../store/grants/devices.ts'
 import type { registry } from './devices.ts'
 
 const assets = new Map([
+  ['/client/conversations.js', ['client/conversations.js', 'text/javascript']],
   ['/client/target.js', ['client/target.js', 'text/javascript']],
   ['/team.js', ['team.js', 'text/javascript']],
   ['/syntax.js', ['syntax.js', 'text/javascript']],

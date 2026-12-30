@@ -918,10 +918,12 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const fresh = await value(token, '/descriptor')
   assert.equal(fresh.id, grant.id)
   assert.equal(fresh.revision, grant.revision + 1)
+  assert.deepEqual(await value(all, '/conversations/agents'), ['claude'])
   const requestId = randomUUID()
   const receipt = await value(all, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
   assert.deepEqual(await value(all, '/conversations/receipts/' + requestId), receipt)
   const path = '/conversations/' + receipt.conversation + '/history'
+  assert.equal((await value(all, path)).send, true)
   for (let i = 0; ; i++) {
     const history = await value(all, path)
     if (history.items.some((item: { body: string }) => item.body === 'Hello from a stub')) break

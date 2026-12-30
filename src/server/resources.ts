@@ -57,6 +57,7 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   const [conversation, method] = parts
   if (req.method === 'GET') {
     if (!parts.length) return { op: 'list' }
+    if (parts.length === 1 && conversation === 'agents') return { op: 'agents' }
     if (parts.length === 2 && conversation === 'receipts') return { op: 'receipt', requestId: method }
     if (method === 'history' && parts.length <= 3) return { op: 'history', conversation, before: parts[2] }
   }
@@ -156,7 +157,7 @@ export function resources(ws: Workspace) {
         method: 'conversation',
         workspace: ws,
         args: { op: 'device', grant: ref, action },
-        wakeEnv: ['create', 'send'].includes(action.op) ? process.env : undefined,
+        wakeEnv: ['create', 'send', 'agents'].includes(action.op) ? process.env : undefined,
       })
       return reply(value)
     } catch (error) {
