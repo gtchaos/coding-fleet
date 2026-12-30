@@ -1,0 +1,108 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { testFolder } from './helpers.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { grantRepository } from '../src/store/grants/repository.ts'
+import { scope } from '../src/store/grants/devices.ts'
+import { resources } from '../src/server/resources.ts'
+import { conversations } from '../src/store/db/conversations.ts'
+import { endpoint } from '../src/runtime/rpc/endpoint.ts'
+import fs from 'node:fs'
+
+async function fixture(t: test.TestContext) {
+  const { cwd } = testFolder(t)
+  const ws = workspace(cwd)
+  const repo = grantRepository()
+  const dispatch = resources(ws)
+  const server = createServer((req, res) => {
+    const token = req.headers.authorization?.slice(7) ?? ''
+    const grant = repo.authenticate(target, token)
+    if (!grant) return res.writeHead(401).end()
+    void dispatch(req, res, grant, () => !!repo.authenticate(target, token))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const origin = 'http://127.0.0.1:' + address.port
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const call = (token: string, path: string, body?: unknown) =>
+    fetch(origin + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { authorization: 'Bearer ' + token, origin, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  return { target, ws, repo, call }
+}
+test('HTTP shells isolate two Devices, deduplicate creation and require the exact writer', async (t) => {
+  const { repo, target, call } = await fixture(t)
+  const a = repo.issue(target, ['terminal'])
+  const b = repo.issue(target, ['terminal'])
+  const read = repo.issue(target, ['read'])
+  const path = '/terminals'
+  const requestId = randomUUID()
+  assert.equal((await call(read.token, path)).status, 403)
+  assert.equal((await call(a.token, '/conversations')).status, 403)
+  for (const key of ['command', 'cwd', 'env', 'owner', 'op'])
+    assert.equal((await call(a.token, path, { requestId, [key]: 'no' })).status, 400)
+  const create = async (requestId: string) => {
+    const res = await call(a.token, path, { requestId })
+    assert.equal(res.status, 200)
+    const shell = await res.json()
+    assert.equal(shell.status, 'ready')
+    return shell
+  }
+  const one = await create(requestId)
+  const two = await create(randomUUID())
+  const url = path + '/' + one.terminalId
+  const epoch = { daemonEpoch: one.daemonEpoch }
+  try {
+    assert.deepEqual(await create(requestId), one)
+    assert.notEqual(one.pid, two.pid)
+    assert.deepEqual(await (await call(a.token, path + '/receipts/' + requestId)).json(), one)
+    assert.deepEqual(await (await call(b.token, path)).json(), { status: 'list', items: [] })
+    assert.equal((await call(b.token, url + '/attach', epoch)).status, 409)
+    const writer = await (await call(a.token, url + '/attach', epoch)).json()
+    assert.equal(writer.status, 'attached')
+    assert.equal((await (await call(a.token, url + '/attach', epoch)).json()).status, 'busy')
+    const lease = { ...epoch, controllerId: writer.controllerId, generation: writer.generation }
+    const input = { ...lease, sequence: 0, input: 'echo fleet\r' }
+    assert.equal((await (await call(a.token, url + '/input', input)).json()).status, 'accepted')
+    assert.equal((await (await call(a.token, url + '/detach', lease)).json()).status, 'detached')
+    assert.equal((await call(a.token, url + '/input', { ...input, sequence: 1 })).status, 409)
+    assert.equal((await (await call(a.token, url + '/receipt', { ...lease, sequence: 0 })).json()).status, 'accepted')
+  } finally {
+    for (const s of [one, two]) await call(a.token, path + '/' + s.terminalId + '/stop', { daemonEpoch: s.daemonEpoch })
+  }
+})
+
+test('HTTP status has no history and an offline event subscription cannot start Runtime', async (t) => {
+  const { repo, target, call, ws } = await fixture(t)
+  const read = repo.issue(target, ['read'])
+  const limited = repo.issue(target, [])
+  const { conversation } = conversations(ws, 'owner').send({ body: 'example', request: 'first' })
+  const path = '/conversations/' + conversation
+  assert.equal((await call(limited.token, '/conversations')).status, 403)
+  assert.equal((await call(limited.token, path + '/history')).status, 403)
+  const events = await call(read.token, path + '/events')
+  const reader = events.body!.getReader()
+  assert.match(new TextDecoder().decode((await reader.read()).value), /event: stale/)
+  await reader.cancel()
+  assert.ok(!fs.existsSync(endpoint().socket))
+  const result = await call(read.token, path + '/history')
+  assert.equal(result.status, 200)
+  assert.equal((await result.json()).items[0].body, 'example')
+  assert.equal((await call(read.token, path + '/messages', { requestId: randomUUID(), body: 'no' })).status, 403)
+  assert.equal(
+    (await call(read.token, path + '/messages', { requestId: randomUUID(), body: 'no', role: 'owner' })).status,
+    400,
+  )
+  assert.equal((await call(read.token, path + '/stop', { attempt: 'stale' })).status, 403)
+})
