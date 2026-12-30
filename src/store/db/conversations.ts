@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../../types.ts'
+import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import type { workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
@@ -279,11 +280,8 @@ export function conversations(
         .get(conversation)
       if (!item) return
       const attempt = generateId('attempt')
-      db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,phase) VALUES(?,?,?,'claimed')`).run(
-        attempt,
-        conversation,
-        item.id,
-      )
+      db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
+        VALUES(?,?,?,?,?,'claimed')`).run(attempt, conversation, item.id, process.pid, new Date().toISOString())
       db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
       const source =
         item.kind === 'result'
@@ -295,26 +293,65 @@ export function conversations(
     })
   }
 
-  function advance(db: DatabaseSync, { conversation, attempt }: Turn, from: string, to: string) {
+  function advance(
+    db: DatabaseSync,
+    { conversation, attempt }: Turn,
+    from: string,
+    to: string,
+    controller = process.pid,
+  ) {
     // Pause blocks new submission, not the settlement of a turn already in flight.
     recipient(db, conversation, to === 'submitting')
     const result = db
       .prepare(
-        `UPDATE conversation_attempts SET phase=? WHERE conversation_id=? AND id=? AND phase=? RETURNING input_id`,
+        `UPDATE conversation_attempts SET phase=? WHERE conversation_id=? AND id=? AND phase=?
+         AND controller_pid=coalesce(?,controller_pid) RETURNING input_id`,
       )
-      .get(to, conversation, attempt, from)
+      .get(to, conversation, attempt, from, native ? controller : null)
     need(result, 'Stale conversation attempt or wrong phase')
     return result.input_id
   }
 
-  function release(turn: Turn) {
-    return transaction((db) => {
-      const input = advance(db, turn, 'claimed', 'released')
-      const restored = db
-        .prepare('UPDATE conversation_items SET attempt_id=NULL WHERE id=? AND attempt_id=?')
-        .run(input, turn.attempt)
-      need(restored.changes === 1, 'Input claim changed')
-    })
+  function releaseClaim(db: DatabaseSync, turn: Turn, controller = process.pid) {
+    const input = advance(db, turn, 'claimed', 'released', controller)
+    const restored = db
+      .prepare('UPDATE conversation_items SET attempt_id=NULL WHERE id=? AND attempt_id=?')
+      .run(input, turn.attempt)
+    need(restored.changes === 1, 'Input claim changed')
+  }
+
+  // Only the host initiates recovery. Check processes outside the transaction,
+  // then compare the exact attempt and phase again under the writer lock.
+  function recover() {
+    checkWorkspace()
+    const candidates =
+      query((db) =>
+        db
+          .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
+      FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
+      WHERE c.workspace=? AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
+      AND ${active} AND a.phase IN ('claimed','submitting')`)
+          .all(scope, owner, route, storage),
+      ) ?? []
+    const recovered: string[] = []
+    for (const row of candidates) {
+      const controller = Number(row.controller_pid)
+      if (alive(controller, String(row.created_at))) continue
+      const turn = { conversation: String(row.conversation_id), attempt: String(row.id) }
+      const changed = transaction((db) => {
+        const current = db
+          .prepare(
+            `SELECT 1 FROM conversation_attempts WHERE id=? AND conversation_id=? AND phase=? AND controller_pid=? AND created_at=?`,
+          )
+          .get(row.id, row.conversation_id, row.phase, row.controller_pid, row.created_at)
+        if (!current) return false
+        if (row.phase === 'claimed') releaseClaim(db, turn, controller)
+        else advance(db, turn, 'submitting', 'uncertain', controller)
+        return true
+      })
+      if (changed) recovered.push(turn.attempt)
+    }
+    return recovered
   }
 
   function settle(turn: Turn, body: string, tokens?: number) {
@@ -421,7 +458,10 @@ export function conversations(
     firstUnread,
     work,
     claim,
-    release,
+    recover,
+    release(turn: Turn) {
+      transaction((db) => releaseClaim(db, turn))
+    },
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string) {
       checkWorkspace()

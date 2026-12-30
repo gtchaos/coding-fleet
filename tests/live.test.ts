@@ -595,6 +595,80 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   }
 })
 
+test('host death releases only a pre-submit claim; a submitted chat stays fenced after restart', {
+  timeout: 45000,
+}, async (t) => {
+  const r = testFolder(t)
+  const starts = path.join(r.tmp, 'starts'),
+    ready = path.join(r.tmp, 'ready'),
+    go = path.join(r.tmp, 'go')
+  r.stub('codex', slowCodex(starts, go, ready, 'partial reply'))
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  transaction((db) => db.exec(conversationTables))
+  const ws = workspace(r.cwd),
+    agent = route({ tool: 'codex' })
+  const host = chatHost(ws, 'owner', agent)
+  const first = { request: 'first', body: 'Send only once' }
+  const receipt = host.send(first)
+  const { conversation } = receipt
+  host.send({ conversation, request: 'second', body: 'Next' })
+  const code = `import {chatHost} from '${new URL('../src/orchestration/chat.ts', import.meta.url)}'
+    import {workspace} from '${new URL('../src/store/workspace.ts', import.meta.url)}'
+    const host=chatHost(workspace(process.cwd()),'owner',${JSON.stringify(agent)})
+    await host.turn(${JSON.stringify(conversation)})`
+  async function crash(phase: string) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: r.cwd,
+      env: r.env,
+      stdio: 'ignore',
+    })
+    const exited = once(child, 'exit')
+    try {
+      await until(() => host.work()[0]?.phase === phase, 'chat phase ' + phase)
+      if (phase === 'submitting') await until(() => host.preview(conversation) === 'partial reply', 'preview')
+      assert.equal(host.recover(), 0)
+      assert.equal(await host.turn(conversation), undefined)
+    } finally {
+      child.kill('SIGKILL')
+      await exited
+    }
+    assert.equal(chatHost(ws, 'other', agent).recover(), 0)
+    assert.equal(chatHost(ws, 'owner', { ...agent, model: 'other' }).recover(), 0)
+    assert.equal(host.work()[0]?.phase, phase)
+  }
+  await crash('claimed')
+  transaction((db) =>
+    db.exec(`UPDATE conversations SET paused=1;
+    CREATE TRIGGER full BEFORE UPDATE OF attempt_id ON conversation_items
+    BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  assert.throws(() => host.recover(), /no space/)
+  assert.equal(host.work()[0]?.phase, 'claimed')
+  transaction((db) => db.exec('DROP TRIGGER full'))
+  assert.equal(host.recover(), 1)
+  assert.equal(host.recover(), 0)
+  assert.deepEqual(host.work(), [])
+  transaction((db) => db.exec('UPDATE conversations SET paused=0'))
+  assert.equal(host.work()[0]?.phase, 'queued')
+  assert.equal(fs.existsSync(starts + '.prompts'), false)
+  fs.writeFileSync(ready, '')
+  await crash('submitting')
+  const restarted = chatHost(ws, 'owner', agent)
+  assert.deepEqual(restarted.send(first), receipt)
+  assert.equal(restarted.recover(), 1)
+  assert.equal(restarted.recover(), 0)
+  assert.equal(restarted.work()[0]?.phase, 'uncertain')
+  assert.equal(restarted.preview(conversation), undefined)
+  assert.equal(await restarted.turn(conversation), undefined)
+  assert.equal(restarted.history(conversation)?.length, 2)
+  assert.equal(fs.readFileSync(starts + '.prompts', 'utf8'), '"Send only once"\n')
+  assert.deepEqual(fs.readdirSync(path.join(r.tmp, '.coding-fleet', 'chat-logs')), [])
+})
+
 test('a live chat never repeats an uncertain submission or silently continues on a replacement thread', async (t) => {
   const r = testFolder(t)
   const previous = process.env.PATH
