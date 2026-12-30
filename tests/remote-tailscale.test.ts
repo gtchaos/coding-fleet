@@ -187,3 +187,153 @@ test('pairing refuses a route that became public after startup', async (t) => {
   assert.match(reply.stderr, /Cannot verify private/)
   await done
 })
+
+test('A trusted page is bound to its invitation and grant, independently of listener restarts', async (t) => {
+  const { r, args, target, route, write } = await setup(t)
+  write(route)
+  const a = 'https://a.example.ts.net',
+    c = 'https://c.example.ts.net'
+  async function start(...pages: string[]) {
+    const child = spawn(process.execPath, [cli, ...args, ...pages.flatMap((page) => ['--allow-page-origin', page])], {
+      env: r.env,
+      cwd: r.cwd,
+    })
+    t.after(() => {
+      child.kill()
+    })
+    const ready = await Promise.race([once(child.stdout, 'data'), once(child.stderr, 'data')])
+    assert.match(String(ready[0]), /Fleet Server/)
+    return async () => {
+      const done = once(child, 'exit')
+      child.kill('SIGTERM')
+      await done
+    }
+  }
+  let token = ''
+  const identity: Record<string, string> = {}
+  function call(
+    path: string,
+    page: string | undefined,
+    body?: unknown,
+    extra: Record<string, string> = {},
+    method = body ? 'POST' : 'GET',
+  ) {
+    return new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+      const content = typeof body === 'string' ? body : JSON.stringify(body)
+      const req = http.request(
+        target + path,
+        {
+          method,
+          headers: {
+            host,
+            ...(page ? { origin: page } : {}),
+            ...(token ? { authorization: 'Bearer ' + token } : {}),
+            ...identity,
+            ...(content
+              ? {
+                  'content-type': typeof body === 'string' ? 'text/plain' : 'application/json',
+                  'content-length': String(Buffer.byteLength(content)),
+                }
+              : {}),
+            ...extra,
+          },
+        },
+        (res) => {
+          let result = ''
+          res
+            .setEncoding('utf8')
+            .on('data', (chunk) => {
+              result += chunk
+            })
+            .on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: result }))
+        },
+      )
+      req.on('error', reject)
+      req.end(content)
+    })
+  }
+  for (const invalid of [
+    'https://*.example.ts.net',
+    'https://a.other.ts.net',
+    a + '/route',
+    'http://a.example.ts.net',
+    'https://user@a.example.ts.net',
+  ]) {
+    assert.match(r.invoke(...args, '--allow-page-origin', invalid).stderr, /exact HTTPS page origin/)
+  }
+  const stop = await start(a, c, a)
+  const policy = (await call('/', undefined)).headers['content-security-policy']
+  assert.match(String(policy), /connect-src 'self' https:\/\/\*\.example\.ts\.net;/)
+  assert.doesNotMatch(String(policy), /https:\/\/\*\.ts\.net/)
+  const pre = (url: string, page = a, method = 'GET', headers = 'Authorization,X-Fleet-Host,X-Fleet-Workspace') =>
+    call(
+      url,
+      page,
+      undefined,
+      { 'access-control-request-method': method, 'access-control-request-headers': headers },
+      'OPTIONS',
+    )
+  const ok = await pre('/conversations')
+  assert.equal(ok.status, 204)
+  assert.equal(ok.headers['access-control-allow-origin'], a)
+  assert.equal(ok.headers.vary, 'Origin')
+  assert.equal(ok.headers['access-control-allow-credentials'], undefined)
+  assert.equal((await pre('/pair', c, 'POST', 'content-type')).status, 204)
+  for (const page of ['null', 'https://bad.example.ts.net', a + '.evil', a + ':8080']) {
+    const response = await pre('/descriptor', page)
+    assert.equal(response.status, 403)
+    assert.equal(response.headers['access-control-allow-origin'], undefined)
+  }
+  for (const denied of [
+    pre('/actions/pushKey', a, 'POST'),
+    pre('/rpc', a, 'POST'),
+    pre('/app.js'),
+    pre('/conversations', a, 'DELETE'),
+    pre('/events', a, 'GET', 'x-wrong'),
+  ])
+    assert.equal((await denied).status, 403)
+  const invite = r.invoke('pair', '--page-origin', a, '--allow', 'read,terminal')
+  assert.equal(invite.status, 0, invite.stderr)
+  assert.ok(invite.stdout.includes(a))
+  assert.match(invite.stdout, /Compromised code.*OS user/)
+  const code = invite.stdout.trim().split(' ').at(-1)!
+  assert.notEqual(r.invoke('pair', '--page-origin', 'https://bad.example.ts.net').status, 0)
+  assert.equal((await call('/pair', c, code)).status, 401)
+  assert.equal((await call('/pair', origin, code)).status, 401)
+  const paired = await call('/pair', a, code)
+  assert.equal(paired.status, 200)
+  token = paired.body
+  for (const page of [undefined, c, origin]) assert.equal((await call('/descriptor', page)).status, 401)
+  assert.equal((await call('/descriptor', a, undefined, { host: 'wrong' })).status, 403)
+  const descriptor = JSON.parse((await call('/descriptor', a)).body)
+  assert.equal(descriptor.page, a)
+  assert.equal(descriptor.origin, origin)
+  assert.equal((await call('/terminals', a)).status, 403)
+  identity['x-fleet-host'] = descriptor.host
+  identity['x-fleet-workspace'] = descriptor.workspace
+  assert.equal((await call('/terminals', a, undefined, { 'x-fleet-workspace': 'wrong' })).status, 403)
+  assert.equal((await call('/runs', a)).status, 200)
+  assert.equal((await call('/actions/projects', a, { branch: '' })).status, 403)
+  assert.equal((await call('/events', c)).status, 401)
+  assert.equal((await call('/runs', a, undefined, { 'x-fleet-host': 'other' })).status, 403)
+  const shell = JSON.parse((await call('/terminals', a, { requestId: crypto.randomUUID() })).body)
+  assert.equal(shell.status, 'ready')
+  await stop()
+  const privateOnly = await start()
+  assert.equal((await call('/descriptor', a)).status, 403)
+  assert.notEqual(r.invoke('pair', '--page-origin', a).status, 0)
+  assert.ok(r.invoke('pair', 'devices').stdout.includes(descriptor.id))
+  await privateOnly()
+  const restored = await start(a)
+  assert.deepEqual(JSON.parse((await call('/descriptor', a)).body), descriptor)
+  const [same] = JSON.parse((await call('/terminals', a)).body).items
+  assert.equal(same.pid, shell.pid)
+  assert.equal(same.daemonEpoch, shell.daemonEpoch)
+  assert.equal(same.terminalId, shell.terminalId)
+  const path = '/terminals/' + same.terminalId
+  const writer = JSON.parse((await call(path + '/attach', a, { daemonEpoch: same.daemonEpoch })).body)
+  assert.equal(writer.status, 'attached')
+  assert.equal(r.invoke('pair', 'revoke', descriptor.id).status, 0)
+  assert.equal((await call('/terminals', a)).status, 401)
+  await restored()
+})

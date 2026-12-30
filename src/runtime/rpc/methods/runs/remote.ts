@@ -44,7 +44,7 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
   )
   const { action, input: a } = request
   const authorize = () => {
-    const grant = deviceGrant(req.workspace, origin, device, req.args.revision)
+    const grant = deviceGrant(req.workspace, origin, device, req.args.revision, req.args.page)
     const permissions = grant?.allow ?? []
     need(permissions.includes(methods[action].permission), 'Access revoked')
     if ('members' in a && a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')

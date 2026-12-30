@@ -13,14 +13,14 @@ import { devicePermissions } from '../../store/grants/devices.ts'
 import { acquireAgentAccess } from '../agent-access.ts'
 import type { AgentCommand } from '../rpc/agent-manager.ts'
 
-export type AgentAccess = { device: string; origin: string; revision: number }
+export type AgentAccess = { device: string; origin: string; page?: string; revision: number }
 export type AgentTarget = AgentAccess & { ws: ReturnType<typeof workspace> }
-function check({ ws, origin, device, revision }: AgentTarget) {
+function check({ ws, origin, page, device, revision }: AgentTarget) {
   need(
     !process.env.FLEET_ROLE && !process.env.FLEET_TURN && isDeepStrictEqual(workspace(ws.root), ws),
     'Workspace changed',
   )
-  need(devicePermissions(ws, origin, device, revision).includes('agents'), 'Access revoked')
+  need(devicePermissions(ws, origin, device, revision, page).includes('agents'), 'Access revoked')
 }
 export async function agentInfo(target: AgentTarget) {
   check(target)

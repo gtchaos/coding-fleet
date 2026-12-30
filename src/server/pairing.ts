@@ -72,6 +72,7 @@ export function pairing(
   qr: boolean,
   protocol: ReturnType<typeof imageProtocol>,
   policy?: AgentPolicy,
+  page = origin,
 ) {
   const lines = [workspace + ' · ' + (access.map((c) => labels[c]).join(', ') || 'Status only')]
   if (access.includes('chat') || access.includes('read'))
@@ -96,8 +97,16 @@ export function pairing(
         ' · ' +
         workspace,
     )
+  if (page !== origin)
+    lines.push(
+      'Trusted page · ' + page + ' → ' + origin,
+      'Compromised code on this page could act as the OS user on the target.',
+    )
   // A fragment keeps the single-use code out of HTTP request lines and proxy logs.
-  if (qr) lines.push(matrix(origin + '/#pair=' + code, protocol))
+  if (qr)
+    lines.push(
+      matrix(page + '/#pair=' + code + (page === origin ? '' : '&target=' + encodeURIComponent(origin)), protocol),
+    )
   lines.push(origin, 'Code (5 min)  ' + code)
   return lines.join('\n')
 }
