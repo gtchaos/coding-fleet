@@ -89,8 +89,9 @@ function taskOperation(op: string, a: Fields): OperationPayload {
       return { op, args: { commit, reason, plan } }
     case 'cleanup':
       return { op, args: { retained: a.retained } }
-    case 'claim':
     case 'gate':
+      return { op, args: { auditId: a['audit-id'], rationale: a.rationale } }
+    case 'claim':
       return { op, args: {} }
     default:
       throw Error('Unknown runtime operation')

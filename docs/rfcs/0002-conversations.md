@@ -10,7 +10,7 @@
 | [Who edits](#who-edits) | Keep native editing available. Choose Self or Workers for code work, independently of permission mode. |
 | [Where messages live](0003-chat-schema.md#one-queue-per-participant) | Input, claims, receipts and attempt settlement share `orchestration.db`. Agent mail enters the participant queue by reference. |
 | [How replies stream](0003-chat-schema.md#prototype-b) | Stream directly from the host and keep a bounded attempt log. Commit the final reply in the single database. |
-| [What remains to ship](#client-cutover) | Connect the composer to the Conversation queue. Qualify each route without making Bots or rooms a prerequisite. |
+| [What remains to ship](#client-cutover) | Qualify each route without making Bots or rooms a prerequisite. |
 
 ## What Orca means by Run
 
@@ -91,7 +91,7 @@ The local owner chooses a code-work preference in the shared profile. It selects
 | Self | The current native agent edits under its existing workspace and tool permissions. Default for ordinary local chat. Available in plain folders. | No Fleet leader identity, dispatch, audit credit or publication authority. Serialize conflicting edits or use a separate worktree. |
 | Workers | The chat agent can inspect to answer a question. For code work it proposes the objective and ends its turn. The Runtime admits a Run on a verified committed base and starts [its leader](#who-coordinates). | Require an enforceable tool policy on the chat route. In a plain folder explain the missing base and offer Self explicitly. Never silently switch routes. |
 
-**A chat agent is not the local owner.** The [current caller check](../../src/orchestration/protocol.ts#L15-L22) treats an absent role as the user. Simply omitting the leader environment would be unsafe. The [conversation host](../../src/orchestration/conversation.ts) supplies `FLEET_ROLE=:chat`. The complete RPC contract is still planned: reject that identity on owner-only and Run operations and allow only typed proposals for delegation. Verify this on live, detached and resumed paths. This protects Fleet entry points, not the host filesystem from another process with the same OS access.
+**A chat agent is not the local owner.** The [current caller check](../../src/orchestration/protocol.ts#L15-L22) treats an absent role as the user. Simply omitting the leader environment would be unsafe. The [conversation host](../../src/orchestration/conversation.ts) supplies `FLEET_ROLE=:chat`. Fleet rejects that identity on owner and Run operations. The Claude CLI Workers route accepts typed proposals from the native result. Only explicit owner confirmation can launch a Run. Real adapter qualification remains separate. This protects Fleet entry points, not the host filesystem from another process with the same OS access.
 
 Pin the choice and permission scope on admission. A preference change cannot retarget pending sends, change an active Run or widen a session's permissions. Require an explicit fresh session when its policy cannot safely change. A local preference cannot grant a phone or rule native write access. If an adapter cannot enforce a mode, disable that mode only. Keep standalone native panes independent.
 
@@ -177,7 +177,7 @@ Commit the outcome and pending author notice together. Deduplicate by merge atte
 
 ## Client cutover
 
-**Implemented.** [Conversation turns](../../src/orchestration/conversation.ts) run without a Run. [Offline tests](../../tests/conversations.test.ts) cover separate linked Runs, directed replies, stale attempts, result delivery and recovery. The [TUI composer](../../src/tui/dashboard/composer.ts) uses Conversations for ordinary messages and explicit Run actions for managed work. The remaining checks include delegated work from inside a Conversation and adapter qualification.
+**Implemented.** [Conversation turns](../../src/orchestration/conversation.ts) run without a Run. [Offline tests](../../tests/conversations.test.ts) cover separate linked Runs, directed replies, stale attempts, result delivery and recovery. The [TUI composer](../../src/tui/dashboard/composer.ts) uses Conversations for ordinary messages and explicit Run actions for managed work. The [linked work commands](../../src/tui/dashboard/linked.ts) keep each launch, follow-up, question and repair tied to its Conversation and target. The [offline tests](../../tests/conversation-runtime.test.ts) exercise the Runtime and terminal controls with stand-ins. Real adapter qualification remains open.
 
 | Current constraint | Proposed change and proof |
 | --- | --- |

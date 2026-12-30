@@ -11,6 +11,7 @@ export const cleanEnv = () =>
   Object.fromEntries(Object.entries(process.env).filter(([k]) => !(turnEnv as readonly string[]).includes(k)))
 
 export type LiveOptions = {
+  workers?: boolean
   old?: string
   auto: boolean
   token: string
@@ -134,6 +135,7 @@ export function turnPermit(
 export const stopGrace = 2000
 
 export interface LiveTurnResult {
+  proposal?: true
   timedOut?: boolean
   ok: boolean
   session?: string

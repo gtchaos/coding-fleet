@@ -85,4 +85,6 @@ CREATE TABLE leader_history (
   data TEXT NOT NULL,
   PRIMARY KEY(run_id,position)
 ) STRICT;
+CREATE INDEX latest_leader_handoff ON leader_history(run_id,position DESC)
+  WHERE json_extract(data,'$.handoff') IS NOT NULL;
 `

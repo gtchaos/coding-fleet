@@ -62,7 +62,8 @@ interface Start {
   cmd: string
   dir: string
   options: Fields
-  catalog: Partial<Pick<Catalog, 'permissions' | 'hasConversations'>> & Pick<Catalog, 'names' | 'prior' | 'access'>
+  catalog: Partial<Pick<Catalog, 'workMode' | 'permissions' | 'hasConversations'>> &
+    Pick<Catalog, 'names' | 'prior' | 'access'>
   draftAgent?: Route
   saved?: { state: Run; next: View }
 }
@@ -90,6 +91,9 @@ export class DashboardState {
   thread?: ReturnType<typeof conversationScreen>
   get blank() {
     return !this.dir && !this.thread
+  }
+  get startsConversation() {
+    return this.blank && !this.options.members && !this.options.publish
   }
   chat = ''
   conversations = new Map<string, Conversation>()

@@ -4,7 +4,7 @@ import { need, text } from '../../../../governance/git.ts'
 import { onChange } from '../../../../store/store.ts'
 import { news, alertEvents } from '../../../../orchestration/notify.ts'
 import { watched } from '../../../../store/presence.ts'
-import { send, reply } from '../../../../orchestration/leader.ts'
+import { askOwner, send, reply } from '../../../../orchestration/leader.ts'
 import { callers } from '../../../../orchestration/caller.ts'
 import {
   ack,
@@ -32,6 +32,13 @@ function execute(dir: string, req: RuntimeRequest<MailboxMethod>): RuntimeResult
     return { value, wake }
   }
   if (method === 'ask') {
+    if (a.owner) {
+      need(
+        role === 'leader' && text(name) && text(a.key) && !a.human && !a.approval && !a.option,
+        'Use fleet ask --owner --key KEY TEXT as the linked leader',
+      )
+      return { value: askOwner(dir, name, a.key) }
+    }
     need(role && role !== 'leader', 'Only workers can ask')
     const value = a.human ? openGate(dir, role, name!, a) : send(dir, 'leader', name!, { asking: true, key: a.key })
     return { value, wake: !a.human && !value.ack && !value.turn ? dir : undefined }

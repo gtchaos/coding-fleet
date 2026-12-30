@@ -5,10 +5,10 @@ import { cleanEnv } from '../../agents/stream.ts'
 import { need } from '../../governance/git.ts'
 import { conversationBinding, savedRoute } from '../../orchestration/conversation.ts'
 import type { conversations, ConversationOptions } from '../../store/db/conversations.ts'
-import { checkSandbox } from '../../agents/doctor.ts'
+import { checkStart, checkSandbox } from '../../agents/doctor.ts'
 import { workspace } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
-import { callRuntime } from './client.ts'
+import { UncertainDelivery, callRuntime } from './client.ts'
 import type { ConversationArgs } from './arguments.ts'
 import type { TurnEnd } from '../../orchestration/conversation-host.ts'
 import { applyUpdate, endTurn, type LiveStreamState, restingStream } from '../../orchestration/live-stream.ts'
@@ -23,7 +23,15 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
   const role = process.env.FLEET_ROLE
   const turn = process.env.FLEET_TURN
   async function call(args: ConversationArgs, wakeEnv?: NodeJS.ProcessEnv) {
-    return (await callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args })).value
+    const submit = () => callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args })
+    try {
+      return (await submit()).value
+    } catch (error) {
+      // These mutations have durable caller-wide receipts. Reconcile a lost
+      // response once with the identical request, including the approved base.
+      if (!(error instanceof UncertainDelivery) || (args.op !== 'startWork' && args.op !== 'followWork')) throw error
+      return (await submit()).value
+    }
   }
   async function list() {
     return (await call({ op: 'list' })) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
@@ -43,6 +51,54 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
   }
   return {
     list,
+    async mode(mode: import('../../store/settings.ts').WorkMode, agent?: Route) {
+      await call({ op: 'mode', mode, agent })
+    },
+    async workPlan(conversation: string, request: string = randomUUID()) {
+      const { base, agent } = (await call({
+        op: 'workPlan',
+        conversation,
+        request,
+        storage: await storage(conversation),
+      })) as { base: string; agent: Route }
+      checkStart(ws.root, agent, false)
+      return { base, request, agent, root: ws.root, conversation }
+    },
+    async startWork(
+      { conversation, base, request }: { conversation: string; base: string; request: string },
+      goal: string,
+    ) {
+      return (await call(
+        { op: 'startWork', conversation, base, request, goal, vendors, storage: await storage(conversation) },
+        cleanEnv(),
+      )) as { run: string; duplicate: boolean }
+    },
+    async linked(conversation: string, previous?: string) {
+      return (await call({ op: 'linked', conversation, previous, storage: await storage(conversation) })) as ReturnType<
+        Store['linked']
+      >
+    },
+    async followWork(
+      conversation: string,
+      target: { run: string; transferId: string | null },
+      body: string,
+      question?: string,
+      request: string = randomUUID(),
+    ) {
+      return (await call(
+        {
+          op: 'followWork',
+          conversation,
+          request,
+          run: target.run,
+          transferId: target.transferId,
+          body,
+          question,
+          storage: await storage(conversation),
+        },
+        cleanEnv(),
+      )) as { run: string; message: string }
+    },
     async summary(conversation: string) {
       return (await call({ op: 'summary', conversation })) as ReturnType<Store['list']>[number] | undefined
     },

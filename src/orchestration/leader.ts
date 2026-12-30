@@ -178,6 +178,7 @@ export async function startWork(
     goal,
     agent,
   }: { conversation: string; request: string; base: string; goal: string; agent: Tool },
+  host?: { home: string; agent: Route; vendors?: string; authorize: () => void },
 ) {
   need(!caller().role, 'Only the owner can start work')
   validateKey(request)
@@ -189,9 +190,9 @@ export async function startWork(
       .digest('hex')
   const { dir, duplicate } = await start(
     repo,
-    { agent, key, permissions: 'ask', multiline: true },
+    { ...host?.agent, agent, vendors: host?.vendors, key, permissions: 'ask', multiline: true },
     goal,
-    undefined,
+    host,
     origin,
   )
   return { run: runId(dir), duplicate }
@@ -434,6 +435,7 @@ export function explainWork(dir: string, audit: string, body: string) {
   )
   return edit(dir, (s) => {
     need(actor(s) === 'leader' && s.leader, 'Only a running leader can explain work')
+    need(s.startRequest?.linked, 'Only a linked leader can explain work')
     const latest = s.audits.at(-1)
     need(
       latest && !latest.plan && latest.id === audit && latest.state === 'pass',
@@ -587,6 +589,8 @@ export function send(
       if (to === 'leader') {
         need(s.leader, 'No managed leader. Use the original host.')
         if (follow) need(!s.leader.userStopped && !s.leader.gate && !attached(s.leader), 'Leader unavailable')
+        if (follow?.repair)
+          need(s.pr?.number === follow.repair.number && s.pr.head === follow.repair.head, 'PR changed. Reopen repair.')
         if (transferId !== undefined)
           need(
             transferId === (s.leader.attempts.findLast((r: Attempt) => r.handoff)?.id ?? null),
@@ -698,7 +702,12 @@ export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = 
           : leader.agent.vendor +
             ', and the vendor of any agent the user names for the work. Ask before sharing with another') +
         '. Prefer independent vendors or record singleVendorReason.',
-      'Before a task exists, ask the user in your reply and end the turn. No native ask tool reaches them.',
+      s.startRequest?.linked
+        ? 'If you need clarification before planning, use fleet ask --owner --key UNIQUE TEXT and end the turn. Wait for the owner’s reply.'
+        : 'Before a task exists, ask the user in your reply and end the turn. No native ask tool reaches them.',
+      s.startRequest?.linked
+        ? 'For a passing code audit, gate --audit-id ID --rationale TEXT can include a short, shareable reason in the Conversation. Keep private details out.'
+        : '',
       'Fleet provides the roster. Say what changed and what you need, without a task table.',
       !s.ref
         ? 'For code, fleet init FILE with name ' +

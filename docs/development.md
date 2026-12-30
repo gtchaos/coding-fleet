@@ -47,6 +47,12 @@ node scripts/smoke.ts --live --agent agy --model "$GEMINI_MODEL" --transport acp
 
 For Antigravity, set `GEMINI_MODEL` to a model reported by `fleet discover --models --agent agy --transport acp`.
 
+To check only a Conversation, the [two-turn test](../scripts/smoke-conversation.ts) uses a temporary Fleet profile and project. It sends a random identifier and checks recall. With `--workers`, it also checks for a structured proposal without a Run or a file change. Each invocation can consume up to two paid prompts. The selected CLI may retain its native session. Use a configured account and run only with permission. This test does not qualify an adapter for a support tier.
+
+```sh
+node scripts/smoke-conversation.ts --live --agent claude --workers
+```
+
 ## Release
 
 Merging to `main` leaves the stable release unchanged. To ship a tested commit, update the version in both package files and the [release notes](release.md). Run **Actions → Publish Fleet → Run workflow** on `main` with the matching tag, such as `v0.3.1`. Alternatively, push that commit to the matching `publish/v0.3.1` branch. Use only one trigger.

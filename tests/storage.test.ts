@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { repo, cli, openScreen, typesKeys } from './helpers.ts'
+import { settings, update } from '../src/store/settings.ts'
 import { backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
 import { databaseFile, transaction } from '../src/store/db/orchestration-connection.ts'
 import { watch, leave } from '../src/store/presence.ts'
@@ -145,11 +146,10 @@ test('storage picker writes a backup and lists it in a terminal', { skip: !types
 
 test('a missing database can be recovered from an idle local snapshot', async (t) => {
   repo(t)
-  transaction((db) =>
-    db.exec(
-      "CREATE TABLE user_settings (id INTEGER PRIMARY KEY,chat_permissions TEXT,notify TEXT); INSERT INTO user_settings VALUES(1,'ask',NULL)",
-    ),
-  )
+  update((profile) => {
+    profile.chatPermissions = 'ask'
+    profile.workMode = 'workers'
+  })
   const saved = await snapshot('manual')
   assert.ok(saved)
   const damaged = await snapshot('manual')
@@ -165,10 +165,7 @@ test('a missing database can be recovered from an idle local snapshot', async (t
     if (fs.existsSync(file)) fs.renameSync(file, file + '.aside')
   }
   await restore(saved.id, new AbortController().signal)
-  assert.equal(
-    transaction((db) => db.prepare('SELECT chat_permissions FROM user_settings').get()?.chat_permissions),
-    'ask',
-  )
+  assert.deepEqual(settings(), { chatPermissions: 'ask', workMode: 'workers' })
 })
 test('a backup from active work is readable but cannot restore a live owner or authorize deletion', async (t) => {
   const r = repo(t)

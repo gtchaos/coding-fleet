@@ -31,7 +31,7 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
 
-**Development branch:** Schema v6 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
+**Development branch:** Schema v7 requires a fresh Fleet profile. Keep prior profiles and snapshots with their matching Fleet version. This branch refuses earlier formats without upgrading them.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz
@@ -51,6 +51,7 @@ To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm 
 | In Fleet | What happens |
 | --- | --- |
 | Type a question | Start a Conversation with the selected agent. |
+| `/work Fix checkout retries` | Review the goal and base, then follow the new Run from your current Conversation. |
 | `/new Fix checkout retries` | Start a managed Run with a fresh leader. |
 | Press **←** at an empty prompt | Browse the team. Press **→** to return or **Enter** to open an agent. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |

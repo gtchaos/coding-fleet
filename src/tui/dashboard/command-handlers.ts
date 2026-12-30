@@ -1,3 +1,4 @@
+import { linkedCommands } from './linked.ts'
 import { savedRoute } from '../../orchestration/conversation.ts'
 import { projectMembers, selectMembers } from '../../orchestration/project.ts'
 import { sessionActions, type newFork } from '../../orchestration/attach.ts'
@@ -24,7 +25,7 @@ import type { pendingWork } from './work.ts'
 import type { DashboardState } from './state.ts'
 import type { Board, Host, Panes, Runtime } from './host.ts'
 
-interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth'> {
+interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth' | 'rows'> {
   folder: boolean
   runtime: Runtime
   panes: Panes
@@ -59,6 +60,7 @@ export function commandHandlers(
     refresh,
     show,
     chatWidth,
+    rows,
   }: Deps,
 ) {
   // A lost terminal directory or unreadable history must not disable the rest of completion.
@@ -77,6 +79,11 @@ export function commandHandlers(
       chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
     const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
+      mode: ui.startsConversation,
+      work: !!ui.thread,
+      follow: !!ui.thread,
+      answer: !!ui.thread,
+      fix: !!ui.thread,
       project: ui.dir ? !!ui.snapshot.project : ui.blank && (hasMembers || !!ui.options.members),
       rename: !ui.blank,
       attach: !!session?.attach,
@@ -181,6 +188,38 @@ export function commandHandlers(
   }
   /** What each chat command does here. The registry requires an entry for every command it declares. */
   const handlers: CommandHandlers = {
+    mode(arg) {
+      if (!ui.blank) throw Error('Mode fixed for this session. Use /new then /mode.')
+      if (!ui.startsConversation)
+        throw Error('This prompt starts a managed Run. Choose /mode in an ordinary blank chat.')
+      if (!arg) {
+        show({
+          id: 'mode',
+          title: 'Who edits in new chats?',
+          detail: 'Applies across projects. Existing sessions keep their settings.',
+          hint: 'Enter save · Esc cancel',
+          requireEnter: true,
+          current: ui.catalog.workMode ?? 'self',
+          items: [
+            { value: 'self', label: 'Self', description: 'Your agent edits under its permissions' },
+            { value: 'workers', label: 'Workers', description: 'Claude inspects and proposes work for confirmation' },
+          ],
+          pick: (value) => handlers.mode(value),
+        })
+        return
+      }
+      if (arg !== 'self' && arg !== 'workers') throw Error('Use /mode self or /mode workers')
+      const agent =
+        arg === 'workers' ? (ui.draftAgent ?? choose(ui.repo, { ...ui.options, catalog: ui.catalog })) : undefined
+      work.queue(async () => {
+        await session.client.mode(arg, agent)
+        ui.catalog.workMode = arg
+        ui.notice =
+          arg === 'workers' ? 'Workers · confirm proposals with /work' : 'Self · agent uses its own permissions'
+        draw()
+      })
+    },
+    ...linkedCommands(ui, session, runtime, work, { show, draw, rows, chatWidth }),
     project(arg) {
       if (ui.thread) throw Error('Select repositories in a new chat with /project')
       const task = ui.snapshot.project

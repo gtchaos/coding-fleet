@@ -142,7 +142,12 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     case 'audit':
       return audit(dir, a, watch)
     case 'gate':
-      return gate(dir)
+      if (a.auditId !== undefined || a.rationale !== undefined) {
+        need(text(a.auditId) && text(a.rationale), 'Supply --audit-id ID and --rationale TEXT together')
+        const { explainWork } = await loadCommand(import('../../orchestration/leader.ts'))
+        explainWork(dir, a.auditId, a.rationale)
+      }
+      return gate(dir, a.auditId)
     case 'wake': {
       const { wake } = await loadCommand(import('../../orchestration/leader.ts'))
       return wake(dir)

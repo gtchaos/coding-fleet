@@ -15,6 +15,7 @@ export const deletedTable =
 
 export const user_settings = `CREATE TABLE IF NOT EXISTS user_settings (
       id INTEGER PRIMARY KEY CHECK (id=1),
+      work_mode TEXT NOT NULL DEFAULT 'self' CHECK(work_mode IN ('self','workers')),
       chat_permissions TEXT CHECK (chat_permissions IN ('ask','auto')),
       notify TEXT CHECK (notify IS NULL OR (json_valid(notify) AND json_type(notify)='object'))
     ) STRICT`

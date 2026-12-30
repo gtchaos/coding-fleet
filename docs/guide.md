@@ -18,6 +18,10 @@ Try a question first.
 
 A plain message starts a **Conversation** with the selected agent. Return to the same directory and use `/resume` to continue it, even after `git init`. The Conversation keeps its agent, permission policy and turn timeout.
 
+To delegate from an existing Conversation, use `/work GOAL`. Review the checkout, commit and exact goal. **Cancel** is selected first. The new Run receives just that goal and starts its own leader with permission prompts. It has no publication grant. Keep chatting or start another objective. Type `/work` to open a linked Run for decisions and return with `/resume`. Ordinary replies stay in the Conversation.
+
+In a blank chat, `/mode self` lets the native agent work under its own permissions. This is the default. With the Claude CLI selected in a committed Git repository, `/mode workers` limits the chat agent to inspection and structured proposals. Review the latest proposal with `/work`. Only a confirmed objective starts a Run. Other adapters and plain folders require an explicit switch to Self. Fleet saves the mode across projects and pins it on the first send. Changing it leaves existing sessions alone. Native terminals remain independent.
+
 For a team task, open a repository with Git 2.38+ and at least one commit. If you just made the first commit, start a fresh Run with `/new GOAL`. Earlier chats remain available as conversations.
 
 > /new Fix duplicate orders. Split the API and UI work, test concurrent retries and get an independent review. Keep the changes local.
@@ -70,6 +74,11 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/new` or `/new Fix checkout retries` | Open a blank chat or start a Run with the given goal. `/clear` also starts fresh and keeps previous work available in `/resume`. |
 | `/project web,api` | Choose repositories for a [multi-repo task](#multi-repo-projects). Omit the names to open the picker or inspect an active task. |
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
+| `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
+| `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
+| `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
+| `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |
+| `/fix` | Choose a linked PR and request repair after Fleet checks its head, review, CI and remaining repair budget. |
 | `/resume` | Search saved Conversations by title and Runs by title, goal or ID in this workspace. |
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
@@ -428,7 +437,9 @@ On a signed-in Tailscale host, run `fleet remote serve --tailscale` in your proj
 | `fleet inbox --take` | Claim eligible messages by priority (urgent, high, normal), oldest first within each priority. |
 | `fleet ack ID [ID ...]` | Acknowledge processed events together. Questions need a reply. |
 | `fleet inbox --take --ack ID1 --ack ID2` | Confirm processed messages and claim up to 50 more in one transaction. |
-| `fleet ask "Retry once?"` | Worker only. Wait for the leader or add `--human` to ask the user. |
+| `fleet ask "Retry once?"` | A worker waits for the leader or adds `--human` to ask the user. |
+| `fleet ask --owner --key api "Which API?"` | A linked leader can leave a question in the Conversation before planning and end its turn. |
+| `fleet gate --audit-id ID --rationale TEXT` | A linked leader can include a short explanation with a passing code audit. The explanation is for display only. |
 | `fleet reply ID --message "Retry once"` | Answer a worker’s question. |
 | `fleet gates` | List human decisions. |
 | `fleet gates create backend --message "Keep compatibility?"` | Request a decision. Repeat `--option LABEL` to offer choices. |

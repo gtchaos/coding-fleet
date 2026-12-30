@@ -56,6 +56,7 @@ export async function dispatch(
 ): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
+  need(!('role' in req) || req.role !== ':chat', 'Only a user or a Run participant may use this operation')
   if (isRemote(req)) {
     const { remoteRequest } = await import('./runs/remote.ts')
     shutdown.throwIfAborted()
@@ -73,7 +74,9 @@ export async function dispatch(
     need(req.role === undefined && !req.turn, 'Only a user can use a conversation')
     const { conversationRequest } = await import('./conversation.ts')
     shutdown.throwIfAborted()
-    return conversationRequest(req, wakeEnv)
+    const result = await conversationRequest(req, shutdown, wakeEnv)
+    if (result.wake && result.runId && wakeEnv) ensureWake(result.wake, result.runId, wakeEnv, true)
+    return { value: result.value }
   }
   const result: RuntimeResult = await route(req, signal, shutdown)
   if (wakeEnv && (req.method === 'create' || req.method === 'chat' || req.method === 'decision')) {

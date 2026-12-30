@@ -13,7 +13,7 @@ function mailboxPayload(method: MailboxMethod, a: Fields, sub?: string): Payload
     case 'ack':
       return { method, args: { messageIds: a.messageIds } }
     case 'ask':
-      return { method, args: { key, option, approval, human: a.human, timeout: a.timeout } }
+      return { method, args: { key, option, approval, owner: a.owner, human: a.human, timeout: a.timeout } }
     case 'reply':
       return { method, args: { message } }
     case 'send':
@@ -47,7 +47,7 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
     turn: process.env.FLEET_TURN,
   }
   const canWake =
-    (method === 'ask' && !a.human) ||
+    (method === 'ask' && !a.human && !a.owner) ||
     (method === 'gates' && sub === 'resolve') ||
     (method === 'send' && name === 'leader' && a.note === undefined)
   const { value, wake, notice } = await callRuntime({
@@ -64,7 +64,7 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
     const { notifyUser } = await import('../runtime/jobs/actions.ts')
     await notifyUser(notice)
   }
-  if (method !== 'ask') return console.log(JSON.stringify(value, null, 2))
+  if (method !== 'ask' || a.owner) return console.log(JSON.stringify(value, null, 2))
   const question = value as Message
   const end = Date.now() + a.timeout * 1000
   do {

@@ -20,6 +20,13 @@ import {
 } from './stream.ts'
 export type { LiveSession } from './stream.ts'
 
+export function requireWorkers(agent: Route | undefined) {
+  need(
+    agent?.tool === 'claude' && agent.transport !== 'acp',
+    'Workers requires Claude CLI. Choose /mode self or select Claude.',
+  )
+}
+
 export function supportsLive(agent?: Route) {
   return !!agent && (!!adapters[agent.tool as Tool]?.openLive || agent.transport === 'acp')
 }
@@ -248,6 +255,10 @@ export async function openLiveSession(
   env: NodeJS.ProcessEnv,
   opts: LiveOptions,
 ): Promise<LiveSession> {
+  if (opts.workers) {
+    requireWorkers(agent)
+    need(!opts.auto, 'Workers cannot use automatic approval')
+  }
   if (agent.transport === 'acp') return openAcpLive(agent, cwd, env, opts)
   const open = adapters[agent.tool as Tool]?.openLive
   need(open, 'Live session unsupported for ' + agent.tool)
