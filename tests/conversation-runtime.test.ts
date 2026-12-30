@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { testFolder, until } from './helpers.ts'
+import { testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
 import { conversationBinding, conversationHost } from '../src/orchestration/conversation.ts'
 import { conversationClient } from '../src/runtime/rpc/conversation.ts'
@@ -1080,4 +1080,72 @@ test('a CLI process cannot outlive a killed conversation host', async (t) => {
   await until(() => !alive(pid), 'the guard to end the CLI', Boolean, 8000)
   await until(() => saved.held().length, 'the orphaned turn')
   assert.equal(saved.held()[0].phase, 'uncertain')
+})
+
+test('the dashboard resumes a Conversation, redraws permission and stream events, and detaches without a Run', {
+  skip: !typesKeys,
+  timeout: 60000,
+}, async (t) => {
+  const { r, client, agent, finish, saved, prompts } = setup(t)
+  const { conversation } = await client.send('Ask', { agent }, 'first')
+  const screen = openScreen('node "' + cli + '"', 110, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask a question')
+  screen.type('/resume\r')
+  await screen.see('Open a conversation')
+  screen.type('\r')
+  await screen.see('Run command: pwd')
+  screen.type('\x1b[B\r')
+  await until(() => fs.existsSync(finish + 'answers'), 'the decision')
+  assert.equal(fs.readFileSync(finish + 'answers', 'utf8'), 'decline\n')
+  fs.writeFileSync(finish + '1', '')
+  await screen.see('Re: Ask')
+  fs.rmSync(finish + '1')
+  screen.type('Next\r')
+  await until(() => prompts()[1] === 'Next', 'the resumed turn')
+  await screen.see('❯ Next')
+  screen.type('\x1b')
+  await until(() => saved.history(conversation)?.[2].phase === 'abandoned', 'the interrupted reply')
+  await screen.see('Stopped')
+  screen.type('Last\r')
+  await until(() => prompts()[2] === 'Last', 'the final message')
+  screen.type('/new\r')
+  await screen.see('Ask a question')
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Last', 'the detached reply')
+  assert.equal(
+    query((db) => db.prepare('SELECT count(*) AS n FROM runs').get()?.n),
+    0,
+  )
+})
+
+test('the dashboard clears a lost permission and reconnects to the same Conversation through /resume', {
+  skip: !typesKeys,
+  timeout: 60000,
+}, async (t) => {
+  const { r, client, agent, saved, started, finish, leaves } = setup(t)
+  const { conversation } = await client.send('Ask', { agent }, 'first')
+  const screen = openScreen('node "' + cli + '"', 110, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask a question')
+  const resume = async () => {
+    screen.type('/resume\r')
+    await screen.see('Open a conversation')
+    screen.type('\r')
+  }
+  await resume()
+  await screen.see('Run command: pwd')
+  const runtime = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(started()[0].host)], { encoding: 'utf8' }))
+  process.kill(runtime, 'SIGKILL')
+  const lost = await screen.see('Conversation disconnected')
+  assert.doesNotMatch(lost, /Allow once/)
+  await until(() => fs.existsSync(finish + 'answers'), 'the native refusal')
+  fs.writeFileSync(finish + '1', '')
+  await leaves(0, 'the previous host')
+  await resume()
+  await screen.see('Conversation reconnected')
+  await screen.see('Re: Ask')
+  screen.type('After reconnect\r')
+  await screen.see('Re: After reconnect')
+  assert.equal(saved.history(conversation)?.length, 4)
 })

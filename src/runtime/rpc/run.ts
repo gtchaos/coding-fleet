@@ -98,6 +98,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
     async catalog() {
       return (await call({ method: 'catalog', args: { dir: '' } })).value as ReturnType<typeof runCatalog> & {
         permissions?: 'ask' | 'auto'
+        hasConversations?: boolean
         access: string
       }
     },

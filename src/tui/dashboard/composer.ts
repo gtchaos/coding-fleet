@@ -36,7 +36,7 @@ export function composer(
     const opts = fresh
       ? { ...ui.options, run: undefined, publish: undefined, key: undefined }
       : { ...ui.options, run: undefined }
-    const draft = !ui.dir && !fresh ? ui.conversations.get(ui.chat) : undefined
+    const draft = ui.blank && !fresh ? ui.conversations.get(ui.chat) : undefined
     function start(permissions: 'ask' | 'auto', remember = false) {
       const selected = agent ?? choose(ui.repo, { ...opts, catalog: ui.catalog })
       const origin = ui.navigation
@@ -158,11 +158,33 @@ export function composer(
         if (ui.options.model || ui.options.provider)
           throw Error('Start fleet --agent ' + name + ' with compatible model settings')
         if (cli.requiresModel) throw Error('Start fleet --agent ' + name + ' with explicit model settings')
-        return startNewRun(body, choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: name }), !!ui.dir, images)
+        return startNewRun(
+          body,
+          choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: name }),
+          !ui.blank,
+          images,
+        )
       }
     }
     const row = ui.data.tasks[target]
     if (address && !body.trim()) return nav.selectAgent(target)
+    if (ui.thread) {
+      const thread = ui.thread
+      if (thread.disconnected) throw Error('Conversation disconnected · reopen with /resume')
+      const talk = chats.current()
+      return work.queue(
+        async (committed) => {
+          await run.client.send(body, { conversation: thread.id }, undefined, images)
+          committed()
+          if (ui.thread !== thread) return
+          talk.scroll.scrollToEnd()
+          await thread.reload()
+        },
+        () => {
+          if (!talk.editor.getText()) talk.editor.restoreMessage(text, images)
+        },
+      )
+    }
     if (!ui.dir && !ui.draftAgent) throw Error('Choose an agent with /agents · /doctor checks installed agents')
     if (!ui.dir) return startNewRun(body, ui.draftAgent, false, images)
     if (address && readOnly(row)) throw Error('@' + row.task + ' is read only · ask the leader about this task')

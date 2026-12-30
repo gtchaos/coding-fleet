@@ -70,7 +70,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
           : ui.snapshot.base === ''
             ? 'Folder mode'
             : (ui.snapshot.ref?.replace(/^refs\/heads\//, '') ?? branch)),
-      title: ui.dir ? clean(ui.snapshot.title ?? row.goal ?? '').trim() : '',
+      title: ui.thread ? clean(ui.thread.title) : ui.dir ? clean(ui.snapshot.title ?? row.goal ?? '').trim() : '',
       small: rows() < 18,
       tokenStats: ui.tokenStats,
       target: quiet ? undefined : footerTarget(),
@@ -79,7 +79,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
       attention: row.attention && ui.locked() && !decisions.choice() ? row.attention : undefined,
       state: mode() || (quiet ? '' : talk.inlineStatus),
       shell: talk.shell.running ? 'running' : talk.editor.shellMode ? 'editing' : undefined,
-      hint: !ui.dir || talk.field.getText() ? (canQueue(talk) ? 'queue' : '') : 'keys',
+      hint: ui.blank || talk.field.getText() ? (canQueue(talk) ? 'queue' : '') : 'keys',
       jobs: talk.showingLoader ? 0 : backgroundCount(),
     }).map((line) => '  ' + line)
   }

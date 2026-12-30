@@ -52,7 +52,10 @@ export function chatKeys(
     if (k === 'ctrl+o' || k === 'f4') {
       const row = ui.row
       const owner = row.task === 'leader' ? ui.snapshot.leader : ui.snapshot.tasks.find((t) => t.id === row.task)
-      talk.toggleSteps(chatWidth(), run.working(row) ? owner?.attempts.at(-1)?.id : undefined)
+      talk.toggleSteps(
+        chatWidth(),
+        run.working(row) ? (ui.thread?.stream?.turnId ?? owner?.attempts.at(-1)?.id) : undefined,
+      )
       ui.renderedRow = undefined
       return true
     }

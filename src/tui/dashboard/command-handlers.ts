@@ -1,3 +1,4 @@
+import { savedRoute } from '../../orchestration/conversation.ts'
 import { projectMembers, selectMembers } from '../../orchestration/project.ts'
 import { sessionActions, type newFork } from '../../orchestration/attach.ts'
 import { type CommandName, slashCommands, type CommandHandlers, runCommand } from '../commands.ts'
@@ -74,9 +75,9 @@ export function commandHandlers(
     const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
     const jobs =
       chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
-    const resume = ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
+    const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
-      project: ui.dir ? !!ui.snapshot.project : hasMembers || !!ui.options.members,
+      project: ui.dir ? !!ui.snapshot.project : ui.blank && (hasMembers || !!ui.options.members),
       rename: !!ui.dir,
       attach: !!session?.attach,
       fork: !!session?.fork,
@@ -85,8 +86,8 @@ export function commandHandlers(
       resume,
       ps: jobs,
       login: tools.installed.length > 0,
-      model: !ui.dir && !!ui.draftAgent,
-      permissions: !ui.dir && !ui.options.permissions && !!ui.catalog.permissions,
+      model: ui.blank && !!ui.draftAgent,
+      permissions: ui.blank && !ui.options.permissions && !!ui.catalog.permissions,
       agents: !!ui.dir || tools.eligible().length > 0,
     }
     const commands = slashCommands.filter((c) => ready[c.name] !== false)
@@ -132,7 +133,7 @@ export function commandHandlers(
       const agent = choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: tool, provider, model, effort })
       if (tools.allowed.length && !tools.allowed.includes(agent.vendor))
         throw Error('Provider outside authorized vendors')
-      if (!ui.dir) return session.setDraftAgent(agent)
+      if (ui.blank) return session.setDraftAgent(agent)
       chats.requireNoDrafts()
       confirmAction(
         show,
@@ -181,6 +182,7 @@ export function commandHandlers(
   /** What each chat command does here. The registry requires an entry for every command it declares. */
   const handlers: CommandHandlers = {
     project(arg) {
+      if (ui.thread) throw Error('Select repositories in a new chat with /project')
       const task = ui.snapshot.project
       if (ui.dir) {
         if (!task || arg) throw Error('Select repositories in a new chat with /project')
@@ -230,7 +232,7 @@ export function commandHandlers(
       )
     },
     model() {
-      if (ui.dir) {
+      if (!ui.blank) {
         ui.notice = 'Model fixed for this run · use /new then /model'
         return
       }
@@ -241,7 +243,7 @@ export function commandHandlers(
       selectAgentTool(ui.draftAgent.tool, true)
     },
     permissions() {
-      if (ui.dir) ui.notice = 'Permissions fixed for this run · use /new then /permissions'
+      if (!ui.blank) ui.notice = 'Permissions fixed for this run · use /new then /permissions'
       else if (ui.options.permissions) ui.notice = 'Restart without --permissions to change the saved choice'
       else {
         compose.askPermissions()
@@ -375,28 +377,48 @@ export function commandHandlers(
     resume() {
       const ticket = ui.inputSequence
       work.queue(async () => {
-        const runs = await runtime.list()
+        const [runs, saved] = await Promise.all([runtime.list(), session.client.list()])
         if (ticket !== ui.inputSequence) return
+        const threads = saved.conversations.filter(
+          (item) => item.route && (item.conversation !== ui.thread?.id || ui.thread.disconnected),
+        )
         const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.run !== ui.data.run))
-        if (!available.length) throw Error('No other runs in this repository')
+        if (!available.length && !threads.length) throw Error('No other runs in this repository')
         show({
           id: 'resume',
-          title: 'Open a run',
-          search: 'Search runs',
+          title: threads.length ? 'Open a conversation or Run' : 'Open a run',
+          search: threads.length ? 'Search conversations and Runs' : 'Search runs',
           hint: '↑↓ choose · Enter open · Esc cancel',
-          items: available.map((r) => ({
-            value: r.run,
-            label: clean(r.title ?? r.objective ?? r.run),
-            description: [
-              nextLabel(r.state),
-              r.tasks ? r.done + '/' + r.tasks + ' done' : '',
-              r.run,
-              r.title && r.objective ? clean(r.objective) : '',
-            ]
-              .filter(Boolean)
-              .join(' · '),
-          })),
-          pick: (name) => work.queue(() => session.openRun(available.find((r) => r.run === name)!.dir)),
+          items: [
+            ...threads.map((item) => ({
+              value: 'conversation:' + item.conversation,
+              label: clean(item.title),
+              description: ['Conversation', item.state, item.updatedAt].join(' · '),
+            })),
+            ...available.map((r) => ({
+              value: r.run,
+              label: clean(r.title ?? r.objective ?? r.run),
+              description: [
+                threads.length ? 'Run' : '',
+                nextLabel(r.state),
+                r.tasks ? r.done + '/' + r.tasks + ' done' : '',
+                r.run,
+                r.title && r.objective ? clean(r.objective) : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            })),
+          ],
+          pick: (name) =>
+            work.queue(async () => {
+              const thread = threads.find((item) => 'conversation:' + item.conversation === name)
+              if (!thread) return session.openRun(available.find((r) => r.run === name)!.dir)
+              if (tools.allowed.length && !tools.allowed.includes(savedRoute(thread.route!).vendor))
+                throw Error('Provider outside authorized vendors')
+              if (thread.conversation === ui.thread?.id) return ui.thread.watch()
+              chats.requireNoDrafts()
+              await session.openConversation(thread)
+            }),
         })
         draw()
       })

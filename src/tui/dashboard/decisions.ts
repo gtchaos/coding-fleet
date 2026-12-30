@@ -19,6 +19,10 @@ export function decisionPrompts(ui: DashboardState, { guard, answer }: Deps) {
   const later = new Set<string>()
   function list(): Decision[] {
     const row = ui.row
+    if (ui.thread) {
+      const decision = ui.thread.decision()
+      return decision ? [decision] : []
+    }
     if (!ui.dir || ui.changed()) return []
     return ui.data.tasks
       .filter((t) => t.gate && (t === row || row.task === 'leader'))

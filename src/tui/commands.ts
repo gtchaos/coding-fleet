@@ -17,7 +17,7 @@ const specs = {
   project: { description: 'Choose repositories for a task or show its worktrees', argumentHint: '[web,api | -]' },
   diff: { description: 'View changes in a worker or project worktree', argumentHint: '[repository]' },
   decide: { description: 'Answer a decision you set aside' },
-  resume: { description: 'Open another run in this repository' },
+  resume: { description: 'Open a conversation or Run in this workspace' },
   notify: {
     description: 'Show or choose how Fleet notifies you',
     argumentHint: '[test NAME | enable NAME | disable NAME | events LIST | off]',
