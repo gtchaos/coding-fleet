@@ -13,7 +13,8 @@ import type { UsageScope, workspaceUsage } from '../../store/usage.ts'
 import { startsOnMessage } from '../../orchestration/dispatch.ts'
 import { checkSandbox } from '../../agents/doctor.ts'
 import { callRuntime, watchRuntime } from './client.ts'
-import type { DashboardMethod } from './protocol.ts'
+import type { RunArgs } from './arguments.ts'
+import type { Payload } from './protocol.ts'
 
 function encode(images: DraftImage[] = []) {
   return images.map(({ bytes, ...fields }) => ({ ...fields, bytes: Buffer.from(bytes).toString('base64') }))
@@ -33,17 +34,20 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
   let cache: { dir: string; state: Run; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
   let frame: { dir: string; version: string; state: Run; forks: string[]; history: RowDetail['history'] } | undefined
-  function call(method: DashboardMethod, dir: string, args: Fields = {}, name?: string) {
+  function call(payload: Payload<keyof RunArgs | 'catalog' | 'list' | 'usage' | 'create'>, name?: string) {
+    const {
+      method,
+      args: { dir = '' },
+    } = payload
     const wakeEnv =
       method === 'create' || method === 'decision' || (method === 'chat' && name === 'leader') ? cleanEnv() : undefined
     return callRuntime({
-      method,
+      ...payload,
       wakeEnv,
       runId: runId(dir),
       workspace: ws,
       run: dir ? basename(dir) : undefined,
       name,
-      args: { ...args, dir },
     })
   }
   return {
@@ -51,7 +55,10 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     async screen(dir: string) {
       const ticket = ++sequence
       const prior = frame?.dir === dir ? frame : undefined
-      const { value } = await call('screen', dir, { version: prior?.version, gitPath: process.env.PATH })
+      const { value } = await call({
+        method: 'screen',
+        args: { dir, version: prior?.version, gitPath: process.env.PATH },
+      })
       const response = value as Awaited<ReturnType<typeof screen>>
       const { version, positions, next } = response
       remember(dir, version.split('/')[0])
@@ -74,7 +81,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
     async snapshot(dir: string) {
       const ticket = ++sequence
       const previous = cache?.dir === dir ? cache : undefined
-      const { value } = await call('snapshot', dir, { version: previous?.version })
+      const { value } = await call({ method: 'snapshot', args: { dir, version: previous?.version } })
       const { state = previous?.state, version, positions } = value as ReturnType<typeof changedRun>
       remember(dir, version.split('/')[0])
       if (!state) throw Error('Missing Run snapshot')
@@ -85,51 +92,55 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
       return dir === cache?.dir ? cache.positions : undefined
     },
     async markRead(dir: string, sender: string, id: string) {
-      await call('markRead', dir, { id }, sender)
+      await call({ method: 'markRead', args: { dir, id } }, sender)
     },
     watch(dir: string) {
       return watchRuntime({ method: 'watch', runId: runId(dir), workspace: ws, run: basename(dir), args: { dir } })
     },
     async catalog() {
-      return (await call('catalog', '')).value as ReturnType<typeof runCatalog> & {
+      return (await call({ method: 'catalog', args: { dir: '' } })).value as ReturnType<typeof runCatalog> & {
         permissions?: 'ask' | 'auto'
         access: string
       }
     },
     async list() {
-      return (await call('list', '')).value as Summary[]
+      return (await call({ method: 'list', args: { dir: '' } })).value as Summary[]
     },
     async usage(scope: UsageScope = 'project') {
-      return (await call('usage', '', { scope })).value as ReturnType<typeof workspaceUsage>
+      return (await call({ method: 'usage', args: { dir: '', scope } })).value as ReturnType<typeof workspaceUsage>
     },
     async create(message: string, agent: Route, a: Fields, files?: DraftImage[]) {
       ws = workspace(ws.root)
       checkSandbox(ws.root, agent, a.permissions !== 'ask')
       const { permissions, timeout, publish, vendors } = a
-      const { value, runId: id } = await call('create', '', {
-        agent,
-        message,
-        permissions,
-        members: a.members,
-        remember: a.remember,
-        defaultPermissions: a.defaultPermissions,
-        timeout,
-        publish,
-        vendors,
-        images: encode(files),
+      const { value, runId: id } = await call({
+        method: 'create',
+        args: {
+          dir: '',
+          agent,
+          message,
+          permissions,
+          members: a.members,
+          remember: a.remember,
+          defaultPermissions: a.defaultPermissions,
+          timeout,
+          publish,
+          vendors,
+          images: encode(files),
+        },
       })
       const dir = value as string
       if (id) remember(dir, id)
       return dir
     },
     async rename(dir: string, title: string) {
-      return (await call('rename', dir, { title })).value as string
+      return (await call({ method: 'rename', args: { dir, title } })).value as string
     },
     async decision(dir: string, id: string, message: string) {
-      return (await call('decision', dir, { id, message })).wake
+      return (await call({ method: 'decision', args: { dir, id, message } })).wake
     },
     async stop(dir: string, name: string, attempt: string) {
-      return (await call('stop', dir, { attempt }, name)).value as Fields | string
+      return (await call({ method: 'stop', args: { dir, attempt } }, name)).value as Fields | string
     },
     async send(
       dir: string,
@@ -158,7 +169,7 @@ export function conversationClient(ws: ReturnType<typeof workspace>) {
           : worker && ['claimed', 'dispatching', 'dispatch_failed'].includes(worker.state)
             ? null
             : (row.attempt ?? null)
-      await call('chat', dir, { expected, message, images }, name)
+      await call({ method: 'chat', args: { dir, expected, message, images } }, name)
       return 'queued'
     },
   }

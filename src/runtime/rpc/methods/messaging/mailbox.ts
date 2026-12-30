@@ -16,9 +16,9 @@ import {
   inbox,
   ackBatch,
 } from '../../../../orchestration/protocol.ts'
-import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
+import type { MailboxMethod, RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
-function execute(dir: string, req: RuntimeRequest): RuntimeResult {
+function execute(dir: string, req: RuntimeRequest<MailboxMethod>): RuntimeResult {
   const { args: a, method, name, role } = req
   if (method === 'gates') {
     if (!a.sub) return { value: gates(dir) }
@@ -67,7 +67,7 @@ function execute(dir: string, req: RuntimeRequest): RuntimeResult {
   return { value, wake: name === 'leader' && !value.ack && !value.turn ? dir : undefined }
 }
 
-export function handleRequest(req: RuntimeRequest, dir: string) {
+export function handleRequest(req: RuntimeRequest<MailboxMethod>, dir: string) {
   const { role, turn } = req
   return captureNotice(() => callers.run({ role, turn }, () => execute(dir, req)))
 }
@@ -89,7 +89,7 @@ export function captureNotice(fn: () => RuntimeResult) {
 
 // A waiting worker holds no write lock. Read a bounded reply index so a busy
 // conversation does not reload history on each wait.
-export function waitForAnswer(dir: string, { role, turn, args }: RuntimeRequest, signal: AbortSignal) {
+export function waitForAnswer(dir: string, { role, turn, args }: RuntimeRequest<'answer'>, signal: AbortSignal) {
   need(role && role !== 'leader' && text(args.id) && Number.isFinite(args.wait), 'Invalid reply request')
   return callers.run({ role, turn }, async () => {
     const end = Date.now() + Math.min(args.wait, 15000)

@@ -130,7 +130,10 @@ function bound(store: ReturnType<typeof conversations>, conversation: unknown, s
 }
 
 /** Everything a person asks of a conversation. A change that can free queued input wakes the host, watched or not. */
-export function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: NodeJS.ProcessEnv): RuntimeResult {
+export function chatRequest(
+  { workspace: ws, args: a }: RuntimeRequest<'conversation'>,
+  env?: NodeJS.ProcessEnv,
+): RuntimeResult {
   const store = conversations(ws, localOwner)
   function rouse(conversation: string) {
     need(env, 'Missing caller environment')

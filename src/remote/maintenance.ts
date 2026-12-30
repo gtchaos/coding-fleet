@@ -23,8 +23,9 @@ export function maintenance(
   async function runtime(instance?: string) {
     const { value } = await callRuntime({
       workspace: ws,
-      method: instance ? 'restartIdle' : 'runtimeStatus',
-      args: { instance },
+      ...(instance
+        ? { method: 'restartIdle' as const, args: { instance } }
+        : { method: 'runtimeStatus' as const, args: {} }),
     })
     return value as { instance: string; busy: boolean; retiring: boolean }
   }

@@ -41,7 +41,9 @@ export async function perform(request: Operation, accept?: (receipt: Fields) => 
   if (role) {
     need(role === 'leader', 'Worker cannot coordinate')
     need(!['start', 'wake', 'approve'].includes(cmd), 'Recursive leader disabled')
-    need(!a.once && !a.permissions && !a.vendors && !a.publish, 'Only a user can set startup policy')
+    // Check raw input even when the typed caller cannot send these flags.
+    const flags: Record<string, unknown> = a
+    need(!flags.once && !flags.permissions && !flags.vendors && !flags.publish, 'Only a user can set startup policy')
     need(!run || (cmd === 'init' ? a.run === run : basename(dir) === run), 'Wrong Run')
   }
   if (role)
@@ -57,7 +59,7 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
   const { op: cmd, name, args: a, sub } = request
   let dir = request.dir
   const { FLEET_ROLE: role, FLEET_TURN: turn } = process.env
-  const repo = a.repo ?? '.'
+  const repo = cmd === 'start' || cmd === 'init' ? (a.repo ?? '.') : '.'
   if (cmd === 'start') {
     need(typeof name === 'string', 'Missing goal')
     const { start } = await loadCommand(import('../../orchestration/leader.ts'))
@@ -191,7 +193,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
       return handoff(dir, name, a)
     case 'resume':
     case 'dispatch': {
-      if (!a.dispatch) return launch(dir, name, a, cmd)
+      if (cmd === 'resume' || !a.dispatch) return launch(dir, name, a, cmd)
       const { dispatchedAttempt } = await loadCommand(import('../../orchestration/dispatch.ts'))
       return dispatchedAttempt(dir, name, a)
     }

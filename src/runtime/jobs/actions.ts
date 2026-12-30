@@ -32,5 +32,5 @@ async function deliver(request: Exclude<HostRequest, { method: 'job' }>) {
 export async function notifyUser(notice: NonNullable<import('../rpc/protocol.ts').RuntimeResult['notice']>) {
   if (process.env.FLEET_NOTIFY === 'off') return
   // The mutation has committed. A failed desktop notification cannot undo it.
-  await operate('notice', '', notice).catch(() => {})
+  await operate({ op: 'notice', dir: '', args: notice }).catch(() => {})
 }

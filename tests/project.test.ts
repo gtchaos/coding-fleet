@@ -74,6 +74,7 @@ test('one native conversation edits two isolated repositories and keeps its laun
   fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
   const devices = registry(deviceDirectory(), scope(ws, origin))
   const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  assert.ok(device)
   const runId = identity(dir)
   fs.renameSync(p.root, p.root + '-moved')
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
@@ -132,7 +133,7 @@ test('phone creation and per-repo review bind the project, device, selected memb
       await callRuntime({
         method: 'remote.create',
         workspace: ws,
-        args: { input: request, device: id, origin, agent: { tool: 'codex', vendor: 'openai' } },
+        args: { input: request, device: id, origin, agent: { tool: 'codex', vendor: 'openai', provider: 'openai' } },
       })
     ).value as Fields
   await assert.rejects(start(grant('chat', 'create')), /revoked/)
@@ -259,7 +260,12 @@ test('disconnect during a local project checkout cancels before saving or waking
   fs.writeFileSync(web + '/.git/info/attributes', 'file filter=slow\n')
   r.git(web, 'config', 'filter.slow.smudge', 'touch "$HOME/in-filter" && sleep 1 && cat')
   const controller = new AbortController()
-  const args = { agent: { tool: 'codex', vendor: 'openai' }, permissions: 'ask', members: 'web', message: 'Only once' }
+  const args = {
+    agent: { tool: 'codex', vendor: 'openai', provider: 'openai' },
+    permissions: 'ask',
+    members: 'web',
+    message: 'Only once',
+  } as const
   const request = callRuntime({ method: 'create', workspace: ws, args, wakeEnv: r.env }, undefined, controller.signal)
   await until(() => fs.existsSync(r.tmp + '/in-filter'), 'checkout filter')
   controller.abort()
