@@ -135,7 +135,7 @@ function setup(t: TestContext) {
 test('a first message is answered without a Run, and leaving mid-reply ends only the view', {
   timeout: 60000,
 }, async (t) => {
-  const { client, saved, agent, finish, started, prompts, leaves } = setup(t)
+  const { r, client, saved, agent, finish, started, prompts, leaves } = setup(t)
   const receipt = await client.send('Hello', { agent }, 'first')
   assert.deepEqual(await client.send('Hello', { agent }, 'first'), receipt)
   const { conversation } = receipt
@@ -148,6 +148,9 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
   await late.admitted
   await until(() => late.stream.text === 'Re: ', 'the reply so far')
   assert.equal(late.stream.streaming, true)
+  const logs = path.join(r.tmp, '.coding-fleet', 'chat-logs')
+  const [preview] = fs.readdirSync(logs)
+  fs.unlinkSync(path.join(logs, preview))
   late.detach()
   // The host outlives its last viewer for as long as the reply takes.
   await new Promise((resolve) => setTimeout(resolve, 300))
@@ -157,6 +160,9 @@ test('a first message is answered without a Run, and leaving mid-reply ends only
   assert.equal(saved.history(conversation)?.at(-1)?.body, 'Re: Hello')
   // With its work done and nobody watching, the host gives the session back.
   await leaves(0, 'the unwatched host to leave')
+  assert.deepEqual(await client.send('Hello', { agent }, 'first'), receipt)
+  assert.deepEqual(prompts(), ['Hello'])
+  assert.equal(saved.history(conversation)?.length, 2)
 
   // A viewer from the start hears the turn begin, its text and its end, in that order.
   const heard: string[] = []
@@ -422,7 +428,8 @@ test('a host that dies during a reply is replaced, and its turn is held instead 
   timeout: 60000,
 }, async (t) => {
   const { client, agent, finish, started, prompts, saved } = setup(t)
-  const { conversation } = await client.send('First', { agent }, 'first')
+  const first = await client.send('First', { agent }, 'first')
+  const { conversation } = first
   const heard: string[] = []
   const view = await client.watch(conversation, (stream, ended) => {
     const failed = ended && 'failed' in ended ? 'failed:' + ended.failed : ended && Object.keys(ended)[0]
@@ -435,6 +442,7 @@ test('a host that dies during a reply is replaced, and its turn is held instead 
     () => (over = true),
   )
   await until(() => view.stream.text === 'Re: ', 'the reply to start')
+  const queued = await client.send('Second', { conversation }, 'second')
   process.kill(started()[0].host, 'SIGKILL')
   await until(() => heard.some((event) => /^failed:.*host stopped/.test(event)), 'word of the failure')
   const [held] = await until(
@@ -447,11 +455,14 @@ test('a host that dies during a reply is replaced, and its turn is held instead 
   await until(() => heard.at(-1) === 'idle:', 'the new host to rest')
   assert.equal(over, false)
   assert.deepEqual(prompts(), ['First'])
+  assert.deepEqual(await client.send('First', { agent }, 'first'), first)
+  assert.deepEqual(await client.send('Second', { conversation }, 'second'), queued)
   await client.abandon(conversation, held.attempt)
-  await client.send('Second', { conversation }, 'second')
   fs.writeFileSync(finish + '1', '')
   await until(() => heard.includes('settled'), 'the second reply')
   assert.equal(saved.history(conversation)?.at(-1)?.body, 'Re: Second')
+  assert.deepEqual(prompts(), ['First', 'Second'])
+  assert.equal(saved.history(conversation)?.at(-1)?.replyTo, queued.input)
   assert.notEqual(started()[1].host, started()[0].host)
 })
 

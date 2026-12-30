@@ -7,7 +7,16 @@ import { spawn } from 'node:child_process'
 import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
 import { managedLeader, optionalRun, edit } from '../src/store/store.ts'
 import { post, openGate, resolveGate, resting, waiting } from '../src/orchestration/protocol.ts'
-import { chatSendLeader, beginLeaderTurn, checkTurnBudget, finishLeaderTurn } from '../src/orchestration/leader.ts'
+import { conversations } from '../src/store/db/conversations.ts'
+import { workspace } from '../src/store/workspace.ts'
+import {
+  startWork,
+  followWork,
+  chatSendLeader,
+  beginLeaderTurn,
+  checkTurnBudget,
+  finishLeaderTurn,
+} from '../src/orchestration/leader.ts'
 
 function mock(r: ReturnType<typeof repo>, tool: string, code: string) {
   r.stub(
@@ -130,6 +139,87 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
   assert.equal(follow().id, first.id)
   assert.equal(r.call('wake').turns, 5)
   assert.ok(state(r).mail.at(-1).body.includes('check progress'))
+})
+
+test('a linked leader receives its owner answer while another Run has a worker in flight', async (t) => {
+  const r = repo(t)
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  const ready = path.join(r.tmp, 'ready')
+  const release = path.join(r.tmp, 'release')
+  mock(
+    r,
+    'claude',
+    [
+      'if(/private-chat|only-A/.test(prompt))process.exit(4)',
+      'fs.writeFileSync(' + JSON.stringify(ready) + ",'')",
+      'const timer=setInterval(()=>{',
+      'if(!fs.existsSync(' + JSON.stringify(release) + '))return',
+      "clearInterval(timer);fs.writeFileSync('api','[]')",
+      "emit({type:'result',session_id:process.argv[process.argv.indexOf('--session-id')+1],is_error:false,result:'completed'})",
+      '},50);setTimeout(()=>process.exit(3),30000).unref()',
+    ].join('\n'),
+  )
+  mock(
+    r,
+    'codex',
+    [
+      'const name=process.env.FLEET_RUN',
+      "fs.appendFileSync('.git/'+name+'.prompts',prompt+'\\n')",
+      "const session=fullBrief?require('crypto').randomUUID():process.argv.find(a=>/^[0-9a-f-]{36}$/.test(a))",
+      "emit({type:'thread.started',thread_id:session})",
+      'const e=events()[0]',
+      "if(e.kind!=='objective')answer('received '+e.body)",
+      "else if(e.body==='only-A'){call('ask','Which shape?','--owner','--key','shape');answer('asked')}",
+      'else{',
+      "const plan={branch:'integration',base:'HEAD',name,checks:{unit:['true']},tasks:[{id:'api',goal:'only-B',paths:['api'],agent:{tool:'claude'}}],reviewer:{tool:'codex'}}",
+      "fs.writeFileSync('.git/test-plan',JSON.stringify(plan))",
+      "call('init','.git/test-plan');call('claim','api');call('dispatch','api');answer('dispatched')",
+      '}',
+    ].join('\n'),
+  )
+  const chat = conversations(workspace(r.cwd), 'owner')
+  const { conversation } = chat.send({ request: 'chat', body: 'private-chat' })
+  const turn = chat.claim(conversation)!
+  chat.submitting(turn)
+  chat.accepted(turn)
+  chat.settle(turn, 'ok')
+  for (const goal of ['only-A', 'only-B']) {
+    await startWork(r.cwd, 'owner', { conversation, goal, base: r.base, request: goal, agent: 'codex' })
+  }
+  const linked = () => chat.linked(conversation).runs!
+  const [a, b] = linked()
+  assert.equal(r.call('wake', '-f', a.name).state, 'planning_required')
+  const question = linked()[0].questions[0].id
+  assert.equal(r.call('wake', '-f', b.name).state, 'idle')
+  await until(() => fs.existsSync(ready), 'B worker to start')
+  try {
+    const answer = { conversation, question, transferId: null, request: 'answer', body: 'array-for-A' }
+    assert.throws(() => followWork(r.cwd, 'owner', { ...answer, run: b.run }), /Unknown or answered/)
+    followWork(r.cwd, 'owner', { ...answer, run: a.run })
+    assert.equal(r.call('wake', '-f', a.name).state, 'planning_required')
+    assert.equal(state(r, b.name).tasks[0].state, 'running')
+    assert.equal(linked()[0].questions.length, 0)
+  } finally {
+    fs.writeFileSync(release, '')
+  }
+  const finished = await until(
+    () => state(r, b.name),
+    'B to finish',
+    (s) => s.tasks[0].state === 'passed' && s.leader.state === 'idle' && s.leader.attempts.length >= 2,
+  )
+  const prompts = (name: string) => fs.readFileSync(path.join(r.cwd, '.git', name + '.prompts'), 'utf8')
+  assert.match(prompts(a.name), /array-for-A/)
+  assert.doesNotMatch(prompts(a.name), /private-chat|only-B/)
+  assert.doesNotMatch(prompts(b.name), /private-chat|only-A|array-for-A/)
+  const attempts = state(r, a.name).leader.attempts
+  assert.equal(attempts.length, 2)
+  assert.ok(attempts[0].session)
+  assert.equal(attempts[1].session, attempts[0].session)
+  assert.notEqual(finished.leader.attempts[0].session, attempts[0].session)
 })
 
 test('busy leader batches messages and stale sessions fail closed', async (t) => {

@@ -12,7 +12,7 @@ import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, retainConnections, schemaVersion } from '../src/store/db/orchestration-connection.ts'
 import { managedLeader, edit, read } from '../src/store/store.ts'
 import { workspace } from '../src/store/workspace.ts'
-import { repo } from '../tests/helpers.ts'
+import { diagnosticRepo } from '../tests/helpers.ts'
 
 const samples = 50
 const modes = ['idle', 'pending', 'all', 'leader']
@@ -58,7 +58,7 @@ function writer(dir: string) {
 if (process.send && process.argv[2] === 'writer') writer(process.argv[3])
 else
   test('chat sends during long Run edits', { timeout: 120000 }, async (t) => {
-    const r = repo(t)
+    const r = diagnosticRepo(t)
     assert.equal(databaseFile(), path.join(r.tmp, '.coding-fleet', 'orchestration.db'))
     const release = retainConnections()
     console.log({
