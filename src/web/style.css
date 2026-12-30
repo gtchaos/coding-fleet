@@ -1410,3 +1410,9 @@ section.device .action {
 .syntax-selector {
   color: light-dark(#115f9e, #85c4ff);
 }
+
+.conversation-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}

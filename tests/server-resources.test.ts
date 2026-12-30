@@ -87,7 +87,14 @@ test('HTTP status has no history and an offline event subscription cannot start 
   const { repo, target, call, ws } = await fixture(t)
   const read = repo.issue(target, ['read'])
   const limited = repo.issue(target, [])
-  const { conversation } = conversations(ws, 'owner').send({ body: 'example', request: 'first' })
+  const bytes = Uint8Array.from([255, 216, 255, 1])
+  const store = conversations(ws, 'owner')
+  const { conversation, input } = store.send({
+    body: 'example',
+    request: 'first',
+    images: [{ index: 3, mimeType: 'image/jpeg', bytes }],
+  })
+  const other = store.send({ body: 'unrelated', request: 'other' })
   const path = '/conversations/' + conversation
   assert.equal((await call(limited.token, '/conversations')).status, 403)
   assert.equal((await call(limited.token, path + '/history')).status, 403)
@@ -98,7 +105,18 @@ test('HTTP status has no history and an offline event subscription cannot start 
   assert.ok(!fs.existsSync(endpoint().socket))
   const result = await call(read.token, path + '/history')
   assert.equal(result.status, 200)
-  assert.equal((await result.json()).items[0].body, 'example')
+  const item = (await result.json()).items[0]
+  assert.equal(item.body, 'example')
+  assert.deepEqual(item.images, [3])
+  const image = '/attachments/' + input + '/3'
+  assert.equal((await call(limited.token, path + image)).status, 403)
+  assert.equal((await call(read.token, '/conversations/' + other.conversation + image)).status, 404)
+  assert.equal((await call(read.token, path + '/attachments/' + input + '/1')).status, 404)
+  assert.deepEqual(await (await call(read.token, path + image)).json(), {
+    mimeType: 'image/jpeg',
+    data: Buffer.from(bytes).toString('base64'),
+  })
+  assert.equal(store.firstUnread(conversation), undefined)
   assert.equal((await call(read.token, path + '/messages', { requestId: randomUUID(), body: 'no' })).status, 403)
   assert.equal(
     (await call(read.token, path + '/messages', { requestId: randomUUID(), body: 'no', role: 'owner' })).status,

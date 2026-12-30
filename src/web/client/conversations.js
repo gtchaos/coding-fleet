@@ -249,6 +249,30 @@ globalThis.fleetChats = (() => {
         add(block, 'small', [mine ? 'You' : item.from, stamp(item.createdAt), item.phase].filter(Boolean).join(' · '))
         if (mine) add(block, 'p', item.body ?? '')
         else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), item.body ?? '')
+        for (const marker of item.images ?? []) {
+          const show = button(block, 'View image ' + marker, async () => {
+            if (show.disabled || !active()) return
+            show.disabled = true
+            try {
+              const result = await fleetResource(path + '/attachments/' + item.id + '/' + marker, undefined, signal)
+              if (!active() || !block.isConnected) return
+              if (!/^image\/(png|jpeg|gif|webp)$/.test(result.mimeType)) throw Error()
+              const bytes = Uint8Array.from(atob(result.data), (ch) => ch.charCodeAt(0))
+              const image = add(block, 'img', '', 'conversation-image')
+              image.alt = 'Image ' + marker
+              const url = URL.createObjectURL(new Blob([bytes], { type: result.mimeType }))
+              const release = () => URL.revokeObjectURL(url)
+              image.onload = release
+              image.onerror = release
+              image.src = url
+              show.hidden = true
+            } catch {
+              if (active()) notify('Image unavailable.')
+            } finally {
+              show.disabled = false
+            }
+          })
+        }
         if (item.run) {
           add(block, 'small', 'Run ' + item.run)
           button(block, 'Open Run', () => {
