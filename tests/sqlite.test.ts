@@ -6,7 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { settings, update } from '../src/store/settings.ts'
 import { repo, task } from './helpers.ts'
 import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
-import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
+import { databaseFile, query, transaction, retainConnections } from '../src/store/db/orchestration-connection.ts'
+import { conversationTables, conversationVersion } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
 import { runLifecycleWriteTransaction } from '../src/store/db/lifecycle-transition.ts'
 import { post, reserve, transferMail, confirm, inbox, ack, readDelivery } from '../src/orchestration/protocol.ts'
@@ -368,6 +369,54 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   fs.symlinkSync(good, bad)
   assert.equal(lookupLaunch(home, 'launch'), 'demo')
   assert.throws(() => read(bad), /Invalid Run directory/)
+})
+
+test('a retained reader and writer recheck the isolated chat version at every transaction', (t) => {
+  const { tmp } = repo(t)
+  const dir = create(tmp)
+  const close = retainConnections()
+  const other = new DatabaseSync(databaseFile())
+  try {
+    const inspect = () => read(dir).mail.map((m) => m.body)
+    const send = (body: string) => edit(dir, (s) => post(s, 'user', 'api', body))
+    const version = () => other.prepare('PRAGMA user_version').get()?.user_version
+    send('before')
+    assert.deepEqual(inspect(), ['before'])
+    assert.equal(version(), 2)
+    assert.throws(
+      () =>
+        transaction((db) => {
+          db.exec(conversationTables)
+          throw Error('abort install')
+        }),
+      /abort install/,
+    )
+    assert.equal(version(), 2)
+    other.exec('PRAGMA user_version=' + conversationVersion)
+    assert.throws(inspect, /Unknown Fleet database version/)
+    other.exec('PRAGMA user_version=2')
+    transaction((db) => db.exec(conversationTables))
+    assert.equal(version(), conversationVersion)
+    send('after')
+    assert.deepEqual(inspect(), ['before', 'after'])
+    for (const v of [1, 2, 999]) {
+      other.exec('PRAGMA user_version=' + v)
+      assert.throws(inspect, /Unknown Fleet database version/)
+      assert.throws(
+        () => transaction((db) => db.exec("UPDATE messages SET body='unsupported'")),
+        /Unknown Fleet database version/,
+      )
+      assert.equal(version(), v)
+    }
+    other.exec('PRAGMA user_version=' + conversationVersion)
+    assert.deepEqual(inspect(), ['before', 'after'])
+    other.exec(`DROP INDEX active_conversation_turn;
+      CREATE INDEX active_conversation_turn ON conversation_attempts(conversation_id)`)
+    assert.throws(() => send('unfenced'), /Unknown Fleet database version/)
+  } finally {
+    other.close()
+    close()
+  }
 })
 
 test('a version 1 database is upgraded once, on the first read, to the current names', (t) => {

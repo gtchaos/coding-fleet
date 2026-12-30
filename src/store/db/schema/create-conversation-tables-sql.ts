@@ -1,5 +1,12 @@
 import { archivedTable } from './optional.ts'
 
+// An incompatible experiment, not a production v3 migration. Old Fleet hosts
+// check user_version inside each transaction, including retained connections.
+export const conversationVersion = 0x43484154 // CHAT
+export const replyIndex = `CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply'`
+export const turnIndex = `CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
+  WHERE phase NOT IN ('released','settled')`
+
 // Phase 0: installed only in isolated profiles, not by the deployed schema initializer.
 export const conversationTables = `
 ${archivedTable};
@@ -47,7 +54,7 @@ CREATE TABLE conversation_items (
 ) STRICT;
 CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence);
 CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result');
-CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
+${replyIndex};
 
 -- Delete the Run-owned summary with its source, not the timeline position
 -- or the record of a turn that already consumed it.
@@ -72,6 +79,6 @@ CREATE TABLE conversation_attempts (
   UNIQUE(conversation_id,id),
   FOREIGN KEY(conversation_id,input_id) REFERENCES conversation_items(conversation_id,id)
 ) STRICT;
-CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
-  WHERE phase NOT IN ('released','settled');
+${turnIndex};
+PRAGMA user_version=${conversationVersion};
 `

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { need } from '../../governance/git.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
 import { coreTables } from './schema/create-core-tables-sql.ts'
+import { conversationVersion, replyIndex, turnIndex } from './schema/create-conversation-tables-sql.ts'
 import { graphTables } from './schema/create-graph-tables-sql.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
@@ -97,8 +98,29 @@ export function transaction<T>(fn: (db: DatabaseSync) => T): T {
 }
 
 class Outdated extends Error {}
-const identity = (db: DatabaseSync) =>
-  db.prepare('SELECT user_version AS v, application_id AS app FROM pragma_user_version, pragma_application_id').get()!
+// A version alone must not opt an ordinary database into the experiment,
+// nor can the optional tables by themselves protect it from old writers.
+function identity(db: DatabaseSync) {
+  const { v, app, chat } = db
+    .prepare(`SELECT user_version AS v, application_id AS app,
+    (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+      ('conversations','conversation_items','conversation_attempts','conversation_results')) AS chat
+    FROM pragma_user_version, pragma_application_id`)
+    .get()!
+  need(app === application, unknownVersion)
+  if (v === conversationVersion) {
+    need(
+      chat === 4 &&
+        db
+          .prepare(`SELECT 1 FROM pragma_table_info('conversation_attempts') WHERE name='controller_pid'
+      AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND sql IN (?,?))=2`)
+          .get(replyIndex, turnIndex),
+      unknownVersion,
+    )
+  } else need((v === version || v === 1) && chat === 0, unknownVersion)
+  return v
+}
+const unknownVersion = 'Unknown Fleet database version. Check the selected profile and Fleet version.'
 
 // Version 1 called a leader's turns `runs`, a review's attempt `run` and a task's extra attempt `runLimit`.
 const renamed = (column: string, from: string, to: string) =>
@@ -115,16 +137,11 @@ UPDATE tasks SET data=${renamed('data', 'runLimit', 'attemptLimit')} WHERE json_
 PRAGMA user_version=2;
 `
 function current(db: DatabaseSync, mode: 'read' | 'write') {
-  const { v, app } = identity(db)
-  if (app !== application || v !== 1) return checkVersion(db)
+  if (identity(db) !== 1) return
   if (mode === 'read') throw new Outdated()
   db.exec(fromVersion1)
 }
 
 export function checkVersion(db: DatabaseSync) {
-  const { v, app } = identity(db)
-  need(
-    v === version && app === application,
-    'Unknown Fleet database version. Check the selected profile and Fleet version.',
-  )
+  need(identity(db) !== 1, unknownVersion)
 }
