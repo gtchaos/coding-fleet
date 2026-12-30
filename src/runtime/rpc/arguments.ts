@@ -1,4 +1,4 @@
-import type { ConversationOptions } from '../../store/db/conversations.ts'
+import type { AutomationDestination, ConversationOptions } from '../../store/db/conversations.ts'
 import type { PermissionAnswer } from '../../orchestration/live-stream.ts'
 import type { conversationBinding } from '../../orchestration/conversation.ts'
 import type { RemoteMethod } from '../../remote/access.ts'
@@ -32,7 +32,7 @@ export type MailboxArgs = {
 type Bound = { conversation: string; storage: string }
 export type ConversationArgs =
   | ({ op: 'automations' } & Bound)
-  | ({ op: 'saveAutomation'; instruction: string; vendors?: string } & Bound)
+  | ({ op: 'saveAutomation'; instruction: string; destination: AutomationDestination; vendors?: string } & Bound)
   | ({ op: 'runAutomation'; automation: string; request: string; vendors?: string } & Bound)
   | ({ op: 'revokeAutomation'; automation: string } & Bound)
   | { op: 'mode'; mode: import('../../store/settings.ts').WorkMode; agent?: Route }

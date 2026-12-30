@@ -18,10 +18,13 @@ export class AutomationRevoked extends Error {
   }
 }
 
+export type AutomationDestination = 'current' | 'new'
+
 export interface Automation {
   id: string
   instruction: string
-  latest?: { input: string; phase: string }
+  destination: AutomationDestination
+  latest?: { conversation: string; input: string; phase: string }
 }
 
 export class SessionConflict extends Error {
@@ -96,9 +99,15 @@ const currentResult = `EXISTS (
   AND json_extract(r.metadata,'$.audits[#-1].state')='pass'
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const currentAutomation = `EXISTS (
-  SELECT 1 FROM automations rule JOIN conversations target ON target.id=rule.conversation_id
-  WHERE rule.id=i.automation_id AND rule.conversation_id=i.conversation_id AND rule.revoked=0
-  AND target.work_mode='workers' AND target.permissions='ask')`
+  SELECT 1 FROM automations rule JOIN conversations origin ON origin.id=rule.conversation_id
+  JOIN conversations target ON target.id=i.conversation_id
+  WHERE rule.id=i.automation_id AND rule.revoked=0 AND origin.paused=0
+  AND target.work_mode='workers' AND target.permissions='ask'
+  AND origin.workspace=target.workspace AND origin.owner=target.owner
+  AND origin.route=target.route AND origin.native_scope=target.native_scope
+  AND ((rule.destination='current' AND target.id=origin.id)
+    OR (rule.destination='new' AND target.id!=origin.id AND target.session IS NULL
+      AND i.sequence=(SELECT min(sequence) FROM conversation_items WHERE conversation_id=target.id))))`
 const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})
  AND (i.kind!='automation' OR ${currentAutomation})`
 const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
@@ -489,7 +498,7 @@ export function conversations(
       query((db) => {
         automationTarget(db, conversation, false)
         return db
-          .prepare(`SELECT a.id,a.instruction,i.id AS input,t.phase FROM automations a
+          .prepare(`SELECT a.id,a.instruction,a.destination,i.id AS input,i.conversation_id,t.phase FROM automations a
         LEFT JOIN conversation_items i ON i.sequence=(SELECT max(sequence) FROM conversation_items WHERE automation_id=a.id)
         LEFT JOIN conversation_attempts t ON t.id=i.attempt_id
         WHERE a.conversation_id=? AND a.revoked=0 ORDER BY a.rowid DESC`)
@@ -497,13 +506,23 @@ export function conversations(
           .map((row) => ({
             id: String(row.id),
             instruction: String(row.instruction),
-            ...(row.input ? { latest: { input: String(row.input), phase: String(row.phase ?? 'queued') } } : {}),
+            destination: row.destination as AutomationDestination,
+            ...(row.input
+              ? {
+                  latest: {
+                    conversation: String(row.conversation_id),
+                    input: String(row.input),
+                    phase: String(row.phase ?? 'queued'),
+                  },
+                }
+              : {}),
           }))
       }) ?? []
     )
   }
 
-  function saveAutomation(conversation: string, instruction: string) {
+  function saveAutomation(conversation: string, instruction: string, destination: AutomationDestination) {
+    need(destination === 'current' || destination === 'new', 'Invalid automation destination')
     need(
       text(instruction) && instruction.isWellFormed() && instruction.length <= 4000,
       'Expected a single instruction of 1–4000 characters',
@@ -511,14 +530,15 @@ export function conversations(
     return transaction((db) => {
       automationTarget(db, conversation)
       const prior = db
-        .prepare('SELECT id FROM automations WHERE conversation_id=? AND instruction=? AND revoked=0')
-        .get(conversation, instruction)
+        .prepare('SELECT id FROM automations WHERE conversation_id=? AND destination=? AND instruction=? AND revoked=0')
+        .get(conversation, destination, instruction)
       if (prior) return String(prior.id)
       const id = generateId('automation')
-      db.prepare('INSERT INTO automations(id,conversation_id,instruction) VALUES(?,?,?)').run(
+      db.prepare('INSERT INTO automations(id,conversation_id,instruction,destination) VALUES(?,?,?,?)').run(
         id,
         conversation,
         instruction,
+        destination,
       )
       return id
     })
@@ -540,23 +560,32 @@ export function conversations(
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     return transaction((db) => {
       automationTarget(db, conversation, false)
+      const rule = db
+        .prepare('SELECT destination,revoked FROM automations WHERE conversation_id=? AND id=?')
+        .get(conversation, id)
       const prior = spent(db, owner, request)
       if (prior) {
-        need(
-          prior.kind === 'automation' && prior.automation_id === id && prior.conversation_id === conversation,
-          'Request changed',
-        )
-        return { conversation, input: String(prior.id) }
+        need(rule && prior.kind === 'automation' && prior.automation_id === id, 'Request changed')
+        const target = String(prior.conversation_id)
+        automationTarget(db, target, false)
+        return { conversation: target, input: String(prior.id) }
       }
       chatAccess(db, conversation, true)
-      need(
-        db.prepare('SELECT 1 FROM automations WHERE conversation_id=? AND id=? AND revoked=0').get(conversation, id),
-        'Unknown or revoked automation',
-      )
+      need(rule && !rule.revoked, 'Unknown or revoked automation')
+      let target = conversation
+      if (rule.destination === 'new') {
+        target = generateId('conversation')
+        // Copy only the pinned execution policy. No native session, history or linked work follows.
+        db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
+          SELECT ?,workspace,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
+          target,
+          conversation,
+        )
+      }
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,automation_id,body,caller,request_id)
-        VALUES(?,?,'automation',?,'',?,?)`).run(input, conversation, id, owner, request)
-      return { conversation, input }
+        VALUES(?,?,'automation',?,'',?,?)`).run(input, target, id, owner, request)
+      return { conversation: target, input }
     })
   }
 
@@ -713,9 +742,12 @@ export function conversations(
       query((db) =>
         db
           .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
-      (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first' ORDER BY sequence LIMIT 1) AS opening,
+      first.automation_id,coalesce(rule.instruction,first.body) AS opening,
       CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
       FROM conversations c
+      JOIN conversation_items first ON first.sequence=(
+        SELECT min(sequence) FROM conversation_items WHERE conversation_id=c.id)
+      LEFT JOIN automations rule ON rule.id=first.automation_id
       JOIN conversation_items last ON last.sequence=(
         SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
@@ -723,6 +755,7 @@ export function conversations(
           .all(scope, folder, owner, ...(id === undefined ? [] : [id]))
           .map((row): ConversationSummary => {
             const opening = String(row.opening ?? '')
+            const prefix = row.automation_id ? 'Automation ' + String(row.id).slice(-8) + ' · ' : ''
             const paused = row.paused !== 0
             let state: ConversationSummary['state']
             if (row.phase === 'uncertain' || row.phase === 'mismatch') state = row.phase
@@ -739,7 +772,7 @@ export function conversations(
               permissions: row.permissions === 'auto' ? 'auto' : 'ask',
               title:
                 row.title === null
-                  ? opening
+                  ? (prefix + opening)
                       .trim()
                       .split(/[\r\n]/, 1)[0]
                       .trim()

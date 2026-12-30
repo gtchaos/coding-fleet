@@ -203,7 +203,8 @@ export async function conversationRequest(
       requireProject(ws)
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      if (a.op === 'saveAutomation') return { value: target.saveAutomation(a.conversation, a.instruction) }
+      if (a.op === 'saveAutomation')
+        return { value: target.saveAutomation(a.conversation, a.instruction, a.destination) }
       need(env, 'Missing caller environment')
       const access = stateAccess(ws.home)
       need(access === 'ok', access + '. Run fleet doctor.')

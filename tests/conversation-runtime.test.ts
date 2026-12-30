@@ -1475,7 +1475,7 @@ test('manual automation retries deliver one labelled Workers turn and no work pr
     agent: claude,
     options: { permissions: 'ask', workMode: 'workers' },
   })
-  const id = await client.saveAutomation(conversation, 'Summarize')
+  const id = await client.saveAutomation(conversation, 'Summarize', 'current')
   await assert.rejects(conversationClient(ws, 'openai').runAutomation(conversation, id), /outside authorized vendors/)
   const run = () => client.runAutomation(conversation, id, 'one')
   const [receipt, retry] = await Promise.all([run(), run()])
@@ -1487,7 +1487,11 @@ test('manual automation retries deliver one labelled Workers turn and no work pr
   const reply = items.find((item) => item.replyTo === receipt.input)
   assert.equal(reply?.body, 'Automation report')
   assert.equal(reply?.proposal, undefined)
-  assert.deepEqual((await client.automations(conversation))[0].latest, { input: receipt.input, phase: 'settled' })
+  assert.deepEqual((await client.automations(conversation))[0].latest, {
+    conversation,
+    input: receipt.input,
+    phase: 'settled',
+  })
   assert.deepEqual((await client.linked(conversation)).runs, [])
   await client.revokeAutomation(conversation, id)
   await assert.rejects(client.runAutomation(conversation, id), /revoked/)
@@ -1498,6 +1502,49 @@ test('manual automation retries deliver one labelled Workers turn and no work pr
     .map((line) => JSON.parse(line))
   assert.equal(sent.length, 2)
   assert.match(sent[1], /^Manual automation\..*\nSummarize$/)
+})
+
+test('new chat automation retries share one receipt and distinct requests use independent sessions', async (t) => {
+  const { client, claude, saved, turns } = await workersRuntime(t)
+  const { conversation } = await client.send('Private original', {
+    agent: claude,
+    options: { permissions: 'ask', workMode: 'workers' },
+  })
+  await until(() => saved.history(conversation)?.length === 2, 'original reply')
+  // A malformed request must never fall back to reading the original session.
+  await assert.rejects(
+    client.saveAutomation(conversation, 'Missing target', undefined!),
+    /Invalid automation destination/,
+  )
+  const rule = await client.saveAutomation(conversation, 'Read this project', 'new')
+  await client.mode('self')
+  const run = (key: string) => client.runAutomation(conversation, rule, key)
+  const [a, retry, b] = await Promise.all([run('one'), run('one'), run('two')])
+  assert.deepEqual(a, retry)
+  assert.equal(new Set([a.conversation, b.conversation, conversation]).size, 3)
+  for (const { conversation: target, input } of [a, b]) {
+    await until(() => saved.history(target)?.length === 2, 'isolated reply')
+    const [first, reply] = saved.history(target)!
+    assert.equal(first.id, input)
+    assert.equal(first.from, 'automation')
+    assert.equal(reply.replyTo, input)
+    assert.equal(reply.body, 'Automation report')
+    assert.equal(reply.proposal, undefined)
+    assert.deepEqual((await client.linked(target)).runs, [])
+    assert.equal(saved.list(target)[0].workMode, 'workers')
+  }
+  const sessions = query((db) => db.prepare('SELECT session FROM conversations').all())!
+  assert.equal(sessions.length, 3)
+  assert.ok(sessions.every((row) => row.session))
+  assert.equal(new Set(sessions.map((row) => row.session)).size, 3)
+  assert.equal(saved.history(conversation)?.length, 2)
+  const prompts = fs
+    .readFileSync(turns, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.equal(prompts.length, 3)
+  for (const prompt of prompts.slice(1)) assert.match(prompt, /^Manual automation\..*\nRead this project$/)
 })
 
 test('revoking a claimed automation before submission keeps the next human turn deliverable', async (t) => {
@@ -1511,7 +1558,7 @@ test('revoking a claimed automation before submission keeps the next human turn 
   })
   t.after(() => host.close(conversation))
   await host.turn(conversation)
-  const id = store.saveAutomation(conversation, 'Never send this')
+  const id = store.saveAutomation(conversation, 'Never send this', 'current')
   store.runAutomation(conversation, id, 'cancel')
   const next = host.send({ conversation, request: 'next', body: 'Next' })
   // turn claims synchronously and waits for the live session before submitting.
@@ -1552,6 +1599,8 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   screen.type('\r')
   await screen.see('/work pretend')
   screen.type('/automation Summarize the decision\r')
+  await screen.see('Where should the rule run?')
+  screen.type('\r')
   await screen.see('Save manual automation?')
   await screen.see('full session')
   screen.type('2\r')
@@ -1582,6 +1631,35 @@ test('the terminal saves, reviews, runs and revokes a manual automation in its W
   await screen.see('Automation revoked')
   assert.deepEqual(await client.automations(conversation), [])
   assert.equal(saved.history(conversation)?.length, 4)
+
+  screen.type('/automation Summarize the repository\r')
+  await screen.see('New chat each time')
+  screen.type('2\r')
+  await screen.see('Fresh Claude session')
+  screen.type('2\r')
+  await screen.see('Rule saved')
+  await choose()
+  screen.type('\r')
+  await screen.see('Run automation once?')
+  await screen.see('Fresh Claude session')
+  screen.type('2\r')
+  await screen.see('queued · /resume to open')
+  const target = (await client.automations(conversation))[0].latest!.conversation
+  assert.notEqual(target, conversation)
+  await until(() => saved.history(target)?.length === 2, 'reply in the new chat')
+  assert.equal(saved.history(conversation)?.length, 4)
+  await choose()
+  screen.type('2\r')
+  await screen.see('Revoke automation?')
+  await screen.see('open the target chat')
+  screen.type('2\r')
+  await screen.see('Automation revoked')
+  screen.type('/resume\r')
+  await screen.see('Open a conversation')
+  await screen.see('Automation ' + target.slice(-8))
+  screen.type('\r')
+  await screen.see('Summarize the repository')
+  await screen.see('Automation report')
 })
 
 test('the dashboard confirms a linked goal and stays on the original chat', {

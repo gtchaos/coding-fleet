@@ -84,7 +84,7 @@ function workersChat(t: TestContext) {
   const native = { route: 'restricted', storage: 'local' }
   const chat = conversations(ws, 'owner', native)
   const self = chat.send(first)
-  assert.throws(() => chat.saveAutomation(self.conversation, 'rule'), /Workers/)
+  assert.throws(() => chat.saveAutomation(self.conversation, 'rule', 'current'), /Workers/)
   update((profile) => {
     profile.workMode = 'workers'
   })
@@ -96,14 +96,14 @@ function workersChat(t: TestContext) {
     return conversation
   }
   const conversation = open('first-worker')
-  const rule = chat.saveAutomation(conversation, 'Summarize')
+  const rule = chat.saveAutomation(conversation, 'Summarize', 'current')
   return { ws, native, chat, conversation, rule, open }
 }
 
 test('manual occurrences share the queue and receipt namespace, with independent claims and same-chat replies', (t) => {
   const { ws, native, chat, conversation, rule, open } = workersChat(t)
   const other = open('other-worker')
-  assert.equal(chat.saveAutomation(conversation, 'Summarize'), rule)
+  assert.equal(chat.saveAutomation(conversation, 'Summarize', 'current'), rule)
   assert.equal(chat.claim(conversation), undefined)
   assert.throws(() => chat.runAutomation(other, rule, 'elsewhere'), /Unknown/)
   assert.throws(() => conversations(ws, 'other', native).automations(conversation), /Unknown/)
@@ -149,6 +149,58 @@ test('manual occurrences share the queue and receipt namespace, with independent
   assert.deepEqual(reopened.linked(conversation).runs, [])
 })
 
+test('a fresh chat and its opening automation commit once and survive a lost host', (t) => {
+  const { chat, conversation, rule, ws, native } = workersChat(t)
+  const fresh = chat.saveAutomation(conversation, 'Summarize', 'new')
+  assert.notEqual(fresh, rule)
+  assert.equal(chat.saveAutomation(conversation, 'Summarize', 'new'), fresh)
+  const count = () => query((db) => db.prepare('SELECT count(*) AS n FROM conversations').get()!.n)
+  const before = Number(count())
+  transaction((db) =>
+    db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_items WHEN NEW.kind='automation'
+ BEGIN SELECT RAISE(ABORT,'no space'); END`),
+  )
+  assert.throws(() => chat.runAutomation(conversation, fresh, 'once'), /no space/)
+  assert.equal(count(), before)
+  transaction((db) => db.exec('DROP TRIGGER full'))
+  const receipt = chat.runAutomation(conversation, fresh, 'once')
+  const target = receipt.conversation
+  assert.notEqual(target, conversation)
+  assert.equal(chat.list(target)[0].opening, 'Summarize')
+  assert.equal(chat.list(target)[0].state, 'queued')
+  assert.equal(chat.history(conversation)?.length, 2)
+  assert.deepEqual(chat.automations(target), [])
+  assert.throws(() => chat.runAutomation(target, fresh, 'once'), /Request changed/)
+  assert.throws(() => chat.runAutomation(conversation, rule, 'once'), /Request changed/)
+  const restarted = conversations(ws, 'owner', native)
+  assert.deepEqual(restarted.runAutomation(conversation, fresh, 'once'), receipt)
+  assert.equal(count(), before + 1)
+  const turn = restarted.claim(target)!
+  assert.equal(turn.session, undefined)
+  assert.equal(turn.workMode, 'workers')
+  assert.equal(turn.auto, false)
+  const loseHost = () =>
+    transaction((db) =>
+      db.prepare('UPDATE conversation_attempts SET controller_pid=2147483647 WHERE conversation_id=?').run(target),
+    )
+  loseHost()
+  assert.deepEqual(restarted.recover(), [turn.attempt])
+  const again = restarted.claim(target)!
+  assert.equal(again.input, receipt.input)
+  restarted.submitting(again, 'separate')
+  loseHost()
+  assert.deepEqual(restarted.recover(), [again.attempt])
+  assert.equal(restarted.list(target)[0].state, 'uncertain')
+  assert.deepEqual(restarted.runAutomation(conversation, fresh, 'once'), receipt)
+  assert.equal(restarted.claim(target), undefined)
+  const waiting = restarted.runAutomation(conversation, fresh, 'another')
+  restarted.revokeAutomation(conversation, fresh)
+  assert.equal(restarted.claim(waiting.conversation), undefined)
+  assert.equal(restarted.history(waiting.conversation)?.[0].phase, 'cancelled')
+  assert.deepEqual(restarted.runAutomation(conversation, fresh, 'once'), receipt)
+  assert.equal(count(), before + 2)
+})
+
 test('revocation fences queued and claimed occurrences without blocking human input or reviving old IDs', (t) => {
   const { chat, conversation, rule } = workersChat(t)
   chat.runAutomation(conversation, rule, 'first-try')
@@ -158,7 +210,7 @@ test('revocation fences queued and claimed occurrences without blocking human in
   chat.revokeAutomation(conversation, rule)
   assert.throws(() => chat.submitting(claimed, 'first-worker'), /revoked/)
   chat.release(claimed)
-  const replacement = chat.saveAutomation(conversation, 'Summarize')
+  const replacement = chat.saveAutomation(conversation, 'Summarize', 'current')
   assert.notEqual(replacement, rule)
   assert.throws(() => chat.runAutomation(conversation, rule, 'again'), /revoked/)
   assert.throws(() => chat.runAutomation(conversation, replacement, 'first-try'), /Request changed/)
@@ -174,6 +226,8 @@ test('revocation fences queued and claimed occurrences without blocking human in
 
 test('restoring a profile retires manual grants and preserves spent occurrence keys', async (t) => {
   const { chat, conversation, rule } = workersChat(t)
+  const fresh = chat.saveAutomation(conversation, 'Summary', 'new')
+  const other = chat.runAutomation(conversation, fresh, 'separate')
   const queued = chat.runAutomation(conversation, rule, 'pending')
   const copy = await snapshot('manual')
   assert.ok(copy)
@@ -182,6 +236,9 @@ test('restoring a profile retires manual grants and preserves spent occurrence k
   await restore(copy.id, new AbortController().signal)
   assert.deepEqual(chat.automations(conversation), [])
   chat.resume(conversation)
+  chat.resume(other.conversation)
+  assert.equal(chat.claim(other.conversation), undefined)
+  assert.deepEqual(chat.runAutomation(conversation, fresh, 'separate'), other)
   assert.equal(chat.claim(conversation), undefined)
   assert.deepEqual(chat.runAutomation(conversation, rule, 'pending'), queued)
   assert.throws(() => chat.runAutomation(conversation, rule, 'later'), /removed by a restore/)
