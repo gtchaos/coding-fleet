@@ -426,7 +426,13 @@ export function conversations(
   ws: ReturnType<typeof workspace>,
   owner: string,
   native?: { route: string; storage: string },
-  authority?: { remoteOnly?: boolean; check(source: RemoteSource): 'allowed' | 'denied' | 'unavailable' },
+  authority?: {
+    remoteOnly?: boolean
+    check(
+      source: RemoteSource,
+      execution: { mode: WorkMode; auto: boolean; settings: ReturnType<typeof readSettings> },
+    ): 'allowed' | 'denied' | 'unavailable'
+  },
 ) {
   need(text(owner), 'Missing conversation owner')
   const route = native?.route ?? null
@@ -809,6 +815,13 @@ export function conversations(
     )
   }
 
+  function permissionFor(db: DatabaseSync, conversation: string, remote: RemoteSource) {
+    const row = recipient(db, conversation, false)
+    return (
+      authority?.check(remote, { mode: row.workMode, auto: row.permissions === 'auto', settings: readSettings(db) }) ??
+      'unavailable'
+    )
+  }
   function claim(conversation: string) {
     checkWorkspace()
     return transaction((db) => {
@@ -822,7 +835,7 @@ export function conversations(
       if (!item) return
       const remote = readSource(item.request_id, item.remote_source)
       if (!remote && authority?.remoteOnly) return
-      const permission = remote ? (authority?.check(remote) ?? 'unavailable') : 'allowed'
+      const permission = remote ? permissionFor(db, conversation, remote) : 'allowed'
       if (permission === 'unavailable') return
       const attempt = generateId('attempt')
       db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
@@ -902,10 +915,10 @@ export function conversations(
 
   function releaseClaim(db: DatabaseSync, turn: Turn, controller = process.pid) {
     const input = move(db, turn, 'claimed', 'released', controller)
-    if (authority) {
+    if (authority && controller === process.pid) {
       const row = db.prepare('SELECT request_id,remote_source FROM conversation_items WHERE id=?').get(input)!
       const remote = readSource(row.request_id, row.remote_source)
-      if (remote && authority.check(remote) === 'denied') {
+      if (remote && permissionFor(db, turn.conversation, remote) === 'denied') {
         db.prepare("UPDATE conversation_attempts SET phase='abandoned' WHERE id=?").run(turn.attempt)
         return
       }
@@ -920,7 +933,7 @@ export function conversations(
   // then compare the exact attempt and phase again under the writer lock.
   // A dead controller is a fact about the profile, so any of the owner's
   // routes may record it. Neither outcome submits anything.
-  function recover() {
+  function recover(only?: string) {
     checkWorkspace()
     const candidates =
       query((db) =>
@@ -932,6 +945,7 @@ export function conversations(
       ) ?? []
     const recovered: string[] = []
     for (const row of candidates) {
+      if (only !== undefined && row.conversation_id !== only) continue
       const controller = Number(row.controller_pid)
       if (alive(controller, String(row.created_at))) continue
       const turn = { conversation: String(row.conversation_id), attempt: String(row.id) }
@@ -942,6 +956,14 @@ export function conversations(
           )
           .get(row.id, row.conversation_id, row.phase, row.controller_pid, row.created_at)
         if (!current) return false
+        if (authority?.remoteOnly) {
+          const input = db
+            .prepare('SELECT request_id,remote_source FROM conversation_items WHERE attempt_id=? AND conversation_id=?')
+            .get(turn.attempt, turn.conversation)
+          if (!input?.remote_source) return false
+          const remote = readSource(input.request_id, input.remote_source)
+          if (!remote || permissionFor(db, turn.conversation, remote) === 'unavailable') return false
+        }
         if (row.phase === 'claimed') releaseClaim(db, turn, controller)
         else move(db, turn, 'submitting', 'uncertain', controller)
         return true
@@ -1323,7 +1345,10 @@ export function conversations(
         if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
         need(item?.eligible, 'Work input removed or stale')
         const remote = readSource(item.request_id, item.remote_source)
-        need(remote ? authority?.check(remote) === 'allowed' : !authority?.remoteOnly, 'Remote access unavailable')
+        need(
+          remote ? permissionFor(db, turn.conversation, remote) === 'allowed' : !authority?.remoteOnly,
+          'Remote access unavailable',
+        )
         // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
           if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')

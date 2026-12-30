@@ -7,6 +7,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export type Checks = Record<string, string[]>
 export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
+  restricted?: true
   tool: Tool | 'native'
   provider: string
   vendor: string
