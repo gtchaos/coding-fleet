@@ -1151,7 +1151,8 @@ test('a busy follow-up stays separate from the reply and preserves the next draf
   screen.type('草稿')
   await screen.see('草稿')
   fs.writeFileSync(go, '')
-  const done = await screen.see('  finished turn-2')
+  // The final text can reach the terminal before the turn settles and releases its controls.
+  const done = await screen.see(/^(?![\s\S]*• Streaming)[\s\S]*  finished turn-2/)
   assert.match(done, /❯ hello[\s\S]*finished turn-1[\s\S]*❯ follow up[\s\S]*finished turn-2[\s\S]*草稿/)
   assert.equal(done.match(/follow up/g)?.length, 1)
   assert.doesNotMatch(done, /You · waiting|Tab to queue|F2 to view/)
