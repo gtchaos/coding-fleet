@@ -53,6 +53,11 @@ export async function pollGit(repo: string, args: string[], gitPath = process.en
   })
   return stdout.trim()
 }
+export function planRef(s: Run) {
+  need(s.ref, 'Initialize a plan first')
+  return s.ref
+}
+
 export function commit(repo: string, ref: string) {
   if (ref === 'HEAD') {
     const result = gitResult(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'])
@@ -345,7 +350,8 @@ export function snapshot(unchecked: Task) {
   }
 }
 
-export function safeWorkspace(s: Run) {
+export function safeWorkspace(s: Run): asserts s is Run & { workspace: string } {
+  need(s.workspace, 'Missing worktree parent')
   fs.mkdirSync(s.workspace, { recursive: true, mode: 0o700 })
   need(fs.realpathSync(s.workspace) === s.workspace, 'Unsafe worktree parent')
 }

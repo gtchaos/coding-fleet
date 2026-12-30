@@ -105,9 +105,9 @@ export function outcome(s: Run, name: string, head: string, compact = false): st
           ' · ' +
           (record.commit !== head ? 'different HEAD' : 'superseded'),
       ]
-    const review = record.review
+    const review = name === 'review' ? audit?.review : undefined
     lines.push(
-      (record.plan ? 'Design review · ' : 'Checks · ') +
+      (name === 'review' && audit?.plan ? 'Design review · ' : 'Checks · ') +
         record.commit?.slice(0, 8) +
         (head !== record.commit ? ' (different HEAD)' : ''),
     )

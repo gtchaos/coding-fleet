@@ -7,7 +7,7 @@ import { repo, cli, openScreen, typesKeys } from './helpers.ts'
 import { backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
 import { databaseFile, transaction } from '../src/store/db/orchestration-connection.ts'
 import { watch, leave } from '../src/store/presence.ts'
-import { edit } from '../src/store/store.ts'
+import { managedLeader, edit } from '../src/store/store.ts'
 import { send } from '../src/orchestration/leader.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
 import { post } from '../src/orchestration/protocol.ts'
@@ -22,10 +22,10 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
     { id: 'two', answer: 'second' },
   ]
   edit(dir, (s) => {
-    s.leader = { state: 'idle', attempts }
+    s.leader = { id: 'leader', agent: s.tasks[0].agent, goal: 'Coordinate', state: 'idle', attempts }
   })
   const saved = r.call('storage', 'backup')
-  edit(dir, (s) => s.leader.attempts.push({ id: 'three', answer: 'third' }))
+  edit(dir, (s) => managedLeader(s).attempts.push({ id: 'three', answer: 'third' }))
   assert.equal(fs.statSync(saved.file).mode & 0o777, 0o600)
   assert.equal(r.call('storage', 'status').messages, 1)
   send(dir, 'api', 'Second instruction', { key: 'late-request' })

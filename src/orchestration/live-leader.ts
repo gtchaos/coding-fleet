@@ -1,4 +1,4 @@
-import type { Fields, Run, Launched } from '../types.ts'
+import type { Fields, Run, Launched, Leader } from '../types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -110,7 +110,7 @@ export function createLiveLeader(
     sessionKey = ''
   }
 
-  function latestSession(c: Fields): string | undefined {
+  function latestSession(c: Leader): string | undefined {
     for (let i = c.attempts.length - 1; i >= 0; i--) {
       const r = c.attempts[i]
       if (r.agent && (r.agent.tool !== c.agent.tool || r.agent.vendor !== c.agent.vendor)) break

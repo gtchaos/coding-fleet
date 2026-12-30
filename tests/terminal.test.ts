@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
+  emptyRun,
   guardClient,
   repo,
   cli,
@@ -3455,15 +3456,18 @@ test('/usage opens global statistics from an empty folder without creating a Run
   const r = repo(t)
   r.stub('codex', 'process.exit(1)')
   const { save } = await import('../src/store/store.ts')
-  const agent = { tool: 'codex', provider: 'openai' }
+  const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
   const dir = path.join(r.cwd, '.git', 'fleet-node', 'saved')
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   save(dir, {
-    root: r.cwd,
-    name: 'saved',
-    tasks: [],
-    audits: [],
-    leader: { agent, attempts: [{ id: 'turn', agent, tokens: 123, startedAt: new Date().toISOString() }] },
+    ...emptyRun(r.cwd, 'saved'),
+    leader: {
+      id: 'leader',
+      goal: 'Coordinate',
+      state: 'idle',
+      agent,
+      attempts: [{ id: 'turn', agent, tokens: 123, startedAt: new Date().toISOString() }],
+    },
   })
   const sessions = path.join(r.tmp, '.codex', 'sessions')
   fs.mkdirSync(sessions, { recursive: true })

@@ -1,5 +1,6 @@
 /** Optional GitHub.com delivery. Git and gh own authentication. */
 import { spawnSync, execFile } from 'node:child_process'
+import type { PullRequest } from '../types.ts'
 import { git, need, pollGit } from '../governance/git.ts'
 
 // Only metadata enters Fleet. Review text and log output are untrusted.
@@ -92,7 +93,7 @@ export async function pollGithubOrigin(root: string, gitPath?: string) {
   }
 }
 
-export function checks(rollup: unknown) {
+export function checks(rollup: unknown): Pick<PullRequest, 'ci' | 'checks'> {
   if (!Array.isArray(rollup)) return { ci: 'unknown', checks: [] }
   const checks = rollup.map((c) => {
     const state = (c.conclusion || c.state || c.status || 'UNKNOWN').toUpperCase()

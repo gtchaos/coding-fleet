@@ -97,7 +97,8 @@ interface Progress {
 
 /** Update the transient progress area without rebuilding completed turns. */
 export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, live, tips, interruptible }: Progress) {
-  const owner = row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task)
+  const worker = row.task === 'leader' ? undefined : snapshot.tasks.find((t) => t.id === row.task)
+  const owner = row.task === 'leader' ? snapshot.leader : worker
   const attempt = owner?.attempts.at(-1)
   let tokenStats = attempt?.state === 'running' ? undefined : rowDetail(row)?.current?.stats
   // A warm leader can still be idle between accepting a message and claiming it.
@@ -108,7 +109,7 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
   if (!row.userStopped && (live?.streaming || pendingTurn || ['running', 'queued', 'checking'].includes(row.state))) {
     const start = live?.streaming
       ? live.startedAt
-      : Date.parse(owner?.checking?.startedAt ?? (attempt?.state === 'running' ? attempt.startedAt : ''))
+      : Date.parse(worker?.checking?.startedAt ?? (attempt?.state === 'running' ? (attempt.startedAt ?? '') : ''))
     const seconds = start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : 0
     const current = row.state === 'running' && attempt ? rowDetail(row)?.current : undefined
     if (current) tokenStats = current.stats
@@ -128,7 +129,7 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
         shortcut =
           talk.shell.history.length || talk.editor.getText()
             ? ['Ctrl+R', 'search previous prompts']
-            : row.task === 'leader' && !snapshot.title && owner.attempts.length % 2 === 0
+            : row.task === 'leader' && !snapshot.title && owner && owner.attempts.length % 2 === 0
               ? ['/rename <name>', 'find this thread later']
               : ['!', 'run a local command, e.g. !ls']
     }

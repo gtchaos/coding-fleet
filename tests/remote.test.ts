@@ -12,12 +12,12 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import net from 'node:net'
-import { cli, repo, task, until, sid } from './helpers.ts'
+import { pullRequest, readManaged, cli, repo, task, until, sid } from './helpers.ts'
 import { registry, scope } from '../src/remote/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
 import { observe } from '../src/runtime/rpc/methods/runs/observe.ts'
-import { read as readRun, selectRuns as allRuns } from '../src/store/store.ts'
+import { managedLeader, read as readRun, selectRuns as allRuns } from '../src/store/store.ts'
 import { agentMessages, openGate } from '../src/orchestration/protocol.ts'
 import { replyPreview } from '../src/orchestration/logs.ts'
 import type { Attempt } from '../src/types.ts'
@@ -76,14 +76,14 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   const { post } = await import('../src/orchestration/protocol.ts')
   const long = 'x'.repeat(1999) + '🚀' + ' end of reply'
   edit(dir, (s) => {
-    s.pr = {
+    s.pr = pullRequest({
       repo: 'acme/example',
       number: 42,
       head: r.base,
       base: 'main',
       branch: 'integration',
       url: 'https://github.com/acme/example/pull/42',
-    }
+    })
     for (let i = 0; i < 125; i++) post(s, 'user', 'api', i === 82 ? long : 'History ' + i)
     for (let i = 0; i < 123; i++) post(s, 'api', 'docs', 'Private note')
   })
@@ -395,7 +395,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
   const { edit, read } = await import('../src/store/store.ts')
   edit(dir, (s) => {
-    s.leader.state = 'idle'
+    managedLeader(s).state = 'idle'
   })
   const request = {
     workspace: ws,
@@ -408,7 +408,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   peer.on('error', () => {})
   peer.end(JSON.stringify({ id: 'lost', request }) + '\n', () => peer.destroy())
   const leader = await until(
-    () => read(dir).leader,
+    () => readManaged(dir).leader,
     'remote wake',
     (l) => l.attempts.length > 0 && ['idle', 'blocked'].includes(l.state),
     40000,
@@ -614,7 +614,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.equal(read(dir).permissions, 'ask')
   assert.equal(read(dir).mail.filter((m) => m.body === input.message).length, 1)
   const leader = await until(
-    () => read(dir).leader,
+    () => readManaged(dir).leader,
     'mobile start',
     (l) => l.attempts.length > 0 && ['idle', 'blocked'].includes(l.state),
     30000,
@@ -649,7 +649,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const group = selectRuns(ws)
   const child = group.runDir(group.list.find((name) => group.runDir(name) !== dir)!)
   await until(
-    () => read(child).leader,
+    () => readManaged(child).leader,
     'joined agent',
     (l) => l.attempts.length > 0 && ['idle', 'blocked'].includes(l.state),
     30000,
@@ -750,7 +750,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
     await reader.cancel()
     return JSON.parse(frame.slice(6)).snapshot
   }
-  const first = await until(() => read(dir).leader.gate, 'first tool request', Boolean, 16000)
+  const first = await until(() => readManaged(dir).leader.gate, 'first tool request', Boolean, 16000)
   assert.doesNotMatch(JSON.stringify(await snapshot(other)), /npm test|Needs network access/)
   const view = await snapshot(phone)
   assert.equal(view.runs[0].tools, 1)
@@ -781,14 +781,14 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   assert.ok([401, 403, 422].includes((await pending).status))
   assert.equal((await post(phone, 'approval', input)).status, 200)
   const second = await until(
-    () => read(dir).leader.gate,
+    () => readManaged(dir).leader.gate,
     'second request',
     (v) => v && v !== first,
     10000,
   )
   assert.equal((await (await post(phone, 'approval', input)).json()).duplicate, true)
   assert.equal((await post(phone, 'approval', { ...input, choice: 'reject_once' })).status, 422)
-  assert.equal(read(dir).leader.gate, second)
+  assert.equal(readManaged(dir).leader.gate, second)
   assert.equal((await post(phone, 'approval', { ...input, gate: second, choice: 'reject_once' })).status, 200)
   const streaming = await fetch(origin.origin + '/events/' + runId, {
     headers: { authorization: 'Bearer ' + other },
@@ -809,10 +809,10 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   await reader.cancel()
   assert.equal(preview.body, 'Do')
   assert.doesNotMatch(frame, /npm test|Needs network access/)
-  assert.equal(read(dir).leader.state, 'running')
+  assert.equal(readManaged(dir).leader.state, 'running')
   fs.writeFileSync(r.cwd + '/allow-final', '')
   await until(
-    () => read(dir).leader.state,
+    () => readManaged(dir).leader.state,
     'idle',
     (v) => v === 'idle',
     10000,
@@ -820,7 +820,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   assert.equal(fs.readFileSync(r.cwd + '/answers', 'utf8'), 'accept\ndecline\n')
   assert.equal(fs.readFileSync(r.cwd + '/stale', 'utf8'), 'decline\ndecline\n')
   assert.equal(read(dir).mail.filter((m) => m.answeredByDevice === devices.identify(phone)).length, 2)
-  assert.equal(read(dir).leader.attempts.length, 1)
+  assert.equal(readManaged(dir).leader.attempts.length, 1)
   const finished = await snapshot(other)
   assert.deepEqual(
     finished.current.messages.map((m: { body: string }) => m.body),

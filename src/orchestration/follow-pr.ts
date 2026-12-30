@@ -1,10 +1,10 @@
 import { callHost } from '../runtime/jobs/actions.ts'
 import type { FollowAction } from '../runtime/rpc/protocol.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Fields, Run } from '../types.ts'
+import type { Fields, Run, PullRequestFollowUp } from '../types.ts'
 import { alive } from '../agents/agents.ts'
 import { gate, requireDetached } from '../governance/audit.ts'
-import { commit, need } from '../governance/git.ts'
+import { planRef, commit, need } from '../governance/git.ts'
 import { checks, github, GithubUnreachable } from '../integrations/github.ts'
 import { edit, read } from '../store/store.ts'
 import { mayTurn, prRepairLimit, quiet, repairsLeft } from '../store/rules.ts'
@@ -59,6 +59,7 @@ const finished = ['paused', 'merged', 'closed', 'exhausted', 'failed']
 function updateReview(s: Run, p: Fields) {
   const state = p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state
   const { ci } = checks(state ? [{ state }] : [])
+  need(s.pr, 'No associated PR')
   Object.assign(s.pr, { state: p.state, review: p.reviewDecision || 'none', ci, updated: new Date().toISOString() })
 }
 
@@ -108,7 +109,7 @@ export function monitorAction(dir: string, pid: number, action: FollowAction) {
   })
 }
 
-function inspect(client: ReturnType<typeof github>, f: Fields) {
+function inspect(client: ReturnType<typeof github>, f: PullRequestFollowUp) {
   need(client.repo === f.repo && client.branch === f.branch, 'PR origin or branch changed')
   const p = client.inspect(f.number)
   need(
@@ -124,7 +125,13 @@ function inspect(client: ReturnType<typeof github>, f: Fields) {
 }
 
 // Only the polling process that committed the terminal transition may notify.
-function finish(dir: string, f: Fields, client: ReturnType<typeof github>, p: Fields, phase: string) {
+function finish(
+  dir: string,
+  f: PullRequestFollowUp,
+  client: ReturnType<typeof github>,
+  p: Fields,
+  phase: 'closed' | 'merged' | 'exhausted',
+) {
   const notify = edit(dir, (s) => {
     const now = current(s)
     if (now.head !== f.head || !sameMonitor(now, f) || finished.includes(now.phase)) return false
@@ -160,9 +167,10 @@ export function pollPR(dir: string, startedAt?: string) {
     f = current(s)
   if (finished.includes(f.phase) || (f.pid && f.pid !== process.pid) || (startedAt && f.startedAt !== startedAt)) return
   if (f.phase === 'repairing' && !quiet(s)) return
-  const client = github(s.root, s.ref)
+  const client = github(s.root, planRef(s))
   const p = inspect(client, f)
-  if (p.state === 'MERGED' || p.state === 'CLOSED') return finish(dir, f, client, p, p.state.toLowerCase())
+  if (p.state === 'MERGED' || p.state === 'CLOSED')
+    return finish(dir, f, client, p, p.state === 'MERGED' ? 'merged' : 'closed')
   need(p.state === 'OPEN' && !p.isDraft, 'Expected an open, ready PR')
   if (f.phase === 'merging') throw Error('Check the previous merge request on GitHub')
   // An outage may have hidden that the repair was pushed. Publishing it again only records it.
@@ -217,7 +225,7 @@ export function pollPR(dir: string, startedAt?: string) {
         state.gated === f.audit &&
         state.audits.at(-1)?.id === f.audit &&
         state.audits.at(-1)?.state === 'pass' &&
-        commit(state.root, state.ref) === f.head,
+        commit(state.root, planRef(state)) === f.head,
       'Evidence changed during follow-up',
     )
     updateReview(state, p)

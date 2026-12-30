@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
-import { optionalRun, edit } from '../src/store/store.ts'
+import { managedLeader, optionalRun, edit } from '../src/store/store.ts'
 import { post, openGate, resolveGate, resting, waiting } from '../src/orchestration/protocol.ts'
 import { chatSendLeader, beginLeaderTurn, checkTurnBudget, finishLeaderTurn } from '../src/orchestration/leader.ts'
 
@@ -61,7 +61,7 @@ test('a human decision wakes the leader once after the store lock is released', 
   r.init()
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   edit(dir, (s) => {
-    s.leader = { id: 'leader', attempts: [], state: 'idle' }
+    s.leader = { id: 'leader', goal: 'Coordinate', agent: s.tasks[0].agent, attempts: [], state: 'idle' }
   })
   const q = openGate(dir, 'api', 'Choose')
   let wakes = 0
@@ -146,7 +146,7 @@ test('busy leader batches messages and stale sessions fail closed', async (t) =>
   )
   const p = spawn(process.execPath, [cli, '-f', 'demo', 'run', 'do work'], { cwd: r.cwd, env: r.env })
   const done = new Promise((resolve) => p.once('exit', resolve))
-  await until(() => optionalRun(path.join(r.cwd, '.git/fleet-node/demo'))?.leader.state === 'running')
+  await until(() => optionalRun(path.join(r.cwd, '.git/fleet-node/demo'))?.leader?.state === 'running')
   r.call('send', 'leader', '--message', 'one')
   r.call('send', 'leader', '--message', 'two')
   fs.writeFileSync(path.join(r.cwd, 'sent'), '1')
@@ -432,10 +432,10 @@ test('extra mail waits for a pending audit at the turn limit', (t) => {
   finishLeaderTurn(s, { ...run, state: 'passed' })
   post(s, 'api', 'leader', 'more')
   assert.equal(checkTurnBudget(s, waiting(s)), false)
-  assert.equal(s.leader.state, 'idle')
+  assert.equal(managedLeader(s).state, 'idle')
   s.audits[0].state = 'fail'
   assert.equal(checkTurnBudget(s, waiting(s)), false)
-  assert.equal(s.leader.state, 'blocked')
+  assert.equal(managedLeader(s).state, 'blocked')
 })
 
 test('repeated failed audit receipts cannot extend the leader turn budget', async (t) => {
@@ -455,7 +455,7 @@ test('repeated failed audit receipts cannot extend the leader turn budget', asyn
   r.call('run', 'implement', '--agent', 'codex', '-f', 'demo')
   r.init({ tasks: [task('api', { tool: 'claude' })], reviewer: { tool: 'codex' } })
   edit(path.join(r.cwd, '.git/fleet-node/demo'), (s) => {
-    s.leader.turnLimit = 2
+    managedLeader(s).turnLimit = 2
   })
   report(r, 'try review')
   const s = await until(
@@ -936,7 +936,7 @@ test('an outage pauses the leader and the same session continues, a few times at
   const last: Attempt = { id: 'last', state: 'running', session: sid, requested: sid, resuming: true }
   beginLeaderTurn(s, last, waiting(s), 'rules')
   finishLeaderTurn(s, { ...last, state: 'failed', evidence: 'confirmed', failure: 'unavailable', error: '503' })
-  assert.equal(s.leader.state, 'blocked')
+  assert.equal(managedLeader(s).state, 'blocked')
   assert.equal(resting(s), 0)
 })
 
@@ -1295,6 +1295,13 @@ test('worker attach rejects stale routes and missing worktrees and flags interac
   assert.equal(r.call('attach', 'api').cwd, worker.worktree)
   assert.equal(r.invoke('attach', 'api').status, 0)
   assert.equal(state(r).tasks[0].state, 'inspection_required')
+  // A damaged task record must never fall back to the leader's checkout.
+  const saved = state(r)
+  delete saved.tasks[0].type
+  r.replaceState(saved)
+  assert.equal(r.call('attach', 'api').cwd, worker.worktree)
+  saved.tasks[0].type = worker.type
+  r.replaceState(saved)
   fs.renameSync(worker.worktree, worker.worktree + '-moved')
   assert.match(r.fail('attach', 'api').message, /worktree unavailable/)
   fs.renameSync(worker.worktree + '-moved', worker.worktree)

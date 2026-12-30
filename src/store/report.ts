@@ -1,5 +1,5 @@
 import type { Run, Route, Attempt } from '../types.ts'
-import { commit } from '../governance/git.ts'
+import { planRef, commit } from '../governance/git.ts'
 import { progress } from './view.ts'
 
 // What a commit's delivery rests on, read from what audit, gate and publication saved. It decides nothing:
@@ -34,7 +34,7 @@ const short = (sha?: string) => sha?.slice(0, 8) ?? '?'
 const who = (agent?: Route, attempt?: Attempt) =>
   agent && { tool: agent.tool, vendor: agent.vendor, model: attempt?.actual ?? agent.model }
 
-export function deliveryReport(s: Run, head: string = commit(s.root, s.ref)) {
+export function deliveryReport(s: Run, head: string = commit(s.root, planRef(s))) {
   // A design review covers a plan. Only an audit of commits is evidence for one.
   const audit = s.audits.findLast((a) => !a.plan)
   const current = audit?.commit === head

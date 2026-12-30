@@ -1,8 +1,8 @@
 import { requirePlan } from '../store/workspace.ts'
-import type { Fields, Run } from '../types.ts'
+import type { Fields, Run, Publication, PullRequest } from '../types.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { github, checks } from '../integrations/github.ts'
-import { commit, git, need, text } from '../governance/git.ts'
+import { planRef, commit, git, need, text } from '../governance/git.ts'
 import { gate, requireDetached } from '../governance/audit.ts'
 import { reviewAction } from './follow-pr.ts'
 import { quiet, repairsLeft } from '../store/rules.ts'
@@ -33,15 +33,17 @@ function checkMonitor(s: Run, monitor?: Monitor) {
 // leader must be woken. Publishing says on whose authority it goes out, which no later reader of the Run can tell.
 function authorize(
   dir: string,
-  grant: Fields,
+  grant: Publication,
   allow: boolean,
   monitor?: Monitor,
-  confirm?: (grant: Fields, state: Run) => void,
+  confirm?: (grant: Publication, state: Run) => void,
 ): { wake?: boolean; authority?: string } {
   return edit(dir, (s) => {
     checkMonitor(s, monitor)
     need(
-      commit(s.root, s.ref) === grant.head && s.audits.at(-1)?.id === grant.audit && s.audits.at(-1)!.state === 'pass',
+      commit(s.root, planRef(s)) === grant.head &&
+        s.audits.at(-1)?.id === grant.audit &&
+        s.audits.at(-1)!.state === 'pass',
       'Audit or branch changed',
     )
     requireDetached(s)
@@ -101,7 +103,7 @@ export function delivery(
   action: string,
   a: Fields,
   monitor?: Monitor,
-  confirm?: (grant: Fields, state: Run) => void,
+  confirm?: (grant: Publication, state: Run) => void,
 ) {
   const s = read(dir),
     allow = action === 'allow',
@@ -177,7 +179,8 @@ export function delivery(
       if (automatic && s.follow)
         edit(dir, (state) => {
           checkMonitor(state, monitor)
-          state.follow!.pushing = head
+          need(state.follow, 'PR monitor changed')
+          state.follow.pushing = head
         })
       client.push(head)
     }
@@ -204,7 +207,7 @@ export function delivery(
     verify()
   }
   need(row, 'No associated PR. Run fleet pr create when authorized.')
-  const result: Fields = {
+  const result: PullRequest & { action?: string } = {
     repo,
     number: row.number,
     url: row.url,
@@ -221,13 +224,13 @@ export function delivery(
   const start = edit(dir, (state) => {
     checkMonitor(state, monitor)
     need(
-      commit(state.root, state.ref) === head && (!state.pr || state.pr.url === row.url),
+      commit(state.root, planRef(state)) === head && (!state.pr || state.pr.url === row.url),
       'Delivery changed. Refresh fleet pr.',
     )
     state.pr = result
     if (!automatic || !create) return false
     const first = !state.follow
-    need(first || state.follow.phase === 'repairing', 'Follow-up paused or changed')
+    need(first || state.follow?.phase === 'repairing', 'Follow-up paused or changed')
     state.follow = {
       ...(state.follow ?? { startRepairs: state.repairs ?? 0, rounds: [] }),
       repo,
@@ -239,7 +242,7 @@ export function delivery(
       url: result.url,
       phase: 'review',
     }
-    delete state.follow!.pushing
+    delete state.follow.pushing
     return first
   })
   if (start) background(dir, 'follow')
@@ -301,7 +304,7 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   }
   const s = eligible()
   checkGate()
-  const client = github(s.root, s.ref)
+  const client = github(s.root, planRef(s))
   need(client.repo === repo && client.branch === branch && client.defaultBranch() === base, 'Repository changed')
   client.checkBase(base, s.base)
   const inspect = () => {
@@ -330,7 +333,7 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   locked(dir, () => {
     const current = eligible()
     requireDetached(current)
-    need(current.gated === audit && commit(current.root, current.ref) === head, 'Gate changed')
+    need(current.gated === audit && commit(current.root, planRef(current)) === head, 'Gate changed')
     authorizeDevice()
   })
   try {
@@ -340,6 +343,6 @@ export function mergeReviewed(dir: string, target: Fields, authorizeDevice: () =
   }
   need(inspect().state === 'MERGED', 'Confirm the merge on GitHub')
   edit(dir, (state) => {
-    if (state.pr?.number === number && state.pr?.head === head) state.pr.state = 'MERGED'
+    if (state.pr && state.pr.number === number && state.pr.head === head) state.pr.state = 'MERGED'
   })
 }

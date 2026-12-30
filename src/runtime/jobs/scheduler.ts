@@ -7,6 +7,7 @@ import { turnEnv } from '../../agents/stream.ts'
 import { answering, attached, exited, stalled, stranded } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { loadRun } from '../../store/db/runs/run-store.ts'
+import { activeTurn } from '../../store/rules.ts'
 import { task } from '../../store/store.ts'
 import { unwatched } from '../../orchestration/follow-pr.ts'
 import { operations, type OperationRequest, type BackgroundJob } from '../rpc/protocol.ts'
@@ -26,10 +27,7 @@ function admit(dir: string, job: BackgroundJob) {
       need(text(job.name) && job.name !== 'review' && text(job.attempt), 'Missing resume target')
       const target = job.name === 'leader' ? s.leader : task(s, job.name)
       need(target && target.attempts.at(-1)?.id === job.attempt, 'Attempt changed. Refresh first')
-      need(
-        !target.checking && !target.dispatch && target.state !== 'running',
-        'Wait for the active turn to finish or recover it first',
-      )
+      need(!activeTurn(target), 'Wait for the active turn to finish or recover it first')
       break
     }
     case 'follow':

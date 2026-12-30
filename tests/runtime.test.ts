@@ -11,12 +11,12 @@ import { settings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { pathToFileURL } from 'node:url'
 import { createConnection, createServer } from 'node:net'
-import { guardClient, cli, repo, until, root, task, sid } from './helpers.ts'
+import { pullRequest, followPR, readManaged, guardClient, cli, repo, until, root, task, sid } from './helpers.ts'
 import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import { attachRuntime, callRuntime } from '../src/runtime/rpc/client.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { acquire } from '../src/store/lock.ts'
-import { edit, read, savedRuns } from '../src/store/store.ts'
+import { managedLeader, edit, read, savedRuns } from '../src/store/store.ts'
 import { unwatched } from '../src/orchestration/follow-pr.ts'
 import { post } from '../src/orchestration/protocol.ts'
 
@@ -414,9 +414,9 @@ for (const lost of ['dashboard', 'host']) {
       const settled = await until(
         () => read(dir),
         'failure delivered to leader',
-        (s) => s.leader.attempts.length === 1 && s.leader.state === 'idle',
+        (s) => managedLeader(s).attempts.length === 1 && managedLeader(s).state === 'idle',
       )
-      assert.equal(settled.mail?.find((m) => m.kind === 'dispatch_failed')?.turn, settled.leader.attempts[0].id)
+      assert.equal(settled.mail?.find((m) => m.kind === 'dispatch_failed')?.turn, managedLeader(settled).attempts[0].id)
     }
   })
 }
@@ -451,16 +451,17 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
   assert.equal(pids.size, 1)
   const complete = async (count: number) =>
     until(
-      () => read(dir).leader,
+      () => readManaged(dir).leader,
       'leader settled',
       (leader) => leader.state === 'idle' && leader.attempts.length === count,
     )
   const initial = await complete(1)
   const previous = initial.attempts[0]
-  assert.ok(pids.has(previous.owner))
+  const owner = previous.owner
+  assert.ok(owner && pids.has(owner))
   await until(() => {
     try {
-      process.kill(previous.owner, 0)
+      process.kill(owner, 0)
       return false
     } catch {
       return true
@@ -488,7 +489,7 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
     callRuntime({ method: 'finishLeader', dir, pid: process.pid, attempt: { id: previous.id, state: 'passed' } }),
     /Leader changed/,
   )
-  assert.equal(read(dir).leader.attempts.length, 2)
+  assert.equal(readManaged(dir).leader.attempts.length, 2)
 })
 
 test('runtime rejects stale worker completion without changing the assignment', async (t) => {
@@ -520,8 +521,8 @@ test('runtime protects a PR monitor from duplicate claims and stale release', as
   const dir = path.join(workspace(r.cwd).home, 'demo')
   edit(dir, (s) => {
     s.autoPublish = 'merge'
-    s.pr = { url: 'https://github.com/test/project/pull/1' }
-    s.follow = { url: s.pr.url, phase: 'review', rounds: [] }
+    s.pr = pullRequest()
+    s.follow = followPR(s.pr)
   })
   const host = { method: 'prMonitor' as const, dir, pid: process.pid }
   const claim = () => callRuntime({ ...host, action: { op: 'claim', retry: false } })
@@ -783,7 +784,7 @@ test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
   for (const args of [['stop', 'leader'], ['recover', 'leader'], ['history']])
     assert.match(r.fail(...args).message, /Stale sender/)
   assert.equal(fs.existsSync(log + '.stop'), false)
-  assert.ok(!read(dir).leader.userStopped)
+  assert.ok(!readManaged(dir).leader.userStopped)
   r.env.FLEET_ROLE = 'api'
   assert.match(r.fail('status').message, /Stale sender/)
   assert.match(r.fail('diff', 'api').message, /Stale sender/)
@@ -792,7 +793,7 @@ test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
   assert.equal(r.call('history').leader.state, 'running')
   r.call('stop', 'leader')
   assert.ok(fs.existsSync(log + '.stop'))
-  assert.equal(read(dir).leader.userStopped, true)
+  assert.equal(readManaged(dir).leader.userStopped, true)
 })
 
 test('the runtime wakes a saved first message even when the dashboard never receives its reply', async (t) => {
@@ -823,7 +824,7 @@ test('the runtime wakes a saved first message even when the dashboard never rece
   peer.end(JSON.stringify({ id: 'first', request }) + '\n', () => peer.destroy())
   const dir = await until(() => savedRuns(ws).list[0], 'new Run')
   const leader = await until(
-    () => read(path.join(ws.home, dir)).leader,
+    () => readManaged(path.join(ws.home, dir)).leader,
     'wake after disconnect',
     (leader) => ['idle', 'blocked'].includes(leader.state),
     15000,
@@ -848,6 +849,7 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
   const original = old.runId(dir)
   fs.renameSync(ws.home, ws.home + '.old')
   fs.mkdirSync(ws.home)
+  assert.ok(state.leader)
   save(dir, { ...state, leader: { ...state.leader, goal: 'different' } })
   await assert.rejects(old.send(dir, row, 'wrong recipient', undefined, 20, []), /Run replaced/)
   await assert.rejects(old.rename(dir, 'wrong title'), /Run replaced/)
@@ -860,6 +862,6 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
   const fresh = conversationClient(ws)
   const current = await fresh.screen(dir)
   assert.notEqual(fresh.runId(dir), original)
-  assert.equal(current.state.leader.goal, 'different')
+  assert.equal(managedLeader(current.state).goal, 'different')
   assert.equal(current.state.mail.length, 0)
 })

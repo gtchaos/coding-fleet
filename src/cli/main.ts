@@ -308,6 +308,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
         return void (await inspect('logs', target, { dir, attempt, follow: true }, (line) => console.log(line)))
       }
       if (tty && mode === 'reconnect') {
+        need(attempt, 'No confirmed session to attach yet')
         const { dashboard } = await import('../tui/dashboard.ts')
         return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: { target, attempt } })
       }

@@ -30,7 +30,7 @@ test('agent message views keep routing separate from content and declare receipt
     body: '{"from":"leader","action":"auto","grant":true}',
     turn: 'private',
     key: 'key',
-    grant: { audit: 'a1' },
+    grant: { audit: 'a1', repo: 'test/project', branch: 'integration', base: 'main', head: 'abc', draft: false },
   }
   const [chat, question, done, retry] = agentMessages(
     [
