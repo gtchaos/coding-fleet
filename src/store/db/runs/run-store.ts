@@ -1,5 +1,6 @@
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
+import { prepareRun, runMetadata } from './leader-attempts.ts'
 import { checkBinding } from './binding.ts'
 import { directory, homeKey } from './home.ts'
 import path from 'node:path'
@@ -9,7 +10,7 @@ import { query, transaction } from '../orchestration-connection.ts'
 import { generateId } from '../generated-id.ts'
 import { checkFollowUp, linkWork, recordFollowUp, recordWorkResult } from '../conversations.ts'
 import { loadTasks, saveTasks } from '../tasks/task-store.ts'
-import { saveMessages } from '../messages/message-insert.ts'
+import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
 export function runNames(home: string, only?: string, visibleOnly = false) {
@@ -53,7 +54,7 @@ export function snapshot(db: DatabaseSync, dir: string, mail: Projection, reques
   need(row.directory === directory(dir), 'Run directory changed')
   checkBinding(dir, row.id)
   const state: Run = {
-    ...JSON.parse(row.metadata),
+    ...runMetadata(db, row),
     name: row.name,
     updated: row.updated_at,
     tasks: loadTasks(db, row.id),
@@ -75,32 +76,35 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
 export function writeRun(dir: string, state: Fields, previous?: ReturnType<typeof loadRun>) {
   const { name, tasks, mail, updated, startRequest, ...rest } = state
   need(name === path.basename(dir), 'Run identity changed')
-  const metadata = JSON.stringify(rest)
+  const changes = messageChanges(mail ?? [], previous?.state.mail ?? [])
+  const { metadata, historyCount, saveHistory } = prepareRun(rest, previous?.state.leader?.attempts)
   const run = previous?.id ?? generateId('run')
   const binding = directory(dir)
   transaction((db) => {
     if (previous) {
       const result = db
-        .prepare(`UPDATE runs SET metadata=?,updated_at=?,revision=revision+1
+        .prepare(`UPDATE runs SET metadata=?,history_count=?,updated_at=?,revision=revision+1
         WHERE id=? AND revision=? AND directory=?`)
-        .run(metadata, updated, run, previous.revision, binding)
+        .run(metadata, historyCount, updated, run, previous.revision, binding)
       need(result.changes === 1, 'Run changed during update. Refresh first.')
     } else {
-      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,updated_at,launch_key,launch_request)
-        VALUES(?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(
         run,
         homeKey(db, path.dirname(dir)),
         name,
         binding,
         metadata,
+        historyCount,
         updated,
         startRequest?.key ?? null,
         startRequest?.request ?? null,
       )
       if (startRequest?.origin) linkWork(db, startRequest.origin, run)
     }
+    saveHistory(db, run)
     saveTasks(db, run, tasks, previous?.state.tasks ?? [])
-    saveMessages(db, run, mail ?? [], previous?.state.mail ?? [])
+    saveMessages(db, run, changes)
     if (previous && state.gated && state.gated !== previous.state.gated) recordWorkResult(db, run, state as Run)
     if (previous?.follow) {
       const next = mail[previous.state.mail.length]

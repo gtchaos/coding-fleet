@@ -1,3 +1,4 @@
+import { runMetadata } from './db/runs/leader-attempts.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -102,7 +103,9 @@ export function workspaceUsage(
   // Never add Fleet's receipt on top of the same native session.
   query((db) => {
     const homes = projects(db, ws)
-    for (const row of db.prepare('SELECT id,home,directory,name,metadata FROM runs').iterate() as Iterable<Fields>) {
+    for (const row of db
+      .prepare('SELECT id,home,directory,name,metadata,history_count FROM runs')
+      .iterate() as Iterable<Fields>) {
       const home = homes.get(row.home)
       let local = false
       if (home) {
@@ -115,7 +118,7 @@ export function workspaceUsage(
       }
       let state: Run
       try {
-        state = { ...JSON.parse(row.metadata), tasks: loadTasks(db, row.id) }
+        state = { ...runMetadata(db, row), tasks: loadTasks(db, row.id) }
         if (
           !Array.isArray(state.audits) ||
           state.audits.some((a) => !a?.id) ||

@@ -11,7 +11,7 @@ import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
 
 export const databaseFile = () => path.join(os.homedir(), '.coding-fleet', 'orchestration.db')
-export const schemaVersion = 3
+export const schemaVersion = 4
 const application = 0x464c4554
 
 // Concurrent launches can race on a new profile. Publish a complete, closed
@@ -72,7 +72,7 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
       db,
       mode + '_run',
       () => {
-        current(db, mode)
+        checkVersion(db)
         return fn(db)
       },
       mode,
@@ -84,14 +84,7 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
 
 export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
   if (!fs.existsSync(databaseFile())) return
-  try {
-    return withDatabase('read', fn)
-  } catch (error) {
-    if (!(error instanceof Outdated)) throw error
-    // A reader cannot change the file. Upgrade it once through a writer, then read.
-    withDatabase('write', () => {})
-    return withDatabase('read', fn)
-  }
+  return withDatabase('read', fn)
 }
 
 // Keep Git work, process startup and observers outside the global write lock.
@@ -99,40 +92,12 @@ export function transaction<T>(fn: (db: DatabaseSync) => T): T {
   return withDatabase('write', fn)
 }
 
-class Outdated extends Error {}
-function identity(db: DatabaseSync) {
+export function checkVersion(db: DatabaseSync) {
   const { v, app } = db
     .prepare('SELECT user_version AS v, application_id AS app FROM pragma_user_version, pragma_application_id')
     .get()!
-  need(app === application && [1, 2, schemaVersion].includes(Number(v)), unknownVersion)
-  return Number(v)
-}
-const unknownVersion = 'Unknown Fleet database version. Check the selected profile and Fleet version.'
-
-// Version 1 called a leader's turns `runs`, a review's attempt `run` and a task's extra attempt `runLimit`.
-const renamed = (column: string, from: string, to: string) =>
-  `json_remove(json_set(${column},'$.${to}',json(json_extract(${column},'$.${from}'))),'$.${from}')`
-const fromVersion1 = `
-UPDATE runs SET metadata=${renamed('metadata', 'leader.runs', 'leader.attempts')}
-  WHERE json_type(metadata,'$.leader.runs') IS NOT NULL;
-UPDATE runs SET metadata=json_set(metadata,'$.audits',json((
-  SELECT json_group_array(json(CASE WHEN json_type(value,'$.run') IS NULL THEN value
-    ELSE ${renamed('value', 'run', 'reviewAttempt')} END) ORDER BY key)
-  FROM json_each(metadata,'$.audits'))))
-  WHERE EXISTS(SELECT 1 FROM json_each(metadata,'$.audits') WHERE json_type(value,'$.run') IS NOT NULL);
-UPDATE tasks SET data=${renamed('data', 'runLimit', 'attemptLimit')} WHERE json_type(data,'$.runLimit') IS NOT NULL;
-PRAGMA user_version=2;
-`
-// Version 2 had no conversations. Adding their tables changes nothing that was saved.
-const fromVersion2 = conversationTables + 'PRAGMA user_version=' + schemaVersion
-function current(db: DatabaseSync, mode: 'read' | 'write') {
-  const found = identity(db)
-  if (found === schemaVersion) return
-  if (mode === 'read') throw new Outdated()
-  if (found === 1) db.exec(fromVersion1)
-  db.exec(fromVersion2)
-}
-
-export function checkVersion(db: DatabaseSync) {
-  need(identity(db) !== 1, unknownVersion)
+  need(
+    app === application && v === schemaVersion,
+    `Unknown Fleet database version. Expected schema ${schemaVersion}. Open this profile with its matching Fleet version.`,
+  )
 }
