@@ -109,7 +109,9 @@ export async function inspect(
     const { devicePermissions } = await import('../../../../store/grants/devices.ts')
     const { observe } = await import('./observe.ts')
     const observer = a.approval
-    const permissions = observer ? devicePermissions(workspace, observer.origin, observer.device) : []
+    const permissions = observer
+      ? devicePermissions(workspace, observer.origin, observer.device, observer.revision)
+      : []
     return observe(
       ws,
       a.selected,

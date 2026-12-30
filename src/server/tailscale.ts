@@ -12,12 +12,12 @@ async function inspect(...args: string[]) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       throw Error(
-        'Tailscale CLI not found. Install from https://tailscale.com/download and add tailscale to PATH. Then run tailscale up and retry fleet remote serve --tailscale.',
+        'Tailscale CLI not found. Install from https://tailscale.com/download and add tailscale to PATH. Then run tailscale up and retry fleet serve --tailscale.',
       )
     throw Error(
       'Cannot read tailscale ' +
         args.join(' ') +
-        '. Start tailscaled or the Tailscale app, check local permissions and retry fleet remote serve --tailscale.',
+        '. Start tailscaled or the Tailscale app, check local permissions and retry fleet serve --tailscale.',
     )
   }
 }
@@ -64,11 +64,11 @@ export async function tailscale(port: number) {
   const status = await inspect('status', '--peers=false')
   need(
     status?.BackendState !== 'NeedsMachineAuth',
-    'This device needs approval from a tailnet administrator. Approve it in https://login.tailscale.com/admin/machines and retry fleet remote serve --tailscale.',
+    'This device needs approval from a tailnet administrator. Approve it in https://login.tailscale.com/admin/machines and retry fleet serve --tailscale.',
   )
   need(
     status?.BackendState === 'Running' && status.Self?.Online !== false,
-    'Tailscale is offline. Run tailscale up, open the sign-in link and retry fleet remote serve --tailscale.',
+    'Tailscale is offline. Run tailscale up, open the sign-in link and retry fleet serve --tailscale.',
   )
   const host = status.Self?.DNSName?.replace(/\.$/, '').toLowerCase()
   need(
@@ -97,7 +97,11 @@ export async function tailscale(port: number) {
         return
       }
       // Foreground Serve owns its own temporary rule. Never reset or edit background routes.
-      const child = fork(entryPoint('./server/serve-process'), [target], { stdio: 'ignore', execArgv: [] })
+      const child = fork(entryPoint('./server/serve-process'), [target], {
+        detached: true,
+        stdio: 'ignore',
+        execArgv: [],
+      })
       let exited = false,
         ready = false
       const ended = () => {

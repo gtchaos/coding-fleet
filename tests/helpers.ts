@@ -1,3 +1,4 @@
+import { update as updateProfile } from '../src/store/settings.ts'
 import type { NewRun, PullRequest, PullRequestFollowUp } from '../src/types.ts'
 import { cli } from '../src/paths.ts'
 import { edit, read } from '../src/store/store.ts'
@@ -290,4 +291,12 @@ export function pullRequest(overrides: Partial<PullRequest> = {}): PullRequest {
 }
 export function followPR({ repo, branch, base, head, number, url }: PullRequest): PullRequestFollowUp {
   return { repo, branch, base, head, number, url, audit: 'a1', startRepairs: 0, phase: 'review', rounds: [] }
+}
+
+export function workersPolicy() {
+  updateProfile((profile) => {
+    profile.workMode = 'workers'
+    profile.chatPermissions = 'auto'
+  })
+  return { mode: 'workers' as const, permissions: 'auto' as const, vendors: [] }
 }

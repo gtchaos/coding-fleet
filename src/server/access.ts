@@ -1,3 +1,4 @@
+import { validScope } from '../store/grants/repository.ts'
 import { need, text } from '../governance/git.ts'
 
 import { capabilities, type Capability, isAction, methods, exactFields } from '../shared/protocol/actions.ts'
@@ -10,6 +11,7 @@ export function grants(value: string | undefined): Capability[] {
   )
   need(!list.includes('create') || list.includes('chat'), 'Use --allow chat,create to start conversations')
   need(!list.includes('publish') || list.includes('code'), 'Publication requires code access')
+  need(validScope(list as Capability[]), 'Approval, decision and stop require read or chat access')
   return list as Capability[]
 }
 
@@ -19,12 +21,11 @@ const hostMethods: Record<string, [Capability | 'observe', ...string[]]> = {
   agents: ['agents'],
   agentAction: ['agents', 'id', 'revision'],
   projects: ['projects', 'branch'],
-  terminal: ['terminal', 'op', 'id', 'seq', 'input', 'tree'],
   repository: ['code', 'kind', 'runId', 'head', 'path'],
   publish: ['publish', 'runId', 'target'],
   merge: ['publish', 'runId', 'target'],
-  pushKey: ['observe'],
-  push: ['observe', 'subscription'],
+  pushKey: ['read'],
+  push: ['read', 'subscription'],
   status: ['maintain'],
   maintenance: ['maintain', 'action', 'revision', 'instance', 'wait'],
 }

@@ -6,9 +6,9 @@ import path from 'node:path'
 import { need } from '../../governance/git.ts'
 import { capabilities, type Capability } from '../../shared/protocol/actions.ts'
 import { locked } from '../lock.ts'
-import { hash, deviceDirectory } from './devices.ts'
+import { hash, deviceDirectory } from './location.ts'
 
-export type Access = Capability | 'read'
+export type Access = Capability
 export interface AgentPolicy {
   mode: 'self' | 'workers'
   permissions: 'ask' | 'auto'
@@ -45,11 +45,7 @@ export function permits(grant: Pick<Grant, 'allow'>, access: Access) {
 }
 
 export function validScope(allow: Access[], policy?: AgentPolicy) {
-  if (
-    !Array.isArray(allow) ||
-    new Set(allow).size !== allow.length ||
-    !allow.every((c) => c === 'read' || capabilities.includes(c))
-  )
+  if (!Array.isArray(allow) || new Set(allow).size !== allow.length || !allow.every((c) => capabilities.includes(c)))
     return false
   if (allow.includes('create') && !allow.includes('chat')) return false
   if (allow.includes('publish') && !allow.includes('code')) return false

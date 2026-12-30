@@ -259,6 +259,11 @@ export async function conversationRequest(
       }
       return { value: result.value }
     }
+    case 'devicePolicy': {
+      const { settings } = await import('../../../store/settings.ts')
+      const profile = settings()
+      return { value: { mode: profile.workMode ?? 'self', permissions: profile.chatPermissions ?? 'ask', vendors: [] } }
+    }
     case 'recoverDevices': {
       need(env && !env.FLEET_ROLE && !env.FLEET_TURN, 'Missing owner environment')
       const { recoverDevices } = await import('../../jobs/devices.ts')

@@ -119,7 +119,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
   t.after(() => {
     for (const timer of timers) clearTimeout(timer)
   })
-  const scripts = ['markdown.js', 'inbox.js', 'workbench.js', 'team.js', 'app.js'].map((name) =>
+  const scripts = ['markdown.js', 'client/target.js', 'inbox.js', 'workbench.js', 'team.js', 'app.js'].map((name) =>
     readFileSync(new URL('../src/web/' + name, import.meta.url), 'utf8'),
   )
   const entries: unknown[] = [null]
@@ -151,7 +151,15 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
         return shared.size
       },
       key: (i: number) => [...shared.keys()][i],
-      getItem: (k: string) => (k === 'fleet.device' ? 'paired-device' : (storage.get(k) ?? null)),
+      getItem: (k: string) => {
+        const info = { origin: location.origin, host: 'server', workspace: 'test', id: 'phone', allow: ['read'] }
+        const key = 'fleet.grant.v1.' + JSON.stringify([info.host, info.origin, info.workspace, info.id])
+        return k === 'fleet.active.v1'
+          ? key
+          : k === key
+            ? JSON.stringify({ token: 'paired-device', info })
+            : (storage.get(k) ?? null)
+      },
       setItem: (k: string, v: string) => storage.set(k, v),
       removeItem: (key: string) => storage.delete(key),
     },
@@ -663,10 +671,23 @@ test('Shell polling follows new output only while pinned to the bottom', async (
   const panel = element('#content')
   panel.find((el) => el.tag === 'button' && el.text.includes('Terminal'))!.onclick!()
   const screen = panel.querySelector('.console')!
+  const handle = { terminalId: 'shell', daemonEpoch: 'epoch' }
+  requests.findLast((r) => r.url === '/terminals')!.reply(Response.json({ items: [handle] }))
+  await setImmediate()
+  panel.find((el) => el.tag === 'button' && el.text.includes('Shell 1'))!.onclick!()
   async function output(line: string) {
-    const req = requests.findLast((r) => r.url === '/actions/terminal')!
-    assert.equal(JSON.parse(req.body!).op, 'read')
-    req.reply(Response.json({ id: 'shell', seq: 1, label: 'Test', lines: [line] }))
+    const req = requests.at(-1)!
+    assert.equal(req.url, '/terminals/shell/' + (line === 'Running' ? 'attach' : 'read'))
+    req.reply(
+      Response.json({
+        ...handle,
+        status: line === 'Running' ? 'attached' : 'screen',
+        controllerId: 'writer',
+        generation: 1,
+        next: 0,
+        lines: [line],
+      }),
+    )
     await setImmediate()
     assert.equal(screen.textContent, line)
   }
@@ -723,7 +744,7 @@ test('Remote merges earlier messages with live replies, expands once and ignores
 
 test('A reload never retries an incomplete upload and recovers text only after checking the receipt', async (t) => {
   const id = crypto.randomUUID()
-  const key = 'fleet.draft.' + JSON.stringify(['phone', 'demo', 'chat-v3', { name: 'leader', expected: 'turn' }])
+  const key = 'fleet.v1.draft.' + JSON.stringify(['phone', 'demo', 'chat-v3', { name: 'leader', expected: 'turn' }])
   const storage = new Map([[key, JSON.stringify({ requestId: id, message: 'Review this', hasFiles: true })]])
   const { element, stream, select, requests } = remotePage(t, '', storage)
   stream(0)('List')
@@ -1159,7 +1180,7 @@ test('offline send requires consent, persists and drains once after the paired s
   assert.equal(JSON.parse(page.requests[2].body!).message, 'Only once')
   page.requests[2].reply(Response.json({ status: 'queued', runId: 'demo' }))
   await setImmediate()
-  assert.equal([...page.storage.keys()].filter((k) => k.startsWith('fleet.draft.')).length, 0)
+  assert.equal([...page.storage.keys()].filter((k) => k.startsWith('fleet.v1.draft.')).length, 0)
 })
 
 test('a second tab cannot send a withdrawn offline instruction and the draft survives reload', async (t) => {
@@ -1191,7 +1212,7 @@ test('a second tab cannot send a withdrawn offline instruction and the draft sur
 
 test('a project selection survives reload, offline delivery and a gateway rollback', async (t) => {
   const storage = new Map<string, string>()
-  const legacy = 'fleet.draft.' + JSON.stringify(['phone', '', 'create', {}])
+  const legacy = 'fleet.v1.draft.' + JSON.stringify(['phone', '', 'create', {}])
   storage.set(legacy, JSON.stringify({ message: 'Legacy draft', agent: 'codex' }))
   async function open() {
     const page = remotePage(t, '', storage)
@@ -1236,8 +1257,8 @@ test('a project selection survives reload, offline delivery and a gateway rollba
 
 test('an offline request queued during rollback remains separate from the project draft', async (t) => {
   const storage = new Map<string, string>()
-  const legacy = 'fleet.draft.' + JSON.stringify(['phone', '', 'create', {}])
-  const current = 'fleet.draft.' + JSON.stringify(['phone', '', 'create-v3', {}])
+  const legacy = 'fleet.v1.draft.' + JSON.stringify(['phone', '', 'create', {}])
+  const current = 'fleet.v1.draft.' + JSON.stringify(['phone', '', 'create-v3', {}])
   const scoped = JSON.stringify({ message: 'Project work', members: 'web', agent: 'codex' })
   storage.set(current, scoped)
   const body = { requestId: crypto.randomUUID(), message: 'Folder work', agent: 'codex' }
@@ -1259,7 +1280,7 @@ test('Activity checks both uncertain create receipts without resending either af
   const storage = new Map<string, string>()
   const ids = [crypto.randomUUID(), crypto.randomUUID()]
   for (const [index, kind] of ['create-v2', 'create'].entries()) {
-    const key = 'fleet.draft.' + JSON.stringify(['phone', '', kind, {}])
+    const key = 'fleet.v1.draft.' + JSON.stringify(['phone', '', kind, {}])
     storage.set(key, JSON.stringify({ message: 'Message ' + index, agent: 'codex', requestId: ids[index] }))
   }
   const page = remotePage(t, '', storage)
@@ -1462,7 +1483,7 @@ test('backgrounding hides project and search text without losing the current fil
   assert.equal(filter.hidden, false)
   visibility(true)
   assert.equal(filter.hidden, true)
-  assert.equal(element('#project').textContent, 'Fleet Remote')
+  assert.equal(element('#project').textContent, 'Fleet Server')
   visibility(false)
   stream(1)('Private repository')
   await setImmediate()

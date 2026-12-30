@@ -53,10 +53,10 @@ export function repository(root: string, head: string, base: string | undefined,
 
 // This operation runs in an isolated job host. No browser path, revision, Git
 // argument or publication policy is forwarded to the command line.
-export function remoteCode({ origin, device, ws, input, action }: Fields) {
+export function remoteCode({ origin, device, revision, ws, input, action }: Fields) {
   const authorize = () => {
     need(!process.env.FLEET_ROLE && isDeepStrictEqual(workspace(ws.root), ws), 'Workspace changed')
-    const grants = devicePermissions(ws, origin, device)
+    const grants = devicePermissions(ws, origin, device, revision)
     if (!ws.repository || input.member !== undefined) need(grants.includes('projects'), 'Project access required')
     need(grants.includes('code') && (action === 'repository' || grants.includes('publish')), 'Access revoked')
   }

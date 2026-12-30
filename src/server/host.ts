@@ -1,5 +1,4 @@
 import type { agentManager } from './agents.ts'
-import { shells } from './terminal.ts'
 import { projects } from './projects.ts'
 import { operate } from '../runtime/jobs/client.ts'
 import type { notifications } from './push.ts'
@@ -16,11 +15,8 @@ export function hostActions(
   agents: ReturnType<typeof agentManager>,
   host?: ReturnType<typeof maintenance>,
 ) {
-  const terminals = shells(ws, host?.trackTerminal, host?.busy)
   return {
-    stop: terminals.stop,
-    close: terminals.close,
-    async execute(name: string, a: Fields, device: string, authorized: () => boolean) {
+    async execute(name: string, a: Fields, device: string, authorized: () => boolean, revision: number) {
       need(validHostFields(name, a) && authorized(), 'Invalid request')
       switch (name) {
         case 'agents':
@@ -28,14 +24,12 @@ export function hostActions(
         case 'agentAction':
           need(!host?.busy(), 'Busy')
           return agents.start(ws, a, () => !host?.busy() && authorized())
-        case 'terminal':
-          return terminals.terminal(device, a, authorized)
         case 'projects':
           return projects(ws, a.branch, authorized)
         case 'repository':
         case 'publish':
         case 'merge':
-          return operate({ op: 'remoteCode', dir: '', args: { origin, device, ws, input: a, action: name } })
+          return operate({ op: 'remoteCode', dir: '', args: { origin, device, revision, ws, input: a, action: name } })
         case 'pushKey':
           return push.key(device)
         case 'push':

@@ -1,6 +1,6 @@
 self.addEventListener('push', (event) => {
   event.waitUntil(
-    self.registration.showNotification('Fleet Remote', {
+    self.registration.showNotification('Fleet Server', {
       body: event.data?.text() || 'Activity changed',
       icon: '/icon.svg',
       tag: 'fleet-activity',
