@@ -75,13 +75,20 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string) {
     VALUES(?,?,'work','',?,?,?)`).run(generateId('item'), conversation, owner, request, run)
 }
 
+// The conversation a Run reports to, if it was started from one. Run writes
+// call this on every profile, including one that holds no conversations yet.
+export function linkedConversation(db: DatabaseSync, run: string) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_items'").get()) return
+  const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
+  return card ? String(card.conversation_id) : undefined
+}
+
 // A local work request authorizes delivery of a gated commit, not publication.
 // Project only the approved objective and typed evidence, never worker mail,
 // review prose, check output or a leader's private transcript.
 export function recordWorkResult(db: DatabaseSync, run: string, state: Run) {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_items'").get()) return
-  const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
-  if (!card) return
+  const conversation = linkedConversation(db, run)
+  if (!conversation) return
   const audit = state.audits.at(-1)
   need(audit && audit.id === state.gated && !audit.plan && audit.state === 'pass', 'Missing gated work result')
   if (db.prepare('SELECT 1 FROM conversation_results WHERE run_id=? AND audit_id=?').get(run, audit.id)) return
@@ -102,7 +109,7 @@ export function recordWorkResult(db: DatabaseSync, run: string, state: Run) {
   const item = generateId('result')
   db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body) VALUES(?,?,'result','')`).run(
     item,
-    card.conversation_id,
+    conversation,
   )
   // Do not automatically admit PR repair context until its provenance is verified.
   const passive = state.pr || state.follow ? 1 : 0
