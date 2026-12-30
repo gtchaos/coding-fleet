@@ -65,3 +65,16 @@ export function turnImages(dir: string, batch: Message[]) {
       : [],
   )
 }
+
+export function imageType(bytes: Uint8Array) {
+  const head = Buffer.from(bytes.subarray(0, 12))
+  return head.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
+    ? 'image/png'
+    : head.subarray(0, 3).toString('hex') === 'ffd8ff'
+      ? 'image/jpeg'
+      : /^GIF8[79]a/.test(head.toString('ascii'))
+        ? 'image/gif'
+        : head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8) === 'WEBP'
+          ? 'image/webp'
+          : undefined
+}

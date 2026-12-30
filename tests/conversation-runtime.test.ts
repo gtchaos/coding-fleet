@@ -45,6 +45,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     if(msg.id==='permit' && msg.result) fs.appendFileSync(${JSON.stringify(finish)}+'answers', msg.result.decision+'\n')
     if(msg.method!=='turn/start') return
     const prompt=msg.params.input[0].text
+    if(msg.params.input.length>1)fs.writeFileSync(${JSON.stringify(finish)}+'images',JSON.stringify(msg.params.input.slice(1)))
     fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({host:process.ppid,pid:process.pid,prompt})+'\n')
     if(${fate === 'lost'}) process.exit(1)
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
@@ -860,3 +861,59 @@ test('ACP options need distinct names and only the native process sees option ID
   await until(() => saved.history(conversation)?.length === 2, 'the reply')
   assert.equal(fs.readFileSync(finish, 'utf8'), 'cancelledcancelledcancelledprivate-0')
 })
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const photo = { index: 1, mimeType: 'image/png', bytes: Buffer.from(png, 'base64') }
+
+test('a conversation delivers an image once and exposes only its marker in history', async (t) => {
+  const { client, agent, saved, finish, prompts } = setup(t)
+  const send = () => client.send('See [Image #1]', { agent }, 'photo', [photo])
+  const receipt = await send()
+  assert.deepEqual(await send(), receipt)
+  await assert.rejects(client.send('See [Image #1]', { agent }, 'photo'), /Request changed/)
+  await until(() => fs.existsSync(finish + 'images'), 'the image')
+  assert.deepEqual(JSON.parse(fs.readFileSync(finish + 'images', 'utf8')), [
+    { type: 'image', url: 'data:image/png;base64,' + png },
+  ])
+  fs.writeFileSync(finish + '1', '')
+  await until(() => saved.history(receipt.conversation)?.length === 2, 'the reply')
+  const { items } = await client.history(receipt.conversation)
+  assert.deepEqual(items?.[0].images, [1])
+  assert.ok(!JSON.stringify(items).includes(png))
+  assert.deepEqual(prompts(), ['See [Image #1]'])
+})
+
+for (const accepts of [true, false]) {
+  test(
+    'an ACP conversation ' + (accepts ? 'sends the image' : 'rejects unsupported images before sending any text'),
+    async (t) => {
+      const { client, r, saved, finish } = setup(t)
+      r.stub(
+        'gemini',
+        `
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method,params}=JSON.parse(line)
+      const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+      if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{promptCapabilities:{image:${accepts}}}})
+      if(method==='session/new')return reply({sessionId:'native'})
+      if(method==='session/prompt'){
+        require('fs').writeFileSync(${JSON.stringify(finish)},JSON.stringify(params.prompt))
+        reply({stopReason:'end_turn'})
+      }
+    })`,
+      )
+      const agent = route({ tool: 'gemini', transport: 'acp' })
+      const { conversation } = await client.send('Look', { agent }, 'photo', [photo])
+      await until(
+        () => saved.history(conversation)?.[0].phase === (accepts ? 'settled' : 'abandoned'),
+        'the final state',
+      )
+      if (accepts)
+        assert.deepEqual(JSON.parse(fs.readFileSync(finish, 'utf8')), [
+          { type: 'text', text: 'Look' },
+          { type: 'image', mimeType: 'image/png', data: png },
+        ])
+      else assert.ok(!fs.existsSync(finish))
+    },
+  )
+}

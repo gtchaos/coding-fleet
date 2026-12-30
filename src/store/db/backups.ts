@@ -355,6 +355,7 @@ export async function restore(id: string, signal: AbortSignal) {
         'retired_revisions',
         'conversations',
         'conversation_items',
+        'conversation_images',
         'conversation_results',
         'conversation_attempts',
         'retired_chat_requests',

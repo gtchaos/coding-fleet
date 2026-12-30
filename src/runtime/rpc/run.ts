@@ -1,3 +1,4 @@
+import { encodeImages } from './protocol.ts'
 import type { participantDetails, screen } from './methods/runs/inspect.ts'
 import type { record } from '../../orchestration/logs.ts'
 import type { runCatalog } from '../../orchestration/leader.ts'
@@ -16,9 +17,6 @@ import { callRuntime, watchRuntime } from './client.ts'
 import type { RunArgs } from './arguments.ts'
 import type { Payload } from './protocol.ts'
 
-function encode(images: DraftImage[] = []) {
-  return images.map(({ bytes, ...fields }) => ({ ...fields, bytes: Buffer.from(bytes).toString('base64') }))
-}
 type Summary = ReturnType<typeof summaries>[number] & { dir: string }
 
 type RowDetail = ReturnType<typeof participantDetails> & { history: Map<string, ReturnType<typeof record>> }
@@ -126,7 +124,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
           timeout,
           publish,
           vendors,
-          images: encode(files),
+          images: encodeImages(files),
         },
       })
       const dir = value as string
@@ -151,7 +149,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
       files: DraftImage[],
     ) {
       const name = row.task
-      const images = encode(files)
+      const images = encodeImages(files)
       if (worker && startsOnMessage(worker)) {
         const assignment = {
           id: worker.id,

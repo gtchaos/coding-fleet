@@ -15,6 +15,7 @@ import {
 import { conversations } from '../../../store/db/conversations.ts'
 import { workspace } from '../../../store/workspace.ts'
 import { startHost } from '../../jobs/scheduler.ts'
+import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
 
 /** The person at this profile. A paired phone or a rule will be a different owner. */
@@ -200,6 +201,7 @@ export function conversationRequest(
         conversation: a.conversation,
         request: a.request,
         body: a.body,
+        images: images(a.images),
       })
       rouse(receipt.conversation)
       return { value: receipt }

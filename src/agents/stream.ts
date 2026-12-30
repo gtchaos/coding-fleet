@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import type { DraftImage } from '../store/images.ts'
 import { isRecord, type Failure, type Fields, type ImageFile, type Installed } from '../types.ts'
 import { spawn } from 'node:child_process'
 import { guard } from './guard.ts'
@@ -141,14 +143,21 @@ export interface LiveTurnResult {
   failure?: Failure
 }
 
+type TurnImage = ImageFile | DraftImage
+
+export function imageData(image: TurnImage) {
+  return 'bytes' in image ? Buffer.from(image.bytes).toString('base64') : readFileSync(image.path, 'base64')
+}
+
 export interface LiveSession {
+  readonly acceptsImages: boolean
   readonly tool: string
   readonly token: string
   readonly sessionId?: string
   readonly requestedId?: string
   readonly pid?: number
   readonly closed: boolean
-  turn(prompt: string, hooks: LiveHooks, timeoutMs: number, images?: ImageFile[]): Promise<LiveTurnResult>
+  turn(prompt: string, hooks: LiveHooks, timeoutMs: number, images?: TurnImage[]): Promise<LiveTurnResult>
   interrupt(): void
   close(): void
 }

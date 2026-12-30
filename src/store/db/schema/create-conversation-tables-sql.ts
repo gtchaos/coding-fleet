@@ -52,6 +52,18 @@ CREATE INDEX conversation_history ON conversation_items(conversation_id,sequence
 CREATE INDEX pending_inputs ON conversation_items(conversation_id,sequence) WHERE attempt_id IS NULL AND kind IN ('first','send','question','result');
 CREATE UNIQUE INDEX one_reply ON conversation_items(attempt_id) WHERE kind='reply';
 
+-- Keep bytes out of history and receipt reads. Marker numbers need not be in paste order.
+CREATE TABLE conversation_images (
+  item_id TEXT NOT NULL REFERENCES conversation_items(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK(position>=0),
+  marker INTEGER NOT NULL CHECK(marker>0),
+  mime_type TEXT NOT NULL CHECK(mime_type IN ('image/png','image/jpeg','image/gif','image/webp')),
+  digest TEXT NOT NULL,
+  data BLOB NOT NULL CHECK(length(data)>0),
+  PRIMARY KEY(item_id,position),
+  UNIQUE(item_id,marker)
+) STRICT;
+
 -- Delete the Run-owned summary with its source, not the timeline position
 -- or the record of a turn that already consumed it.
 CREATE TABLE conversation_results (

@@ -455,7 +455,7 @@ test('a retained reader and writer recheck the profile version at every transact
     send('before')
     assert.deepEqual(inspect(), ['before'])
     assert.equal(version(), schemaVersion)
-    for (const unsupported of [1, 2, 3, 999]) {
+    for (const unsupported of [1, 2, 3, 4, 999]) {
       other.exec('PRAGMA user_version=' + unsupported)
       assert.throws(inspect, /Unknown Fleet database version/)
       assert.throws(
@@ -478,7 +478,7 @@ test('reject an old profile without checkpointing its outstanding WAL on first w
   const file = databaseFile()
   const wal = file + '-wal'
   const db = new DatabaseSync(file)
-  db.exec('PRAGMA user_version=3')
+  db.exec('PRAGMA user_version=' + (schemaVersion - 1))
   // Reproduce a stopped host with committed changes still in the WAL.
   const original = fs.readFileSync(file)
   const pending = fs.readFileSync(wal)

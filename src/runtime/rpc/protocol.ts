@@ -44,6 +44,10 @@ export function requestTimeout(request: RpcRequest) {
 }
 export const requestLimit = 48 * 1024 * 1024
 
+export function encodeImages(images: DraftImage[] = []) {
+  return images.map(({ bytes, ...fields }) => ({ ...fields, bytes: Buffer.from(bytes).toString('base64') }))
+}
+
 export function images(input: EncodedImage[] = []): DraftImage[] {
   need(Array.isArray(input), 'Invalid image attachments')
   return input.map((image) => {

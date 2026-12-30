@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import type { Fields, Route, Tool } from '../types.ts'
 import { createInterface } from 'node:readline'
 import { adapters } from './adapters.ts'
@@ -8,6 +7,7 @@ import { contextUpdate, namedSession, permissionReply } from './acp.ts'
 import {
   killGroup,
   startAgent,
+  imageData,
   classifyFailure,
   extractTokens,
   permissionQueue,
@@ -161,6 +161,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   return {
     tool: agent.tool,
     token: opts.token,
+    acceptsImages,
     get sessionId() {
       return sessionId
     },
@@ -197,7 +198,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
           ? images.map((image) => ({
               type: 'image',
               mimeType: image.mimeType,
-              data: readFileSync(image.path, 'base64'),
+              data: imageData(image),
             }))
           : []
         const res = await request(
