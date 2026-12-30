@@ -20,6 +20,11 @@ const specs = {
     argumentHint: '[instruction]',
     unrecalled: true,
   },
+  schedule: {
+    description: 'Schedule a saved Workers rule',
+    argumentHint: 'minutes [check JSON]',
+    unrecalled: true,
+  },
   work: { description: 'Start work or show linked Runs', argumentHint: '[goal]', unrecalled: true },
   follow: { description: 'Choose a linked leader for a follow-up', argumentHint: 'message', unrecalled: true },
   answer: { description: 'Choose a leader question to answer', argumentHint: 'message', unrecalled: true },

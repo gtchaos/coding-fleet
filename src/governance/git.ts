@@ -146,7 +146,7 @@ export function policy(repo: string, base: string) {
   return data
 }
 
-function validChecks(checks: unknown) {
+export function validChecks(checks: unknown) {
   return (
     checks &&
     typeof checks === 'object' &&

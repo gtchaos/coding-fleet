@@ -16,7 +16,7 @@ The [TUI composer](../../src/tui/dashboard/composer.ts) sends ordinary messages 
 
 Use [`/work`](../guide.md) to start and follow linked Runs. In a blank chat, `/mode` selects Self or, for the Claude CLI in a committed Git repository, Workers. See [client coverage and limits](0002-conversations.md#client-cutover) and the [B1 workload](0003-chat-schema.md#schema-v7-workload).
 
-[Manual automation](../guide.md#manual-automation) queues a read-only turn in the current Workers chat or in a fresh chat per request. Forwarding results, scheduling, automated delegation, Bots, Home and Rooms remain planned.
+[Manual](../guide.md#manual-automation) and [scheduled automation](../guide.md#scheduled-automation) queue a read-only turn in the current Workers chat or in a fresh chat per request. Forwarding results, automated delegation, Bots, Home and Rooms remain planned.
 
 ## Supporting studies
 

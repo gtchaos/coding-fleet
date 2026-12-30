@@ -24,6 +24,8 @@ import path from 'node:path'
 import { withWriteSlot } from '../../../store/lock.ts'
 import { id } from '../../../store/store.ts'
 import { requireProject, workspaceHead, workspace } from '../../../store/workspace.ts'
+import { hostSchedule, online, stopSchedule } from '../../jobs/automations.ts'
+import { checkWorkspace } from '../../../orchestration/automation.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
@@ -186,6 +188,8 @@ export async function conversationRequest(
     wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
   }
   switch (a.op) {
+    case 'scheduleAutomation':
+    case 'pauseSchedule':
     case 'automations':
     case 'saveAutomation':
     case 'runAutomation':
@@ -193,9 +197,19 @@ export async function conversationRequest(
       const binding = bound(store, a.conversation, a.storage)
       need(binding.route && binding.storage, 'Unknown agent')
       const target = conversations(ws, localOwner, { route: binding.route, storage: binding.storage })
-      if (a.op === 'automations') return { value: target.automations(a.conversation) }
+      if (a.op === 'automations') {
+        const rules = target.automations(a.conversation)
+        for (const rule of rules) if (rule.schedule) rule.schedule.online = online(rule.id, rule.schedule.generation)
+        return { value: rules }
+      }
+      if (a.op === 'pauseSchedule') {
+        target.schedules.pause(a.conversation, a.automation, a.generation)
+        stopSchedule(a.automation)
+        return { value: null }
+      }
       if (a.op === 'revokeAutomation') {
         target.revokeAutomation(a.conversation, a.automation)
+        stopSchedule(a.automation)
         return { value: null }
       }
       const agent = savedRoute(binding.route)
@@ -208,6 +222,15 @@ export async function conversationRequest(
       need(env, 'Missing caller environment')
       const access = stateAccess(ws.home)
       need(access === 'ok', access + '. Run fleet doctor.')
+      if (a.op === 'scheduleAutomation') {
+        checkWorkspace(ws, a.schedule?.base)
+        const schedule = target.schedules.configure(a.conversation, a.automation, a.schedule, a.previous)
+        hostSchedule(
+          { store: target, conversation: a.conversation, id: a.automation, ws, schedule, env, wake: rouse },
+          signal,
+        )
+        return { value: null }
+      }
       const receipt = target.runAutomation(a.conversation, a.automation, a.request)
       rouse(receipt.conversation)
       return { value: receipt }

@@ -412,6 +412,7 @@ export async function execute(
   acp?: AcpOptions,
   permit?: (request: Fields, signal: AbortSignal, pause: () => void) => Promise<string | undefined>,
   signal?: AbortSignal,
+  maxLogBytes?: number,
 ) {
   const out = fs.openSync(log, 'wx', 0o600)
   let err,
@@ -460,9 +461,31 @@ export async function execute(
       cwd,
       env: acp?.env ? { ...env, ...acp.env } : env,
       detached: true,
-      stdio: acp ? ['pipe', 'pipe', err] : ['ignore', out, err],
+      stdio: acp
+        ? ['pipe', 'pipe', err]
+        : maxLogBytes === undefined
+          ? ['ignore', out, err]
+          : ['ignore', 'pipe', 'pipe'],
     })
     child = spawned
+    if (!acp && maxLogBytes !== undefined) {
+      // Keep draining even after the private preview fills. Truncation must not affect the command's exit status.
+      for (const [pipe, fd] of [
+        [spawned.stdout!, out],
+        [spawned.stderr!, err],
+      ] as const) {
+        let remaining = maxLogBytes
+        pipe.on('data', (chunk: Buffer) => {
+          if (!remaining) return
+          try {
+            remaining -= fs.writeSync(fd, chunk, 0, Math.min(remaining, chunk.length))
+          } catch {
+            remaining = 0
+          }
+        })
+        pipe.on('error', () => stop('interrupted'))
+      }
+    }
     const done = new Promise<{ code: number | null; state: ProcessOutcome }>((resolve, reject) => {
       spawned.once('error', reject)
       spawned.once('exit', (code) => resolve({ code, state: reason ?? (code === 0 ? 'passed' : 'failed') }))
@@ -534,6 +557,10 @@ export async function execute(
     clearTimeout(timer)
     clearInterval(watch)
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(sig, interrupt)
+    if (maxLogBytes !== undefined) {
+      child?.stdout?.removeAllListeners('data')
+      child?.stderr?.removeAllListeners('data')
+    }
     fs.closeSync(out)
     if (err !== undefined) fs.closeSync(err)
   }

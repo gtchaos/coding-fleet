@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { pullRequest, repo, testFolder, native, task } from './helpers.ts'
+import { pullRequest, repo, testFolder, native, task, until } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
 import { nativeBrief } from '../src/governance/brief.ts'
@@ -19,6 +19,7 @@ import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, schemaVersion, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
+import { checkFirst, tick, recoverSchedule, type TimerJob } from '../src/orchestration/automation.ts'
 import { conversationPrompt } from '../src/orchestration/conversation.ts'
 
 function setup(t: TestContext) {
@@ -97,8 +98,171 @@ function workersChat(t: TestContext) {
   }
   const conversation = open('first-worker')
   const rule = chat.saveAutomation(conversation, 'Summarize', 'current')
-  return { ws, native, chat, conversation, rule, open }
+  return { r, ws, native, chat, conversation, rule, open }
 }
+
+test('scheduled slots fence duplicate checks, interrupted hosts, missed ticks and revoked admissions', async (t) => {
+  const { chat, ws, conversation, rule, open } = workersChat(t)
+  const timers = chat.schedules
+  const spec = { minutes: 1 }
+  assert.throws(() => timers.configure(open('other'), rule, spec), /Unknown/)
+  assert.throws(() => timers.configure(conversation, rule, { minutes: 0 }), /interval/)
+  const initial = timers.configure(conversation, rule, spec, undefined, 0)
+  const first = initial.generation
+  assert.equal(initial.next, 60000)
+  assert.equal(timers.reserve(rule, first, 59999)?.slot, undefined)
+  assert.equal(timers.reserve(rule, first, 60000)?.slot, 60000)
+  assert.equal(timers.reserve(rule, first, 60000)?.slot, undefined)
+  assert.throws(() => timers.configure(conversation, rule, { minutes: 5 }, first), /Schedule changed/)
+  const resumed = timers.configure(conversation, rule, spec, first, 240001)
+  assert.equal(resumed.next, 300000)
+  assert.equal(resumed.last?.slots, 3)
+  assert.equal(resumed.last?.detail, 'offline')
+  assert.equal(timers.finish(rule, first, 60000), undefined)
+  assert.equal(timers.reserve(rule, first, 300000), undefined)
+  assert.equal(chat.claim(conversation), undefined)
+  const active = chat.send({ conversation, request: 'owner', body: 'unrelated' })
+  const busy = chat.claim(conversation)!
+  assert.equal(busy.input, active.input)
+  const wakes: string[] = []
+  const job: TimerJob = {
+    store: chat,
+    ws,
+    id: rule,
+    conversation,
+    schedule: resumed,
+    env: {},
+    wake: (id) => wakes.push(id),
+  }
+  const signal = new AbortController().signal
+  await Promise.all([tick(job, signal, 300000), tick(job, signal, 300000)])
+  assert.deepEqual(wakes, [conversation])
+  assert.equal(timers.finish(rule, resumed.generation, 300000), undefined)
+  assert.equal(chat.claim(conversation), undefined)
+  chat.submitting(busy, 'first-worker')
+  chat.settle(busy, 'answer')
+  const turn = chat.claim(conversation)!
+  assert.match(conversationPrompt(turn), /^Scheduled automation\./)
+  chat.submitting(turn, 'first-worker')
+  chat.settle(turn, 'summary')
+  assert.equal(chat.claim(conversation), undefined)
+  const slot = timers.reserve(rule, resumed.generation, 360000)!.slot!
+  chat.revokeAutomation(conversation, rule)
+  assert.equal(timers.finish(rule, resumed.generation, slot), undefined)
+  assert.deepEqual(
+    query((db) =>
+      db
+        .prepare('SELECT outcome FROM automation_occurrences ORDER BY slot')
+        .all()
+        .map((row) => row.outcome),
+    ),
+    ['rejected', 'skipped', 'admitted', 'rejected'],
+  )
+})
+
+test('restore waits for a running scheduled check and restored timers cannot admit work', async (t) => {
+  const { chat, conversation, rule, r, ws } = workersChat(t)
+  const marker = r.tmp + '/started'
+  const spec = {
+    minutes: 1,
+    base: r.base,
+    check: {
+      slow: [process.execPath, '-e', "require('fs').writeFileSync(process.argv[1],'');setInterval(()=>{},100)", marker],
+    },
+  }
+  const schedule = chat.schedules.configure(conversation, rule, spec, undefined, 0)
+  const prior = await snapshot('manual')
+  assert.ok(prior)
+  const stop = new AbortController()
+  const started = tick(
+    {
+      store: chat,
+      ws,
+      id: rule,
+      conversation,
+      schedule,
+      env: r.env,
+      wake() {
+        assert.fail('unexpected wake')
+      },
+    },
+    stop.signal,
+    60000,
+  )
+  try {
+    await until(() => fs.existsSync(marker), 'scheduled check')
+    await assert.rejects(restore(prior.id, new AbortController().signal), /scheduled check/)
+    chat.schedules.pause(conversation, rule, schedule.generation)
+    assert.throws(() => query((db) => checkChatIdle(db, 'main')), /scheduled check/)
+  } finally {
+    stop.abort()
+    await started
+  }
+  await restore(prior.id, new AbortController().signal)
+  assert.equal(chat.schedules.reserve(rule, schedule.generation, 120000), undefined)
+  assert.equal(chat.automations(conversation).length, 0)
+})
+
+test('only exit zero admits scheduled work and a lost wake recovers its exact new chat', async (t) => {
+  const { r, ws, chat, conversation } = workersChat(t)
+  const id = chat.saveAutomation(conversation, 'Report', 'new')
+  const marker = r.tmp + '/allow'
+  const code =
+    "if(process.env.FLEET_ROLE||process.env.FLEET_TURN||process.env.FLEET_RUN)process.exit(5);console.log('private output'.repeat(9000));if(!require('fs').existsSync(process.argv[1]))process.exit(7)"
+  const spec = { minutes: 1, base: r.base, check: { ready: [process.execPath, '-e', code, marker] } }
+  const schedule = chat.schedules.configure(conversation, id, spec, undefined, 0)
+  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: 't', FLEET_RUN: 'r' }
+  const signal = new AbortController().signal
+  const wakes: string[] = []
+  const job: TimerJob = { store: chat, id, conversation, schedule, ws, env, wake: (target) => wakes.push(target) }
+  const count = chat.list().length
+  const status = () => chat.automations(conversation).find((rule) => rule.id === id)!
+  await tick(job, signal, 60000)
+  assert.equal(status().schedule?.last?.detail, 'exit 7')
+  assert.equal(status().schedule?.last?.outcome, 'skipped')
+  assert.equal(chat.list().length, count)
+  assert.deepEqual(wakes, [])
+  const manual = chat.runAutomation(conversation, id, 'manual')
+  assert.ok(manual.input)
+  assert.equal(
+    await checkFirst([process.execPath, '-e', 'setInterval(()=>{},100)'], ws.root, env, signal, 0.1),
+    'timeout',
+  )
+  fs.writeFileSync(marker, 'go')
+  await assert.rejects(
+    tick(
+      {
+        ...job,
+        wake() {
+          throw Error('offline')
+        },
+      },
+      signal,
+      120000,
+    ),
+    /offline/,
+  )
+  const target = status().latest!.conversation
+  assert.notEqual(target, manual.conversation)
+  assert.equal(chat.list().length, count + 2)
+  const replacement = chat.schedules.configure(conversation, id, spec, schedule.generation, 121000)
+  recoverSchedule({ ...job, schedule: replacement })
+  assert.deepEqual(wakes, [target])
+  const input = chat.claim(target)!
+  assert.equal(input.session, undefined)
+  assert.equal(input.body, 'Report')
+  const logDir = dirname(databaseFile()) + '/automation-logs'
+  assert.equal(fs.readdirSync(logDir).length, 2)
+  assert.equal(fs.statSync(logDir + '/' + id + '.log').size, 64 * 1024)
+  assert.equal(input.scheduled, true)
+  chat.submitting(input, 'another')
+  chat.settle(input, 'ok')
+  assert.deepEqual(chat.schedules.pending(id, replacement.generation), [])
+  r.git(r.cwd, 'commit', '--allow-empty', '-qm', 'changed')
+  await tick({ ...job, schedule: replacement }, signal, replacement.next)
+  assert.equal(status().schedule?.last?.outcome, 'rejected')
+  assert.equal(chat.list().length, count + 2)
+})
 
 test('manual occurrences share the queue and receipt namespace, with independent claims and same-chat replies', (t) => {
   const { ws, native, chat, conversation, rule, open } = workersChat(t)

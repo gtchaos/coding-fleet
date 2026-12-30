@@ -11,7 +11,7 @@ import { directory } from './runs/home.ts'
 import { generateId } from './generated-id.ts'
 import { acquire } from '../lock.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
-import { alive } from '../../agents/agents.ts'
+import { alive, exited } from '../../agents/agents.ts'
 
 const root = () => path.join(path.dirname(databaseFile()), 'backups')
 const pattern = /^(auto|manual|safety)-\d{13}-[0-9a-f]{8}$/
@@ -70,6 +70,8 @@ function verify(db: DatabaseSync) {
     'conversations',
     'automations',
     'conversation_items',
+    'automation_schedules',
+    'automation_occurrences',
     'conversation_images',
     'conversation_results',
     'conversation_attempts',
@@ -239,6 +241,12 @@ function checkSettled(db: DatabaseSync) {
 // Deleting one Run needs less: no active turn may be reading that Run.
 export function checkChatIdle(db: DatabaseSync, schema: 'main' | 'saved', run?: string) {
   if (!table(db, 'conversation_attempts', schema)) return
+  if (!run && table(db, 'automation_occurrences', schema)) {
+    for (const row of db
+      .prepare(`SELECT supervision FROM ${schema}.automation_occurrences WHERE supervision IS NOT NULL`)
+      .all())
+      need(exited(JSON.parse(String(row.supervision))), 'Wait for the scheduled check to finish')
+  }
   const reads = `EXISTS (SELECT 1 FROM ${schema}.conversation_items i
     LEFT JOIN ${schema}.conversation_results x ON x.item_id=i.id
     LEFT JOIN ${schema}.messages m ON m.id=i.message_id
@@ -379,6 +387,8 @@ export async function restore(id: string, signal: AbortSignal) {
         'conversations',
         'automations',
         'conversation_items',
+        'automation_schedules',
+        'automation_occurrences',
         'conversation_images',
         'conversation_results',
         'conversation_attempts',
@@ -417,6 +427,8 @@ export async function restore(id: string, signal: AbortSignal) {
       db.exec('UPDATE conversations SET paused=1,session=NULL')
       // Neither resuming a chat nor restoring an older grant may reauthorize a rule.
       db.exec('UPDATE automations SET revoked=1')
+      db.exec(`UPDATE automation_occurrences SET outcome='rejected',detail='restored',finished_at=unixepoch()*1000
+        WHERE outcome='checking'`)
       // Item sequences order the timeline and the read position. Never reuse one.
       if (table(db, 'conversation_items', 'saved'))
         db.exec(`INSERT INTO main.sqlite_sequence(name,seq)
