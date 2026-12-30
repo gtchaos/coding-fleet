@@ -97,7 +97,7 @@ export async function tailscale(port: number) {
         return
       }
       // Foreground Serve owns its own temporary rule. Never reset or edit background routes.
-      const child = fork(entryPoint('./remote/serve-process'), [target], { stdio: 'ignore', execArgv: [] })
+      const child = fork(entryPoint('./server/serve-process'), [target], { stdio: 'ignore', execArgv: [] })
       let exited = false,
         ready = false
       const ended = () => {

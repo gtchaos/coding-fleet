@@ -120,7 +120,7 @@ function remotePage(t: TestContext, hash = '', shared = new Map<string, string>(
     for (const timer of timers) clearTimeout(timer)
   })
   const scripts = ['markdown.js', 'inbox.js', 'workbench.js', 'team.js', 'app.js'].map((name) =>
-    readFileSync(new URL('../src/remote/web/' + name, import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/web/' + name, import.meta.url), 'utf8'),
   )
   const entries: unknown[] = [null]
   runInNewContext(scripts.join('\n'), {
