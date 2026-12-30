@@ -212,7 +212,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
     await releaseRuntime(original)
     assert.equal((await switchAccount()).status, 200)
     try {
-      // Even replacing the managed Runtime cannot release the gateway's lock.
+      // The update job keeps the lock through managed Runtime retirement.
       const retired = await candidate.callRuntime({
         method: 'restartIdle',
         workspace: ws,
@@ -309,7 +309,10 @@ test('mobile worktrees are generated on the host', async (t) => {
 
 test('agent commands are host-defined, single use and never expose raw account output', async (t) => {
   const r = repo(t)
-  const { agentManager, previewOrigins } = await import('../src/server/agents.ts')
+  const { previewOrigins } = await import('../src/server/agents.ts')
+  const { agentManager } = await import('../src/runtime/rpc/client.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const ws = workspace(r.cwd)
   const original = process.env.PATH
@@ -323,6 +326,11 @@ test('agent commands are host-defined, single use and never expose raw account o
     '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.2.3; else echo "Logged in PRIVATE"; fi\n',
     { mode: 0o700 },
   )
+  const grants = grantRepository()
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, workspace: scope(ws, origin), host: grants.initialize() }
+  const { id, revision } = grants.issue(target, ['agents']).grant
+  const access = { origin, device: id, revision }
   const manager = agentManager([
     {
       tool: 'codex',
@@ -332,23 +340,30 @@ test('agent commands are host-defined, single use and never expose raw account o
       args: ['-e', 'setTimeout(()=>console.log("PRIVATE"),1200)'],
     },
   ])
-  const state = await manager.list(ws)
+  const state = await manager.list(ws, access)
   assert.equal(state.agents[0].auth, 'Signed in')
   assert.equal(state.agents[0].version, '1.2.3')
   assert.doesNotMatch(JSON.stringify(state), /PRIVATE|program/)
   const a = { id: state.agents[0].actions[0].id, revision: state.revision }
-  await assert.rejects(manager.start(ws, a, () => false))
+  await assert.rejects(manager.start(ws, a, () => false, access))
   let active = true
-  const acquiring = manager.start(ws, a, () => active)
+  const acquiring = manager.start(ws, a, () => active, access)
   active = false
   await assert.rejects(acquiring, /Stale request/)
   assert.equal(manager.busy(), false)
-  assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
-  assert.deepEqual((await manager.list(ws)).agents, [])
-  await assert.rejects(manager.start(ws, a, () => true))
+  assert.equal((await manager.start(ws, a, () => true, access)).status, 'requested')
+  assert.deepEqual((await manager.list(ws, access)).agents, [])
+  await assert.rejects(manager.start(ws, a, () => true, access))
   await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
   for (let i = 0; i < 100 && manager.busy(); i++) await delay(100)
   assert.equal(manager.busy(), false)
+  const current = await manager.list(ws, access)
+  grants.revoke(id)
+  await assert.rejects(manager.list(ws, access), /Access revoked/)
+  await assert.rejects(
+    manager.start(ws, { ...a, revision: current.revision }, () => true, access),
+    /unavailable/,
+  )
   assert.throws(() => previewOrigins(['http://localhost:8080']))
   assert.throws(() => previewOrigins(['https://preview.example/?secret=1']))
   assert.deepEqual(previewOrigins(['https://preview.example']), ['https://preview.example'])

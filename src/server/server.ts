@@ -14,10 +14,14 @@ import { resources, passiveProbe, reference } from './resources.ts'
 import { permits } from '../store/grants/repository.ts'
 import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
-import { callRuntime, previewRuns, UncertainDelivery } from '../runtime/rpc/client.ts'
-import type { RunObservation } from '../runtime/rpc/client.ts'
+import {
+  callRuntime,
+  previewRuns,
+  UncertainDelivery,
+  type RunObservation,
+  agentManager,
+} from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
-import { agentManager } from './agents.ts'
 import { notifications } from './push.ts'
 import { hostActions } from './host.ts'
 import type { maintenance } from './maintenance.ts'
