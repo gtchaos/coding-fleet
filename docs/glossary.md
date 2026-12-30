@@ -19,7 +19,7 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | Worker | The agent assigned to a task. | [`workers.ts`](../src/orchestration/workers.ts) |
 | Attempt | One execution by one agent: a worker's try at a task, one turn of the leader or one review. It records how the agent was started, which session it used and how it ended. | [`Attempt`](../src/types.ts), table `worker_dispatches` for workers |
 | Turn | One agent execution in a Conversation or Run. A Run leader's turn is an attempt. | [Conversation controller](../src/orchestration/conversation.ts), [leader](../src/orchestration/leader.ts) |
-| Dispatch | Starting an attempt at a task. The host process first reserves the task, and the reservation's ID becomes the attempt's ID once the agent starts. A start that fails leaves a `dispatch_failed` message and no attempt. | [`dispatch.ts`](../src/orchestration/dispatch.ts), table `task_claims` |
+| Dispatch | Starting an attempt at a task. The job process first reserves the task, and the reservation's ID becomes the attempt's ID once the agent starts. A start that fails leaves a `dispatch_failed` message and no attempt. | [`dispatch.ts`](../src/orchestration/dispatch.ts), table `task_claims` |
 | Session | Native context for a Conversation or assignment, identified by tool, storage scope and session ID. Only one process writes at a time. Each managed assignment starts fresh. | [`session.ts`](../src/orchestration/session.ts) |
 | Verification | One run of the project's required checks against a task's commit. | [`CheckRecord`](../src/types.ts) |
 | Audit | One independent review of a commit, or of a design before implementation: its checks, the reviewer's attempt and the verdict. | [`Audit`](../src/types.ts) |
@@ -31,7 +31,7 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | --- | --- | --- |
 | Workspace | The folder Fleet was opened in: a Git repository or a plain folder. Its Runs are listed together. | [`workspace.ts`](../src/store/workspace.ts) |
 | Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/orchestration/workers.ts) |
-| Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a host process for each job. | [`runtime`](../src/runtime) |
+| Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
 ## States
 
@@ -58,3 +58,16 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | Room | A shared view of separate recipient conversations. Each recipient can have independent Runs. |
 | Binding | An explicit association of a Bot with a workspace or a recipient with a conversation. |
 | Generation | A counter that invalidates stale references after workspace rebinding, conversation reset or member replacement. Starting a Run leaves it unchanged. |
+
+## Proposed terms in [RFC 0004](rfcs/0004-fleet-server.md)
+
+| Word | Meaning |
+| --- | --- |
+| Host | The target machine. Use Conversation process, job process or pane process for a running program. |
+| Owner | The local user whose workspace, Conversations and native context Fleet uses. |
+| Device | One browser or app instance paired independently with a target. |
+| Grant | The Device's authority for a Host, workspace and origin, with capabilities, revision and expiry. |
+| Fleet Server | The optional network entry point on a Host. It serves Web, handles pairing and calls Runtime. |
+| Terminal Daemon | A detached process owned by Runtime that manages PTYs for one user profile. |
+| PTY session | A live pseudoterminal, its child process and screen state. Independent shells need no Run or native Agent Session. |
+| Attachment | A viewer's temporary connection to a PTY session. Releasing it leaves the child running. |

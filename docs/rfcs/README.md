@@ -9,6 +9,7 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 | [0001 · Fleet Bots](0001-fleet-bots.md) | Product roadmap | How chat, governed work, Automation, Bots, Home and Rooms fit together. The core can ship independently of Bots. |
 | [0002 · Conversations, Runs and coordinator ownership](0002-conversations.md) | Accepted architecture | A Conversation holds the exchange. Each governed objective gets a Run and a fresh leader. The chat agent routes requests. |
 | [0003 · Conversation storage and recovery](0003-chat-schema.md) | B1 accepted | One SQLite database holds durable state. The live host keeps the reply in progress and the private attempt log keeps a bounded preview. |
+| [0004 · Fleet Server](0004-fleet-server.md) | Proposed | Direct access to paired Hosts, remote Conversations, Agent autonomy and independent PTY sessions. |
 
 ## Implementation status
 
