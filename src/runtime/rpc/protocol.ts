@@ -110,6 +110,8 @@ export type ChatStreamRequest = {
   root: string
   conversation: string
   env: NodeJS.ProcessEnv
+  role?: string
+  turn?: string
 }
 export type HostRequest = { runId?: string } & (
   | { method: 'terminal'; dir: string; env: NodeJS.ProcessEnv; name: string; attempt?: string }

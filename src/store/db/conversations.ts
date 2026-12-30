@@ -377,7 +377,7 @@ export function conversations(
     return (
       query((db) =>
         db
-          .prepare(`SELECT c.id,c.route,c.paused,
+          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,
       (SELECT body FROM conversation_items WHERE conversation_id=c.id AND kind='first') AS opening,
       (SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id) AS latest
       FROM conversations c WHERE c.workspace=? AND c.owner=? ORDER BY latest DESC`)
@@ -385,6 +385,7 @@ export function conversations(
           .map((row) => ({
             conversation: String(row.id),
             route: row.route === null ? undefined : String(row.route),
+            storage: row.native_scope === null ? undefined : String(row.native_scope),
             paused: row.paused !== 0,
             opening: String(row.opening ?? ''),
           })),

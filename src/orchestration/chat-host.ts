@@ -4,11 +4,13 @@ import { fileURLToPath } from 'node:url'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
 import { workspace } from '../store/workspace.ts'
-import { chatHost, savedRoute } from './chat.ts'
+import { chatBinding, chatHost, savedRoute } from './chat.ts'
 
 /** What the host tells the Runtime, which keeps the text of the reply in progress for whoever looks next. */
 export type ChatEvent =
   | { ready: true }
+  /** It cannot host this conversation at all. */
+  | { refused: string }
   | { working: true }
   | { delta: string }
   | { settled: string }
@@ -16,19 +18,27 @@ export type ChatEvent =
   /** Nothing is left to do for the wake with this number or any before it. */
   | { idle: number }
 
-/** How often a watched, idle host looks for input that arrived without a wake, such as a result from a Run. */
+/** How often an idle host looks for input that arrived without a wake, such as a result from a Run. */
 const lookEvery = 10000
 
-async function host(root: string, owner: string, conversation: string) {
+const tell = (event: ChatEvent, sent = () => {}) => {
+  if (process.connected) process.send!(event, undefined, undefined, sent)
+  else sent()
+}
+
+function host(root: string, owner: string, conversation: string) {
   const ws = workspace(root)
   const saved = conversations(ws, owner)
     .list()
     .find((item) => item.conversation === conversation)
   need(saved?.route, 'Unknown conversation')
-  const chat = chatHost(ws, owner, savedRoute(saved.route))
-  const tell = (event: ChatEvent) => {
-    if (process.connected) process.send!(event, undefined, undefined, () => {})
-  }
+  const agent = savedRoute(saved.route)
+  // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.
+  need(
+    chatBinding(agent).storage === saved.storage,
+    'This conversation started with different agent storage. Open it from that environment.',
+  )
+  const chat = chatHost(ws, owner, agent)
   const queued = () => chat.work().some((item) => item.conversation === conversation && item.phase === 'queued')
 
   let wake = 0
@@ -55,10 +65,11 @@ async function host(root: string, owner: string, conversation: string) {
         tell({ failed: error instanceof Error ? error.message : String(error) })
       }
     } while (answered !== wake && !stalled)
-    tell({ idle: answered })
+    // A stalled host waits for the next request. Every earlier one has had its answer: the failure.
+    tell({ idle: stalled ? wake : answered })
   }
-  function pump(explicit: boolean, number = wake) {
-    if (explicit) {
+  function pump(asked: boolean, number = wake) {
+    if (asked) {
       wake = Math.max(wake, number)
       retry ||= stalled
       stalled = false
@@ -70,33 +81,35 @@ async function host(root: string, owner: string, conversation: string) {
 
   let leaving = false
   const end = () => {
+    leaving = true
     chat.close(conversation)
     // Wait for the native child to exit before another host opens this session.
     if (process.connected) process.disconnect()
   }
-  async function leave() {
+  // The Runtime is gone. Finish what the owner queued before leaving: nothing else will.
+  async function finish() {
     if (leaving) return
     leaving = true
     try {
       await running
-      // Finish what the owner queued before leaving. Nothing else will.
       if (!stalled && queued()) await drain()
     } finally {
       end()
     }
   }
-  process.on('SIGTERM', () => {
-    leaving = true
-    end()
-  })
-  process.on('disconnect', AsyncLocalStorage.bind(leave))
+  process.on('SIGTERM', end)
+  process.on('disconnect', AsyncLocalStorage.bind(finish))
   process.on(
     'message',
     AsyncLocalStorage.bind((command: unknown) => {
-      if (!leaving && Number.isSafeInteger(command)) pump(true, command as number)
+      if (leaving) return
+      if (Number.isSafeInteger(command)) pump(true, command as number)
+      // Nobody is watching and the Runtime has nothing more to ask. Input that arrived meanwhile keeps the host,
+      // unless a failure already stopped it: the next host starts that input afresh.
+      else if (command === 'leave' && !running && (stalled || !queued())) end()
     }),
   )
-  if (!process.connected) return leave()
+  if (!process.connected) return finish()
   tell({ ready: true })
   setInterval(() => {
     if (!leaving) pump(false)
@@ -107,5 +120,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { attachRuntime } = await import('../runtime/rpc/client.ts')
   await attachRuntime()
   const [root, owner, conversation] = process.argv.slice(2)
-  await host(root, owner, conversation)
+  try {
+    host(root, owner, conversation)
+  } catch (error) {
+    tell({ refused: error instanceof Error ? error.message : String(error) }, () => process.exit(1))
+  }
 }

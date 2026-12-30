@@ -1,12 +1,11 @@
 import type { ChildProcess } from 'node:child_process'
-import { once } from 'node:events'
 import type { Socket } from 'node:net'
+import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
-import { chatHost, savedRoute } from '../../../orchestration/chat.ts'
+import { savedRoute } from '../../../orchestration/chat.ts'
 import type { ChatEvent } from '../../../orchestration/chat-host.ts'
 import { conversations } from '../../../store/db/conversations.ts'
 import { workspace } from '../../../store/workspace.ts'
-import type { Route } from '../../../types.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import type { ChatStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
 
@@ -17,44 +16,57 @@ const localOwner = 'owner'
 export type ChatUpdate =
   { working: boolean; text: string } | { append: string } | { settled: string } | { failed: string }
 
+interface Viewer {
+  hear(update: ChatUpdate): void
+  /** The conversation has no host any more. An error says it could not have one. */
+  end(error?: Error): void
+}
+
 /** One host per conversation, shared by everyone who watches it. It keeps the reply so far for a late viewer. */
 interface Hosted {
   child: ChildProcess
-  ready: Promise<unknown>
-  exited: Promise<unknown>
-  viewers: Set<(update: ChatUpdate) => void>
+  /** It started and accepted its conversation. Commands wait for that. */
+  ready: boolean
+  viewers: Set<Viewer>
   working: boolean
   text: string
+  /** Wakes sent, and the last one the host has dealt with. */
   wakes: number
   answered: number
+  /** Asked to leave. It stays if input arrived meanwhile. */
+  leaving: boolean
+  /** It took over from a host that went away, and has not finished anything yet. */
+  unproven: boolean
 }
 const hosts = new Map<string, Hosted>()
-/** A host that was let go still has its session until it exits. Its successor waits for that. */
-const closing = new Map<string, Promise<unknown>>()
 
-async function hostFor(root: string, conversation: string, env: NodeJS.ProcessEnv) {
-  await closing.get(conversation)
-  const running = hosts.get(conversation)
-  if (running) return running
+function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previous?: Hosted) {
   const child = startHost('./orchestration/chat-host', root, env, [root, localOwner, conversation])
-  const exited = once(child, 'exit').catch(() => {})
   const hosted: Hosted = {
     child,
-    ready: Promise.race([once(child, 'message'), exited]),
-    exited,
-    viewers: new Set(),
+    ready: false,
+    viewers: previous?.viewers ?? new Set(),
     working: false,
     text: '',
     wakes: 0,
     answered: 0,
+    leaving: false,
+    unproven: !!previous,
   }
   hosts.set(conversation, hosted)
   const tell = (update: ChatUpdate) => {
-    for (const viewer of hosted.viewers) viewer(update)
+    for (const viewer of hosted.viewers) viewer.hear(update)
   }
+  let refusal: string | undefined
   child.on('message', (event: ChatEvent) => {
-    if ('working' in event) {
+    if ('ready' in event) {
+      hosted.ready = true
+      if (hosted.wakes) child.send(hosted.wakes, () => {})
+      else letGo(hosted)
+    } else if ('refused' in event) refusal = event.refused
+    else if ('working' in event) {
       hosted.working = true
+      hosted.leaving = false
       hosted.text = ''
       tell({ working: true, text: '' })
     } else if ('delta' in event) {
@@ -65,66 +77,91 @@ async function hostFor(root: string, conversation: string, env: NodeJS.ProcessEn
       tell(event)
     } else if ('idle' in event) {
       hosted.working = false
+      hosted.unproven = false
       hosted.answered = event.idle
       tell({ working: false, text: '' })
-      letGo(conversation, hosted)
+      letGo(hosted)
     }
   })
-  void exited.then(() => {
+  let over = false
+  const gone = (code: number | null) => {
+    if (over) return
+    over = true
     if (hosts.get(conversation) === hosted) hosts.delete(conversation)
-  })
+    const owed = hosted.working || hosted.answered < hosted.wakes
+    // A host that leaves just as someone arrives, or dies in the middle of a turn, gets one successor.
+    // The successor finds what the dead one left: it holds a turn that may have been sent and runs what is queued.
+    if (hosted.ready && !hosted.unproven && (hosted.viewers.size || owed)) {
+      if (hosted.working) {
+        tell({ failed: 'The chat host stopped during this reply. Check the turn before sending again.' })
+        tell({ working: false, text: '' })
+      }
+      wake(start(root, conversation, env, hosted))
+      return
+    }
+    const failure = refusal ?? (code === 0 && hosted.ready ? undefined : 'Chat host unavailable. Open the chat again.')
+    for (const viewer of hosted.viewers) viewer.end(failure === undefined ? undefined : Error(failure))
+  }
+  child.once('exit', gone)
+  // A host that could not be started has no exit.
+  child.once('error', () => gone(null))
   return hosted
 }
 
 function wake(hosted: Hosted) {
   const number = ++hosted.wakes
-  void hosted.ready.then(() => {
-    if (hosted.child.connected) hosted.child.send(number, () => {})
-  })
+  if (hosted.ready && hosted.child.connected) hosted.child.send(number, () => {})
 }
 
 /** An idle host nobody watches gives its session back. One with work goes on, and is asked again when it is done. */
-function letGo(conversation: string, hosted: Hosted) {
-  if (hosted.viewers.size || hosted.working || hosted.answered < hosted.wakes) return
-  if (hosts.get(conversation) !== hosted) return
-  hosts.delete(conversation)
-  const gone = hosted.exited.finally(() => {
-    if (closing.get(conversation) === gone) closing.delete(conversation)
-  })
-  closing.set(conversation, gone)
-  void hosted.ready.then(() => {
-    if (hosted.child.connected) hosted.child.disconnect()
-  })
+function letGo(hosted: Hosted) {
+  if (!hosted.ready || hosted.leaving || hosted.viewers.size || hosted.working || hosted.answered < hosted.wakes) return
+  hosted.leaving = true
+  if (hosted.child.connected) hosted.child.send('leave', () => {})
 }
 
-/** Everything a person asks of a conversation. A send is saved first, then its host is woken, watched or not. */
-export async function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: NodeJS.ProcessEnv) {
+/** Everything a person asks of a conversation. A change that can free queued input wakes the host, watched or not. */
+export function chatRequest({ workspace: ws, args: a }: RuntimeRequest, env?: NodeJS.ProcessEnv): RuntimeResult {
   const store = conversations(ws, localOwner)
-  const result = (value: unknown): RuntimeResult => ({ value })
+  function rouse(conversation: string) {
+    need(env, 'Missing caller environment')
+    wake(hosts.get(conversation) ?? start(ws.root, conversation, env))
+  }
   switch (a.op) {
     case 'list':
-      return result({ conversations: store.list(), held: store.held() })
+      return { value: { conversations: store.list(), held: store.held() } }
     case 'history':
-      return result({
-        items: store.history(a.conversation, a.before, a.limit),
-        unread: store.firstUnread(a.conversation),
-      })
+      return {
+        value: {
+          items: store.history(a.conversation, a.before, a.limit),
+          unread: store.firstUnread(a.conversation),
+        },
+      }
     case 'markRead':
-      return result(store.markRead(a.conversation, a.item))
+      return { value: store.markRead(a.conversation, a.item) }
     case 'abandon':
-      return result(store.abandon({ conversation: a.conversation, attempt: a.attempt }))
+      store.abandon({ conversation: a.conversation, attempt: a.attempt })
+      rouse(a.conversation)
+      return { value: null }
     case 'resume':
-      return result(store.resume(a.conversation))
+      store.resume(a.conversation)
+      rouse(a.conversation)
+      return { value: null }
     case 'send': {
       need(env, 'Missing caller environment')
-      // The first message names the agent. Every later one goes to the route the conversation already has.
-      const route = store.list().find((item) => item.conversation === a.conversation)?.route
-      need(a.conversation === undefined ? text(a.agent?.tool) : route, 'Unknown conversation or agent')
-      const agent: Route = route ? savedRoute(route) : a.agent
-      const send = { conversation: a.conversation, request: a.request, body: a.body }
-      const receipt = chatHost(ws, localOwner, agent).send(send)
-      wake(await hostFor(ws.root, receipt.conversation, env))
-      return result(receipt)
+      // The first message binds the conversation to the caller's agent and to where that agent keeps sessions.
+      // Both depend on the caller's environment. Every later message goes where the conversation is bound.
+      const saved = store.list().find((item) => item.conversation === a.conversation)
+      const binding = a.conversation === undefined ? a.binding : saved
+      need(text(binding?.route) && text(binding?.storage), 'Unknown conversation or agent')
+      if (!saved) need(Object.hasOwn(adapters, savedRoute(binding.route).tool), 'Unknown conversation or agent')
+      const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send({
+        conversation: a.conversation,
+        request: a.request,
+        body: a.body,
+      })
+      rouse(receipt.conversation)
+      return { value: receipt }
     }
     default:
       throw Error('Unknown conversation request')
@@ -132,30 +169,45 @@ export async function chatRequest({ workspace: ws, args: a }: RuntimeRequest, en
 }
 
 /** Watch one conversation's turn in progress. Leaving ends only the view: the host finishes what was asked. */
-export async function serveChat(request: ChatStreamRequest, peer: Socket, id: unknown, signal: AbortSignal) {
-  const { root, conversation, env } = request
-  need(!env.FLEET_ROLE && text(root) && text(conversation), 'Only a user can watch a conversation')
+export function serveChat(request: ChatStreamRequest, peer: Socket, id: unknown, signal: AbortSignal) {
+  const { root, conversation, env, role, turn } = request
+  need(role === undefined && !turn, 'Only a user can watch a conversation')
+  need(text(root) && text(conversation), 'Missing conversation')
   const ws = workspace(root)
   const known = conversations(ws, localOwner)
     .list()
     .some((item) => item.conversation === conversation)
   need(known, 'Unknown conversation')
-  const hosted = await hostFor(ws.root, conversation, env)
-  const view = (update: ChatUpdate) => {
-    if (!peer.writable || signal.aborted) return
-    // Bound a stalled observer independently of the agent's turn.
-    if (peer.writableLength > 4 * 1024 * 1024) return peer.destroy()
-    peer.write(JSON.stringify({ id, event: update }) + '\n')
-  }
-  if (!signal.aborted) {
-    hosted.viewers.add(view)
+  signal.throwIfAborted()
+  return new Promise<RuntimeResult>((resolve, reject) => {
+    const viewer: Viewer = {
+      hear(update) {
+        if (!peer.writable || signal.aborted) return
+        // Bound a stalled observer independently of the agent's turn.
+        if (peer.writableLength > 4 * 1024 * 1024) return peer.destroy()
+        peer.write(JSON.stringify({ id, event: update }) + '\n')
+      },
+      end(error) {
+        if (error) reject(error)
+        else resolve({ value: null })
+      },
+    }
+    const hosted = hosts.get(conversation) ?? start(ws.root, conversation, env)
+    hosted.viewers.add(viewer)
     peer.write(JSON.stringify({ id, ready: true }) + '\n')
-    view({ working: hosted.working, text: hosted.text })
+    viewer.hear({ working: hosted.working, text: hosted.text })
     // Whatever was queued while nobody hosted this conversation starts now.
     wake(hosted)
-    await Promise.race([hosted.exited, once(signal, 'abort')])
-    hosted.viewers.delete(view)
-  }
-  letGo(conversation, hosted)
-  return { value: null }
+    signal.addEventListener(
+      'abort',
+      () => {
+        // A successor may hold the viewers by now.
+        const current = hosts.get(conversation)
+        current?.viewers.delete(viewer)
+        if (current) letGo(current)
+        resolve({ value: null })
+      },
+      { once: true },
+    )
+  })
 }
