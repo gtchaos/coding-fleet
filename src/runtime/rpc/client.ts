@@ -246,3 +246,17 @@ export async function watchRuntime(request: RuntimeRequest<'watch'>) {
     },
   }
 }
+
+// Host operations run in isolated Jobs with the caller's environment.
+export async function deviceOperation(
+  operation: Extract<import('./protocol.ts').OperationPayload, { op: 'remoteProjects' | 'remoteCode' }>,
+) {
+  const { operate } = await import('../jobs/client.ts')
+  return operate({ dir: '', ...operation })
+}
+
+export type { DeviceAction } from '../conversations/device.ts'
+export type { TerminalCall } from '../terminal/protocol.ts'
+export type RunObservation = Awaited<ReturnType<typeof import('./methods/runs/observe.ts').observe>>
+export { drainTerminals, fenceTerminalSwitch } from '../terminal/maintenance.ts'
+export { protocolVersion as terminalProtocol } from '../terminal/protocol.ts'

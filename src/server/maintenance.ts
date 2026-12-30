@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { attachRuntime, callRuntime, releaseRuntime } from '../runtime/rpc/client.ts'
+import { drainTerminals, attachRuntime, callRuntime, releaseRuntime } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { need } from '../governance/git.ts'
 import { version } from '../paths.ts'
-import { drainTerminals } from '../runtime/terminal/maintenance.ts'
 import { compatibleTerminals, latestMain, prepare, type Manager } from './supervisor.ts'
 
 export function maintenance(
