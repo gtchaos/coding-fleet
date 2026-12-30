@@ -4,7 +4,9 @@
 
 ## 1. Decision
 
-**The Web Client manages Hosts. Each Gateway serves its own machine. Tailscale provides network connectivity.**
+**Fleet Client manages direct connections to Hosts. Each Gateway serves its own machine. Tailscale provides network connectivity.**
+
+Fleet Client is the reusable part of Fleet Remote that runs on the user's device. Start inside the existing Web Client. A future iOS or Android app can use the same client and Web views. This decision adds no service, public SDK, mobile release or local TUI requirement.
 
 **Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Gateway restart, the user should return to the same live shell without pairing again while the grant is valid.
 
@@ -22,10 +24,10 @@ The phone must reach each selected Host's Gateway. Tailscale chooses the network
 
 ```mermaid
 flowchart TD
-  Web["Phone · Web Client loaded from Mac A"] --> Catalog["Browser · saved Hosts and active selection"]
-  Catalog --> CA["Client A"]
-  Catalog --> CB["Client B"]
-  Catalog --> CC["Client C"]
+  Web["Phone · Remote Web UI loaded from Mac A"] --> Catalog["Fleet Client · saved Hosts and connections"]
+  Catalog --> CA["Connection to A"]
+  Catalog --> CB["Connection to B"]
+  Catalog --> CC["Connection to C"]
   CA -->|HTTPS| A["Mac A · Gateway"]
   CB -->|HTTPS| B["AWS B · Gateway"]
   CC -->|HTTPS| C["Office C · Gateway"]
@@ -53,7 +55,9 @@ flowchart TD
 
 | Component | Responsibility |
 | --- | --- |
-| Web Client | Own the Host list, per-target credentials, connection state, selection, drafts and authorized views. Bind every action to its original target. |
+| Remote Web UI | Render Hosts, chats and terminal screens. Collect explicit user intent. Keep focus, selection, scroll positions and editable drafts local to the view and target. |
+| Fleet Client | Manage saved Hosts and independent pairing, capabilities, subscriptions, receipts and reconnect state per target. Expose scoped operations and authorized snapshots to the UI. |
+| Browser or future app | Supply transport, storage, time and lifecycle events to Fleet Client. Keep credentials out of view models. |
 | Tailscale | Supply private reachability, DNS, HTTPS through Serve and network access policy. Fleet keeps application authorization. |
 | Fleet Remote Gateway | Serve the Web Client, authenticate requests and enforce the local [Device grants][fleet-devices] and [action allowlist][fleet-actions]. Never dial another Host or spawn a PTY. |
 | Fleet Runtime | Admit operations, validate workspace and attempt, own native reservations and reconcile state. Local TUI and CLI use private IPC per [project conventions][fleet-agents]. |
@@ -62,7 +66,7 @@ flowchart TD
 
 ## 3. Implementation basis
 
-Code observations are pinned to Fleet [118cb93](https://github.com/gtchaos/coding-fleet/commit/118cb93249401ff0fd9079170b0cbb9e8ffa2649), Orca [6b2f848](https://github.com/stablyai/orca/commit/6b2f8487a4abe1ab0917c89f2629e6ca45a3c691) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). Everything below concerning new Fleet behavior is proposed.
+Code observations are pinned to Fleet [118cb93](https://github.com/gtchaos/coding-fleet/commit/118cb93249401ff0fd9079170b0cbb9e8ffa2649), Orca [6b2f848](https://github.com/stablyai/orca/commit/6b2f8487a4abe1ab0917c89f2629e6ca45a3c691) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). The mobile integration notes also reference Orca [51deb24][orca-bridge]. New Fleet behavior is proposed throughout.
 
 | Reference | What Fleet adopts |
 | --- | --- |
@@ -71,6 +75,18 @@ Code observations are pinned to Fleet [118cb93](https://github.com/gtchaos/codin
 | Orca [mobile profiles][orca-mobile-host], [credential storage][orca-mobile-store] and [multiple clients][orca-multi] | Keep one client context per saved target. The multi-host browser design is Fleet's proposal. Orca's [browser API][orca-web] retains one directly paired server. |
 | Orca [terminal creation][orca-launch], [listing][orca-list], [PTY registry][orca-pty] and [TerminalHost][orca-daemon] | Runtime presents authorized views from a shared persistent process. [Attach-only][orca-create-attach] never creates a missing PTY. [Runtime shutdown][orca-supervision] disconnects the provider. |
 | Fleet [native panes][fleet-jobs] use a [detached host][fleet-pane] per pane. [Remote actions][fleet-host] own [one shell per Device][fleet-shell] with a five-minute timeout. | Reuse the [PTY binding][fleet-pty] and screen parser. Move independent shells first and migrate native panes after ownership checks pass. |
+
+### Reuse Fleet Remote Web
+
+Extract the shared behavior incrementally in `src/remote/web`. Keep the current JavaScript assets and loading path. In the browser, use one client per page and route existing fetch, storage and visibility hooks through it. Define the client contract with TypeScript types or checked JSDoc as behavior moves. Keep the DOM, browser globals and native frameworks outside the shared logic. No package split, new UI framework or transport change is required.
+
+| Existing code | Keep in the Web UI | Move behind Fleet Client |
+| --- | --- | --- |
+| [app.js][fleet-app] | Pairing form, navigation, conversation rendering and reading position | Pairing exchange, event stream, reconnect backoff, history requests, actions and receipt lookup |
+| [inbox.js][fleet-inbox] | Draft editing, send consent and delivery indicators | Scope pending requests to the original grant, reuse the existing claim and withdrawal checks and reconcile uncertain delivery |
+| [workbench.js][fleet-workbench] | Host picker, shell screen, shortcut keys and stop confirmation | Resolve saved targets, manage terminal attachments, polling, input sequencing and lease renewal per §4 |
+
+Keep the [Gateway routes][fleet-server] for `/pair`, `/events`, `/history/…` and `/actions/…`. Extend the terminal action for §4. Reuse streamed events for Run updates and bounded reads for PTY screens. Introduce no second mobile API.
 
 ### Runtime integration
 
@@ -111,7 +127,7 @@ Start with short typed Runtime calls and bounded screen snapshots for independen
 
 ### Writer ownership
 
-A Pairing can have two tabs. Each view gets a distinct attachment when admitted. The Daemon binds the writer to the terminal ID, epoch, caller, `controllerId` and generation, independently of the HTTP connection or Runtime process. A second tab sees busy with a retry deadline. There is no implicit takeover or read-only spectator mode in the first release.
+A pairing can have two tabs. Each view gets a distinct attachment when admitted. The Daemon binds the writer to the terminal ID, epoch, caller, `controllerId` and generation, independently of the HTTP connection or Runtime process. A second tab sees busy with a retry deadline. There is no implicit takeover or read-only spectator mode in the first release.
 
 - Use a short lease on the Daemon's monotonic clock. Advertise its duration and renewal cadence. Only the current writer's validated foreground requests renew it. Stop polling when hidden. Listing terminals or receiving a stale callback cannot extend the lease.
 - On entering the background, Host switch or close, attempt detach and stop renewals. If detach is lost, let the lease expire. A returning client can resume a still-valid attachment with its handle or explicitly reattach after release. It cannot evict a newer writer.
@@ -126,6 +142,14 @@ A Pairing can have two tabs. Each view gets a distinct attachment when admitted.
 
 ## 5. Client-managed Hosts and direct access
 
+### Fleet Client contract
+
+The UI selects a saved target and requests a view bound to it. All calls and subscriptions on that view retain the verified Host, workspace and Device grant. Never resolve a pending action against the currently selected tab. The client keeps credential references, cursors and attachment handles private. The UI receives display data, allowed actions, outcomes and a way to unsubscribe.
+
+- **Agent work.** Observe a Run, page history, send an addressed message or look up its receipt through existing Remote operations. Preserve explicit offline chat consent and request IDs. Only drain an unsent message under its original verified grant. Check uncertain sends by receipt. Runtime delivers messages, enforces session ownership and recovers agent work.
+- **Terminal work.** List shells, create explicitly or attach to an exact terminal. Keep the writer handle per view. Never send keys through the chat outbox. Closing a view cancels its reads and attempts detach. Require explicit confirmation for a user-initiated stop.
+- **Recovery.** Coalesce foreground and network signals into one reconnect attempt per affected connection. Invalidate superseded callbacks, recheck identity and access, then resubscribe or reattach under §4. Report busy, lost, unsupported and unknown outcomes to the UI. Never start a replacement session on reconnect.
+
 ### Pair one machine at a time
 
 1. **Reachability.** Run `fleet remote serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
@@ -137,7 +161,7 @@ Keep the existing Device pairing scope per Host, origin and workspace. Reconnect
 
 ### Browser state and request isolation
 
-Replace the [origin bookmark links][fleet-workbench] and [single global credential][fleet-app] with a saved list in this Web Client's browser storage and one client context per target. Keep a separate credential record for each exact origin and verified scope. Migrate the existing same-origin credential only to its original target. Import older bookmarks as unpaired entries.
+Replace the [origin bookmark links][fleet-workbench] and [single global credential][fleet-app] with a saved list in this Web Client's browser storage and one client context per target. Keep a separate credential record for each exact origin and verified scope. Migrate the existing same-origin credential only to its original target. Bind legacy drafts and pending sends only to a verified matching Device and workspace. If ambiguous, keep text for manual recovery and disable automatic sending. Import older bookmarks as unpaired entries.
 
 - **List.** Fetch authorized Agent and Terminal summaries directly from each target with bounded concurrency and independent timeouts. Group results by Host. Show offline, unpaired or unsupported separately from an empty list. Subscribe to detailed output only for the selected view.
 - **Switch.** Show Host and workspace above the input. Bind the destination, credential, request ID and resource handle when the action starts. Detach the old writer, cancel obsolete reads and discard late responses by connection generation. Scope drafts, tabs, receipts and live terminal handles to their target. Never retry on a different Host.
@@ -153,6 +177,14 @@ The [current server][fleet-server] enforces same-origin requests. Opt-in multi-h
 - **Request policy on B.** Retain B's own Host header and workspace checks. Allow only explicitly configured HTTPS page origins for pairing, authorized observations and typed actions. Match the full origin. Reject wildcard, null and unapproved origins. Reject a missing Origin on cross-origin grants. Answer CORS preflight only for allowed paths, methods and headers. Use the matched origin for `Access-Control-Allow-Origin`, set `Vary: Origin` and expose `X-Fleet-Device` only when needed. Keep local administration private.
 - **Every actual request.** Use the destination's bearer token after pairing, omit ambient cookies and check permissions again before sending protected output. A preflight or tailnet connection supplies no application authority. Bind new cross-origin grants to their approved page origin. Removing that trust disables those grants and closes their streams and affected shells on that Host. Preserve unrelated same-origin grants.
 
+### Future iOS and Android apps
+
+Follow Orca's [app-owned connection][orca-bridge] and [credential storage][orca-keychain] pattern. Start with Fleet's existing responsive Web views bundled in the app. Defer Orca's [separate mobile Web build][orca-mobile-build] and Host distribution. A native screen can later replace one view without changing session rules.
+
+Run Fleet Client once in the app shell. Supply platform networking, protected credential storage and foreground signals there. A bundled WebView calls the same scoped operations through a narrow bridge. Bind calls to a trusted view and its target, validate arguments and reject stale views, arbitrary URLs, raw RPC and token reads. Keep external pages off the bridge. On reload, remove the old subscriptions and attempt detach. Let the lease expire if detach fails. After app termination, recover from the Host with a valid grant. Assume no background connection survives.
+
+Pair the app independently with each target. Never copy browser grants, impersonate a Web origin or relax browser checks. Specify and test native request authentication and revocation before enabling app access. App delivery and framework selection are outside P0–P4.
+
 ### PTY permissions and grant lifetime
 
 | Caller | Local shell | Shell created under grant G | Native agent pane |
@@ -167,7 +199,7 @@ Fleet Remote alone mutates the local grant registry. Runtime rechecks the caller
 
 | Event | Result on that Host |
 | --- | --- |
-| Browser or Gateway disconnects | Expire the writer lease and retain the PTY while authorized. |
+| Client or Gateway disconnects | Expire the writer lease and retain the PTY while authorized. |
 | Explicit renewal before expiry | Require the current credential and owner approval for the same Device, origin, target and permissions. Rotate the credential and revision atomically. Fence old streams and reattach to the same shells. |
 | Replacement, expiry, revocation or loss of terminal access | Reject further access and stop only affected remote shells. A replacement Device inherits no shells. |
 
@@ -228,7 +260,7 @@ Ship P0–P2 as a complete single-host workflow. Start P3 only after the single-
 | --- | --- | --- |
 | P0 | Terminal Daemon | One Daemon, two shells in the same directory, separate children and snapshots, isolated stop and bounded output. |
 | P1 | Runtime terminal provider | With Remote disabled and zero Runs, retire Runtime and reattach to both original shells. Verify startup election, admission and maintenance. |
-| P2 | Single-host Remote | Multiple shells, authorized agent views, controller leases, reconnect, grant renewal and revocation. Existing same-origin deployments require no new trust settings. |
+| P2 | Single-host Fleet Client in Remote Web | Preserve same-origin pairing, chat and drafts. Exercise multiple shells, authorized agent views, leases, reconnect, renewal and revocation without new trust settings. |
 | P3 | Client-managed multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
 | P4 | Native pane migration | Pass the ownership and maintenance-lock tests before migrating embedded PTYs. Preserve current TUI and structured provider behavior. |
 
@@ -244,11 +276,13 @@ Pair once. Run two shells with distinct working directories and environment mark
 
 ### Additional verification
 
+- **Fleet Client (P2)** — exercise the same logic without a DOM using a fake transport, clock, store and lifecycle events. Run the [Web regression tests][fleet-web-tests] against the browser wiring. Race foreground signals with a stale stream. Verify one active subscription, no duplicate chat submission, no replayed keys and no stop on view disposal.
+- **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
 - **Remote** — extend `tests/remote.test.ts`, `tests/remote-host.test.ts`, `tests/remote-web.test.ts` and `tests/remote-tailscale.test.ts`. Test two tabs sharing a grant, a dropped detach, lease expiry, stale detach, input and resize. Keep a phone offline past five minutes. Verify a successful same-ID renewal retains both children and rejects the old credential. Race renewal with revocation. Test replacement, expiry and invalid targets with the Gateway and Runtime absent. Exercise explicit stop, compatible rollback and drain cancellation.
 - **Native migration** — extend `tests/session.test.ts`, `tests/terminal.test.ts` and `tests/runtime.test.ts`. Exit one agent while a sibling keeps the Daemon alive. Drop its exit event, retry cleanup and deliver a stale exit after a new attempt. Kill Runtime between reserve, spawn and binding. Verify exactly one writer, correct checkout inspection and safe reconciliation. Simulate Daemon loss with a surviving child. Block duplicate resume, dispatch and exclusive updates until resolved. Verify a pure shell permits maintenance and a managed pane prevents it across Runtime restarts.
 - **Compatibility** — keep `tests/conversations.test.ts` as regression coverage. Shell-only actions must leave an absent [orchestration database][fleet-store] absent, preserve existing schema versions and allow the first valid chat on both fresh and ordinary profiles. Keep [chat recovery][fleet-chat], Run ownership, review and publication checks unchanged.
-- **Multi-host browser** — use three distinct HTTPS origins. Test allowed and denied preflight, actual requests, pairing, event streams and credential expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. Verify one tab sends each token only to its intended origin. Check an existing single-host profile and unpaired bookmark migration.
+- **Multi-host browser** — use three distinct HTTPS origins. Test allowed and denied preflight, actual requests, pairing, event streams and credential expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. Verify one tab sends each token only to its intended origin. Check an existing single-host profile and unpaired bookmark migration. With colliding Run and Device IDs, verify an offline draft from B never drains on C.
 - **End to end** — load the page on A. With no A-to-B, A-to-C or B-to-C connectivity, create two shells on B alongside an agent. Switch to C with a colliding terminal label and delay B’s response. Verify input, output and drafts remain scoped. Disconnect B, keep using C, reconnect B and verify the original children. Revoke B and confirm A and C are unaffected. Take A offline and exercise C from the loaded page. Check reload behavior separately.
 
 Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [Remote guide][fleet-remote] for deployed behavior.
@@ -310,3 +344,8 @@ Follow the project checks for each implementation change. This proposal makes no
 [fleet-app]: https://github.com/gtchaos/coding-fleet/blob/118cb93249401ff0fd9079170b0cbb9e8ffa2649/src/remote/web/app.js
 [omt-devices]: https://github.com/oh-my-term/oh-my-term/blob/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd/web/src/js/sessions.js
 [omt-direct]: https://github.com/oh-my-term/oh-my-term/blob/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd/docs/deploy-omtc.md
+[fleet-inbox]: https://github.com/gtchaos/coding-fleet/blob/118cb93249401ff0fd9079170b0cbb9e8ffa2649/src/remote/web/inbox.js
+[fleet-web-tests]: https://github.com/gtchaos/coding-fleet/blob/118cb93249401ff0fd9079170b0cbb9e8ffa2649/tests/remote-web.test.ts
+[orca-bridge]: https://github.com/stablyai/orca/blob/51deb24372eafd82921510cf9f7daebf14aa87af/mobile/src/transport/connection/client-context.web.tsx
+[orca-keychain]: https://github.com/stablyai/orca/blob/51deb24372eafd82921510cf9f7daebf14aa87af/mobile/src/host-credentials/pairing-keychain.ts
+[orca-mobile-build]: https://github.com/stablyai/orca/blob/51deb24372eafd82921510cf9f7daebf14aa87af/config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs
