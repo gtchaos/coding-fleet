@@ -175,9 +175,9 @@ const examples: Record<string, string[]> = {
   serve: ['fleet serve --tailscale   Start private HTTPS. Stop with Ctrl+C'],
   pair: [
     'fleet pair --qr --allow read   Follow past and future Conversations and Runs',
-    'fleet pair --allow-all   read,chat,create,decision,stop',
+    'fleet pair --allow-all   All grants and the workspace Agent policy · full OS account access',
     'fleet pair --qr --allow chat,create --agent-policy   Use the Host policy',
-    'Full OS account access requires explicit approval, terminal or --agent-policy',
+    'Treat approval, terminal and --agent-policy as full OS account access',
   ],
   attach: ['fleet attach', 'fleet attach api   Reconnect, observe or resume the worker'],
   send: ['fleet send api --message "Run checks"', 'fleet send leader --note "Testing"   Active workers only'],

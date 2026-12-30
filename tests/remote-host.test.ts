@@ -120,7 +120,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
         headers: { origin, 'content-type': 'application/json', authorization: 'Bearer ' + token },
       })
   }
-  const chat = await pair('--allow-all')
+  const chat = await pair('--allow', 'read,chat,create,decision,stop')
   assert.equal((await chat('terminal')).status, 404)
   for (const route of [
     'status',

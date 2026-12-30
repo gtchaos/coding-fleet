@@ -4,7 +4,7 @@
 
 Pairing defaults to **status only**. Grant `read` for all past and future Conversations and Runs in the workspace. Chat includes read access. Separate grants enable [host maintenance](#maintain-a-host-from-the-phone), code review, publication, projects, shell access and agent controls. Closing the page or stopping Server leaves managed work and independent shells running.
 
-**Upgrading from Fleet Remote** requires pairing every browser again. Existing work stays in place. Old tokens and push registrations no longer work. Copy unsent drafts manually from **Earlier drafts**. Enable notifications again after pairing.
+**Switching from Fleet Remote to Fleet Server** requires pairing each browser once. Old grants cannot establish consent for the new access scopes. Routine Server updates and restarts preserve valid pairings. Existing work stays in place. Old tokens and push registrations no longer work. Copy unsent drafts manually from **Earlier drafts**. Enable notifications again after pairing.
 
 ## Getting around on a phone
 
@@ -53,7 +53,9 @@ For a trusted phone that should start chats, send messages and answer ordinary d
 fleet pair --qr --allow chat,create,decision
 ```
 
-`fleet pair --qr --allow-all` includes exactly `read,chat,create,decision,stop`. Choose either `--allow` or `--allow-all`. Approval, terminal access and `--agent-policy` each require separate explicit consent. Treat each as **full OS account access**. Check the account and target before sharing the code.
+**Full OS account access.** `fleet pair --qr --allow-all` grants every [capability](#grant-control-to-a-trusted-browser) and the workspace Agent policy. This includes shell access, tool approvals, Host maintenance, publication and merge. Check the displayed account, target and policy before sharing the code. The Host's Ask or Auto setting and delivery checks still apply.
+
+Use `--allow read,chat,create,decision,stop` for the previous limited set. With a custom list, add `--agent-policy` only alongside `chat,create`. Use `--allow-all` on its own. Existing grants keep their original permissions, including on renewal.
 
 Keep the Server terminal open. Issue each code privately with `fleet pair`. Pass `--renew DEVICE_ID` to rotate a valid credential without changing its permissions or stopping its shells. Redeem the code in the original paired browser before expiry. A new pairing in that browser replaces the old grant and retires its shells.
 
@@ -183,7 +185,7 @@ fleet pair --qr --allow-all
 | code | Browse repository files and diffs. | Can reveal sensitive tracked content. |
 | publish | Authorize publication and merge a reviewed PR. | Requires code and current delivery evidence. |
 | projects | List configured projects, open previews and create worktrees. | Pair each workspace separately. In a folder this grant also allows selecting repositories for an isolated multi-repo task. |
-| terminal | Open a shell as the host user. | Unrestricted access. Excluded from --allow-all. |
+| terminal | Open a shell as the host user. | Unrestricted OS account access. |
 | agents | Check accounts and usage, run configured actions. | A host-configured account switch or CLI update can affect other projects using the same native CLI. Sign in on the host. |
 
 Following [Orca’s phone routing table](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/src/main/runtime/rpc/server/runtime-rpc-mobile-method-routing.ts), Fleet lists each phone action with its required permission and accepted fields. Unknown actions are denied. Only the local host can issue invitations, list devices or revoke another device. Replacing or revoking a pairing ends its event streams and shell, and removes its push subscription. Never give a device shell access unless you trust it as much as a local login. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
