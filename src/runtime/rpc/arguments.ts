@@ -86,6 +86,7 @@ export type RuntimeArgs = MailboxArgs &
     answer: { id: string; wait: number }
     inspect: Inspection
     conversation: ConversationArgs
+    shell: import('../terminal/protocol.ts').TerminalCall
     runtimeStatus: { instance?: undefined }
     restartIdle: { instance: string }
   } & Record<RemoteMethod, Device & { input: Record<string, unknown>; agent?: Route }>

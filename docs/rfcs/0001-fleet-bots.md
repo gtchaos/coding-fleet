@@ -253,7 +253,7 @@ Keep project rules under their existing project owner. A future project knowledg
 
 ### Host availability and automation
 
-**1D starts with an always-reachable gateway, not an always-running model.** Support installing, starting, checking and removing a login service for the [managed gateway](../remote.md#maintain-a-host-from-the-phone) on the host. It survives terminal exit and starts the [idle-retiring Runtime](../../src/runtime/server.ts#L54-L62) on demand. The phone shows last successful contact and marks stale state offline when the host sleeps or disconnects.
+**1D starts with an always-reachable gateway, not an always-running model.** Support installing, starting, checking and removing a login service for the [managed gateway](../remote.md#maintain-a-host-from-the-phone) on the host. It survives terminal exit and starts the [idle-retiring Runtime](../../src/runtime/runtime.ts#L54-L62) on demand. The phone shows last successful contact and marks stale state offline when the host sleeps or disconnects.
 
 Replace [sampled Run notices](../../src/remote/push.ts#L28-L32) with notifications derived from committed orchestration facts, independent of display storage. Keep a durable cursor per subscription. Notify on a decision or chat question (even without a Run), result, Pause holding accepted work or budget exhaustion. Ignore token revisions. Deduplicate by event and recipient, recheck access before sending and keep push payloads generic. On restart resume from the cursor; on a gap refresh outstanding Activity. [Activity across workspaces](0001-mobile.md#activity-across-workspaces) remains authoritative even when push is lost.
 

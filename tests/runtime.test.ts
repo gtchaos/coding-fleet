@@ -71,7 +71,7 @@ test('ten CLI clients share one runtime, claim once and recover a killed owner w
 test('two attached clients keep the runtime alive through its first request until the last disconnect', async (t) => {
   const r = repo(t)
   const { socket } = endpoint()
-  const url = new URL('../src/runtime/server.ts', import.meta.url).href
+  const url = new URL('../src/runtime/runtime.ts', import.meta.url).href
   const runtime = spawn(
     process.execPath,
     ['--input-type=module', '-e', `import {serve} from ${JSON.stringify(url)};await serve(500)`],
@@ -118,7 +118,7 @@ test('shutdown does not admit a first conversation while its handler loads', asy
       }
     });`,
   )
-  const runtime = spawn(process.execPath, ['--require', hook, path.join(root, 'src/runtime/server.ts')], {
+  const runtime = spawn(process.execPath, ['--require', hook, path.join(root, 'src/runtime/runtime.ts')], {
     env: r.env,
     cwd: r.cwd,
     stdio: 'ignore',
@@ -1060,4 +1060,125 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
   assert.notEqual(fresh.runId(dir), original)
   assert.equal(managedLeader(current.state).goal, 'different')
   assert.equal(current.state.mail.length, 0)
+})
+
+test('independent shells survive Runtime retirement during agent maintenance without opening a Run', async (t) => {
+  const { testFolder } = await import('./helpers.ts')
+  const { independentTerminal } = await import('../src/runtime/rpc/client.ts')
+  const { acquireAgentAccess } = await import('../src/runtime/agent-access.ts')
+  const { cwd, env } = testFolder(t)
+  const ws = workspace(cwd)
+  env.SHELL = '/bin/sh'
+  const call = (a: import('../src/runtime/terminal/protocol.ts').TerminalCall) => independentTerminal(ws, a, env)
+  const unlock = acquireAgentAccess('exclusive')
+  try {
+    const requestId = crypto.randomUUID()
+    await assert.rejects(
+      callRuntime({
+        method: 'shell',
+        workspace: ws,
+        role: 'leader',
+        args: { op: 'create', requestId },
+        wakeEnv: env,
+      }),
+      /Only a user/,
+    )
+    await assert.rejects(
+      callRuntime({
+        method: 'shell',
+        workspace: ws,
+        args: { op: 'create', requestId },
+        wakeEnv: { ...env, FLEET_ROLE: 'worker' },
+      }),
+      /user environment/,
+    )
+    assert.deepEqual(await call({ op: 'list' }), { status: 'list', items: [] })
+    const [a, b] = await Promise.all([
+      call({ op: 'create', requestId }),
+      call({ op: 'create', requestId: crypto.randomUUID() }),
+    ])
+    assert.equal(a.status, 'ready')
+    assert.equal(b.status, 'ready')
+    assert.equal(a.daemonEpoch, b.daemonEpoch)
+    const targets = [a, b].map(({ terminalId, daemonEpoch }) => ({ terminalId, daemonEpoch }))
+    try {
+      const views = await Promise.all(targets.map((target) => call({ ...target, op: 'attach' })))
+      for (const view of views) {
+        assert.equal(view.status, 'attached')
+        const { controllerId, generation, terminalId, daemonEpoch } = view
+        await call({ op: 'detach', controllerId, generation, terminalId, daemonEpoch })
+      }
+      const { dir, socket } = endpoint()
+      const original = owner(dir)
+      const status = async () =>
+        (await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })).value as {
+          instance: string
+          busy: boolean
+        }
+      const before = await status()
+      assert.equal(before.busy, false)
+      const retired = await callRuntime({ method: 'restartIdle', workspace: ws, args: { instance: before.instance } })
+      assert.equal((retired.value as { retiring: boolean }).retiring, true)
+      await until(() => !fs.existsSync(socket), 'retirement')
+      const list = await call({ op: 'list' })
+      assert.equal(list.status, 'list')
+      assert.deepEqual(list.items.map((x) => x.pid).sort(), [a.pid, b.pid].sort())
+      assert.notEqual(owner(dir), original)
+      for (const target of targets) assert.equal((await call({ ...target, op: 'attach' })).status, 'attached')
+      assert.ok(!fs.existsSync(databaseFile()))
+      assert.deepEqual((await callRuntime({ method: 'conversation', workspace: ws, args: { op: 'list' } })).value, {
+        conversations: [],
+        held: [],
+      })
+      await assert.rejects(
+        callRuntime({
+          method: 'conversation',
+          workspace: ws,
+          args: { op: 'resume', conversation: 'missing', storage: 'other' },
+        }),
+        /Agent maintenance/,
+      )
+    } finally {
+      for (const target of targets) await call({ ...target, op: 'stop' })
+    }
+  } finally {
+    unlock()
+  }
+})
+
+test('maintenance blocks daemon election and retirement drains an admitted shell create', async (t) => {
+  const { testFolder } = await import('./helpers.ts')
+  const { independentTerminal } = await import('../src/runtime/rpc/client.ts')
+  const { terminalDirectory, discover } = await import('../src/runtime/terminal/endpoint.ts')
+  const { cwd, env } = testFolder(t)
+  const ws = workspace(cwd)
+  env.SHELL = '/bin/sh'
+  const dir = terminalDirectory()
+  const release = acquire(dir, 'election')!
+  const { socket } = endpoint()
+  const status = async () =>
+    (await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })).value as {
+      instance: string
+      busy: boolean
+    }
+  // Load the handler before racing admission. Shutdown during a cold import
+  // is covered separately and may reject the request before election.
+  await independentTerminal(ws, { op: 'list' }, env)
+  const { instance } = await status()
+  const requestId = crypto.randomUUID()
+  const started = independentTerminal(ws, { op: 'create', requestId }, env).catch((e) => e)
+  try {
+    for (let i = 0; i < 100 && !(await status()).busy; i++) await delay(10)
+    const result = await callRuntime({ method: 'restartIdle', workspace: ws, args: { instance } })
+    assert.deepEqual(result.value, { instance, busy: true, retiring: false })
+    assert.equal(discover(dir), undefined)
+    process.kill(owner(endpoint().dir), 'SIGTERM')
+    await until(() => !fs.existsSync(socket), 'Runtime stopped listening')
+  } finally {
+    release()
+  }
+  await started
+  const receipt = await independentTerminal(ws, { op: 'lookup', requestId }, env)
+  assert.equal(receipt.status, 'ready')
+  await independentTerminal(ws, { op: 'stop', terminalId: receipt.terminalId, daemonEpoch: receipt.daemonEpoch }, env)
 })

@@ -29,6 +29,16 @@ export async function dispatch(
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
   need(!('role' in req) || req.role !== ':chat', 'Only a user or a Run participant may use this operation')
+  if (req.method === 'shell') {
+    need(
+      req.role === undefined && !req.turn && !req.run && !req.runId && !req.name && !('dir' in req),
+      'Only a user can use an independent terminal',
+    )
+    need(wakeEnv && !wakeEnv.FLEET_ROLE && !wakeEnv.FLEET_TURN, 'Missing user environment')
+    const { terminal } = await import('../../terminal/service.ts')
+    shutdown.throwIfAborted()
+    return { value: await terminal(req.workspace.root, req.args, wakeEnv) }
+  }
   if (isRemote(req)) {
     const { remoteRequest } = await import('./runs/remote.ts')
     shutdown.throwIfAborted()
@@ -75,7 +85,7 @@ export async function dispatch(
 }
 
 async function route(
-  req: Exclude<RpcRequest, RuntimeRequest<RemoteMethod | 'inspect' | 'conversation'>>,
+  req: Exclude<RpcRequest, RuntimeRequest<RemoteMethod | 'inspect' | 'conversation' | 'shell'>>,
   signal: AbortSignal,
   shutdown: AbortSignal,
 ) {

@@ -4,13 +4,33 @@ import { createServer, type Socket } from 'node:net'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { endpoint } from './rpc/endpoint.ts'
-import { requestLimit, requestTimeout } from './rpc/protocol.ts'
+import { requestLimit, requestTimeout, type RpcRequest } from './rpc/protocol.ts'
 import { UncertainDelivery } from './rpc/client.ts'
 import { binding } from '../store/db/runs/binding.ts'
 import { retainConnections } from '../store/db/orchestration-connection.ts'
 import { acquire } from '../store/lock.ts'
 import { acquireAgentAccess } from './agent-access.ts'
 import { holding, onJobsIdle, scheduled } from './jobs/hold.ts'
+
+// Classify before taking agent access. A passive query or shell has no
+// native assignment. Unknown operations keep the conservative default.
+function needsAgents(request: RpcRequest) {
+  if (request.method === 'shell') return false
+  if (request.method === 'inspect' && request.args.op === 'observe') return false
+  if (request.method === 'conversation')
+    return ![
+      'summary',
+      'list',
+      'history',
+      'linked',
+      'binding',
+      'automations',
+      'workPlan',
+      'markRead',
+      'rename',
+    ].includes(request.args.op)
+  return true
+}
 
 // A profile's host outlives individual commands. Hold the election lock until
 // the listener has drained and its socket and database handles are closed.
@@ -29,7 +49,9 @@ export async function serve(idleMs = 60000) {
   process.umask(0o077)
   const close = retainConnections()
   // Back up on the first active minute and while the profile remains in use.
+  let usesStore = false
   const maintain = async () => {
+    if (!usesStore) return
     const { automaticBackup } = await import('../store/db/backups.ts')
     if (!stopping) automaticBackup()
   }
@@ -37,10 +59,12 @@ export async function serve(idleMs = 60000) {
   setInterval(maintain, 60000).unref()
   const instance = randomUUID()
   let inFlight = 0
+  let agentRequests = 0
+  const polling = new Set<Socket>()
   let releaseAgents: (() => void) | undefined
   const users = new Set<Socket>()
   function releaseIdle() {
-    if (!users.size && !inFlight && !holding()) {
+    if (!users.size && !agentRequests && !holding()) {
       releaseAgents?.()
       releaseAgents = undefined
     }
@@ -58,10 +82,20 @@ export async function serve(idleMs = 60000) {
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
   let stopping = false
+  let drained = false
+  let terminalWrites = 0
+  function finish() {
+    if (!drained || terminalWrites) return
+    close()
+    process.exit(0)
+  }
   function schedule() {
-    if (clients.size || stopping) return
-    clearTimeout(idle)
-    idle = setTimeout(() => (holding() || scheduled() || inFlight ? schedule() : stop()), idleMs)
+    if (clients.size !== polling.size || stopping || idle) return
+    idle = setTimeout(() => {
+      idle = undefined
+      if (holding() || scheduled() || inFlight || clients.size !== polling.size) schedule()
+      else stop()
+    }, idleMs)
   }
   function stop() {
     if (stopping) return
@@ -69,8 +103,8 @@ export async function serve(idleMs = 60000) {
     shutdown.abort()
     clearTimeout(idle)
     server.close(() => {
-      close()
-      process.exit(0)
+      drained = true
+      finish()
     })
     for (const peer of clients) if (!peer.writableEnded) peer.end()
     setTimeout(() => {
@@ -79,10 +113,10 @@ export async function serve(idleMs = 60000) {
   }
   const server = createServer((peer) => {
     clients.add(peer)
-    clearTimeout(idle)
     peer.once('close', () => {
       users.delete(peer)
       clients.delete(peer)
+      polling.delete(peer)
       releaseIdle()
       schedule()
     })
@@ -99,6 +133,7 @@ export async function serve(idleMs = 60000) {
       peer.removeAllListeners('data')
       if (frame === 'attach\n') {
         try {
+          usesStore = true
           useAgents(peer)
           // Release the dashboard lease before the socket acknowledges EOF.
           // The client may request exclusive agent access before 'close' runs.
@@ -119,7 +154,9 @@ export async function serve(idleMs = 60000) {
         // Admit retirement only on the listener itself. No async gap between checking
         // ongoing requests (including disconnected writers) and closing admission.
         const occupied = () =>
-          holding() || inFlight > 0 || [...clients].some((other) => other !== peer && !other.writableEnded)
+          holding() ||
+          inFlight > 0 ||
+          [...clients].some((other) => other !== peer && !polling.has(other) && !other.writableEnded)
         if (parsed.request.method === 'runtimeStatus' || parsed.request.method === 'restartIdle') {
           const busy = occupied()
           const retiring = parsed.request.method === 'restartIdle' && !busy && parsed.request.args.instance === instance
@@ -127,7 +164,18 @@ export async function serve(idleMs = 60000) {
           if (retiring) stop()
           return
         }
-        if (!(parsed.request.method === 'inspect' && parsed.request.args.op === 'observe')) useAgents(peer)
+        const terminal = parsed.request.method === 'shell'
+        if (!terminal) usesStore = true
+        const poll = terminal && ['read', 'list', 'lookup', 'receipt'].includes(parsed.request.args.op)
+        if (poll) {
+          polling.add(peer)
+          schedule()
+        } else {
+          clearTimeout(idle)
+          idle = undefined
+        }
+        const agent = needsAgents(parsed.request)
+        if (agent) useAgents(peer)
         const watchesConversation = parsed.request.method === 'conversationStream'
         const streaming =
           watchesConversation || parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
@@ -156,10 +204,17 @@ export async function serve(idleMs = 60000) {
           })
         }
         const { runId, dir, args } = parsed.request
-        inFlight++
+        if (terminal && !poll) terminalWrites++
+        if (agent) agentRequests++
+        if (!poll) inFlight++
         const result = await (runId ? binding.run({ dir: dir ?? args?.dir, id: runId }, invoke) : invoke()).finally(
           () => {
-            inFlight--
+            if (terminal && !poll) {
+              terminalWrites--
+              finish()
+            }
+            if (agent) agentRequests--
+            if (!poll) inFlight--
             if (parsed.request.method !== 'watch') users.delete(peer)
             releaseIdle()
           },
