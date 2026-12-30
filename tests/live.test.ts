@@ -1792,7 +1792,8 @@ test('a session is handed over only while its leader is idle, and the answer nev
   assert.ok(Date.now() - asked < 3000)
   assert.ok(leader.connected && running(owner) && running(pid))
   fs.writeFileSync(go, '')
-  await until(() => readManaged(dir).leader.state === 'idle', 'the turn to finish')
+  // The Runtime commits idle before the host receives the reply and closes the stream.
+  await until(() => !leader.stream.streaming && readManaged(dir).leader.state === 'idle', 'the host to finish the turn')
   assert.equal(readManaged(dir).leader.attempts.at(-1)!.answer, 'finished turn-1')
   assert.equal(await leader.release(), true)
   assert.equal(leader.connected, false)
