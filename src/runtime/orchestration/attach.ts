@@ -71,7 +71,7 @@ export function reserve(dir: string, name: string, expected?: string | null, emb
       need(!owner.gate && owner.state !== 'done', 'Select a confirmed, unfinished worker session')
     }
     const writer = claim(name, owner.agent, session)
-    owner.attachment = { id, pid: process.pid, startedAt: new Date().toISOString() }
+    owner.attachment = { version: 1, kind: 'process', id, pid: process.pid, startedAt: new Date().toISOString() }
     return { spec, writer }
   })
   return {

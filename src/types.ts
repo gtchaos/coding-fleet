@@ -208,7 +208,7 @@ export interface Task {
   separateStartFailures?: boolean
   attemptLimit?: number
   /** A terminal a person has open on its session. */
-  attachment?: { id: string; pid: number; startedAt: string }
+  attachment?: { version: 1; kind: 'process'; id: string; pid: number; startedAt: string }
   // What it waits for.
   gate?: string
   rejected?: string

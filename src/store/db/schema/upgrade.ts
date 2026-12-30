@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
 import { runLifecycleWriteTransaction } from '../lifecycle-transition.ts'
 import { version14, remoteColumn } from './014-remote-source.ts'
+import { version15 } from './015-native-attachments.ts'
 import { activityTables } from './create-activity-tables-sql.ts'
 import { coreTables } from './create-core-tables-sql.ts'
 import { conversationTables } from './create-conversation-tables-sql.ts'
@@ -25,7 +26,7 @@ export interface Schema {
   current: string
   steps: readonly Upgrade[]
 }
-const profile: Schema = { current: createTables, steps: [version14] }
+const profile: Schema = { current: createTables, steps: [version14, version15] }
 export const schemaVersion = minimumVersion + profile.steps.length
 
 // Known builds for readers of profiles that predate in-place upgrades.
