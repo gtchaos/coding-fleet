@@ -79,7 +79,7 @@ export function commandHandlers(
       chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
     const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
-      mode: ui.blank,
+      mode: ui.startsConversation,
       work: !!ui.thread,
       follow: !!ui.thread,
       answer: !!ui.thread,
@@ -190,6 +190,8 @@ export function commandHandlers(
   const handlers: CommandHandlers = {
     mode(arg) {
       if (!ui.blank) throw Error('Mode fixed for this session. Use /new then /mode.')
+      if (!ui.startsConversation)
+        throw Error('This prompt starts a managed Run. Choose /mode in an ordinary blank chat.')
       if (!arg) {
         show({
           id: 'mode',

@@ -217,7 +217,7 @@ export function composer(
     if (!ui.dir && !ui.draftAgent) throw Error('Choose an agent with /agents · /doctor checks installed agents')
     if (ui.blank) {
       // Addressed work and explicit project or publication requests still need a governed Run.
-      const governed = address || ui.options.members || ui.options.publish
+      const governed = address || !ui.startsConversation
       return startChat(body, ui.draftAgent, false, images, governed ? 'run' : 'conversation')
     }
     if (address && readOnly(row)) throw Error('@' + row.task + ' is read only · ask the leader about this task')

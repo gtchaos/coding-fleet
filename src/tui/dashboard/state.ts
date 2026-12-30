@@ -92,6 +92,9 @@ export class DashboardState {
   get blank() {
     return !this.dir && !this.thread
   }
+  get startsConversation() {
+    return this.blank && !this.options.members && !this.options.publish
+  }
   chat = ''
   conversations = new Map<string, Conversation>()
   activeChat: Conversation | undefined

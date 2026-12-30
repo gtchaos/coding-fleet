@@ -240,7 +240,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     talk.editor.placeholder =
       ui.dir && row.type
         ? 'Message @' + row.task + '…'
-        : ui.dir
+        : !ui.thread && !ui.startsConversation
           ? 'Ask Fleet anything'
           : 'Ask Fleet anything · ' + ((ui.thread?.workMode ?? ui.catalog.workMode) === 'workers' ? 'Workers' : 'Self')
     syncLive(row, talk)

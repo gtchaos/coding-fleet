@@ -2057,7 +2057,7 @@ test('slash preselects a command and Left focuses Command Center only at an empt
   assert.match(popup, /\/usage +Agent limits, project and global token history/)
   assert.doesNotMatch(
     popup,
-    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|ps|stop|logout|fork)\b/,
+    /Enter run|for shortcuts|\/(attach|diff|team|sidebar|decide|resume|rename|ps|stop|logout|fork|mode)\b/,
   )
   // The list is longer than one page.
   for (const [key, end] of [
