@@ -149,7 +149,7 @@ test('only TypeScript hosts use the Runtime compile cache and shutdown removes i
   const { r, client, agent, finish, started, leaves, saved } = setup(t)
   const { socket, dir } = endpoint()
   const caches = () => fs.readdirSync(dir).filter((name) => name.startsWith('conversation-compile-'))
-  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/runtime/server.ts', import.meta.url))], {
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/runtime/runtime.ts', import.meta.url))], {
     cwd: r.cwd,
     env: r.env,
     stdio: 'ignore',

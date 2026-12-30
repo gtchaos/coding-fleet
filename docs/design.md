@@ -43,7 +43,7 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 | [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) assembles its [parts](../src/tui/dashboard) and connects them to the [Run monitor](../src/runtime/orchestration/run-monitor.ts). |
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
 | [Fleet Remote](../src/remote/server.ts) | Serves a limited view of one workspace and forwards permitted actions from paired browsers. |
-| [RPC server](../src/runtime/server.ts) | Accepts local connections, routes requests and reuses SQLite connections. |
+| [RPC server](../src/runtime/runtime.ts) | Accepts local connections, routes requests and reuses SQLite connections. |
 | [Conversations](../src/runtime/conversations) | Admit input, drive Turns and link work to Runs. RPC delivers live updates and wakes the Conversation process after commit. |
 | [Automations](../src/runtime/automations) | Check rules and decide occurrences. Jobs owns timers and invokes the saved work. |
 | [Agent sessions](../src/runtime/agent-session) | Protect the native writer and interpret agent stream events across Conversations and Runs. |

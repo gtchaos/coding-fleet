@@ -61,7 +61,7 @@ async function connectOrStart(deadline: number) {
         // A server that found its predecessor still closing has left again. Start another.
         if (gone || (!release && (release = acquire(dir, 'starting', false)))) {
           gone = false
-          const child = spawn(process.execPath, [entryPoint('./runtime/server')], {
+          const child = spawn(process.execPath, [entryPoint('./runtime/runtime')], {
             cwd: '/',
             env: { HOME: process.env.HOME, PATH: '/usr/bin:/bin' },
             stdio: 'ignore',
@@ -155,6 +155,16 @@ export async function callRuntime(
   const { result, socket } = await exchange(request, emit, signal)
   socket.end()
   return result
+}
+
+export async function independentTerminal(
+  workspace: RuntimeRequest<'shell'>['workspace'],
+  args: RuntimeRequest<'shell'>['args'],
+  env = process.env,
+) {
+  need(!process.env.FLEET_ROLE && !process.env.FLEET_TURN, 'Only a user can use an independent terminal')
+  const { value } = await callRuntime({ method: 'shell', workspace, args, wakeEnv: env })
+  return value as import('../terminal/protocol.ts').Reply
 }
 
 export function releaseRuntime(socket: Socket) {
