@@ -25,7 +25,9 @@ import { withWriteSlot } from '../../../store/lock.ts'
 import { id } from '../../../store/store.ts'
 import { requireProject, workspaceHead, workspace } from '../../../store/workspace.ts'
 import { hostSchedule, online, stopSchedule } from '../../jobs/automations.ts'
-import { checkWorkspace } from '../../../orchestration/automation.ts'
+import { randomUUID } from 'node:crypto'
+import { ensureWake } from '../../jobs/wake.ts'
+import { launchWork, checkWorkspace } from '../../../orchestration/automation.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
@@ -219,16 +221,53 @@ export async function conversationRequest(
       requireProject(ws)
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      if (a.op === 'saveAutomation')
-        return { value: target.saveAutomation(a.conversation, a.instruction, a.destination, a.resultChat) }
+      const vendors = allowed.sort().join(',') || undefined
+      if (a.op === 'saveAutomation') {
+        if (a.workBase !== undefined) need(a.workBase === workspaceHead(ws), 'Work base changed')
+        const work = a.workBase === undefined ? undefined : { base: a.workBase, vendors }
+        return { value: target.saveAutomation(a.conversation, a.instruction, a.destination, a.resultChat, work) }
+      }
       need(env, 'Missing caller environment')
       const access = stateAccess(ws.home)
       need(access === 'ok', access + '. Run fleet doctor.')
+      const rule = target.automations(a.conversation).find((r) => r.id === a.automation)
+      const wake = (name: string, run: string) => ensureWake(path.join(ws.home, id(name)), run, env)
+      if (!rule && a.op === 'runAutomation') {
+        const prior = target.workReceipt(a.conversation, a.automation, a.request)
+        if (prior) return { value: prior }
+      }
+      if (rule?.work) {
+        need(vendors === rule.work.vendors, 'Work vendor policy changed')
+        if (a.op === 'runAutomation') {
+          const receipt = await launchWork(target, ws, localOwner, a.conversation, rule, a.request)
+          wake(receipt.name, receipt.run)
+          return { value: receipt }
+        }
+        checkWorkspace(ws, rule.work.base)
+      }
       if (a.op === 'scheduleAutomation') {
         checkWorkspace(ws, a.schedule?.base)
         const schedule = target.schedules.configure(a.conversation, a.automation, a.schedule, a.previous)
         hostSchedule(
-          { store: target, conversation: a.conversation, id: a.automation, ws, schedule, env, wake: rouse },
+          {
+            store: target,
+            conversation: a.conversation,
+            id: a.automation,
+            ws,
+            schedule,
+            env,
+            wake: rouse,
+            work: rule?.work
+              ? {
+                  base: rule.work.base,
+                  wake,
+                  launch: async (tick) => {
+                    const receipt = await launchWork(target, ws, localOwner, a.conversation, rule, randomUUID(), tick)
+                    wake(receipt.name, receipt.run)
+                  },
+                }
+              : undefined,
+          },
           signal,
         )
         return { value: null }

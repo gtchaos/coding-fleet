@@ -56,9 +56,9 @@ export function outagePause(leader: Leader): number | undefined {
 // What a person sends the leader in their own words or as their own decision. The notes Fleet writes for a
 // resume or a handoff are not among them, so an extra turn granted with --once stays exactly one turn.
 const personal = new Set(['objective', 'message', 'decision_resolved', 'publication_allowed'])
-type Event = { from: string; kind: string }
+type Event = { from: string; kind: string; automation?: string }
 /** Whether a person is behind any of these events. */
-export const asked = (batch: Event[]) => batch.some((m) => m.from === 'user' && personal.has(m.kind))
+export const asked = (batch: Event[]) => batch.some((m) => m.from === 'user' && !m.automation && personal.has(m.kind))
 /** Whether the leader may take another turn: it has turns left, or a person is among those waiting for it. */
 export const mayTurn = (leader: Leader, waiting: Event[]) => asked(waiting) || idleTurns(leader) < turnLimit(leader)
 // Commands by which a leader moves the work. Reading, acknowledging, asking and chatting with the user are not among them.

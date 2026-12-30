@@ -31,11 +31,13 @@ CREATE TABLE automations (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL REFERENCES conversations(id),
   instruction TEXT NOT NULL,
+  work_base TEXT,
+  work_vendors TEXT,
   result_chat TEXT REFERENCES conversations(id),
   destination TEXT NOT NULL CHECK(destination IN ('current','new')),
   revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1))
 ) STRICT;
-CREATE UNIQUE INDEX active_automation ON automations(conversation_id,destination,ifnull(result_chat,''),instruction) WHERE revoked=0;
+CREATE UNIQUE INDEX active_automation ON automations(conversation_id,destination,ifnull(result_chat,''),ifnull(work_base,''),ifnull(work_vendors,''),instruction) WHERE revoked=0;
 
 -- For one text recipient the input is also its queue entry and immutable send receipt.
 -- The first send targets a blank chat; a retry targeting the resulting ID is not the same request.
@@ -57,7 +59,7 @@ CREATE TABLE conversation_items (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(caller,request_id),
   UNIQUE(conversation_id,id),
-  CHECK((kind='automation')=(automation_id IS NOT NULL)),
+  CHECK(kind='work' OR (kind='automation')=(automation_id IS NOT NULL)),
   FOREIGN KEY(conversation_id,caller) REFERENCES conversations(id,owner),
   FOREIGN KEY(conversation_id,attempt_id) REFERENCES conversation_attempts(conversation_id,id),
   CHECK((kind IN ('reply','question','result','report'))=(caller IS NULL)),

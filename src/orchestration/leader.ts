@@ -178,11 +178,11 @@ export async function startWork(
     goal,
     agent,
   }: { conversation: string; request: string; base: string; goal: string; agent: Tool },
-  host?: { home: string; agent: Route; vendors?: string; authorize: () => void },
+  host?: { home: string; agent: Route; vendors?: string; authorize: () => void; automation?: WorkOrigin['automation'] },
 ) {
   need(!caller().role, 'Only the owner can start work')
   validateKey(request)
-  const origin = conversations(workspace(repo), owner).origin(conversation, request, base)
+  const origin = conversations(workspace(repo), owner).origin(conversation, request, base, host?.automation)
   const key =
     'work:' +
     createHash('sha256')
@@ -190,7 +190,14 @@ export async function startWork(
       .digest('hex')
   const { dir, duplicate } = await start(
     repo,
-    { ...host?.agent, agent, vendors: host?.vendors, key, permissions: 'ask', multiline: true },
+    {
+      ...host?.agent,
+      agent,
+      vendors: host?.vendors,
+      key,
+      permissions: host?.automation ? 'auto' : 'ask',
+      multiline: true,
+    },
     goal,
     host,
     origin,
@@ -318,10 +325,24 @@ export async function createRun(
   const origin = startRequest?.origin
   if (origin) {
     need(origin.base === state.base, 'Work base changed. Confirm the new commit before starting.')
-    const current = conversations(ws, origin.owner).origin(origin.conversation, origin.request, origin.base)
+    const current = conversations(ws, origin.owner).origin(
+      origin.conversation,
+      origin.request,
+      origin.base,
+      origin.automation,
+    )
     need(current.scope === origin.scope, 'Workspace changed')
   }
-  const first = post(state, 'user', 'leader', goal, undefined, 'objective', {}, !!a.multiline)
+  const first = post(
+    state,
+    'user',
+    'leader',
+    goal,
+    undefined,
+    'objective',
+    origin?.automation ? { automation: origin.automation.id } : {},
+    !!a.multiline,
+  )
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   if (a.members === undefined) save(dir, state, first, images)
   else {
@@ -912,6 +933,13 @@ function cleanStart(root: string) {
 // unclaimed until every checkout is safe to use again.
 export function leaderTurnRoot(s: Run) {
   try {
+    const automation = s.startRequest?.automation
+    const leader = managedLeader(s)
+    if (automation && !leader.attempts.length && (!automation.active || commit(s.root, 'HEAD') !== s.base)) {
+      leader.state = 'blocked'
+      leader.error = 'Automation stopped before launch. Check the rule and project commit.'
+      return
+    }
     return taskRoot(s)
   } catch {
     const leader = managedLeader(s)
@@ -923,6 +951,13 @@ export function leaderTurnRoot(s: Run) {
       leader.error += ' Run fleet resume leader.'
     }
   }
+}
+
+// Claiming can wait for a writer. Recheck Git after commit and before
+// handing the first objective to either a live or background agent.
+export function verifyWorkStart(s: Run) {
+  if (s.startRequest?.automation && s.leader?.attempts.length === 1)
+    need(commit(s.root, 'HEAD') === s.base, 'Automation stopped before launch. Project commit changed.')
 }
 
 export async function wake(dir: string, resume?: Fields, transfer = false) {
@@ -1042,7 +1077,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
       if (retryWake) need(pending.length, 'No pending events to resume')
       if (!resume && !pending.length) return
       if (!checkTurnBudget(s, pending)) return
-      const cwd = resume ? taskRoot(s) : leaderTurnRoot(s)
+      const cwd = resume && !s.startRequest?.automation ? taskRoot(s) : leaderTurnRoot(s)
       if (!cwd) return
       let writer: ReturnType<typeof claim>
       try {
@@ -1128,6 +1163,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
     }
     const { s, c, attempt, input } = turn
     try {
+      verifyWorkStart(s)
       Object.assign(
         attempt,
         await execute(

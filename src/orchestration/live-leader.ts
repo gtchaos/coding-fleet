@@ -18,6 +18,7 @@ import {
   leaderTurnRoot,
   checkTurnBudget,
   beginLeaderTurn,
+  verifyWorkStart,
   finishLeaderTurn,
   loseTurn,
   remindUnfinished,
@@ -246,6 +247,7 @@ export function createLiveLeader(
             attempt,
             batch,
             timeout: (leader.timeout ?? 900) * 1000,
+            state: s,
             input: beginLeaderTurn(s, attempt, batch, rules),
           }
         }
@@ -306,6 +308,7 @@ export function createLiveLeader(
         }, 300)
         let result
         try {
+          verifyWorkStart(claimed.state)
           result = await live.turn(
             input,
             {

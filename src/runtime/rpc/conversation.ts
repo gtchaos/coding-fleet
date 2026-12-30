@@ -99,9 +99,11 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
       instruction: string,
       destination: AutomationDestination,
       resultChat?: string,
+      workBase?: string,
     ) {
       return (await call({
         op: 'saveAutomation',
+        workBase,
         resultChat,
         conversation,
         instruction,
@@ -110,11 +112,14 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
         storage: await storage(conversation),
       })) as string
     },
+    workBase() {
+      return workspaceHead(ws)
+    },
     async runAutomation(conversation: string, automation: string, request: string = randomUUID()) {
       return (await call(
         { op: 'runAutomation', conversation, automation, request, vendors, storage: await storage(conversation) },
         cleanEnv(),
-      )) as Receipt
+      )) as Receipt & { run?: string }
     },
     async revokeAutomation(conversation: string, automation: string) {
       await call({ op: 'revokeAutomation', conversation, automation, storage: await storage(conversation) })

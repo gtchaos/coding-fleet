@@ -35,9 +35,15 @@ Both choices allow project file reads. The Workers turn cannot start a Run, edit
 
 The picker shows the latest status. Choose **Revoke rule** to cancel waiting turns. A submitted turn can finish. To interrupt it, open the chat where it is running and press Esc there. Restoring a snapshot disables all saved rules. Save a new rule to use it again.
 
+### Automate work
+
+In a Workers chat, enter `/automation Fix the parser and test malformed inputs` and choose **Start work**. Review the objective and Git commit once. Save the rule, then use **Run once** or set a timer. Each occurrence starts an independent Run with a fresh leader. The leader receives the objective without chat history. In **Auto**, the agent can run commands, edit files and delegate as your OS user without asking about each tool. Use trusted objectives and repositories. The ordinary review, audit and gate still apply. This choice grants no automatic publication.
+
+**Start work** tracks the Run here. **Start work in a new chat** gives each Run a separate Workers chat and returns a passive gate result to the original chat. Use `/work` in the execution chat to inspect progress and handle decisions. The card contains the objective, checked commit and check count. It cannot start a turn. A changed Git HEAD blocks new work until you save a rule for the new commit. Revoking a rule prevents new starts and result deliveries. A Run that already started has its own stop controls.
+
 ### Scheduled automation
 
-Save a rule in a Workers chat first. Enter `/schedule 60`, pick the rule and review **Enable timer** to run it hourly. The interval can be 1–10,080 minutes. The first turn is due one interval after confirmation. **Cancel** is selected first. Each scheduled turn can incur model charges.
+Save a read-only or work rule in a Workers chat first. Enter `/schedule 60`, pick the rule and review **Enable timer** to run it hourly. The interval can be 1–10,080 minutes. The first occurrence is due one interval after confirmation. **Cancel** is selected first. Each scheduled turn can incur model charges.
 
 The local Runtime stays available after you close Fleet. In the original chat, open `/automation` to see the next due time, latest outcome and last admission. **Pause timer** prevents further scheduled turns while leaving manual runs and already queued turns available. **Revoke rule** also cancels waiting turns. To change an interval or check, revoke the rule and save a replacement.
 
@@ -109,7 +115,7 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/rename Checkout retries` | Rename this thread. Use `/rename` alone to edit the title. The Run ID stays the same. |
 | `/mode` | In a blank chat, choose Self or Workers for future Conversations. |
 | `/schedule minutes [check JSON]` | Set a recurring timer for a saved Workers rule. |
-| `/automation [instruction]` | Save a rule for this Workers chat or a fresh chat each time. Review, run once or revoke a saved rule. |
+| `/automation [instruction]` | Save a read-only rule or start work in an independent Run. Review, run once or revoke a rule. |
 | `/work [goal]` | Review and start a linked Run, or choose a Run or proposal when no goal is supplied. |
 | `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
 | `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |

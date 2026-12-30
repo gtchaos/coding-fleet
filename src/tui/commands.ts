@@ -16,7 +16,7 @@ const specs = {
   attach: { description: 'Reconnect, observe or resume a session' },
   mode: { description: 'Choose who edits in new chats', argumentHint: '[self | workers]' },
   automation: {
-    description: 'Save or run a manual rule in this Workers chat',
+    description: 'Automate a reply or start work in a new Run',
     argumentHint: '[instruction]',
     unrecalled: true,
   },

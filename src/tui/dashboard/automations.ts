@@ -53,7 +53,14 @@ export async function automationMenu(
           clean(title) +
           '\nClaude can use the full session and read project files. The reply stays here. Claude cannot edit or publish.'
   }
-  function scope(destination: AutomationDestination, resultChat?: string) {
+  function scope(destination: AutomationDestination, resultChat?: string, base?: string) {
+    if (base)
+      return [
+        'Start work · ' + (destination === 'new' ? 'New Workers chat each time' : 'This chat'),
+        'Fresh Run at ' + base,
+        'Auto · The agent can run commands, edit files and delegate as your OS user. No chat history or automatic publication.',
+        resultChat ? 'Send a passive gate result to ' + resultChat + '.' : 'The gate result stays here.',
+      ].join('\n')
     return (
       executionScope(destination) +
       (resultChat
@@ -73,7 +80,7 @@ export async function automationMenu(
     confirm(
       'Enable scheduled turns?',
       [
-        scope(rule.destination, rule.resultChat),
+        scope(rule.destination, rule.resultChat, rule.work?.base),
         rule.instruction,
         '',
         'Every ' +
@@ -113,14 +120,14 @@ export async function automationMenu(
       (item) =>
         item.workMode === 'workers' && !item.paused && item.route === source?.route && item.storage === source?.storage,
     )
-    function review(destination: AutomationDestination, resultChat?: string) {
+    function review(destination: AutomationDestination, resultChat?: string, base?: string) {
       check()
       confirm(
         'Save manual automation?',
-        scope(destination, resultChat) + '\nSaving starts no turn.\n\n' + instruction,
+        scope(destination, resultChat, base) + '\nSaving starts no turn.\n\n' + instruction,
         'Save rule',
         async () => {
-          await client.saveAutomation(conversation, instruction, destination, resultChat)
+          await client.saveAutomation(conversation, instruction, destination, resultChat, base)
           return 'Rule saved · /automation to run'
         },
       )
@@ -134,6 +141,12 @@ export async function automationMenu(
       items: [
         { value: 'current', label: 'This chat', description: 'Use the full session' },
         { value: 'new', label: 'New chat each time', description: 'Start a fresh session' },
+        { value: 'work', label: 'Start work', description: 'New Run · Auto · Track it here' },
+        {
+          value: 'new-work',
+          label: 'Start work in a new chat',
+          description: 'New Run · Auto · Report the gate result here',
+        },
         { value: 'new-report', label: 'New chat and send result', description: 'Choose a Workers chat for the answer' },
         ...(targets.some((t) => t.conversation !== conversation)
           ? [
@@ -147,6 +160,11 @@ export async function automationMenu(
       ],
       pick: (value) => {
         check()
+        if (value === 'work' || value === 'new-work') {
+          const base = client.workBase()
+          if (!base) throw Error('Work requires a committed Git base')
+          return value === 'work' ? review('current', undefined, base) : review('new', conversation, base)
+        }
         if (value === 'current' || value === 'new') return review(value)
         const destination = value === 'new-report' ? 'new' : 'current'
         show({
@@ -181,6 +199,7 @@ export async function automationMenu(
     items: rules.map((rule) => ({
       value: rule.id,
       label:
+        (rule.work ? 'Start work · ' : '') +
         (rule.schedule ? timerState(rule.schedule) + ' · ' : '') +
         (rule.destination === 'new' ? 'New chat · ' : 'This chat · ') +
         (rule.resultChat ? 'To ' + rule.resultChat.slice(-8) + ' · ' : '') +
@@ -209,7 +228,11 @@ export async function automationMenu(
           {
             value: 'run',
             label: 'Run once',
-            description: rule.destination === 'new' ? 'Start a new chat' : 'Queue a reply in this chat',
+            description: rule.work
+              ? 'Start a fresh Run'
+              : rule.destination === 'new'
+                ? 'Start a new chat'
+                : 'Queue a reply in this chat',
           },
           { value: 'revoke', label: 'Revoke rule', description: 'Cancel waiting occurrences' },
           ...(rule.pendingReports
@@ -233,7 +256,7 @@ export async function automationMenu(
           if (action === 'retry')
             return confirm(
               'Retry result delivery?',
-              scope(rule.destination, rule.resultChat) + '\n' + rule.instruction,
+              scope(rule.destination, rule.resultChat, rule.work?.base) + '\n' + rule.instruction,
               'Deliver results',
               async () => {
                 const count = await client.retryReports(conversation, id)
@@ -254,13 +277,15 @@ export async function automationMenu(
           } else if (action === 'revoke') {
             confirm(
               'Revoke automation?',
-              scope(rule.destination, rule.resultChat) +
+              scope(rule.destination, rule.resultChat, rule.work?.base) +
                 '\n\n' +
                 rule.instruction +
-                '\n\nWaiting turns are cancelled. A submitted turn can finish.\n' +
-                (rule.destination === 'new'
-                  ? 'To interrupt it, use /resume to open the target chat and press Esc there.'
-                  : 'Esc stops the active reply in this chat.'),
+                (rule.work
+                  ? '\n\nAlready started Runs continue. Open /work to inspect them.'
+                  : '\n\nWaiting turns are cancelled. A submitted turn can finish.\n' +
+                    (rule.destination === 'new'
+                      ? 'To interrupt it, use /resume to open the target chat and press Esc there.'
+                      : 'Esc stops the active reply in this chat.')),
               'Revoke rule',
               async () => {
                 await client.revokeAutomation(conversation, id)
@@ -270,10 +295,17 @@ export async function automationMenu(
           } else {
             confirm(
               'Run automation once?',
-              scope(rule.destination, rule.resultChat) + '\n\n' + rule.instruction,
+              scope(rule.destination, rule.resultChat, rule.work?.base) + '\n\n' + rule.instruction,
               'Run once',
               async () => {
                 const result = await client.runAutomation(conversation, id)
+                if (result.run)
+                  return (
+                    'Run started · ' +
+                    (rule.destination === 'new'
+                      ? 'Automation ' + result.conversation.slice(-8) + ' · /resume to open'
+                      : '/work to open')
+                  )
                 return rule.destination === 'new'
                   ? 'Automation ' + result.conversation.slice(-8) + ' queued · /resume to open'
                   : 'Automation queued'
