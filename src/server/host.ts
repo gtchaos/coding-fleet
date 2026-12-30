@@ -1,5 +1,4 @@
-import type { agentManager } from './agents.ts'
-import { deviceOperation } from '../runtime/rpc/client.ts'
+import { type agentManager, deviceOperation } from '../runtime/rpc/client.ts'
 import type { notifications } from './push.ts'
 import { validHostFields } from './access.ts'
 import type { maintenance } from './maintenance.ts'
@@ -19,10 +18,10 @@ export function hostActions(
       need(validHostFields(name, a) && authorized(), 'Invalid request')
       switch (name) {
         case 'agents':
-          return agents.list(ws)
+          return agents.list(ws, { origin, device, revision })
         case 'agentAction':
           need(!host?.busy(), 'Busy')
-          return agents.start(ws, a, () => !host?.busy() && authorized())
+          return agents.start(ws, a, () => !host?.busy() && authorized(), { origin, device, revision })
         case 'projects':
           return deviceOperation({ op: 'remoteProjects', args: { ws, origin, device, revision, branch: a.branch } })
         case 'repository':

@@ -190,7 +190,14 @@ export function foreground(
     if (host.connected) host.disconnect()
   }
   signal.addEventListener('abort', cancel, { once: true })
+  // A user can choose an account action immediately after listing.
+  // The probe's shared agent lease must be released before its reply.
+  const probed =
+    operation.op === 'remoteAgents' && host.pid
+      ? new Promise<void>((resolve) => host.once('exit', () => resolve()))
+      : undefined
   return submit(host, { operation }, true)
+    .finally(() => probed)
     .then(({ value }) => ({ value: value.result }))
     .finally(() => signal.removeEventListener('abort', cancel))
 }

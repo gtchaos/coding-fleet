@@ -5,6 +5,7 @@ import test from 'node:test'
 import ts from 'typescript'
 
 function forbidden(file: string, target: string) {
+  if (file.startsWith('src/server/')) return target.startsWith('src/runtime/') && target !== 'src/runtime/rpc/client.ts'
   if (
     file.startsWith('src/runtime/terminal/daemon/') &&
     /^src\/(store\/(db|store)|runtime\/(rpc|orchestration|conversations|jobs))/.test(target)
@@ -19,7 +20,7 @@ function forbidden(file: string, target: string) {
 
 test('portable contracts and Runtime domains stay independent of their callers', () => {
   const violations: string[] = []
-  for (const file of globSync('src/{runtime,store,shared}/**/*.ts')) {
+  for (const file of globSync('src/{runtime,store,shared,server}/**/*.ts')) {
     // Include type imports, re-exports and literal dynamic imports.
     const { importedFiles } = ts.preProcessFile(readFileSync(file, 'utf8'), true, true)
     for (const { fileName } of importedFiles) {

@@ -3,10 +3,9 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import push from 'web-push'
 import { need } from '../governance/git.ts'
-import { previewRuns } from '../runtime/rpc/client.ts'
+import { previewRuns, type RunObservation } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
 import { deviceDirectory } from '../store/grants/devices.ts'
-import type { RunObservation } from '../runtime/rpc/client.ts'
 
 type List = RunObservation['runs']
 type Subscription = push.PushSubscription

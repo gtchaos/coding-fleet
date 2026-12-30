@@ -109,6 +109,7 @@ export const operations = [
   'notice',
   'fork',
   'attachTarget',
+  'remoteAgents',
   'remoteProjects',
   'remoteCode',
 ] as const satisfies (keyof OperationArgs)[]

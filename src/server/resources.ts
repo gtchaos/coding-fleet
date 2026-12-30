@@ -1,8 +1,14 @@
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { callRuntime, independentTerminal, previewConversation, UncertainDelivery } from '../runtime/rpc/client.ts'
-import type { DeviceAction, TerminalCall } from '../runtime/rpc/client.ts'
+import {
+  callRuntime,
+  independentTerminal,
+  previewConversation,
+  UncertainDelivery,
+  type DeviceAction,
+  type TerminalCall,
+} from '../runtime/rpc/client.ts'
 import { exactFields } from '../shared/protocol/actions.ts'
 import { permits, type Grant, type GrantRef } from '../store/grants/repository.ts'
 import type { workspace } from '../store/workspace.ts'
