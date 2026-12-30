@@ -12,6 +12,7 @@ import { cleanEnv } from '../agents/stream.ts'
 import { monitorRecovery } from './recovery.ts'
 import { resources, passiveProbe, reference } from './resources.ts'
 import { permits } from '../store/grants/repository.ts'
+import { admitPage } from './pages.ts'
 import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
 import {
@@ -92,6 +93,7 @@ export function gateway(
   projects?: { name: string; origin: string }[],
   agents = agentManager(),
   previews: string[] = [],
+  suffix?: string,
 ) {
   const key = scope(ws, origin.origin)
   function active(device: string) {
@@ -172,7 +174,11 @@ export function gateway(
         () =>
           previewRuns(
             ws,
-            { op: 'observe', selected, approval: { device: id, origin: origin.origin, revision } },
+            {
+              op: 'observe',
+              selected,
+              approval: { device: id, origin: origin.origin, page: devices.grant(id)?.page, revision },
+            },
             signal,
           ),
         signal,
@@ -221,7 +227,8 @@ export function gateway(
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      (previews.length ? 'frame-src https:; ' : '') +
+      (suffix ? "connect-src 'self' https://*." + suffix + '; ' : '') +
+        (previews.length ? 'frame-src https:; ' : '') +
         "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -229,15 +236,23 @@ export function gateway(
     const deny = (status: number) => res.writeHead(status).end()
     if (!server.listening || host?.switching()) return deny(503)
     const url = req.url ?? ''
-    if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin))
-      return deny(403)
+    const page = admitPage(req, res, origin, devices.pages)
+    if (!page) return
+    const expectedHost = req.headers['x-fleet-host'],
+      expectedWorkspace = req.headers['x-fleet-workspace']
+    if (
+      (page !== origin.origin && url !== '/descriptor' && url !== '/pair') ||
+      expectedHost !== undefined ||
+      expectedWorkspace !== undefined
+    )
+      if (expectedHost !== devices.target.host || expectedWorkspace !== key) return deny(403)
     const identify = () => {
       const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
-      return devices.identify(token ?? '')
+      return devices.identify(token ?? '', page)
     }
     if (req.method === 'POST' && url === '/pair') {
       if (Number(req.headers['content-length']) !== 16) return deny(400)
-      if (req.headers.origin !== origin.origin || req.headers['content-type'] !== 'text/plain') return deny(403)
+      if (!req.headers.origin || req.headers['content-type'] !== 'text/plain') return deny(403)
       let code = ''
       req.setEncoding('utf8')
       req.on('data', (chunk) => {
@@ -251,7 +266,7 @@ export function gateway(
             res.setHeader('X-Fleet-Device', 'expired')
             return deny(401)
           }
-          const token = devices.exchange(code, replace, req.headers.authorization?.slice(7))
+          const token = devices.exchange(code, replace, req.headers.authorization?.slice(7), page)
           if (!token) return deny(401)
           if (replace) disconnect(replace)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
@@ -263,7 +278,7 @@ export function gateway(
     }
     if (/^\/(?:descriptor|conversations|terminals|runs)(?:\/|$)/.test(url)) {
       const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : ''
-      const grant = devices.authenticate(token)
+      const grant = devices.authenticate(token, page)
       if (!grant || !active(grant.id)) return deny(401)
       const valid = () =>
         server.listening &&
@@ -273,6 +288,7 @@ export function gateway(
       if (url === '/descriptor' && req.method === 'GET') {
         const data = {
           ...reference(grant),
+          ...(suffix ? { tailnet: suffix } : {}),
           allow: grant.allow,
           policy: grant.policy,
           expires: grant.expires,
@@ -290,7 +306,7 @@ export function gateway(
           args: {
             op: 'observe',
             selected: run[1],
-            approval: { device: grant.id, revision: grant.revision, origin: origin.origin },
+            approval: { device: grant.id, revision: grant.revision, origin: origin.origin, page },
           },
         })
           .then(({ value }) => {
@@ -316,8 +332,7 @@ export function gateway(
       const current = devices.grant(device)
       if (!current || !active(device)) return deny(401)
       const revision = current.revision
-      if (req.headers.origin !== origin.origin || (permission !== 'observe' && !permits(current, permission)))
-        return deny(403)
+      if (!req.headers.origin || (permission !== 'observe' && !permits(current, permission))) return deny(403)
       const size = Number(req.headers['content-length'])
       const limit = action === 'chat' || action === 'create' ? Math.ceil(uploadLimit / 3) * 4 + 49152 : 24576
       if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= limit)) return deny(400)
@@ -342,7 +357,7 @@ export function gateway(
             devices.grant(device)?.revision === revision &&
             (permission === 'observe' || permits(current, permission))
           try {
-            const result = await actions.execute(action, input, device, authorized, revision)
+            const result = await actions.execute(action, input, device, authorized, revision, page)
             if (action === 'agentAction') catalog = undefined
             if (!authorized()) return deny(403)
             if (result === undefined) return deny(409)
@@ -377,7 +392,7 @@ export function gateway(
             method: `remote.${action}`,
             runId: input.runId,
             workspace: ws,
-            args: { input, device, revision, agent, origin: origin.origin },
+            args: { input, device, revision, agent, origin: origin.origin, page },
             wakeEnv:
               action === 'create' || action === 'decision' || (action === 'chat' && input.name === 'leader')
                 ? cleanEnv()

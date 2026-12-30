@@ -10,41 +10,54 @@ import {
 import { need } from '../governance/git.ts'
 
 // A restart cancels invitations. Durable grants and revocation evidence belong to Store.
-export function registry(dir: string, workspace: string, origin: string) {
+export function registry(
+  dir: string,
+  workspace: string,
+  origin: string,
+  pages: ReadonlySet<string> = new Set([origin]),
+) {
   const store = grantRepository(dir, () => Date.now())
   const target = { origin, page: origin, workspace, host: store.initialize() }
-  const list = () => store.list().filter((d) => sameTarget(d, target))
+  // Removing a page disables its transport. Retain the grant for recovery and revocation.
+  const list = () => store.list().filter((d) => sameTarget(d, { ...target, page: d.page }))
   const grant = (id: string) => list().find((d) => d.id === id)
-  const authenticate = (token: string) => store.authenticate(target, token)
-  let offer: { code: string; expires: number; allow: Access[]; policy?: AgentPolicy; renew?: GrantRef } | undefined
+  const authenticate = (token: string, page = origin) =>
+    pages.has(page) ? store.authenticate({ ...target, page }, token) : undefined
+  let offer:
+    | { page: string; code: string; expires: number; allow: Access[]; policy?: AgentPolicy; renew?: GrantRef }
+    | undefined
   return {
     target,
+    pages,
     grant,
     authenticate,
     list,
-    invite(allow: Access[] = [], policy?: AgentPolicy, renew?: GrantRef) {
+    invite(allow: Access[] = [], policy?: AgentPolicy, renew?: GrantRef, page = origin) {
+      need(pages.has(page) && (!renew || renew.page === page), 'Page origin not allowed')
       need(validScope(allow, policy), 'Invalid grant scope')
-      offer = { allow, policy, renew, code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
+      offer = { page, allow, policy, renew, code: randomBytes(12).toString('base64url'), expires: Date.now() + 300000 }
       return offer.code
     },
-    exchange(code: string, replace?: string, token?: string) {
+    exchange(code: string, replace?: string, token?: string, page = origin) {
       if (
         !offer ||
+        offer.page !== page ||
+        !pages.has(page) ||
         Date.now() >= offer.expires ||
         Buffer.byteLength(code) !== 16 ||
         !timingSafeEqual(Buffer.from(code), Buffer.from(offer.code))
       )
         return
       const old = replace ? grant(replace) : undefined
-      if (replace && !old) return
+      if (replace && old?.page !== page) return
       if (offer.renew && (!token || !old || old.id !== offer.renew.id || old.revision !== offer.renew.revision)) return
       const issued = offer.renew
         ? store.renew(offer.renew, token!)
-        : store.issue(target, offer.allow, offer.policy, old)
+        : store.issue({ ...target, page }, offer.allow, offer.policy, old)
       offer = undefined
       return issued.token
     },
-    identify: (token: string) => authenticate(token)?.id,
+    identify: (token: string, page = origin) => authenticate(token, page)?.id,
     active: (id: string) => !!grant(id),
     permissions: (id: string) => grant(id)?.allow ?? [],
     revoke(id: string) {

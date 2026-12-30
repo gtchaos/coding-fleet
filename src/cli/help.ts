@@ -86,12 +86,12 @@ export const commands: Record<string, CommandSpec> = {
   serve: spec(
     'Run Fleet Server on loopback. Add --tailscale for private HTTPS',
     '',
-    'workspace port origin extra-origin extra-port managed tailscale',
+    'workspace port origin extra-origin extra-port managed tailscale allow-page-origin',
   ),
   pair: spec(
     'Issue a single-use invitation. Defaults to status only',
     '',
-    'allow allow-all agent-policy origin qr renew',
+    'allow allow-all agent-policy origin qr renew page-origin',
     {
       devices: spec('List Devices and the verified Server process, including offline grants'),
       revoke: spec('Revoke a Device even while Server is offline', 'DEVICE'),
@@ -172,8 +172,12 @@ const examples: Record<string, string[]> = {
     'fleet notify enable feishu',
     'fleet notify events decision,done',
   ],
-  serve: ['fleet serve --tailscale   Start private HTTPS. Stop with Ctrl+C'],
+  serve: [
+    '--allow-page-origin HTTPS_ORIGIN   Trust a page in this tailnet (repeatable with --tailscale)',
+    'fleet serve --tailscale   Start private HTTPS. Stop with Ctrl+C',
+  ],
   pair: [
+    '--page-origin HTTPS_ORIGIN   Bind this code to an approved page',
     'fleet pair --qr --allow read   Follow past and future Conversations and Runs',
     'fleet pair --allow-all   All grants and the workspace Agent policy · full OS account access',
     'fleet pair --qr --allow chat,create --agent-policy   Use the Host policy',
@@ -191,7 +195,7 @@ export const bool = new Set(
     ' ',
   ),
 )
-export const many = new Set(['option', 'protect', 'ack'])
+export const many = new Set(['allow-page-origin', 'option', 'protect', 'ack'])
 const labels: Record<string, string> = {
   allow: 'chat,create,decision,approval,stop',
   agent: 'TOOL',

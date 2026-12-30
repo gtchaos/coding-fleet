@@ -21,6 +21,7 @@ import { registry } from './devices.ts'
 import { previewOrigins } from './agents.ts'
 import { maintenance } from './maintenance.ts'
 import { supervise, type Manager } from './supervisor.ts'
+import { approvedPages } from './pages.ts'
 import { gateway } from './server.ts'
 
 function privateDir(dir: string) {
@@ -47,6 +48,7 @@ function administer(dir: string, action: 'devices' | 'revoke', id?: string) {
           new Date(d.expires).toISOString(),
           d.workspace.slice(0, 12),
           d.origin,
+          d.page !== d.origin ? 'page ' + d.page : '',
         ]
           .filter(Boolean)
           .join('  '),
@@ -90,18 +92,20 @@ async function command(
   qr?: boolean,
   policy?: boolean,
   renew?: string,
+  page?: string,
 ) {
   const peer = net.createConnection(socket)
   peer.setTimeout(8000, () => peer.destroy(Error('Gateway timed out')))
   peer.write(
     JSON.stringify({
-      action: action === 'pair' && origin ? 'pair-origin' : action,
+      action: page ? 'pair-page' : action === 'pair' && origin ? 'pair-origin' : action,
       id,
       allow,
       origin,
       qr,
       policy,
       renew,
+      page,
       images: qr ? imageProtocol() : null,
     }) + '\n',
   )
@@ -173,12 +177,13 @@ export async function remote(action: string | undefined, id: string | undefined,
     'Use --agent-policy with --allow chat,create',
   )
   need(action !== 'serve' || (!allow && !a.qr && !a['agent-policy'] && !a.renew), 'Pair separately with fleet pair')
+  need(!a['allow-page-origin'] || a.tailscale, 'Use --allow-page-origin with --tailscale')
   const dir = privateDir(deviceDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')
   if (action === 'devices' || action === 'revoke') return devicesCommand(dir, socket, action, id)
-  if (action === 'pair') return command(socket, action, id, allow, a.origin, a.qr, policy, a.renew)
+  if (action === 'pair') return command(socket, action, id, allow, a.origin, a.qr, policy, a.renew, a['page-origin'])
   need(action === 'serve', 'Unknown Server operation')
   if (a.managed && !manager) return supervise(a)
   const ws = workspace(a.workspace ?? '.')
@@ -187,6 +192,7 @@ export async function remote(action: string | undefined, id: string | undefined,
   const port = Number(a.port ?? defaults.port ?? 8765)
   const tail = a.tailscale ? await tailscale(port) : undefined
   const primary = endpoint(tail?.origin ?? a.origin ?? defaults.origin, port)
+  const pages = approvedPages(primary.origin.origin, tail?.suffix, a['allow-page-origin'])
   const endpoints = [{ ...primary, ws }]
   if (a['extra-origin'] || a['extra-port']) {
     need(a['extra-origin'] && a['extra-port'], 'Specify both --extra-origin and --extra-port')
@@ -221,7 +227,12 @@ export async function remote(action: string | undefined, id: string | undefined,
     let ready = !manager
     const accessHost = { ...host, switching: () => !ready || host.switching() }
     const listeners = endpoints.map(({ origin, port, ws }) => {
-      const devices = registry(dir, scope(ws, origin.origin), origin.origin)
+      const devices = registry(
+        dir,
+        scope(ws, origin.origin),
+        origin.origin,
+        origin === primary.origin ? pages : undefined,
+      )
       const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
       return {
         ws,
@@ -229,7 +240,16 @@ export async function remote(action: string | undefined, id: string | undefined,
         origin: origin.origin,
         port,
         devices,
-        ...gateway(ws, origin, devices, accessHost, projects, agents, previews),
+        ...gateway(
+          ws,
+          origin,
+          devices,
+          accessHost,
+          projects,
+          agents,
+          previews,
+          origin === primary.origin ? tail?.suffix : undefined,
+        ),
       }
     })
     const control = net.createServer((peer) => {
@@ -242,13 +262,16 @@ export async function remote(action: string | undefined, id: string | undefined,
         if (!frame.includes('\n') || peer.writableEnded) return
         peer.pause()
         try {
-          const { action, id, allow, origin: requested, qr, images, policy, renew } = JSON.parse(frame)
+          const { action, id, allow, origin: requested, qr, images, policy, renew, page } = JSON.parse(frame)
           let result: string
           switch (action) {
             case 'pair':
+            case 'pair-page':
             case 'pair-origin': {
-              const target = action === 'pair' ? listeners[0] : listeners.find((l) => l.origin === requested)
+              const target = !requested ? listeners[0] : listeners.find((l) => l.origin === requested)
               if (!target) return peer.end(JSON.stringify({ error: 'Unknown pairing origin' }))
+              if (page !== undefined && (page === target.origin || !target.devices.pages.has(page)))
+                return peer.end(JSON.stringify({ error: 'Page origin not allowed by this Server' }))
               if (qr && !target.origin.startsWith('https://'))
                 return peer.end(JSON.stringify({ error: 'Use --tailscale or --origin with HTTPS for QR pairing.' }))
               if (tail && target === listeners[0]) {
@@ -264,7 +287,7 @@ export async function remote(action: string | undefined, id: string | undefined,
                 if (peer.destroyed) return
               }
               const existing = renew ? target.devices.grant(renew) : undefined
-              need(!renew || existing, 'Unknown Device')
+              need(!renew || (existing && existing.page === (page ?? target.origin)), 'Unknown Device')
               const access = existing?.allow ?? grants(allow)
               const ceiling =
                 existing?.policy ??
@@ -272,8 +295,8 @@ export async function remote(action: string | undefined, id: string | undefined,
                   ? ((await callRuntime({ method: 'conversation', workspace: target.ws, args: { op: 'devicePolicy' } }))
                       .value as AgentPolicy)
                   : undefined)
-              const code = target.devices.invite(access, ceiling, existing)
-              result = pairing(clean(target.ws.root), target.origin, access, code, qr === true, images, ceiling)
+              const code = target.devices.invite(access, ceiling, existing, page)
+              result = pairing(clean(target.ws.root), target.origin, access, code, qr === true, images, ceiling, page)
               break
             }
             case 'devices': {

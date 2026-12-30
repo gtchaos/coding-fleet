@@ -1,3 +1,4 @@
+import { tailnetSuffix } from './pages.ts'
 import { execFile, fork } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -80,6 +81,7 @@ export async function tailscale(port: number) {
   const reused = await matchingRoute(host, target)
   return {
     origin: 'https://' + host,
+    suffix: tailnetSuffix(host, status.CurrentTailnet?.MagicDNSSuffix),
     verify: () => matchingRoute(host, target),
     async start(signal: AbortSignal, onExit: () => void) {
       // Even a pre-existing rule can be removed or switched to Funnel outside Fleet.
