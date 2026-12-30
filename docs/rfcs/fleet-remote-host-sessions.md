@@ -67,6 +67,10 @@ flowchart TD
   subgraph Runtime["Fleet Runtime"]
     RPC["RPC admission"] --> C["Conversations"]
     RPC --> R["Orchestration"]
+    J["Jobs"] --> A["Automations"]
+    A -->|Admitted input| C
+    J -->|Wake| C
+    J -->|Wake| R
     C -->|Explicit delegation| R
     C --> Agent["Agent session ownership"]
     R --> Agent
@@ -76,7 +80,7 @@ flowchart TD
   end
 ```
 
-The box shows responsibility. Runtime starts its Daemon on demand and can exit without it. Structured agent I/O bypasses the PTY path. Only Runtime accesses the Daemon socket. Server, TUI and CLI may import the private RPC client, never the handler implementations.
+Arrows show calls. The box shows ownership across processes. Runtime starts its detached Daemon on demand and may retire while shells live. Structured agent I/O bypasses PTYs. Only Runtime opens the Daemon socket.
 
 ### Target source layout
 
@@ -84,12 +88,13 @@ The box shows responsibility. Runtime starts its Daemon on demand and can exit w
 src/
   cli/                     # serve.ts, pair.ts and command dispatch
   tui/                     # local views and keystrokes
-  web/                     # browser assets, views and web/client/
-  server/                  # HTTP, pairing, Device grants, Tailscale, supervision
+  web/                     # views/ and browser client/
+  server/                  # http, auth, pairing, Tailscale and supervision
   runtime/
     runtime.ts             # profile process entry and composition
     rpc/                   # client.ts, private IPC, admission and handlers
-    jobs/                  # background execution and wake-ups
+    jobs/                  # background execution, timers and wake-ups
+    automations/           # rule admission, occurrences and result delivery
     conversations/         # messages, turns, history and Run links
     agent-session/         # native bindings, single writer and recovery
     orchestration/         # Run, Task, Dispatch, Worker, Attempt and mailbox
@@ -98,33 +103,52 @@ src/
   agents/                  # native CLI adapters and ACP
   governance/              # checks, approvals and delivery gates
   integrations/            # external systems
-  store/                   # durable records and transactions
-  shared/                  # rpc-contract/, connection/, pairing/, terminal/
+  store/
+    db/                    # work records and transactions
+    grants/                # Device grants, independent of orchestration.db
+  shared/                  # protocol/, connection/, pairing/, terminal/
 mobile/                    # future app shell and platform transport
 ```
 
-Name by responsibility. `server/` is the network boundary. `runtime/rpc/` is private to the Host. `web/client/` connects a page to Fleet Server. `runtime/terminal/client.ts` connects Runtime to the local Daemon. Reserve **Host** for the target machine and **Session** for native agent context unless qualified as **PTY session**. An **attachment** is temporary view control.
+The layout assigns ownership. Create a directory only when its files exist. Use **Host** for the target machine, **Session** for native agent context and **PTY session** for a live terminal. An **attachment** is temporary view control. Keep three contracts separate.
+
+| Contract | Consumers | Boundary |
+| --- | --- | --- |
+| `shared/protocol/` | Web, Mobile and Server | Public request, response and event shapes. No private RPC envelope, process environment or native handles. |
+| `runtime/rpc/` | Server, local CLI and TUI via `client.ts` | Same-user IPC. Map allowed public operations explicitly. Remote callers cannot assert local authority. |
+| `runtime/terminal/` | Runtime service and Daemon via private `client.ts` | PTY operations, frames, leases and launch evidence. No browser credential or arbitrary RPC forwarding. |
 
 ### Dependency rules
 
-| Caller | Allowed dependencies and responsibilities |
+| Module | Responsibility and allowed calls |
 | --- | --- |
-| Web and Mobile | Use the public Server contract and platform networking, storage and lifecycle hooks. Never import Server, Runtime, Store or a Node-only module. |
-| CLI and TUI | Use `runtime/rpc/client.ts` for work per [project conventions][fleet-agents]. Only Server startup and local pairing administration need the Server control path. |
-| Server | Serve built Web assets, authenticate, validate the public allowlist and call Runtime RPC. Only Server writes Device grants via Store. No direct agent, Run database or PTY execution. |
-| Runtime | Recheck scope, grant revision, resource and attempt before acting. Call domain handlers, Store, Governance and agent adapters. No Server, HTTP or UI imports. |
-| Terminal Daemon | Own children, screens, limits, leases and receipts. Consume the narrow lifetime check in §5. No network listener, Device credentials, Run mutations or orchestration imports. |
-| Agent adapters | Translate native CLI or ACP I/O. Runtime owns Session claims, routing and retries. |
-| Store and Governance | Store owns persistence and atomicity. Governance evaluates delivery rules. Neither calls UI, Server or Runtime handlers. |
-| Shared | Reuse portable wire types, validation and pure policies across actual consumers. No I/O, global state, platform dependencies or imports back into callers. |
+| Web and Mobile | Render views and connect to Server via the public protocol. Keep networking, credentials and lifecycle hooks on each platform. No Node or Host implementation imports. |
+| CLI and TUI | Use the private RPC client for work per [project conventions][fleet-agents]. CLI may start Server and use its local control socket for pairing. |
+| Server | Serve built assets, manage access and its own listeners, authenticate, validate requests and bridge events. Call only the Runtime client and grant repository for Host operations. |
+| Runtime RPC and Jobs | Admit callers, invoke domain operations and schedule follow-up work. Wire handlers in `runtime.ts`. Domain modules return outcomes and wake requests without importing RPC handlers or the scheduler. |
+| Automations | Evaluate rules and occurrence eligibility. Submit authorized work through Conversations or an explicitly supported Run operation. Jobs supplies the clock and worker lifecycle. |
+| Conversations | Own the input queue and Turns. Use Agent Session and Store. Call Orchestration only for explicit delegation or an addressed follow-up. |
+| Orchestration | Own Run, Task, Dispatch and recovery. Use Agent Session, Governance, integrations and Store. Never call Conversation handlers to publish a result. |
+| Agent Session | Own native bindings, writer claims and recovery. Call adapters for provider I/O and Terminal for managed panes. Adapters never choose policy, retry work or schedule Runs. |
+| Terminal | Runtime validates access and launch intent. Its Daemon owns PTYs, screens, limits, leases and receipts. No network listener, orchestration, agent routing or Run writes in the Daemon. |
+| Store and Governance | Store enforces transactional invariants. Governance evaluates delivery rules. Neither schedules work or calls Runtime. Runtime checks process liveness and supplies evidence for conditional Store updates. |
+| Shared | Portable data, validation and pure policies only. No I/O, platform imports, global state or dependencies on consumers. |
 
-**Break the reverse imports.** Today [RPC arguments][fleet-conv-args], [remote Run admission][fleet-remote-rpc] and [repository operations][fleet-code] import the remote layer. Move shared action shapes and validation to `shared/rpc-contract/`. Keep private IPC fields local. Put grant persistence behind Store and inject a read-only policy check into Runtime and its Daemon. Never forward a browser payload to arbitrary local RPC.
+**One transactional handoff.** Reuse [Run transactions][fleet-run-store] for the Run, Conversation link and receipt, and for recording eligible results alongside the state change. Wake the recipient after commit. A missed wake is recoverable from durable input. Keep private mail and approval authority on the Run. No event bus or duplicate transcript.
 
-Move code when its owner changes. Extract the relevant parts of `orchestration/session.ts` and `attach.ts` into `runtime/agent-session/`, move Conversation logic to `runtime/conversations/`, and keep managed work in `runtime/orchestration/`. Move `remote/web/` to `web/` and the network entry to `server/`. Remove superseded paths at cutover. No parallel implementations, forwarding modules, empty packages or public SDK.
+### Moving existing responsibilities
+
+| Current source | Target and cutover |
+| --- | --- |
+| [HTTP][fleet-server], [control][fleet-control] and [Device registry][fleet-devices] | Move transport, authentication, invitations and credential rotation to Server. Persist authorization via `store/grants/` (§5). Move browser assets to `web/`. |
+| [Host actions][fleet-host], [projects][fleet-projects] and [Agent maintenance][fleet-updater] | Route workspace inspection, worktree creation, Agent discovery, account changes and exclusive locks through Runtime. Server supervises its own process and Tailscale only. |
+| [RPC arguments][fleet-conv-args], [Run admission][fleet-remote-rpc] and [repository actions][fleet-code] | Remove remote-layer imports. Share portable action definitions only. Runtime rechecks grants and domain preconditions independently of HTTP. |
+| [Leader][fleet-leader], [Conversation handlers][fleet-conv-method] and [writer claims][fleet-writers] | Move transport callbacks to RPC or Jobs. Extract native ownership from Run-specific code into Agent Session. Bind implementations at startup. |
+| [Shell management][fleet-shell] and [native panes][fleet-panes] | Move independent shells to Terminal first. Move managed panes only after §7 passes. Retire each replaced path at cutover. |
 
 ## 3. Implementation and remote Conversations
 
-The references pin the comparison to Fleet [9acec2d](https://github.com/gtchaos/coding-fleet/commit/9acec2de6b3d4322032ef90948cb4ac82a11f22a), Orca [39a8d5f](https://github.com/stablyai/orca/commit/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). The paths in §2 and the public operations below are proposals.
+The references pin the comparison to Fleet [e87f46b](https://github.com/gtchaos/coding-fleet/commit/e87f46b69617af82b9ed8543d326ddceffa8cf75), Orca [39a8d5f](https://github.com/stablyai/orca/commit/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). The paths in §2 and the public operations below are proposals.
 
 Orca separates [Web networking][orca-web-client], [mobile transport][orca-mobile-client], [desktop connections][orca-env] and [RPC types][orca-contract]. Adopt platform-specific connections and shared contracts. Fleet has no Electron main or renderer boundary to reproduce. Keep the Host list on the device and omit relay, delegated authorization and a second execution Host.
 
@@ -140,7 +164,7 @@ Orca separates [Web networking][orca-web-client], [mobile transport][orca-mobile
 
 ### Reuse Fleet Web
 
-Keep the existing JavaScript UI and serve its built assets from Fleet Server. Move browser fetch, event streams, storage and visibility handling to `web/client/`. Put public request and reply types in `shared/rpc-contract/`, pure reconnect and receipt decisions in `shared/connection/`, invitation parsing in `shared/pairing/` and frame and sequence rules in `shared/terminal/`. Keep the PTY binding and screen parser inside Runtime. No new framework or package split.
+Keep the existing JavaScript UI and serve its built assets from Fleet Server. Move browser fetch, event streams, storage and visibility handling to `web/client/`. Put public request and reply types in `shared/protocol/`, pure reconnect and receipt decisions in `shared/connection/`, invitation parsing in `shared/pairing/` and frame and sequence rules in `shared/terminal/`. Keep the PTY binding and screen parser inside Runtime. No new framework or package split.
 
 | Existing code | Keep in the Web UI | Browser client and shared logic |
 | --- | --- | --- |
@@ -158,27 +182,51 @@ Keep the existing JavaScript UI and serve its built assets from Fleet Server. Mo
 | --- | --- |
 | `GET /conversations` | List only conversations visible to this grant. Return stable IDs, summaries, unread state and allowed actions. Opening New Chat creates a local draft only. |
 | `POST /conversations` | Require `chat` and `create`. Send the first message with a request ID and an allowed agent choice. Runtime binds the route and storage, creates the Conversation and queues its input atomically. |
-| `POST /conversations/{id}/messages` | Require `chat`. Validate the exact Conversation and its saved binding. Queue on the same writer as the TUI. A busy turn can finish before the next input runs. |
+| `POST /conversations/{id}/messages` | Require `chat`, a visible destination and a compatible execution policy. Enqueue behind any active Turn using the same writer as the TUI. |
 | `GET /conversations/receipts/{requestId}` | Look up the original send under its grant, even before the phone knows the Conversation ID. Return the accepted Conversation and input IDs, or an unknown outcome. Never enqueue. |
 | `GET /conversations/{id}/history` and `GET /conversations/{id}/events` | Authorize observation. Page durable items by cursor and stream the active attempt. Only an explicit mark-read with `chat` advances the owner cursor. Scrolling position stays local. |
+| `POST /conversations/{id}/permissions` | Require `approval` and the current Turn, prompt ID and offered choice. Recheck policy. Reject duplicate, stale or broadened choices. A chat message cannot grant permission. |
 | `POST /conversations/{id}/stop` | Require `stop` and the exact active attempt. Report requested, stale or already finished. Never stop a successor, a linked Run or a shell. |
 | `/runs/{id}` | Follow an authorized work link to its own history and addressed actions. Require the exact participant and attempt where applicable. Check decision, approval and cancellation permissions separately. |
 | `/terminals` | Independent shell operations only (§4). No chat or Run routing. |
 
-**Admission.** Derive the local owner, workspace, allowed vendors, storage and launch environment on the Host. A Device is an authorization scope, never a new Conversation owner. Authorize the resource before returning summaries, items, attachments, receipts or links. Deny access outside the grant even when IDs are known. Do not widen existing grants. Reject private RPC fields and arbitrary paths. Recheck a stale or changed binding before accepting input and fail if it cannot be verified.
+### Remote authority and delivery
 
-**Delivery.** Scope the durable request key to the verified workspace and stable Device grant under the existing owner. Reuse the input record as the receipt. Compare operation, recipient, content, options and attachment digests on retry. Return the original IDs for an identical request and reject conflicts. Acceptance means the Host queued the input. Show the reply only when the Turn produces it. A lost reply triggers lookup, never a blind resend. Keep uncertain provider attempts held for explicit recovery.
+The **Owner** is the local user whose Conversation and native context are being accessed. The **Device** identifies the paired caller. The **grant** limits what that Device can do on one target (§5). Keep the same owner when continuing a local conversation from a phone. This supersedes the separate-phone-owner assumption in [local RPC][fleet-conv-method]. Derive all three on the Host. Default to denial for missing scope, hidden resources or incompatible bindings. Never expand a previously issued grant to expose new history.
 
-**Observe and reconnect.** The local stream can start a chat host and wake queued work. Provide a passive subscription for remote reads. Listening, reconnecting and closing a view must never launch, resume or cancel an agent. Subscribe and buffer, refresh committed items and the active Turn, then merge by item ID and attempt. Discard stale deltas after settlement or a connection change. Refresh history on a gap. A provisional stream never becomes a second stored transcript.
+1. **Admit.** Resolve workspace, vendor, route, storage and environment on the Host. Intersect Host policy, the Conversation’s pinned policy and the current grant. Authorize the exact resource before returning any summary, item, stream, attachment or link. `chat` permits sending text to an eligible destination. It conveys no automatic tool approval, Run authority or publication rights. Self can edit without a Run. Workers is a routing choice, never a permission.
+2. **Check the Session.** The [native execution path][fleet-conv-host] can automatically permit a tool under a local policy. Never inherit that authority by opening an existing chat. Require an adapter that can enforce the effective limits for the entire Turn, including any retained tool permissions. If unsafe, reject before enqueue and offer a fresh restricted Conversation with explicit consent. Never silently rebind, change local preferences or create a second writer.
+3. **Commit.** Persist the input and its remote source together. Keep the stable grant ID, target scope, admitted revision and permission ceiling with the input. Never store the bearer token. The receipt confirms queue admission, independently of the eventual reply.
+4. **Execute.** Revalidate at claim and immediately before native submission, including after recovery. Bind the submission to the current revision, never exceeding the original ceiling. A verified same-scope renewal can continue queued work. On confirmed denial, mark the unsent input rejected and keep its receipt. If evidence is unavailable, hold it without executing. Neither case permits fallback to local authority.
+5. **After submission.** Revocation closes streams and denies later actions, including pending tool approvals. Already submitted work follows normal stop and recovery rules. Do not cancel it on disconnect. An uncertain submission stays held for explicit recovery. A new approval must match the active prompt and remain within policy. Keep Run decisions, review, publication and merge checks separate.
 
-**Delegation.** Ordinary sends never synthesize a Run. Require `chat` and `create` plus the existing project and vendor checks to start work from an authorized objective. A follow-up needs `chat` and access to the linked Run. Reuse Runtime's start-work and follow-up checks, link the resulting Run by ID and return its summary to the Conversation. Target one explicit link. Never select the newest Run implicitly or forward the chat Session to a leader. Keep review and publication gates on the Run.
+**Idempotency.** The [schema][fleet-schema] enforces `UNIQUE(caller, request_id)` and ties the caller to the Conversation owner. Preserve both. Runtime derives a canonical request key from the verified target, stable grant ID and client request ID in a namespace distinct from local requests. Exclude token, revision and connection generation. Apply the same derivation to send, lookup, delegation and follow-up. Keep `caller` as the owner. Compare operation, recipient, content, options and attachment digests on reuse. Return the same IDs on an exact retry, reject conflicts and respect retired keys after restore. Check current access before disclosing a receipt. A lost reply triggers lookup, never blind resubmission. No separate remote outbox on the Host.
+
+**Delegation.** In the remote chat API, only explicit Start work may create a Run. Require `chat` and `create`, verify the objective, committed base, project and vendor policy and use the existing [work operations][fleet-conv-client]. A follow-up requires `chat` and access to the exact linked Run and recipient. Recheck the link before committing. Never select the latest Run implicitly or forward the chat Session to its leader.
+
+### Passive observation and automation
+
+The [local stream][fleet-conv-method] can start a chat host and wake queued work. Remote reads must use a passive path. Subscribe to existing activity, buffer updates, fetch committed items and the current Turn, then merge by item ID and attempt. Drop obsolete deltas after settlement or a connection change. Refresh history on a gap. Missing live state means no live preview. Never start a replacement host, launch work, answer prompts or mark read on reconnect.
+
+Use the same audience checks for history, events, linked results, attachments and [Automation result cards][fleet-reports]. Honor the approved destination and source disclosure policy. Suppress unauthorized content and links. A result card is passive, never queued agent input. Retrying delivery cannot rerun the Automation.
+
+Keep [rule execution and local schedules][fleet-conv-rfc] under `runtime/automations/`. Reuse [Jobs timers][fleet-timers] and normal admission, receipts and recovery. Do not expose local schedule management through the remote chat API. Restarting Runtime requires explicit timer reconnection. Viewing a card or reconnecting a phone cannot activate a timer.
 
 ### Runtime integration
 
-1. Route workspace Conversation and independent terminal operations in the [RPC contract][fleet-rpc] and [router][fleet-router] before Run selection. Keep native pane ownership under [interactive attach checks][fleet-attach]. A standalone shell never opens the orchestration database, discovers agents, locks a Run, dispatches work, resumes a provider or wakes a leader. Reject agent-role callers for user shells.
-2. Preserve [Runtime][fleet-runtime] idle checks and existing job holds. The [scheduler][fleet-start] takes a [hold][fleet-hold] until child exit. For Daemon startup release it on verified readiness, failure or bounded handoff to recovery. A PTY alone never pins Runtime. Standalone shells skip agent access acquisition.
-3. Share one handler for local and remote shell operations. Trust the existing same-user local boundary. Derive remote identity from the local Server and repeat admission at execution as in [remote Run admission][fleet-remote-rpc]. A browser can select an authorized workspace and send terminal input. Reject caller-supplied launch commands, arbitrary paths, environment, socket addresses, native handles and claims of local authority.
-4. Supply per-launch argv, cwd, dimensions and environment. Recheck checkout identity and native role, attempt and reservation at launch. Never mutate process-wide state. The current [cleanEnv][fleet-env] strips turn markers only. Build shell environments from explicit host policy to avoid inheriting another session’s credentials or hooks.
+Route workspace Conversation and independent terminal operations in the [private RPC contract][fleet-rpc] and [router][fleet-router] before Run selection. Classify calls **before** the [current default Agent lock][fleet-runtime]. A listener, an active request and an Agent reservation have different lifetimes.
+
+| Activity | Runtime lifetime | Agent access |
+| --- | --- | --- |
+| History, list, receipt or passive subscription | Bounded reads. Server owns the HTTP stream. Release or interrupt passive IPC on retirement and resubscribe from the cursor. | None. Never start or wake an agent. |
+| Independent shell, including active polling | Short calls only. Daemon owns the child. A view cannot veto retirement. | None. Never open the orchestration database or discover agents. |
+| Job, chat Turn or managed pane | Keep the [job hold][fleet-hold] for actual work. Transfer managed pane protection under §7. | Acquire shared access before agent execution. |
+| Idle Automation timer | May keep the listener available. Allow explicit retirement. | None while idle. Reacquire for execution. |
+| Agent update or account switch | Runtime coordinates with active agent work. | Exclusive under §7. |
+
+Do not let a passive stream or repeated screen reads keep an unrelated Agent lock held. Count agent users separately from all in-flight requests. Drain admitted writes before retirement. Reject new ones during the handoff. For Daemon startup release the [scheduler][fleet-start] hold on verified readiness, failure or bounded transfer to recovery.
+
+Use one terminal handler for local and remote callers. Keep the same-user boundary, reject agent-role callers for independent shells and retain [native attachment checks][fleet-attach]. Remote callers choose an authorized workspace and supply input. Reject launch commands, arbitrary paths, environment, socket addresses, native handles and local identity claims. Resolve argv, cwd, dimensions and environment per launch. Recheck checkout, role, attempt and reservation as applicable. [cleanEnv][fleet-env] only strips turn markers. Use explicit shell environment policy and never mutate process-wide state.
 
 ## 4. Independent PTY sessions
 
@@ -308,7 +356,7 @@ These are API visibility rules. A [terminal grant][fleet-actions] permits comman
 
 ### Grant lifecycle
 
-Fleet Server is the only writer of [Device grants][fleet-devices] through Store. The CLI uses local control. The target-scoped Device ID identifies the grant. Keep credential revision, Daemon epoch and writer generation independent.
+Server alone writes [Device grants][fleet-devices] through `store/grants/`. Keep this repository independent of `orchestration.db`. Persist the credential digest and scope atomically. Expose only the lifetime decision to the Daemon. The CLI uses local control while Server is running. The target-scoped Device ID is the stable grant ID. Credential revision, Daemon epoch and writer generation are independent.
 
 | Event | Credential and grant | Session effect |
 | --- | --- | --- |
@@ -316,51 +364,46 @@ Fleet Server is the only writer of [Device grants][fleet-devices] through Store.
 | Reconnect or Server restart | Reuse the valid grant unchanged | Reattach to the exact surviving PTY. |
 | Explicit renewal before expiry | Require the current credential and owner approval for the same Device, target, origin and permissions. Atomically rotate the token and increment the revision. | Invalidate old requests and streams. Keep the children and reattach with the new credential. |
 | Replacement | Issue a new Device ID and invalidate the previous grant | Stop only shells owned by the replaced grant. No inheritance. |
-| Revocation, expiry or loss of terminal permission | Deny further terminal access | Stop only affected remote shells. Keep other grants, local PTYs and agent work intact. |
+| Revocation or expiry | Deny new requests and close streams. Apply §3 to queued inputs. | Stop only the affected remote shells. Keep local PTYs, other grants and submitted agent work intact. |
+| Loss of terminal permission | Deny terminal operations and invalidate affected attachments. | Stop only shells bound to that permission. Other authorized operations continue. |
 
 Keep the 30-day validity period. Traffic does not extend it. Serialize renewal and revocation. Persist the decision before closing streams and requesting cleanup. On an uncertain rotation, confirm the result or recover with the owner. Never restore an old token.
 
-**Runtime checks authorization.** The Server authenticates each request and passes its verified scope, grant ID and revision to Runtime. Runtime rechecks them before execution. For remote shells only, bind a stable opaque owner reference to that scope and grant. A read-only Runtime policy function resolves that reference against the current Store record and returns the current revision, expiry and allow or deny decision. A superseded request cannot write. A newer revision for the same valid owner keeps the child alive. Bind each in-flight operation to the revision it presented, while the PTY itself retains the stable owner reference.
+### Offline grant enforcement
 
-**The Daemon enforces the decision.** Invoke the Runtime-supplied read-only check in process, even when the Server and Runtime processes are offline. Check before spawn, on protected operations, at expiry and periodically while detached. Refresh before acting on an old expiry so a successful renewal survives. The Daemon has no browser credentials, URL handling or pairing rules. Fail closed on missing evidence, block operations and distinguish unavailable evidence from confirmed revocation. On a confirmed denial, enforce scoped termination even when both upstream processes are down. Bound and test the detection delay. Report denied access separately from confirmed exit. Already accepted commands and independently detached descendants may continue.
+- **Server** authenticates the token and supplies verified target, grant ID and revision to Runtime. Never pass a bearer token into private IPC. Persist changes before notifying connected clients.
+- **Runtime** rechecks the current scope, action and revision at execution. Bind a remote shell to its verified workspace and stable grant ID. A request uses its presented revision. The child survives renewal of the same grant. Local shells and managed panes have no remote grant binding.
+- **Daemon** opens a read-only `store/grants/` reader in its own process. No callback to a running Runtime or Server is required. Given a scoped owner reference, the reader returns allowed, denied or unavailable with the applicable revision and deadline. Server handles tokens and origins. Daemon code receives no credential material. Use the existing grant records, with no second writable copy or authorization service.
+
+Check before spawn, on protected operations, at expiry and periodically while detached. Read fresh evidence before enforcing an old deadline. Deny stale requests. On unavailable evidence block access and retry the check. Keep explicit revocation evidence until related shells are reconciled. Only confirmed denial triggers scoped termination. Bound and test the detection delay. Report denied access separately from verified exit. Already accepted commands and independently detached descendants may continue.
+
+While Server is down, new pairing, renewal and revocation commands are unavailable. Expiry and previously persisted revocations still take effect. An ordinary Server stop never records a denial.
 
 ## 6. Shutdown and maintenance
 
 ### Stopping remote access
 
-Ctrl+C (SIGINT) stops the foreground Server. A deliberate service stop (SIGTERM) follows the same shutdown path. Stop accepting requests, close all workspace listeners and streams owned by this instance, release its temporary forwarding resources and exit. In managed mode, direct the stop to the supervisor so it suppresses restart. Do not stop Tailscale itself or touch unrelated routes. Repeated signals must not trigger additional cleanup.
+Ctrl+C or SIGTERM stops the serving process. A deliberate managed stop also suppresses supervisor restart. Refuse new requests, close listeners and streams, release this instance's temporary forwarding resources and exit. Do not stop Tailscale or touch unrelated routes. Repeated signals are harmless.
 
-- **No session cleanup.** Do not send a terminal stop, cancel an Agent or Run, revoke a grant, erase credentials, shut down Runtime or signal the Daemon. Runtime may still retire normally when idle. Drop view subscriptions and let abandoned writer leases expire. Do not wait for a child to exit.
-- **In-flight work.** Reject new requests after shutdown begins. Already admitted work may finish. If the reply is lost, reconcile by receipt on reconnect (§§3–4). Never replay input or infer cancellation from transport loss.
-- **Restart.** Restart with the original endpoint settings, including `--tailscale` when used. Verify the target and grant, refresh agent state and attach to surviving PTYs. No new pairing while the grant remains valid. No per-shell drain, admission generation or re-enable step for a Server restart.
+- Drop subscriptions and let abandoned leases expire. Never signal the Daemon, terminate a PTY, cancel a Turn or Run, revoke a grant or shut down Runtime.
+- Admitted work can finish. On a lost reply reconcile by receipt (§§3–4). Restart with the original endpoint settings and revalidate identity and grants. Attach to surviving PTYs without pairing again.
+- Tell the user that remote access closed and work continues. Use explicit terminal stop for one shell, agent cancellation for one attempt and Device revocation to remove authority. Apply §5 even during downtime.
 
-| Event | Scope and outcome |
-| --- | --- |
-| Close a view, switch Host or lose connectivity | Release only that attachment or let it expire. |
-| Stop, crash or upgrade the Server | Remote connections drop. Sessions and grants survive. Only an explicit stop suppresses managed restart. |
-| Runtime restart | Recover from durable agent records and the surviving Daemon. Other Hosts remain independent. |
-| Explicit terminal stop or agent cancellation | Runtime validates the exact target and applies only that operation. |
-| Grant expiry or revocation during downtime | Apply §5 independently of the Server. |
-| Daemon loss or reboot | Invalidate lost handles, report uncertain outcomes and preserve durable work records. |
+### Maintenance boundaries
 
-The CLI must explain that remote access has closed and existing work continues. To end a shell, use the explicit terminal stop operation. To remove a Device's authority, revoke its grant.
-
-### Component compatibility
-
-| Change | Required action |
-| --- | --- |
-| Web assets | Refresh the view. Unsupported clients must refresh before new operations. Keep the PTYs. |
-| Server restart or compatible update | Reauthenticate and reconnect. Preserve valid grants and PTYs. |
-| Different Server versions | Check capabilities independently. Disable unsupported actions on that target without blocking other Hosts or falling back to another destination. |
-| Runtime update or rollback | Honor existing job and client retirement checks. A compatible Runtime can reconnect to an older live Daemon after verifying protocol, binding formats and capabilities. |
-| Daemon replacement or incompatible change | Block new affected creates, wait for live, pending and unresolved PTYs to drain, then replace the Daemon. No live PTY migration in this release. |
-| Agent CLI update or account switch | Preserve the exclusive [agent maintenance check][fleet-updater] in §7. An ordinary shell alone cannot block it. |
-
-Replace the [process-local shell count][fleet-maintenance] with a verified Runtime query. Apply the strictest rule to a bundle. Verify both candidate and rollback compatibility before [activation][fleet-supervisor]. Unknown compatibility requires a drain. Fence creates across builds during final checks, including first startup. Release the fence after safe completion or cancellation. Never kill PTYs automatically or start a second Daemon. Return only an authorized impact summary.
+1. Server owns its [supervisor][fleet-supervisor] and Web assets. Negotiate features per target. Disable unsupported operations without redirecting them. A Server-only update leaves work running.
+2. Replace [local shell counts][fleet-maintenance] with verified Runtime inventory. A compatible Runtime reconnects to the existing Daemon. For an incompatible or unknown change, fence new creates across builds and drain affected live, pending and unresolved PTYs before replacing their owner. Apply the same check to rollback. Release the fence on completion or cancellation. Never start a second Daemon or silently kill children.
+3. Runtime coordinates [Agent maintenance][fleet-updater] under §7. Ordinary shells and passive views cannot block it. For a combined update satisfy every affected component's checks.
 
 ## 7. Native agent ownership and recovery
 
 A [Session][fleet-glossary] belongs to a native CLI. A manually launched CLI remains a shell child. Preserve [observation][fleet-observe], [session streams][fleet-session], explicit fork and idle resume. Leave structured protocols and [full-screen attach via inherited stdio][fleet-stdio] unchanged. Follow Orca’s separation of [agent records][orca-session] and [leases][orca-lease] from PTY inventory.
+
+### Native pane transport
+
+Today [TUI panes][fleet-panes] connect directly to a per-pane host. In P4 the TUI opens a bidirectional stream via `runtime/rpc/client.ts`. Runtime verifies the native reservation, then the terminal service attaches through private Daemon IPC. Stream ordered keys and resize requests downstream and bounded frames, status and exit evidence upstream. Keep controller handles private to Runtime. Never expose a Daemon socket to a UI.
+
+A closed stream releases only the viewer. Keep the native writer and agent maintenance lock for the child's lifetime. Reconnect by exact reservation and epoch after Runtime restart. Respect an existing controller and never respawn from attach. Keep the remote shell snapshot path in §4. No local shell picker, new TUI tabs or second native terminal transport after cutover.
 
 ### Bind each managed pane to its own lifetime
 
@@ -402,39 +445,41 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 2. With active sessions, press Ctrl+C in the `fleet serve --tailscale` terminal. Verify the process exits and all Server listeners and streams close. From the Host verify that the same agent work and PTYs continue while access is unavailable. Run `fleet serve --tailscale` again and reattach without pairing. Repeat with a deliberate managed stop (verify no relaunch), a Server crash, an upgrade and an independent Runtime restart.
 3. Race two tabs for one writer. Drop detach, delay an old resize and flood a sibling PTY. Verify exclusive control, bounded queues, responsive input on the other terminal and a current snapshot after reconnect.
 4. Drop a create reply and an input acknowledgement, including during Server shutdown. Verify one child and at most one command execution. Show unknown delivery if no receipt confirms the result. Never resubmit to guess.
-5. Renew the same grant and verify its original children survive the old deadline while the old credential is rejected. Separately test replacement, revocation and expiry with pending cleanup while Server and Runtime are offline. Only affected remote shells may exit.
+5. Renew a grant before expiry. Reject the old credential and keep its children past the old deadline. Separately persist revocation or replacement, interrupt cleanup and stop Server and Runtime. Verify Daemon enforcement while both are offline. Test natural expiry separately. Only affected shells may exit.
 6. Kill the Daemon in a separate test. Report lost or unavailable sessions accurately. Do not substitute a new shell or restart an agent automatically.
 
 ### Additional verification
 
 - **Server CLI (P2)** — verify both help commands offline. Test foreground startup with and without Tailscale, then request a code and QR from a second terminal. Verify the same Server PID and existing client connections. Exercise Device listing and revocation. With the Server down, pairing must fail without starting it. Reject retired commands, unknown arguments and misplaced flags before any side effect. Check user-only restrictions, managed launches and generated pairing hints. Verify interactive `fleet` and `fleet stop TASK` retain their distinct meanings.
-- **Dependency boundaries** — check imports in local architecture tests, including re-exports. Fail if Web reaches private RPC, Server calls execution code, Runtime imports Server, the Daemon imports orchestration or Shared reaches platform code. Permit the narrow RPC client and Store interfaces in §2.
+- **Dependency boundaries** — check imports and re-exports. Fail on public access to private IPC, Server execution or Run storage, domain imports of RPC handlers or schedulers, Orchestration callbacks into Conversations, and Daemon imports of Server, orchestration or the work database. Keep portable modules free of platform imports. Verify a missed post-commit wake recovers without duplicating a result.
 - **Platform clients (P2)** — exercise portable policies without a DOM using a fake clock and transport. Run [Web regressions][fleet-web-tests] against browser wiring. Race foreground signals with a stale stream. Verify one active subscription per view, no duplicate chat submission, no replayed keys and no stop on disposal.
 - **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
-- **Fleet Server** — extend `tests/remote.test.ts`, `tests/remote-host.test.ts`, `tests/remote-web.test.ts` and `tests/remote-tailscale.test.ts`. Assert zero child-stop or cancellation calls on listener close, explicit Server stop and transport failure. Keep grant and PTY state across restart. Race renewal with revocation. Test invalid scopes, stale revisions, compatible rollback and cancellation of maintenance.
-- **Managed panes** — extend `tests/session.test.ts`, `tests/terminal.test.ts` and `tests/runtime.test.ts`. Exit one agent while a sibling keeps the Daemon alive. Drop its exit event, retry cleanup and deliver a stale exit after a new attempt. Kill Runtime between reserve, spawn and binding. Verify exactly one writer, correct checkout inspection and safe reconciliation. Simulate Daemon loss with a surviving child. Block duplicate resume, dispatch and exclusive updates until resolved. Verify a pure shell permits maintenance and a managed pane prevents it across Runtime restarts.
-- **Remote Conversations** — extend the [Runtime tests][fleet-conv-tests] and `tests/conversations.test.ts`. Lose the first receipt, race duplicate sends and verify one Conversation, one input and zero Runs. Reject a changed payload. Concurrent TUI and Web sends share one writer. An observe-only reconnect must not wake work or advance read state. Link two Runs, reject a stale stop and verify their separate histories and approval gates. Revoke a Device mid-stream and deny further reads without cancelling work.
+- **Server and grants** — extend the remote HTTP, Host, Web and Tailscale tests. Assert zero cancellation calls on stop or transport loss. Race renewal with revocation. Simulate an unreadable grant store, restore it and distinguish renewed, revoked and expired grants. Verify scoped cleanup within the declared bound. Check rollback and cancellation of maintenance.
+- **Managed panes** — race reserve, spawn and bind with Runtime exit. Interrupt the TUI stream while resizing and verify attach-only recovery with one writer. Lose or delay an exit past a new attempt. Confirm exact cleanup and checkout retention. Block competing launches and maintenance after Daemon death with an unresolved child.
+- **Remote Conversations** — extend [Runtime coverage][fleet-conv-tests] and `tests/conversations.test.ts`. Lose a first receipt and race duplicate sends. Verify one input and zero Runs. Reject changed content. Reuse the same client ID across two grants without collision and across renewal without duplication. Race local and remote sends. Link two Runs, lose the delegation response and reject stale stops.
+- **Remote authority** — attempt a chat-only send to a local auto-approved Session. Require enforced restrictions or rejection before enqueue. Race revocation with claim, submission and a tool prompt. Verify no unauthorized launch, replay, approval or cancellation of submitted work. Reject an old prompt after a new Turn.
+- **Passive views** — keep history, subscriptions and shell polling open through Agent maintenance and Runtime retirement. Confirm no Agent lock, wake, read advancement or automatic timer reconnection. Hide unauthorized result cards. Retry failed report delivery without another execution.
 - **Independent shells** — with only terminal access and no agent login, list, create, attach and stop two shells. The [orchestration database][fleet-store] stays absent on a fresh profile. A first chat afterwards works normally. Confirm the terminal API cannot target a native pane and chat access cannot open a shell.
 - **Multi-host browser** — use three HTTPS origins. Test allowed and denied preflight, actual requests, pairing, event streams and expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. With colliding Device, Conversation, Run and terminal IDs, prove that credentials, drafts, receipts and keystrokes for B never reach C.
 - **End to end** — load the page on A. With no A-to-B, A-to-C or B-to-C connectivity, create two shells on B alongside an agent. Switch to C with a colliding terminal label and delay B’s response. Verify input, output and drafts remain scoped. Disconnect B, keep using C, reconnect B and verify the original children. Revoke B and confirm A and C are unaffected. Take A offline and exercise C from the loaded page. Check reload behavior separately.
 
 Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [current CLI guide][fleet-remote] for deployed behavior.
 
-[fleet-remote]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/docs/remote.md
-[fleet-design]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/docs/design.md
-[fleet-agents]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/AGENTS.md
-[fleet-devices]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/devices.ts
-[fleet-control]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/control.ts
-[fleet-server]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/server.ts
-[fleet-actions]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/access.ts
-[fleet-host]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/host.ts
-[fleet-shell]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/terminal.ts
-[fleet-pane]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/terminal/host.ts
-[fleet-pty]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/terminal/pty.ts
-[fleet-observe]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/methods/runs/observe.ts
-[fleet-remote-rpc]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/methods/runs/remote.ts
-[fleet-session]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/methods/sessions.ts
+[fleet-remote]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/docs/remote.md
+[fleet-design]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/docs/design.md
+[fleet-agents]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/AGENTS.md
+[fleet-devices]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/devices.ts
+[fleet-control]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/control.ts
+[fleet-server]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/server.ts
+[fleet-actions]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/access.ts
+[fleet-host]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/host.ts
+[fleet-shell]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/terminal.ts
+[fleet-pane]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/terminal/host.ts
+[fleet-pty]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/terminal/pty.ts
+[fleet-observe]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/methods/runs/observe.ts
+[fleet-remote-rpc]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/methods/runs/remote.ts
+[fleet-session]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/methods/sessions.ts
 [orca-mobile-host]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/mobile/src/host-catalog/host-profile.ts
 [orca-mobile-store]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/mobile/src/host-catalog/host-store.ts
 [orca-instance]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/runtime/host-instance-identity.ts
@@ -444,55 +489,63 @@ Follow the project checks for each implementation change. This proposal makes no
 [orca-input]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/runtime/rpc/methods/terminal/terminal-input-sequence-ledger.ts
 [omt-holder]: https://github.com/oh-my-term/oh-my-term/blob/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd/docs/guides/omtc-holder.md
 [omt-pool]: https://github.com/oh-my-term/oh-my-term/blob/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd/crates/omtn-desktop/src/device_pool.rs
-[fleet-workbench]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/web/workbench.js
-[fleet-maintenance]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/maintenance.ts
-[fleet-supervisor]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/supervisor.ts
-[fleet-jobs]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/methods/jobs.ts
-[fleet-router]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/methods/routing.ts
-[fleet-rpc]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/protocol.ts
-[fleet-runtime]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/server.ts
-[fleet-endpoint]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/endpoint.ts
-[fleet-start]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/jobs/scheduler.ts
-[fleet-store]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/store/db/orchestration-connection.ts
-[fleet-glossary]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/docs/glossary.md
+[fleet-workbench]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/web/workbench.js
+[fleet-maintenance]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/maintenance.ts
+[fleet-supervisor]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/supervisor.ts
+[fleet-jobs]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/methods/jobs.ts
+[fleet-router]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/methods/routing.ts
+[fleet-rpc]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/protocol.ts
+[fleet-runtime]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/server.ts
+[fleet-endpoint]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/endpoint.ts
+[fleet-start]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/jobs/scheduler.ts
+[fleet-store]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/store/db/orchestration-connection.ts
+[fleet-glossary]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/docs/glossary.md
 [orca-pty]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/runtime/terminal/lifecycle/pty-registry-part.ts
 [orca-launch]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/runtime/rpc/methods/terminal/terminal-lifecycle-methods.ts
 [orca-list]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/runtime/rpc/methods/terminal/terminal-query-methods.ts
 [orca-daemon]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/daemon/terminal-host/terminal-host.ts
 [orca-supervision]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/orcad/daemon/orcad-daemon-supervision.ts
-[fleet-hold]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/jobs/hold.ts
+[fleet-hold]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/jobs/hold.ts
 [orca-create-attach]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/daemon/terminal-host/terminal-host-session-create.ts
 [orca-attachments]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/daemon/server/daemon-session-attachments.ts
-[fleet-attach]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/orchestration/attach.ts
-[fleet-writers]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/orchestration/session.ts
-[fleet-alive]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/agents/agents.ts
-[fleet-panes]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/tui/panes.ts
-[fleet-lock]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/agent-access.ts
-[fleet-updater]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/agents.ts
-[fleet-stdio]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/session.ts
-[fleet-env]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/agents/stream.ts
+[fleet-attach]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/orchestration/attach.ts
+[fleet-writers]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/orchestration/session.ts
+[fleet-alive]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/agents/agents.ts
+[fleet-panes]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/tui/panes.ts
+[fleet-lock]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/agent-access.ts
+[fleet-updater]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/agents.ts
+[fleet-stdio]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/session.ts
+[fleet-env]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/agents/stream.ts
 [orca-web]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts
 [orca-multi]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/mobile/src/transport/connection/use-all-host-clients.ts
-[fleet-tailscale]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/tailscale.ts
-[fleet-app]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/web/app.js
+[fleet-tailscale]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/tailscale.ts
+[fleet-app]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/web/app.js
 [omt-devices]: https://github.com/oh-my-term/oh-my-term/blob/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd/web/src/js/sessions.js
 [omt-direct]: https://github.com/oh-my-term/oh-my-term/blob/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd/docs/deploy-omtc.md
-[fleet-inbox]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/remote/web/inbox.js
-[fleet-web-tests]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/tests/remote-web.test.ts
+[fleet-inbox]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/web/inbox.js
+[fleet-web-tests]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/tests/remote-web.test.ts
 [orca-bridge]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/mobile/src/transport/connection/client-context.web.tsx
 [orca-keychain]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/mobile/src/host-credentials/pairing-keychain.ts
 [orca-mobile-build]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs
-[fleet-cli]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/cli/help.ts
-[fleet-cli-main]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/cli/main.ts
+[fleet-cli]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/cli/help.ts
+[fleet-cli-main]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/cli/main.ts
 [orca-cli-serve]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/cli/specs/serve.ts
 [orca-cli-pair]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/cli/specs/pair.ts
-[fleet-conv-args]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/arguments.ts
-[fleet-conv-method]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/runtime/rpc/methods/conversation.ts
-[fleet-conv-store]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/store/db/conversations.ts
-[fleet-conv-rfc]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/docs/rfcs/0002-conversations.md
-[fleet-conv-tests]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/tests/conversation-runtime.test.ts
-[fleet-code]: https://github.com/gtchaos/coding-fleet/blob/9acec2de6b3d4322032ef90948cb4ac82a11f22a/src/orchestration/remote-code.ts
+[fleet-conv-args]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/arguments.ts
+[fleet-conv-method]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/methods/conversation.ts
+[fleet-conv-store]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/store/db/conversations.ts
+[fleet-conv-rfc]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/docs/rfcs/0002-conversations.md
+[fleet-conv-tests]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/tests/conversation-runtime.test.ts
+[fleet-code]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/orchestration/remote-code.ts
 [orca-web-client]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/renderer/src/web/runtime/client/web-runtime-client.ts
 [orca-mobile-client]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/mobile/src/transport/rpc/direct-rpc-client.ts
 [orca-contract]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/shared/rpc-contract/rpc-typed-call.ts
 [orca-env]: https://github.com/stablyai/orca/blob/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20/src/main/runtime/environments/connections/runtime-environment-request-connections.ts
+[fleet-projects]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/remote/projects.ts
+[fleet-leader]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/orchestration/leader.ts
+[fleet-schema]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/store/db/schema/create-conversation-tables-sql.ts
+[fleet-reports]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/store/db/automation-reports.ts
+[fleet-timers]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/jobs/automations.ts
+[fleet-run-store]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/store/db/runs/run-store.ts
+[fleet-conv-host]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/orchestration/conversation.ts
+[fleet-conv-client]: https://github.com/gtchaos/coding-fleet/blob/e87f46b69617af82b9ed8543d326ddceffa8cf75/src/runtime/rpc/conversation.ts
