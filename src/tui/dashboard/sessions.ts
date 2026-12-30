@@ -1,5 +1,5 @@
 import type { Fields, Tool, AuthState } from '../../types.ts'
-import { attachMode } from '../../orchestration/attach.ts'
+import { attachMode } from '../../runtime/orchestration/attach.ts'
 import { attach } from '../../runtime/rpc/session.ts'
 import { clean } from '../format.ts'
 import { accountStatus, authenticate } from '../../agents/auth.ts'

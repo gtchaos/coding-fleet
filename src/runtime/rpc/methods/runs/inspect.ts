@@ -10,7 +10,7 @@ import {
   recent,
   record,
   recordedUsage,
-} from '../../../../orchestration/logs.ts'
+} from '../../../orchestration/logs.ts'
 import { changedRun } from '../../../../store/db/runs/activity.ts'
 import { read, selectRuns, task } from '../../../../store/store.ts'
 import { listRuns } from '../worker/dispatch.ts'
@@ -131,8 +131,8 @@ export async function inspect(
       const audit = loadRun(dir, 'none').state.audits.at(-1)
       need(audit?.state === 'running' && audit.id === turn, 'Stale reviewer')
     } else {
-      const { actor } = await import('../../../../orchestration/protocol.ts')
-      const { callers } = await import('../../../../orchestration/caller.ts')
+      const { actor } = await import('../../../orchestration/protocol.ts')
+      const { callers } = await import('../../../orchestration/caller.ts')
       const { state } = loadRun(dir, 'none')
       callers.run({ role, turn }, () => actor(state))
     }
@@ -175,12 +175,12 @@ export async function inspect(
       }
     }
     case 'session': {
-      const { attachMode } = await import('../../../../orchestration/attach.ts')
+      const { attachMode } = await import('../../../orchestration/attach.ts')
       return attachMode(loadRun(dir, 'none').state, name!)
     }
     case 'diff': {
       need(text(name), 'Missing task')
-      const { diff } = await import('../../../../orchestration/workers.ts')
+      const { diff } = await import('../../../orchestration/workers.ts')
       return diff(dir, name)
     }
     case 'logs':

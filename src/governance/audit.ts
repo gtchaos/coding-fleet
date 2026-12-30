@@ -1,5 +1,5 @@
 import { requirePlan } from '../store/workspace.ts'
-import type { Background } from '../orchestration/protocol.ts'
+import type { Background } from '../runtime/orchestration/protocol.ts'
 import type { Launched, AcpOptions, Task, Fields, Audit, CheckRecord, Isolated, Run, PlannedRun } from '../types.ts'
 import { designInput, instructions, nativeBrief, reviewGoals } from './brief.ts'
 import { isDeepStrictEqual } from 'node:util'

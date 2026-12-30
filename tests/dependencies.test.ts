@@ -6,7 +6,7 @@ import ts from 'typescript'
 
 test('shared code is portable and Runtime reads grants without the remote transport', () => {
   const violations: string[] = []
-  for (const file of globSync('src/{runtime,orchestration,store,shared}/**/*.ts')) {
+  for (const file of globSync('src/{runtime,store,shared}/**/*.ts')) {
     // Include type imports, re-exports and literal dynamic imports.
     const { importedFiles } = ts.preProcessFile(readFileSync(file, 'utf8'), true, true)
     for (const { fileName } of importedFiles) {

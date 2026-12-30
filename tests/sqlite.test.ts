@@ -16,7 +16,15 @@ import {
 } from '../src/store/db/orchestration-connection.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
 import { runLifecycleWriteTransaction } from '../src/store/db/lifecycle-transition.ts'
-import { post, reserve, transferMail, confirm, inbox, ack, readDelivery } from '../src/orchestration/protocol.ts'
+import {
+  post,
+  reserve,
+  transferMail,
+  confirm,
+  inbox,
+  ack,
+  readDelivery,
+} from '../src/runtime/orchestration/protocol.ts'
 
 function create(home: string, name = 'demo') {
   const dir = path.join(home, name)
@@ -320,7 +328,7 @@ test('a rejected launch leaves its name free for retry', (t) => {
 })
 
 test('a retry reads the indexed receipt without replaying effects or updating the Run', async (t) => {
-  const { send } = await import('../src/orchestration/leader.ts')
+  const { send } = await import('../src/runtime/orchestration/leader.ts')
   const dir = create(repo(t).tmp)
   const args = { key: 'one', payload: '{"grant":true}', priority: 'urgent', threadId: 'issue-7' }
   const original = send(dir, 'api', 'run', args)

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
-import { participantUsage } from '../src/orchestration/logs.ts'
+import { participantUsage } from '../src/runtime/orchestration/logs.ts'
 import { execute } from '../src/agents/agents.ts'
 import { repo, task, cli, until } from './helpers.ts'
 

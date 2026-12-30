@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { readManaged, repo, sid, cli, task, until } from './helpers.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { route } from '../src/agents/agents.ts'
-import { chatSendLeader, wake } from '../src/orchestration/leader.ts'
-import { control, launch } from '../src/orchestration/workers.ts'
+import { chatSendLeader, wake } from '../src/runtime/orchestration/leader.ts'
+import { control, launch } from '../src/runtime/orchestration/workers.ts'
 import { managedLeader, edit, read } from '../src/store/store.ts'
 
 const other = '87654321-4321-4321-4321-cba987654321'
-const host = fileURLToPath(new URL('../src/orchestration/leader-host.ts', import.meta.url))
+const host = fileURLToPath(new URL('../src/runtime/orchestration/leader-host.ts', import.meta.url))
 const running = (pid: number) => {
   try {
     process.kill(pid, 0)

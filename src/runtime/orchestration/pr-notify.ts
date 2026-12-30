@@ -1,11 +1,11 @@
-import { exited, stopRequested } from '../agents/agents.ts'
-import type { Fields } from '../types.ts'
-import { need, text } from '../governance/git.ts'
-import { beginDelivery, finishDelivery } from '../store/notifications.ts'
-import { prepareGroup, validAlias } from '../integrations/pr-message.ts'
+import { exited, stopRequested } from '../../agents/agents.ts'
+import type { Fields } from '../../types.ts'
+import { need, text } from '../../governance/git.ts'
+import { beginDelivery, finishDelivery } from '../../store/notifications.ts'
+import { prepareGroup, validAlias } from '../../integrations/pr-message.ts'
 import { prepareLocalNotice } from './notify.ts'
-import { github } from '../integrations/github.ts'
-import { read } from '../store/store.ts'
+import { github } from '../../integrations/github.ts'
+import { read } from '../../store/store.ts'
 import { actor, askPermission } from './protocol.ts'
 
 // An existing PR needs only a read-only lookup. Never enter the publication or merge flow.

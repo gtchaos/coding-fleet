@@ -1,14 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import type { Fields, Run, Attempt, Tool } from '../types.ts'
-import { updateUsage, type UsageHistory } from '../agents/usage.ts'
-import { adapters } from '../agents/adapters.ts'
-import { toolLabel } from '../agents/claude.ts'
-import { need } from '../governance/git.ts'
-import { loadRun } from '../store/db/runs/run-store.ts'
-import { task } from '../store/store.ts'
-import { clean } from '../tui/format.ts'
+import type { Fields, Run, Attempt, Tool } from '../../types.ts'
+import { updateUsage, type UsageHistory } from '../../agents/usage.ts'
+import { adapters } from '../../agents/adapters.ts'
+import { toolLabel } from '../../agents/claude.ts'
+import { need } from '../../governance/git.ts'
+import { loadRun } from '../../store/db/runs/run-store.ts'
+import { task } from '../../store/store.ts'
+import { clean } from '../../tui/format.ts'
 
 function logOwner(s: Run, name: string) {
   if (name === 'review') {

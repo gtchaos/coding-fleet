@@ -7,7 +7,7 @@ Coding Fleet is a terminal workspace for native coding agents. Treat Fleet as a 
 - **TUI First.** Design everyday workflows around conversation, slash commands and discoverable shortcuts in `src/tui`. A simple question should get one direct reply. Keep routine receipts quiet, show progress separately and surface decisions, failures and uncertain delivery. Keep ordinary messages and recovery in the Conversation. Start a Run for explicit managed work.
 - **CLI Internal.** Treat subcommands primarily as a protocol for agents, automation, diagnostics and recovery. Prefer exposing an existing runtime action in the TUI over adding a parallel user workflow. Preserve existing commands, flags, exit codes and machine-readable output. Any deprecation needs an explicit migration plan.
 - **Native Agent First.** Let the selected agent own reasoning, tool selection and execution, context management and model retries. Keep adapters in `src/agents` focused on process and session control, protocol translation, permission requests and usage events.
-- **Runtime Independent.** Keep rendering and input in the TUI. Put turn ownership, message delivery, wake-ups, recovery and state transitions in `src/orchestration` and `src/store`. Share lifecycle rules across live and background execution while keeping transport differences explicit. Closing the dashboard must preserve active work. Interrupting it is a separate user action.
+- **Runtime Independent.** Keep rendering and input in the TUI. Put turn ownership, message delivery, wake-ups, recovery and state transitions in `src/runtime/orchestration` and `src/store`. Share lifecycle rules across live and background execution while keeping transport differences explicit. Closing the dashboard must preserve active work. Interrupting it is a separate user action.
 
 ## Where a change belongs
 
@@ -16,8 +16,8 @@ Coding Fleet is a terminal workspace for native coding agents. Treat Fleet as a 
 | TUI (`src/tui`) | Translate keystrokes and slash commands into actions. Render snapshots and events. Keep drafts, selection and scrolling local. Give a new dashboard behavior to the part in `src/tui/dashboard` that owns it and keep `dashboard.ts` to assembly and drawing. Share state through `DashboardState` only when several parts need it. |
 | Native terminals (`src/terminal`) | Own the PTY, socket and screen. Keep pane selection and layout in `src/tui`. |
 | CLI (`bin/fleet.ts`, `src/cli`) | Parse flags, validate command syntax and format text, JSON and exit codes for callers. |
-| Shared runtime (`src/orchestration`, `src/store`) | Own business validation, state transitions, persistence, retries, wake-up policy and message delivery. |
-| Governance (`src/governance`, `src/orchestration/delivery.ts`) | Enforce authorization and evidence requirements regardless of entry point. |
+| Shared runtime (`src/runtime/orchestration`, `src/store`) | Own business validation, state transitions, persistence, retries, wake-up policy and message delivery. |
+| Governance (`src/governance`, `src/runtime/orchestration/delivery.ts`) | Enforce authorization and evidence requirements regardless of entry point. |
 
 For a new action, find the existing runtime operation first. Put any missing business rule there once. Give each entry point only the input and output it needs. Avoid parsing another interface's display text or adding a second implementation for a shortcut.
 
@@ -62,7 +62,7 @@ Keep three independent visual cues, following the [Codex CLI thread colors](http
 
 Use Orca's [agent-facing message views](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-agent-views.ts) and [mailbox handlers](https://github.com/stablyai/orca/blob/87e1f0d1c3faea1b35e62f95cb996bf62764d0e0/src/cli/orchestration/messages/message-inbox-handlers.ts) as design references. Preserve Fleet's local protocol and existing callers.
 
-- Keep delivery policy and agent-facing fields in [protocol.ts](src/orchestration/protocol.ts). Keep history inspectable. Give agents only the fields needed for the event. Preserve native brief IDs and their explicit acknowledgment flow.
+- Keep delivery policy and agent-facing fields in [protocol.ts](src/runtime/orchestration/protocol.ts). Keep history inspectable. Give agents only the fields needed for the event. Preserve native brief IDs and their explicit acknowledgment flow.
 - Derive identity, routing, receipt actions and outcomes from runtime state. Keep sender content separate. A message cannot authorize publication or satisfy a delivery gate.
 - Use passive notes for progress, messages for instructions, correlated questions and replies for answers, and gates for human decisions. Preserve identity on retries. A worker's turn cannot pass while a message addressed to it is unread. Test duplicates, interrupted turns, stale attempts and re-delivery before changing these semantics.
 
@@ -72,7 +72,7 @@ Keep [role instructions](skills/fleet/references/roles.md) short. State outcomes
 
 **Developer owns implementation and self-testing. Independent review is mandatory for delivery. Dedicated verification agents are optional and task-driven.** Give a developer the code and the tests of its change in one worktree, with the project's setup and check commands. Never add a testing agent by default. Run pinned commands as the project's programs, without an agent's Fleet identity.
 
-Keep delivery checks in `src/governance` and `src/orchestration/delivery.ts`. Verify the exact commit, audit evidence and publication authorization on every Fleet publication path. A successful agent response or a UI confirmation alone cannot establish that checks passed.
+Keep delivery checks in `src/governance` and `src/runtime/orchestration/delivery.ts`. Verify the exact commit, audit evidence and publication authorization on every Fleet publication path. A successful agent response or a UI confirmation alone cannot establish that checks passed.
 
 Prefer deleting duplicate logic and reusing existing modules before adding abstractions or dependencies. Consult [Orca](https://github.com/stablyai/orca) for interaction and runtime design and adapt useful patterns to the terminal.
 

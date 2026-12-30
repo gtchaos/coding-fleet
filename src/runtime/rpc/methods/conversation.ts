@@ -10,8 +10,8 @@ import { stateAccess } from '../../../agents/doctor.ts'
 import { vendorList } from '../../../agents/agents.ts'
 import { adapters } from '../../../agents/adapters.ts'
 import { need, text } from '../../../governance/git.ts'
-import { savedRoute } from '../../../orchestration/conversation.ts'
-import { type ConversationEvent, otherStorage, type TurnEnd } from '../../../orchestration/conversation-host.ts'
+import { savedRoute } from '../../orchestration/conversation.ts'
+import { type ConversationEvent, otherStorage, type TurnEnd } from '../../orchestration/conversation-host.ts'
 import {
   answersPermission,
   applyUpdate,
@@ -19,7 +19,7 @@ import {
   type LiveStreamState,
   restingStream,
   type StreamUpdate,
-} from '../../../orchestration/live-stream.ts'
+} from '../../orchestration/live-stream.ts'
 import { conversations } from '../../../store/db/conversations.ts'
 import path from 'node:path'
 import { withWriteSlot } from '../../../store/lock.ts'
@@ -28,7 +28,7 @@ import { requireProject, workspaceHead, workspace } from '../../../store/workspa
 import { hostSchedule, online, stopSchedule } from '../../jobs/automations.ts'
 import { randomUUID } from 'node:crypto'
 import { ensureWake } from '../../jobs/wake.ts'
-import { launchWork, checkWorkspace } from '../../../orchestration/automation.ts'
+import { launchWork, checkWorkspace } from '../../orchestration/automation.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
@@ -92,7 +92,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   // Keep the original caller environment for a successor after a host crash.
   const hostEnv = cache ? { ...env, NODE_COMPILE_CACHE: cache } : env
   if (cache) args.push('--runtime-compile-cache')
-  const child = startHost('./orchestration/conversation-host', root, hostEnv, args)
+  const child = startHost('./runtime/orchestration/conversation-host', root, hostEnv, args)
   const hosted: Hosted = {
     child,
     ready: false,
@@ -314,7 +314,7 @@ export async function conversationRequest(
       need(saved.route, 'Unknown agent')
       const agent = savedRoute(saved.route)
       need(agent.tool !== 'native' && Object.hasOwn(adapters, agent.tool), 'Unknown agent')
-      const { startWork, followWork } = await import('../../../orchestration/leader.ts')
+      const { startWork, followWork } = await import('../../orchestration/leader.ts')
       if (a.op === 'followWork') {
         const { name } = store.follow(a.conversation, a.run, a.request)
         const dir = path.join(ws.home, id(name))

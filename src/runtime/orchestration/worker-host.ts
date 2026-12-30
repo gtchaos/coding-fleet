@@ -1,16 +1,16 @@
 // The native host owns the request. A dashboard disconnect cannot strand an
 // accepted assignment between the database commit and launch.
-import { binding } from '../store/db/runs/binding.ts'
+import { binding } from '../../store/db/runs/binding.ts'
 import { once } from 'node:events'
-import { cleanEnv } from '../agents/stream.ts'
+import { cleanEnv } from '../../agents/stream.ts'
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { dispatchedAttempt } from './dispatch.ts'
 import { listen } from './notify.ts'
-import { locked, read } from '../store/store.ts'
-import { waitPatiently } from '../store/lock.ts'
-import { attachRuntime, callRuntime, UncertainDelivery } from '../runtime/rpc/client.ts'
-import type { WorkerLaunch } from '../runtime/rpc/protocol.ts'
+import { locked, read } from '../../store/store.ts'
+import { waitPatiently } from '../../store/lock.ts'
+import { attachRuntime, callRuntime, UncertainDelivery } from '../rpc/client.ts'
+import type { WorkerLaunch } from '../rpc/protocol.ts'
 
 function notify(
   reply: { started: true; task: string; pid: number; id: string } | { error: string; uncertain: boolean },

@@ -430,7 +430,7 @@ export interface Run extends Partial<RunPlan> {
     linked?: true
     automation?: { id: string; active: boolean; publication?: WorkPublication }
   }
-  project?: import('./orchestration/project.ts').ProjectTask
+  project?: import('./runtime/orchestration/project.ts').ProjectTask
   remoteTeam?: string
 
   // Startup policy belongs to the user who started the Run.

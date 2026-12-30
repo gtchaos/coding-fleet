@@ -9,7 +9,7 @@ import { need, verify } from '../governance/git.ts'
 import type { view, summaries } from '../store/view.ts'
 import type { deliveryReport } from '../store/report.ts'
 import type { Diagnosis } from '../agents/doctor.ts'
-import type { attachMode, newFork } from '../orchestration/attach.ts'
+import type { attachMode, newFork } from '../runtime/orchestration/attach.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
 
 import type { parseCommand } from '../cli/help.ts'

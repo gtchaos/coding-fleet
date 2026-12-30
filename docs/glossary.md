@@ -16,21 +16,21 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | Run | Managed work on one objective with its own leader, execution policy, mailbox, tasks, reviews and outcome. A Run has a global ID and a short name that `--run NAME` selects within a project. | [`Run`](../src/types.ts), table `runs` |
 | Leader | The agent that plans a Run and coordinates its workers. A Run has at most one. | [`Leader`](../src/types.ts) |
 | Task | One unit of delegated work, with its own assignment, worktree and attempts. | [`Task`](../src/types.ts), table `tasks` |
-| Worker | The agent assigned to a task. | [`workers.ts`](../src/orchestration/workers.ts) |
+| Worker | The agent assigned to a task. | [`workers.ts`](../src/runtime/orchestration/workers.ts) |
 | Attempt | One execution by one agent: a worker's try at a task, one turn of the leader or one review. It records how the agent was started, which session it used and how it ended. | [`Attempt`](../src/types.ts), table `worker_dispatches` for workers |
-| Turn | One agent execution in a Conversation or Run. A Run leader's turn is an attempt. | [Conversation controller](../src/orchestration/conversation.ts), [leader](../src/orchestration/leader.ts) |
-| Dispatch | Starting an attempt at a task. The job process first reserves the task, and the reservation's ID becomes the attempt's ID once the agent starts. A start that fails leaves a `dispatch_failed` message and no attempt. | [`dispatch.ts`](../src/orchestration/dispatch.ts), table `task_claims` |
-| Session | Native context for a Conversation or assignment, identified by tool, storage scope and session ID. Only one process writes at a time. Each managed assignment starts fresh. | [`session.ts`](../src/orchestration/session.ts) |
+| Turn | One agent execution in a Conversation or Run. A Run leader's turn is an attempt. | [Conversation controller](../src/runtime/orchestration/conversation.ts), [leader](../src/runtime/orchestration/leader.ts) |
+| Dispatch | Starting an attempt at a task. The job process first reserves the task, and the reservation's ID becomes the attempt's ID once the agent starts. A start that fails leaves a `dispatch_failed` message and no attempt. | [`dispatch.ts`](../src/runtime/orchestration/dispatch.ts), table `task_claims` |
+| Session | Native context for a Conversation or assignment, identified by tool, storage scope and session ID. Only one process writes at a time. Each managed assignment starts fresh. | [`session.ts`](../src/runtime/orchestration/session.ts) |
 | Verification | One run of the project's required checks against a task's commit. | [`CheckRecord`](../src/types.ts) |
 | Audit | One independent review of a commit, or of a design before implementation: its checks, the reviewer's attempt and the verdict. | [`Audit`](../src/types.ts) |
-| Gate | A decision that waits for a person. A message cannot satisfy one. | [`protocol.ts`](../src/orchestration/protocol.ts) |
+| Gate | A decision that waits for a person. A message cannot satisfy one. | [`protocol.ts`](../src/runtime/orchestration/protocol.ts) |
 
 ## Places
 
 | Word | Meaning | Defined in |
 | --- | --- | --- |
 | Workspace | The folder Fleet was opened in: a Git repository or a plain folder. Its Runs are listed together. | [`workspace.ts`](../src/store/workspace.ts) |
-| Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/orchestration/workers.ts) |
+| Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/runtime/orchestration/workers.ts) |
 | Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
 ## States

@@ -9,10 +9,16 @@ import { repo, sid, task, until } from './helpers.ts'
 import type { Fields, Run, Attempt } from '../src/types.ts'
 import { stalled } from '../src/agents/agents.ts'
 import { classifyFailure } from '../src/agents/stream.ts'
-import { callers } from '../src/orchestration/caller.ts'
-import { connectLeader } from '../src/orchestration/leader-host.ts'
-import { dispatch, failStart } from '../src/orchestration/dispatch.ts'
-import { continueLostLeader, chatSendLeader, finishLeaderTurn, reply, send } from '../src/orchestration/leader.ts'
+import { callers } from '../src/runtime/orchestration/caller.ts'
+import { connectLeader } from '../src/runtime/orchestration/leader-host.ts'
+import { dispatch, failStart } from '../src/runtime/orchestration/dispatch.ts'
+import {
+  continueLostLeader,
+  chatSendLeader,
+  finishLeaderTurn,
+  reply,
+  send,
+} from '../src/runtime/orchestration/leader.ts'
 import {
   failedDispatch,
   inbox,
@@ -22,8 +28,8 @@ import {
   reserve,
   resting,
   waiting,
-} from '../src/orchestration/protocol.ts'
-import { control, finishWorker } from '../src/orchestration/workers.ts'
+} from '../src/runtime/orchestration/protocol.ts'
+import { control, finishWorker } from '../src/runtime/orchestration/workers.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import { acquire } from '../src/store/lock.ts'

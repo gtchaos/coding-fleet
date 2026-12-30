@@ -1,5 +1,5 @@
 import { need } from '../../governance/git.ts'
-import type { Assignment } from '../../orchestration/dispatch.ts'
+import type { Assignment } from '../orchestration/dispatch.ts'
 import type { RuntimeArgs, OperationArgs, EncodedImage, MailboxArgs, Notice } from './arguments.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { LeaderResult, WorkerResult } from './completion.ts'

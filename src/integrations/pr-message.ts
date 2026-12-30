@@ -1,6 +1,6 @@
 import { postWebhook } from './webhook.ts'
 import { savedChannel } from '../store/notifications.ts'
-import { channels } from '../orchestration/channels.ts'
+import { channels } from '../runtime/orchestration/channels.ts'
 
 // Only validated member IDs can generate mentions. Keep credentials and bot replies out of Run state.
 const bots: Record<string, { hook: RegExp; id: RegExp; mention?: (id: string) => string }> = {

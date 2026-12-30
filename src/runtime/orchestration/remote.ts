@@ -1,5 +1,5 @@
-import { attached, stopRequested, supervised } from '../agents/agents.ts'
-import type { Fields, Attempt } from '../types.ts'
+import { attached, stopRequested, supervised } from '../../agents/agents.ts'
+import type { Fields, Attempt } from '../../types.ts'
 
 // A phone can queue to the current session, never start a ready worker or
 // turn a stopped session back into a runnable one.

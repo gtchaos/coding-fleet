@@ -47,9 +47,9 @@ if (parentPort && workerData?.usage) {
 } else if (parentPort && workerData?.request) {
   try {
     const { binding } = await import('../../../../store/db/runs/binding.ts')
-    const { callers } = await import('../../../../orchestration/caller.ts')
-    const { dispatch, failStart } = await import('../../../../orchestration/dispatch.ts')
-    const { control, finishWorker } = await import('../../../../orchestration/workers.ts')
+    const { callers } = await import('../../../orchestration/caller.ts')
+    const { dispatch, failStart } = await import('../../../orchestration/dispatch.ts')
+    const { control, finishWorker } = await import('../../../orchestration/workers.ts')
     const { captureNotice } = await import('../messaging/mailbox.ts')
     const { images } = await import('../../protocol.ts')
     const { dir, request: req }: { dir: string; request: WorkerRequest } = workerData

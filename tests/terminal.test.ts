@@ -1009,7 +1009,7 @@ test('/resume scopes Up and Ctrl+R to the open run and quitting never reprints r
 })
 
 test('liveActivity extracts sanitized progress steps from active logs without leaking output', async (t) => {
-  const { liveActivity } = await import('../src/orchestration/logs.ts')
+  const { liveActivity } = await import('../src/runtime/orchestration/logs.ts')
   const r = repo(t)
   const log = path.join(r.tmp, 'live.log')
   fs.writeFileSync(
@@ -1055,7 +1055,7 @@ test('liveActivity extracts sanitized progress steps from active logs without le
 })
 
 test('a Claude tool call is listed once with what it works on', async (t) => {
-  const { liveActivity } = await import('../src/orchestration/logs.ts')
+  const { liveActivity } = await import('../src/runtime/orchestration/logs.ts')
   const r = repo(t),
     log = path.join(r.tmp, 'live.log')
   const use = (name: string, input: object) =>
@@ -1184,7 +1184,7 @@ test('a finished turn leaves what it did where it began, folded until asked for'
   )
 
   // A turn's log is read whole, however long, and what is added to it later is read without starting over.
-  const { record, liveActivity } = await import('../src/orchestration/logs.ts')
+  const { record, liveActivity } = await import('../src/runtime/orchestration/logs.ts')
   const r = repo(t),
     log = path.join(r.tmp, 'turn.log'),
     run = { id: 'r1', log, agent: { tool: 'codex' }, startedAt: new Date(Date.now() - 90000).toISOString() } as any
@@ -1648,7 +1648,7 @@ test('your own message stands on a shade of the terminal background, once the te
 })
 
 test('Claude keeps parallel calls in order, including across an unfinished log line', async (t) => {
-  const { record } = await import('../src/orchestration/logs.ts')
+  const { record } = await import('../src/runtime/orchestration/logs.ts')
   const log = path.join(repo(t).tmp, 'parallel.log'),
     run = { log } as any
   const content = ['a', 'b'].map((id) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: 'src/' + id } }))
@@ -1659,7 +1659,7 @@ test('Claude keeps parallel calls in order, including across an unfinished log l
 })
 
 test('identical commands count per invocation, even when the live call is replayed', async (t) => {
-  const { record } = await import('../src/orchestration/logs.ts')
+  const { record } = await import('../src/runtime/orchestration/logs.ts')
   const log = path.join(repo(t).tmp, 'repeat.log'),
     run = { log } as any
   const start = (id?: string) => ({
@@ -1677,7 +1677,7 @@ test('identical commands count per invocation, even when the live call is replay
 })
 
 test('tool results follow their IDs out of order and never echo arbitrary output', async (t) => {
-  const { record } = await import('../src/orchestration/logs.ts')
+  const { record } = await import('../src/runtime/orchestration/logs.ts')
   const log = path.join(repo(t).tmp, 'results.log'),
     run = { log } as any
   const content = ['a', 'b'].map((id) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } }))
@@ -1720,7 +1720,7 @@ test('tool results follow their IDs out of order and never echo arbitrary output
 })
 
 test('live token snapshots include Claude cache reads and replace cumulative deltas', async (t) => {
-  const { activity } = await import('../src/orchestration/logs.ts')
+  const { activity } = await import('../src/runtime/orchestration/logs.ts')
   const { tokenLabel } = await import('../src/tui/format.ts')
   const log = path.join(repo(t).tmp, 'usage.log'),
     run = { log } as any
@@ -1755,7 +1755,7 @@ test('live token snapshots include Claude cache reads and replace cumulative del
 })
 
 test('Pi message usage accumulates once and Codex session snapshots replace previous totals', async (t) => {
-  const { recordedUsage } = await import('../src/orchestration/logs.ts')
+  const { recordedUsage } = await import('../src/runtime/orchestration/logs.ts')
   const { tokenLabel } = await import('../src/tui/format.ts')
   const log = path.join(repo(t).tmp, 'usage.log'),
     run = { log, state: 'running' } as any
@@ -1785,7 +1785,7 @@ test('Pi message usage accumulates once and Codex session snapshots replace prev
 
 test('/usage shows only native account windows, context and usage for each participant', async (t) => {
   const { usageView } = await import('../src/tui/usage.ts')
-  const { participantUsage } = await import('../src/orchestration/logs.ts')
+  const { participantUsage } = await import('../src/runtime/orchestration/logs.ts')
   const render = (rows: typeof participants, at = now) =>
     stripVTControlCharacters(
       usageView(

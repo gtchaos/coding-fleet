@@ -1,7 +1,7 @@
 import type { conversationScreen } from './conversations.ts'
 import type { Input } from '@earendil-works/pi-tui'
 import type { TokenUsage } from '../../agents/usage.ts'
-import { chatReadOnly } from '../../orchestration/leader.ts'
+import { chatReadOnly } from '../../runtime/orchestration/leader.ts'
 import type { Fields, Run, Route } from '../../types.ts'
 import type { View } from '../board.ts'
 import type { Block, Choice, Conversation } from '../chat.ts'

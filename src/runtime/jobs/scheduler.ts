@@ -9,7 +9,7 @@ import { need, text } from '../../governance/git.ts'
 import { loadRun } from '../../store/db/runs/run-store.ts'
 import { activeTurn } from '../../store/rules.ts'
 import { task } from '../../store/store.ts'
-import { unwatched } from '../../orchestration/follow-pr.ts'
+import { unwatched } from '../orchestration/follow-pr.ts'
 import { operations, type OperationRequest, type BackgroundJob } from '../rpc/protocol.ts'
 import { isRecord } from '../../types.ts'
 import { UncertainDelivery } from '../rpc/client.ts'
@@ -63,7 +63,7 @@ export async function scheduleJob(
   if (job.kind === 'wake') {
     const { leader } = loadRun(dir, 'none').state
     if (leader?.state === 'running' && stalled(leader)) {
-      const { continueLostLeader } = await import('../../orchestration/leader.ts')
+      const { continueLostLeader } = await import('../orchestration/leader.ts')
       continueLostLeader(dir)
     }
   }
@@ -77,7 +77,7 @@ export async function scheduleJob(
   }
   for (const key of turnEnv) delete env[key]
   const worker = job.kind === 'worker'
-  const entry = worker ? './orchestration/worker-host' : './runtime/jobs/host'
+  const entry = worker ? './runtime/orchestration/worker-host' : './runtime/jobs/host'
   const host = startHost(entry, root, env)
   if (job.kind === 'wake' && host.pid) {
     // We disconnect IPC as soon as submission succeeds. Track process exit

@@ -1,5 +1,5 @@
 import { savedChannel } from '../src/store/notifications.ts'
-import { configure, notificationDetails } from '../src/orchestration/notification-settings.ts'
+import { configure, notificationDetails } from '../src/runtime/orchestration/notification-settings.ts'
 import { settings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import test from 'node:test'
@@ -10,9 +10,9 @@ import { pullRequest, followPR, cli, openScreen, repo, testFolder, task, typesKe
 import { edit, read } from '../src/store/store.ts'
 import { leave, watch, watched } from '../src/store/presence.ts'
 import http from 'node:http'
-import { channels } from '../src/orchestration/channels.ts'
-import { events, listen, news } from '../src/orchestration/notify.ts'
-import { post, noteStalled } from '../src/orchestration/protocol.ts'
+import { channels } from '../src/runtime/orchestration/channels.ts'
+import { events, listen, news } from '../src/runtime/orchestration/notify.ts'
+import { post, noteStalled } from '../src/runtime/orchestration/protocol.ts'
 import { away } from '../src/tui/thread.ts'
 
 function run(t: Parameters<typeof repo>[0]) {
@@ -606,7 +606,7 @@ test('/notify configures a PR group, member and explicit test without showing ra
 test('alert history distinguishes bot rejection from uncertain delivery and keeps revoked commands stopped', async (t) => {
   const { dir } = run(t)
   const { deliveryHistory, beginDelivery } = await import('../src/store/notifications.ts')
-  const { prepareLocalNotice, deliverNotice } = await import('../src/orchestration/notify.ts')
+  const { prepareLocalNotice, deliverNotice } = await import('../src/runtime/orchestration/notify.ts')
   const server = http
     .createServer((request, response) => {
       if (request.url === '/uncertain') response.statusCode = 503
@@ -654,7 +654,7 @@ test('alert history distinguishes bot rejection from uncertain delivery and keep
 
 test('channels fan out independently, test while paused and reject stale channel actions', async (t) => {
   const r = testFolder(t)
-  const { deliverNotice } = await import('../src/orchestration/notify.ts')
+  const { deliverNotice } = await import('../src/runtime/orchestration/notify.ts')
   const { deliveryHistory } = await import('../src/store/notifications.ts')
   const hits: string[] = []
   const server = http

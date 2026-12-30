@@ -1,11 +1,11 @@
-import { actor, reportChecks, type Background } from '../../orchestration/protocol.ts'
+import { actor, reportChecks, type Background } from '../orchestration/protocol.ts'
 import { background } from './client.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
 import { activeTurn, leaderWork } from '../../store/rules.ts'
-import { claim, bind, launch, handoff, finish, cleanup } from '../../orchestration/workers.ts'
+import { claim, bind, launch, handoff, finish, cleanup } from '../orchestration/workers.ts'
 import { audit, gate, amend } from '../../governance/audit.ts'
-import { deliverNotice } from '../../orchestration/notify.ts'
+import { deliverNotice } from '../orchestration/notify.ts'
 
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
@@ -26,12 +26,12 @@ export async function perform(request: Operation, accept?: (receipt: Fields) => 
   const { op: cmd, args: a, dir } = request
   const { FLEET_ROLE: role, FLEET_TURN: turn, FLEET_RUN: run } = process.env
   if (cmd === 'remoteCode') {
-    const { remoteCode } = await loadCommand(import('../../orchestration/remote-code.ts'))
+    const { remoteCode } = await loadCommand(import('../orchestration/remote-code.ts'))
     return remoteCode(a)
   }
   if (cmd === 'notice') return deliverNotice({ event: a.event, title: a.title, body: a.body }, a.run, a.root)
   if (cmd === 'notify') {
-    const { configure, notificationDetails } = await loadCommand(import('../../orchestration/notification-settings.ts'))
+    const { configure, notificationDetails } = await loadCommand(import('../orchestration/notification-settings.ts'))
     if (a.preview) {
       need(!role, 'Only the user can change notifications')
       return notificationDetails()
@@ -62,7 +62,7 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
   const repo = cmd === 'start' || cmd === 'init' ? (a.repo ?? '.') : '.'
   if (cmd === 'start') {
     need(typeof name === 'string', 'Missing goal')
-    const { start } = await loadCommand(import('../../orchestration/leader.ts'))
+    const { start } = await loadCommand(import('../orchestration/leader.ts'))
     return start(repo, a, name)
   }
   let result: Fields
@@ -126,14 +126,14 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
   switch (cmd) {
     case 'pr': {
       if (sub === 'notify') {
-        const { requestPrHelp } = await loadCommand(import('../../orchestration/pr-notify.ts'))
+        const { requestPrHelp } = await loadCommand(import('../orchestration/pr-notify.ts'))
         return requestPrHelp(dir, name, a)
       }
       if (sub === 'follow' || sub === 'pause') {
-        const { followPR, pausePR } = await loadCommand(import('../../orchestration/follow-pr.ts'))
+        const { followPR, pausePR } = await loadCommand(import('../orchestration/follow-pr.ts'))
         return sub === 'follow' ? followPR(dir, a.retry) : pausePR(dir)
       }
-      const { delivery } = await loadCommand(import('../../orchestration/delivery.ts'))
+      const { delivery } = await loadCommand(import('../orchestration/delivery.ts'))
       return delivery(dir, sub ?? 'view', a)
     }
     case 'approve':
@@ -144,12 +144,12 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     case 'gate':
       if (a.auditId !== undefined || a.rationale !== undefined) {
         need(text(a.auditId) && text(a.rationale), 'Supply --audit-id ID and --rationale TEXT together')
-        const { explainWork } = await loadCommand(import('../../orchestration/leader.ts'))
+        const { explainWork } = await loadCommand(import('../orchestration/leader.ts'))
         explainWork(dir, a.auditId, a.rationale)
       }
       return gate(dir, a.auditId)
     case 'wake': {
-      const { wake } = await loadCommand(import('../../orchestration/leader.ts'))
+      const { wake } = await loadCommand(import('../orchestration/leader.ts'))
       return wake(dir)
     }
   }
@@ -176,14 +176,14 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
         a.agent && a.agent !== 'auto' && a.agent !== 'native' && !a.reviewer && !a['native-stopped'],
         'Select an explicit CLI leader',
       )
-    const { wake } = await loadCommand(import('../../orchestration/leader.ts'))
+    const { wake } = await loadCommand(import('../orchestration/leader.ts'))
     return wake(dir, a, cmd === 'handoff')
   }
 
   switch (cmd) {
     case 'fork':
     case 'attachTarget': {
-      const { newFork, attachTarget } = await loadCommand(import('../../orchestration/attach.ts'))
+      const { newFork, attachTarget } = await loadCommand(import('../orchestration/attach.ts'))
       return cmd === 'fork' ? newFork(read(dir), name, a.attempt) : attachTarget(read(dir), name)
     }
     case 'claim':
@@ -199,7 +199,7 @@ async function runOperation({ op: cmd, dir, name, sub, args: a }: Operation, wat
     case 'resume':
     case 'dispatch': {
       if (cmd === 'resume' || !a.dispatch) return launch(dir, name, a, cmd)
-      const { dispatchedAttempt } = await loadCommand(import('../../orchestration/dispatch.ts'))
+      const { dispatchedAttempt } = await loadCommand(import('../orchestration/dispatch.ts'))
       return dispatchedAttempt(dir, name, a)
     }
     default:

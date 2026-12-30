@@ -1,4 +1,4 @@
-import type { LiveHooks } from '../agents/stream.ts'
+import type { LiveHooks } from '../../agents/stream.ts'
 
 /** What a viewer sees of the turn an agent is running now. */
 export interface LiveStreamState {

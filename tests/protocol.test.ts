@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import path from 'node:path'
 import { edit } from '../src/store/store.ts'
-import { agentMessages, post, promptBatch } from '../src/orchestration/protocol.ts'
+import { agentMessages, post, promptBatch } from '../src/runtime/orchestration/protocol.ts'
 import { repo, task, cli, sid, until } from './helpers.ts'
 
 async function invoke(r: ReturnType<typeof repo>, ...args: string[]) {

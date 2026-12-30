@@ -8,15 +8,15 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { readManaged, repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
-import { conversationHost } from '../src/orchestration/conversation.ts'
-import { claimSession } from '../src/orchestration/session.ts'
+import { conversationHost } from '../src/runtime/orchestration/conversation.ts'
+import { claimSession } from '../src/runtime/orchestration/session.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { version } from '../src/paths.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { observe, route } from '../src/agents/agents.ts'
-import { leaderPrompt, chatSendLeader, leaderBlockReason, send, wake } from '../src/orchestration/leader.ts'
-import { connectLeader } from '../src/orchestration/leader-host.ts'
-import { control } from '../src/orchestration/workers.ts'
+import { leaderPrompt, chatSendLeader, leaderBlockReason, send, wake } from '../src/runtime/orchestration/leader.ts'
+import { connectLeader } from '../src/runtime/orchestration/leader-host.ts'
+import { control } from '../src/runtime/orchestration/workers.ts'
 import { managedLeader, edit, read } from '../src/store/store.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
@@ -610,7 +610,7 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   const receipt = host.send(first)
   const { conversation } = receipt
   host.send({ conversation, request: 'second', body: 'Next' })
-  const code = `import {conversationHost} from '${new URL('../src/orchestration/conversation.ts', import.meta.url)}'
+  const code = `import {conversationHost} from '${new URL('../src/runtime/orchestration/conversation.ts', import.meta.url)}'
     import {workspace} from '${new URL('../src/store/workspace.ts', import.meta.url)}'
     const host=conversationHost(workspace(process.cwd()),'owner',${JSON.stringify(agent)})
     await host.turn(${JSON.stringify(conversation)})`
@@ -1719,7 +1719,7 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
 test('under --permissions ask a live leader waits for the decision a person records', { timeout: 60000 }, async (t) => {
   const r = permissionRun(t)
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
-  const host = fileURLToPath(new URL('../src/orchestration/leader-host.ts', import.meta.url))
+  const host = fileURLToPath(new URL('../src/runtime/orchestration/leader-host.ts', import.meta.url))
   // With no dashboard attached the host finishes what is waiting and exits.
   for (const [choice, decision] of [
     ['Allow once', 'accept'],
