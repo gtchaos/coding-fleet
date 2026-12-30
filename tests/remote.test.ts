@@ -837,11 +837,12 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   r.stub(
     'claude',
     `const args=process.argv,send=x=>console.log(JSON.stringify(x))
-  const session_id=args[args.indexOf('--session-id')+1]
+  const session_id=args[args.indexOf(args.includes('--resume')?'--resume':'--session-id')+1]
   require('readline').createInterface({input:process.stdin}).on('line',line=>{
    const m=JSON.parse(line)
    if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
    send({type:'system',subtype:'init',session_id})
+   if(line.includes('hold the turn'))return send({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'working'}}})
    send({type:'result',session_id,result:'Hello from a stub'})
   })`,
   )
@@ -943,8 +944,36 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const a = await value(token, '/terminals', { requestId: randomUUID() })
   const b = await value(token, '/terminals', { requestId: randomUUID() })
   assert.notEqual(a.pid, b.pid)
+  const first = '/conversations/' + receipt.conversation
+  const sibling =
+    '/conversations/' +
+    (await value(all, '/conversations', { requestId: randomUUID(), agent: 'claude', body: 'hold the turn' }))
+      .conversation
+  async function running(chat: string, previous?: string): Promise<string> {
+    for (let i = 0; i < 120; i++) {
+      const { stream } = await value(all, chat + '/history')
+      if (stream?.text === 'working' && stream.turnId && stream.turnId !== previous) return stream.turnId
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw Error('Expected a streaming attempt in ' + chat)
+  }
+  const message = () => value(all, first + '/messages', { requestId: randomUUID(), body: 'hold the turn' })
+  await message()
+  const attempt = await running(first)
+  const other = await running(sibling)
+  await message()
+  assert.equal(await value(all, first + '/stop', { attempt }), true)
+  const next = await running(first, attempt)
+  assert.equal(await value(all, first + '/stop', { attempt }), false)
+  assert.equal(await running(first), next)
+  assert.equal(await running(sibling), other)
+  assert.deepEqual(await value(all, '/runs'), [])
   await stop()
   const again = await start()
+  assert.equal(await running(first), next)
+  assert.equal(await running(sibling), other)
+  assert.equal(await value(all, first + '/stop', { attempt: next }), true)
+  assert.equal(await value(all, sibling + '/stop', { attempt: other }), true)
   const list = await value(token, '/terminals')
   for (const s of [a, b]) {
     assert.ok(
