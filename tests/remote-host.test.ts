@@ -9,6 +9,12 @@ import { cli, repo, root } from './helpers.ts'
 import type { Fields } from '../src/types.ts'
 import { attachRuntime, callRuntime, releaseRuntime } from '../src/runtime/rpc/client.ts'
 
+const createArgs = {
+  permissions: 'ask',
+  message: 'test',
+  agent: { tool: 'codex', provider: 'openai', vendor: 'openai' },
+} as const
+
 test('restart confirmation survives a missing Runtime directory during handover', async (t) => {
   const { default: fs } = await import('node:fs')
   const { maintenance } = await import('../src/remote/maintenance.ts')
@@ -203,8 +209,8 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
       args: { instance: installed.instance },
     })
     assert.equal(retired.value.retiring, true)
-    await assert.rejects(candidate.callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
-    await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+    await assert.rejects(candidate.callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
+    await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
     assert.ok((await callRuntime({ method: 'inspect', workspace: ws, args: { op: 'observe' } })).value)
   } finally {
     fs.writeFileSync(finish, '')
@@ -329,7 +335,7 @@ test('agent commands are host-defined, single use and never expose raw account o
   assert.equal((await manager.start(ws, a, () => true)).status, 'requested')
   assert.deepEqual((await manager.list(ws)).agents, [])
   await assert.rejects(manager.start(ws, a, () => true))
-  await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: {} }), /maintenance/)
+  await assert.rejects(callRuntime({ method: 'create', workspace: ws, args: createArgs }), /maintenance/)
   for (let i = 0; i < 100 && manager.busy(); i++) await delay(100)
   assert.equal(manager.busy(), false)
   assert.throws(() => previewOrigins(['http://localhost:8080']))

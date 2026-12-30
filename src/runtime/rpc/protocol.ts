@@ -1,52 +1,34 @@
 import { need } from '../../governance/git.ts'
 import type { Assignment } from '../../orchestration/dispatch.ts'
-import type { RemoteMethod } from '../../remote/access.ts'
+import type { RuntimeArgs, OperationArgs, EncodedImage, MailboxArgs, Notice } from './arguments.ts'
 import type { DraftImage } from '../../store/images.ts'
 import type { LeaderResult, WorkerResult } from './completion.ts'
-import type { Fields } from '../../types.ts'
 import type { workspace } from '../../store/workspace.ts'
-export const methods = ['inbox', 'ack', 'send', 'reply', 'ask', 'gates'] as const
-export type MailboxMethod = (typeof methods)[number]
+export const methods = ['inbox', 'ack', 'send', 'reply', 'ask', 'gates'] as const satisfies MailboxMethod[]
+export type MailboxMethod = keyof MailboxArgs
 export function isMailboxMethod(cmd: string): cmd is MailboxMethod {
   return methods.some((m) => m === cmd)
 }
-export type DashboardMethod =
-  | RemoteMethod
-  | 'runtimeStatus'
-  | 'restartIdle'
-  | 'watch'
-  | 'screen'
-  | 'inspect'
-  | 'markRead'
-  | 'chat'
-  | 'access'
-  | 'catalog'
-  | 'create'
-  | 'snapshot'
-  | 'list'
-  | 'usage'
-  | 'storage'
-  | 'decision'
-  | 'rename'
-  | 'stop'
-  | 'conversation'
-export interface RuntimeRequest {
+type Caller = {
   runId?: string
-  method: MailboxMethod | DashboardMethod | 'answer'
   workspace: ReturnType<typeof workspace>
   run?: string
   role?: string
   turn?: string
   name?: string
-  args: Fields
   wakeEnv?: NodeJS.ProcessEnv
 }
+// Keep the method and its arguments together when narrowing a request.
+export type Payload<M extends keyof RuntimeArgs = keyof RuntimeArgs> = {
+  [K in M]: { method: K; args: RuntimeArgs[K] }
+}[M]
+export type RuntimeRequest<M extends keyof RuntimeArgs = keyof RuntimeArgs> = Caller & Payload<M>
 export interface RuntimeResult {
   runId?: string
   value: unknown
   liveWake?: boolean
   wake?: string
-  notice?: { event: string; title: string; body: string; run: string; root: string }
+  notice?: Notice
 }
 export type RpcRequest = RuntimeRequest | DispatchRequest | HostRequest
 
@@ -56,13 +38,12 @@ export function requestTimeout(request: RpcRequest) {
   if (request.method === 'create' && request.args.members !== undefined) return 0
   if (request.method === 'storage') return 0
   if (request.method === 'operation') return 0
-  if (request.method === 'inspect' && request.args.follow) return 0
+  if (request.method === 'inspect' && request.args.op === 'logs' && request.args.follow) return 0
   if (request.method === 'job') return request.job.kind === 'resume' ? 0 : 150000
   return request.method === 'dispatch' || request.method === 'finishWorker' ? 120000 : 30000
 }
 export const requestLimit = 48 * 1024 * 1024
 
-type EncodedImage = Omit<DraftImage, 'bytes'> & { bytes: string }
 export function images(input: EncodedImage[] = []): DraftImage[] {
   need(Array.isArray(input), 'Invalid image attachments')
   return input.map((image) => {
@@ -85,10 +66,10 @@ type WorkerOptions = {
   | { assignment?: never; message?: never; images?: never }
 )
 
-export type WorkerLaunch = WorkerOptions & Pick<RuntimeRequest, 'workspace' | 'role' | 'turn'> & { name: string }
+export type WorkerLaunch = WorkerOptions & Pick<Caller, 'workspace' | 'role' | 'turn'> & { name: string }
 
 // The worker host adds its own identity before the Runtime reserves the assignment.
-export type DispatchRequest = Omit<RuntimeRequest, 'method' | 'args' | 'name'> & {
+export type DispatchRequest = Omit<Caller, 'name'> & {
   method: 'dispatch'
   name: string
   args: WorkerOptions & { dir: string; pid: number; dispatchId: string }
@@ -123,14 +104,11 @@ export const operations = [
   'fork',
   'attachTarget',
   'remoteCode',
-] as const
-export type Operation = {
-  op: (typeof operations)[number]
-  dir: string
-  name?: string
-  sub?: string
-  args: Fields
-}
+] as const satisfies (keyof OperationArgs)[]
+export type OperationPayload = {
+  [K in keyof OperationArgs]: { op: K; args: OperationArgs[K] }
+}[keyof OperationArgs]
+export type Operation = { dir: string; name?: string; sub?: string } & OperationPayload
 export type OperationRequest = Operation & { method: 'operation'; cwd: string; env: NodeJS.ProcessEnv }
 export type SessionRequest = { runId?: string; dir: string; env: NodeJS.ProcessEnv } & (
   | { method: 'leaderStream' }

@@ -347,6 +347,7 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
   const devices = registry(deviceDirectory(), scope(ws, origin))
   const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  assert.ok(device)
   const runId = identity(dir)
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
   const send = (patch = {}) =>
@@ -391,6 +392,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
   const devices = registry(deviceDirectory(), scope(ws, origin))
   const device = devices.identify(devices.exchange(devices.invite(['chat']))!)
+  assert.ok(device)
   const runId = identity(dir)
   const input = { runId, name: 'leader', requestId: randomUUID(), message: 'Continue', expected: 'original' }
   const { edit, read } = await import('../src/store/store.ts')
@@ -763,14 +765,17 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   assert.equal((await post(phone, 'decision', { runId, gate: first, message: 'Allow once' })).status, 422)
   assert.equal((await post(phone, 'approval', { ...input, choice: 'allow_always' })).status, 400)
   assert.equal((await post(phone, 'approval', { ...input, attempt: 'old' })).status, 422)
+  const device = devices.identify(other)
+  assert.ok(device)
   const rpc = {
     method: 'remote.approval' as const,
     workspace: ws,
     runId,
-    args: { input, device: devices.identify(other), origin: origin.origin },
+    args: { input, device, origin: origin.origin },
   }
   await assert.rejects(callRuntime(rpc), /Access revoked/)
   await assert.rejects(callRuntime({ ...rpc, method: 'remote.chat' }), /Invalid remote request/)
+  // @ts-expect-error A forged action must also be rejected by the Runtime.
   await assert.rejects(callRuntime({ ...rpc, args: { ...rpc.args, action: 'chat' } }), /Invalid remote request/)
   const disposable = grant('approval')
   const release = acquire(dir, 'writing')!

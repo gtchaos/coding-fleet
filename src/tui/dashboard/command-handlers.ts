@@ -309,11 +309,7 @@ export function commandHandlers(
         ticket = ui.navigation
       work.queue(async () => {
         const fork = await operate<ReturnType<typeof newFork>>(
-          'fork',
-          origin,
-          { attempt },
-          target,
-          undefined,
+          { op: 'fork', dir: origin, args: { attempt }, name: target },
           runtime.runId(origin),
         )
         if (ticket === ui.navigation && ui.dir === origin) panes.enter(fork.name, undefined, fork.attempt)
@@ -327,7 +323,7 @@ export function commandHandlers(
       function run(words: string[], revision?: string) {
         const request = ui.inputSequence
         ui.notice = 'Notifications · working…'
-        void operate<string>('notify', '', { words, chat: true, revision }).then(
+        void operate<string>({ op: 'notify', dir: '', args: { words, chat: true, revision } }).then(
           (text) => report(text),
           (error) => report(clean(error)),
         )
@@ -341,7 +337,7 @@ export function commandHandlers(
       else {
         const ticket = ui.inputSequence
         work.queue(async () => {
-          const active = await operate<NotificationView>('notify', '', { preview: true })
+          const active = await operate<NotificationView>({ op: 'notify', dir: '', args: { preview: true } })
           if (ticket === ui.inputSequence) {
             notificationPicker(show, run, active)
             draw()

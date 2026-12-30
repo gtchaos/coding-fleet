@@ -126,7 +126,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       sidebar: side.focused ? parts.side : undefined,
     }),
     onKey((key, ch, raw) => team.boardKey(key, ch, raw)),
-    (patch, name) => inspector(repo)<string>(patch ? 'diff' : 'logs', name, { dir: ui.dir }),
+    (patch, name) => inspector(repo)<string>({ op: patch ? 'diff' : 'logs', dir: ui.dir }, name),
     draw,
   )
 

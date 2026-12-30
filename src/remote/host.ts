@@ -35,7 +35,7 @@ export function hostActions(
         case 'repository':
         case 'publish':
         case 'merge':
-          return operate('remoteCode', '', { origin, device, ws, input: a, action: name })
+          return operate({ op: 'remoteCode', dir: '', args: { origin, device, ws, input: a, action: name } })
         case 'pushKey':
           return push.key(device)
         case 'push':

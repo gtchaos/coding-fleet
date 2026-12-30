@@ -3,7 +3,41 @@ import { cleanEnv } from '../agents/stream.ts'
 import { workspace } from '../store/workspace.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { callRuntime, undelivered } from '../runtime/rpc/client.ts'
-import type { MailboxMethod } from '../runtime/rpc/protocol.ts'
+import type { Payload, MailboxMethod } from '../runtime/rpc/protocol.ts'
+
+function mailboxPayload(method: MailboxMethod, a: Fields, sub?: string): Payload<MailboxMethod> {
+  const { message, key, option, approval, note } = a
+  switch (method) {
+    case 'inbox':
+      return { method, args: { id: a.id, take: a.take, pending: a.pending, limit: a.limit, ack: a.ack } }
+    case 'ack':
+      return { method, args: { messageIds: a.messageIds } }
+    case 'ask':
+      return { method, args: { key, option, approval, human: a.human, timeout: a.timeout } }
+    case 'reply':
+      return { method, args: { message } }
+    case 'send':
+      return {
+        method,
+        args:
+          note !== undefined
+            ? { note }
+            : {
+                message,
+                key,
+                subject: a.subject,
+                priority: a.priority,
+                'thread-id': a['thread-id'],
+                'require-ack': a['require-ack'],
+                payload: a.payload,
+              },
+      }
+    case 'gates':
+      if (sub === 'create') return { method, args: { sub, message, key, option, approval } }
+      if (sub === 'resolve') return { method, args: { sub, message } }
+      return { method, args: {} }
+  }
+}
 
 export async function mailboxCommand(method: MailboxMethod, name: string | undefined, a: Fields, sub?: string) {
   const caller = {
@@ -18,9 +52,8 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
     (method === 'send' && name === 'leader' && a.note === undefined)
   const { value, wake, notice } = await callRuntime({
     ...caller,
-    method,
+    ...mailboxPayload(method, a, sub),
     name,
-    args: { ...a, sub },
     wakeEnv: canWake ? cleanEnv() : undefined,
   })
   if (wake) {

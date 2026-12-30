@@ -6,6 +6,7 @@ import type { conversations } from '../../store/db/conversations.ts'
 import type { workspace } from '../../store/workspace.ts'
 import type { Fields, Route } from '../../types.ts'
 import { callRuntime } from './client.ts'
+import type { ConversationArgs } from './arguments.ts'
 import type { ChatUpdate } from './methods/chat.ts'
 import { sessionChannel } from './session.ts'
 
@@ -22,12 +23,11 @@ export interface ChatStream {
 export function chatClient(ws: ReturnType<typeof workspace>) {
   const role = process.env.FLEET_ROLE
   const turn = process.env.FLEET_TURN
-  async function call(op: string, args: Fields = {}, wakeEnv?: NodeJS.ProcessEnv) {
-    return (await callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args: { ...args, op } }))
-      .value
+  async function call(args: ConversationArgs, wakeEnv?: NodeJS.ProcessEnv) {
+    return (await callRuntime({ method: 'conversation', workspace: ws, role, turn, wakeEnv, args })).value
   }
   async function list() {
-    return (await call('list')) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
+    return (await call({ op: 'list' })) as { conversations: ReturnType<Store['list']>; held: ReturnType<Store['held']> }
   }
   // A conversation never changes its agent. Where that agent keeps sessions depends on this process's
   // environment, which the Runtime does not share, so each request that may start a turn says where.
@@ -42,7 +42,7 @@ export function chatClient(ws: ReturnType<typeof workspace>) {
   return {
     list,
     async history(conversation: string, before?: string, limit?: number) {
-      return (await call('history', { conversation, before, limit })) as {
+      return (await call({ op: 'history', conversation, before, limit })) as {
         items: NonNullable<ReturnType<Store['history']>>
         unread?: string
       }
@@ -53,18 +53,18 @@ export function chatClient(ws: ReturnType<typeof workspace>) {
         'agent' in target
           ? { binding: chatBinding(target.agent) }
           : { ...target, storage: await storage(target.conversation) }
-      return (await call('send', { ...to, request, body }, cleanEnv())) as Receipt
+      return (await call({ op: 'send', ...to, request, body }, cleanEnv())) as Receipt
     },
     async markRead(conversation: string, item: string) {
-      await call('markRead', { conversation, item })
+      await call({ op: 'markRead', conversation, item })
     },
     /** Give up a turn whose reply was never confirmed. Nothing is sent again. */
     async abandon(conversation: string, attempt: string) {
-      await call('abandon', { conversation, attempt, storage: await storage(conversation) }, cleanEnv())
+      await call({ op: 'abandon', conversation, attempt, storage: await storage(conversation) }, cleanEnv())
     },
     /** Let a conversation that a restore paused run again. */
     async resume(conversation: string) {
-      await call('resume', { conversation, storage: await storage(conversation) }, cleanEnv())
+      await call({ op: 'resume', conversation, storage: await storage(conversation) }, cleanEnv())
     },
     /** Follow the turn in progress. Detaching leaves the turn running. `gone` settles only if the host leaves first. */
     async watch(conversation: string, onChange: (stream: ChatStream, settled?: string, failed?: string) => void) {

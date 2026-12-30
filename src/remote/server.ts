@@ -346,6 +346,7 @@ export function gateway(
       if (!device) return deny(401)
       if (!active(device)) return deny(403)
       const [, selected, mode, cursor] = history
+      if (mode !== 'message' && mode !== 'before') return deny(400)
       const abort = new AbortController()
       res.once('close', () => abort.abort())
       void callRuntime(

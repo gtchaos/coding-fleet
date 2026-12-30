@@ -20,6 +20,12 @@ import { managedLeader, edit, read, savedRuns } from '../src/store/store.ts'
 import { unwatched } from '../src/orchestration/follow-pr.ts'
 import { post } from '../src/orchestration/protocol.ts'
 
+const createArgs = {
+  permissions: 'auto',
+  message: 'Ship it',
+  agent: { tool: 'codex', provider: 'openai', vendor: 'openai' },
+} as const
+
 function owner(dir: string) {
   const owners = fs.readdirSync(path.join(dir, 'owner'))
   assert.equal(owners.length, 1)
@@ -127,7 +133,7 @@ test('shutdown does not admit a first conversation while its handler loads', asy
   lease.write('attach\n')
   const drained = once(lease, 'end')
   const disconnected = assert.rejects(
-    callRuntime({ method: 'create', workspace: ws, args: { permissions: 'auto', remember: true, message: 'Ship it' } }),
+    callRuntime({ method: 'create', workspace: ws, args: { ...createArgs, remember: true } }),
     /disconnected/,
   )
   await until(() => fs.existsSync(entered), 'first handler import')
@@ -206,10 +212,19 @@ test('an invalid or lost runtime reply never confirms or resends a mutation', as
     reply = (id) => JSON.stringify({ id, result: { value } }) + '\n'
     assert.deepEqual((await callRuntime(request)).value, value)
     reply = (id) => JSON.stringify({ id, result: {} }) + '\n'
-    for (const method of ['chat', 'decision', 'create', 'send'] as const) {
-      await assert.rejects(callRuntime({ ...request, method }), UncertainDelivery)
-    }
-    assert.equal((await callRuntime({ ...request, method: 'markRead' })).value, undefined)
+    const ws = request.workspace
+    const create = { workspace: ws, method: 'create', args: createArgs } as const
+    for (const mutation of [
+      create,
+      { workspace: ws, method: 'chat', name: 'api', args: { dir, expected: null, message: 'work' } },
+      { workspace: ws, method: 'decision', args: { dir, id: 'gate', message: 'yes' } },
+      { workspace: ws, method: 'send', name: 'api', args: { message: 'work' } },
+    ] as const)
+      await assert.rejects(callRuntime(mutation), UncertainDelivery)
+    assert.equal(
+      (await callRuntime({ workspace: ws, method: 'markRead', name: 'api', args: { dir, id: 'a' } })).value,
+      undefined,
+    )
     reply = (id) => JSON.stringify({ id, result: { value: { id: 'work', state: 'invented' } } }) + '\n'
     await assert.rejects(
       callRuntime({
@@ -232,7 +247,7 @@ test('an invalid or lost runtime reply never confirms or resends a mutation', as
     assert.deepEqual((await callRuntime({ ...request, method: 'inbox', args: { id: 'a' } })).value, value)
     const pathWithNewline = '/project\nname/demo'
     reply = (id) => JSON.stringify({ id, result: { value: pathWithNewline, runId: 'run' } }) + '\n'
-    assert.equal((await callRuntime({ ...request, method: 'create' })).value, pathWithNewline)
+    assert.equal((await callRuntime(create)).value, pathWithNewline)
     const lines: string[] = []
     reply = (id) => JSON.stringify({ id, line: 'one', result: { value: 'success' } }) + '\n'
     await assert.rejects(
@@ -248,7 +263,15 @@ test('an invalid or lost runtime reply never confirms or resends a mutation', as
       ]
         .map((frame) => JSON.stringify(frame) + '\n')
         .join('')
-    assert.equal((await callRuntime({ ...request, method: 'inspect' }, (line) => lines.push(line))).value, 'done')
+    assert.equal(
+      (
+        await callRuntime(
+          { workspace: ws, method: 'inspect', name: 'api', args: { op: 'logs', follow: true } },
+          (line) => lines.push(line),
+        )
+      ).value,
+      'done',
+    )
     assert.deepEqual(lines, ['one', 'two'])
   } finally {
     server.close()
@@ -923,11 +946,16 @@ test('a second dashboard cannot silently reuse a changed permission choice', asy
     s.chatPermissions = 'auto'
   })
   const { permissions } = await client.catalog()
+  assert.equal(permissions, 'auto')
   update((s) => {
     s.chatPermissions = 'ask'
   })
   await assert.rejects(
-    callRuntime({ method: 'create', workspace: workspace(r.cwd), args: { permissions, defaultPermissions: true } }),
+    callRuntime({
+      method: 'create',
+      workspace: workspace(r.cwd),
+      args: { ...createArgs, permissions, defaultPermissions: true },
+    }),
     /Permissions changed/,
   )
   assert.equal(chatPermissions(), 'ask')

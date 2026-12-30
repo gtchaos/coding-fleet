@@ -168,7 +168,7 @@ export function releaseRuntime(socket: Socket) {
 
 // Keep the visit alive only while this connection is open. Even a lost first
 // reply releases it when the socket closes, without a separate logout RPC.
-export async function watchRuntime(request: RuntimeRequest) {
+export async function watchRuntime(request: RuntimeRequest<'watch'>) {
   const { result, socket } = await exchange({ ...request, method: 'watch' })
   const since = result.value
   if (since !== undefined && (typeof since !== 'number' || !Number.isSafeInteger(since))) {

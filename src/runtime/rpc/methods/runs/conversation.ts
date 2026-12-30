@@ -10,10 +10,11 @@ import { watch, leave } from '../../../../store/presence.ts'
 import { runId } from '../../../../store/db/runs/run-store.ts'
 import { renameRun, selectRuns } from '../../../../store/store.ts'
 import { usageReport, listRuns } from '../worker/dispatch.ts'
+import type { RunArgs } from '../../arguments.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
 export async function workspaceRequest(
-  { method, workspace: ws, args: a }: RuntimeRequest,
+  { method, workspace: ws, args: a }: RuntimeRequest<'access' | 'create' | 'usage' | 'list' | 'catalog'>,
   signal: AbortSignal,
 ): Promise<RuntimeResult> {
   if (method === 'access') return { value: workspaceAccess(ws, a.committed) }
@@ -66,7 +67,7 @@ export async function workspaceRequest(
 
 export function dashboardRequest(
   dir: string,
-  { method, name, args: a }: RuntimeRequest,
+  { method, name, args: a }: RuntimeRequest<Exclude<keyof RunArgs, 'screen'>>,
   signal: AbortSignal,
 ): RuntimeResult {
   switch (method) {
