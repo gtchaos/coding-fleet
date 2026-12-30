@@ -4,7 +4,7 @@ import { conversations } from '../../store/db/conversations.ts'
 import { permits, type GrantRef, type Access } from '../../store/grants/repository.ts'
 import { sourceOf, requestKey } from '../../store/grants/source.ts'
 import { settings } from '../../store/settings.ts'
-import { workspace } from '../../store/workspace.ts'
+import { workspace, workspaceHead } from '../../store/workspace.ts'
 import { authorizeDevice, canSend } from './access.ts'
 import { applyConversation, localOwner } from './actions.ts'
 import { conversationBinding, savedRoute } from './conversation.ts'
@@ -52,6 +52,7 @@ export async function deviceAction(
   const store = conversations(ws, localOwner)
   const profile = settings()
   const source = permits(grant, 'chat') ? sourceOf(grant) : undefined
+  if ((a.op === 'send' || a.op === 'create') && source?.policy?.mode === 'workers') source.base = workspaceHead(ws)
   if (a.op === 'list') {
     return {
       value: store.list().map(({ conversation, route, title, state, updatedAt, workMode, permissions }) => ({

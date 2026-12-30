@@ -33,6 +33,7 @@ export type TurnEnd = { settled: string } | { stopped: true } | { failed: string
 /** What the host tells the Runtime, which keeps the turn in progress for whoever looks next. */
 export type ConversationEvent =
   | { ready: true }
+  | { proposal: string }
   /** It cannot host this conversation at all. */
   | { refused: string }
   /** The turn in progress, as far as it has come. */
@@ -58,7 +59,13 @@ function host(root: string, owner: string, conversation: string, remoteOnly: boo
   const agent = savedRoute(saved.route)
   // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.
   need(conversationBinding(agent).storage === saved.storage, otherStorage)
-  const controller = conversationHost(ws, owner, agent, () => remoteOnly)
+  const controller = conversationHost(
+    ws,
+    owner,
+    agent,
+    () => remoteOnly,
+    (proposal) => tell({ proposal }),
+  )
   const queued = () => controller.work().some((item) => item.conversation === conversation && item.phase === 'queued')
 
   let wake = 0

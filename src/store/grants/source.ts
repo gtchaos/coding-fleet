@@ -13,10 +13,19 @@ import {
 
 export interface RemoteSource extends GrantRef {
   version: 1
+  base?: string
   allow: Access[]
   policy?: AgentPolicy
 }
 const prefix = 'remote:v1:'
+export function proposalKey(owner: string, scope: string, conversation: string, input: string) {
+  return (
+    prefix +
+    createHash('sha256')
+      .update(JSON.stringify([owner, scope, conversation, input]))
+      .digest('hex')
+  )
+}
 export function requestKey(grant: GrantRef, clientId: string) {
   need(
     typeof clientId === 'string' &&
@@ -47,7 +56,24 @@ export function sourceOf(grant: Grant | RemoteSource): RemoteSource {
       allow.includes('chat'),
     'Invalid remote source',
   )
-  return { version: 1, host, workspace, origin, page, id, revision, allow, ...(policy ? { policy } : {}) }
+  const base = 'base' in grant ? grant.base : undefined
+  need(
+    base === undefined ||
+      (policy?.mode === 'workers' && typeof base === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)),
+    'Invalid remote work base',
+  )
+  return {
+    version: 1,
+    ...(base ? { base } : {}),
+    host,
+    workspace,
+    origin,
+    page,
+    id,
+    revision,
+    allow,
+    ...(policy ? { policy } : {}),
+  }
 }
 export function encodedSource(request: string, source?: RemoteSource) {
   if (!source) {

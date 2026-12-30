@@ -1,3 +1,4 @@
+import { hold } from '../../jobs/hold.ts'
 import { deviceAction } from '../../conversations/device.ts'
 import type { GrantRef } from '../../../store/grants/repository.ts'
 import type { PermissionAnswer } from '../../agent-session/live-stream.ts'
@@ -118,7 +119,13 @@ function start(
   }
   let refusal: string | undefined
   child.on('message', (event: ConversationEvent) => {
-    if ('ready' in event) {
+    if ('proposal' in event) {
+      const release = hold()
+      void import('../../jobs/delegation.ts')
+        .then(({ delegateProposal }) => delegateProposal(root, conversation, event.proposal, env))
+        .catch(() => tell({ failed: 'Work proposal saved. Check the current base and access before starting it.' }))
+        .finally(release)
+    } else if ('ready' in event) {
       hosted.ready = true
       if (hosted.wakes) child.send({ wake: hosted.wakes, remoteOnly: hosted.remoteOnly }, () => {})
       else letGo(hosted)

@@ -53,6 +53,7 @@ export function conversationHost(
   owner: string,
   selected: Route,
   remoteOnly = () => false,
+  proposed?: (reply: string) => void,
 ) {
   const agent = { ...selected }
   const storage = () => conversationBinding(agent).storage
@@ -431,6 +432,7 @@ export function conversationHost(
       }
       previews.delete(claim.attempt)
       pending.delete(conversation)
+      if (claim.device && result.proposal) proposed?.(reply)
       return reply
     }
     pending.set(conversation, persist)

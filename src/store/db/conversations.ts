@@ -1,5 +1,5 @@
 import { grantRepository } from '../grants/repository.ts'
-import { checkSource, type RemoteSource, readSource, encodedSource, sameGrant } from '../grants/source.ts'
+import { proposalKey, checkSource, type RemoteSource, readSource, encodedSource, sameGrant } from '../grants/source.ts'
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
 import { checkResultTarget, deliverReports, recordReport, reportAllowed } from './automation-reports.ts'
 import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
@@ -206,6 +206,7 @@ function itemTime(value: unknown) {
 }
 
 export interface WorkOrigin {
+  proposal?: string
   remote?: RemoteSource
   scope: string
   owner: string
@@ -255,11 +256,53 @@ function executionChat(db: DatabaseSync, conversation: string, fresh: boolean) {
   return target
 }
 
+// Only a settled structured reply to a Device's own user input can sponsor a Run.
+function proposedWork(db: DatabaseSync, scope: string, owner: string, conversation: string, reply: string) {
+  const row = db
+    .prepare(`SELECT i.id,i.request_id,i.remote_source,r.body FROM conversation_items r
+ JOIN conversation_attempts a ON a.id=r.attempt_id AND a.phase='settled' AND a.conversation_id=r.conversation_id
+ JOIN conversation_items i ON i.id=a.input_id AND i.attempt_id=a.id AND i.conversation_id=r.conversation_id
+ WHERE r.id=? AND r.conversation_id=? AND r.kind='reply' AND r.proposal=1
+ AND i.kind IN ('first','send') AND i.caller=? AND i.remote_source IS NOT NULL`)
+    .get(reply, conversation, owner)
+  if (!row) return
+  const remote = readSource(row.request_id, row.remote_source)
+  if (!remote?.base || remote.policy?.mode !== 'workers' || remote.policy.permissions !== 'auto') return
+  return {
+    request: proposalKey(owner, scope, conversation, String(row.id)),
+    remote,
+    goal: String(row.body),
+    base: remote.base,
+  }
+}
+
 // Commit the exact execution chat, work card, Run and any timer receipt together.
 export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, state?: import('../../types.ts').NewRun) {
   const { scope, owner, conversation, request, automation } = origin
   const source = access(db, scope, owner, conversation, true)
   need(!spent(db, owner, request, origin.remote), 'Request changed')
+  if (origin.proposal) {
+    const proposed = proposedWork(db, scope, owner, conversation, origin.proposal)
+    const profile = readSettings(db)
+    need(
+      proposed &&
+        !automation &&
+        origin.remote &&
+        source.work_mode === 'workers' &&
+        source.permissions === 'ask' &&
+        profile.workMode === 'workers' &&
+        profile.chatPermissions === 'auto' &&
+        proposed.request === request &&
+        proposed.base === origin.base &&
+        proposed.goal === state?.leader?.goal &&
+        state.permissions === 'auto' &&
+        !state.autoPublish &&
+        (state.vendors ?? []).join(',') === proposed.remote.policy?.vendors.join(',') &&
+        encodedSource(request, origin.remote) === encodedSource(request, proposed.remote) &&
+        checkSource(grantRepository(), proposed.remote) === 'allowed',
+      'Work proposal changed',
+    )
+  }
   let target = conversation
   if (automation) {
     need(state, 'Missing work state')
@@ -859,6 +902,7 @@ export function conversations(
         input: String(item.id),
         body: String(item.body),
         ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
+        device: !!remote,
         scheduled: item.slot !== null,
         checkBase: item.check_base ? String(item.check_base) : undefined,
         session,
@@ -1238,6 +1282,19 @@ export function conversations(
           return queuedRuns(db, { conversation }).filter(({ run }) => workAutomation(db, run)?.active)
         }) ?? []
       )
+    },
+    proposal(conversation: string, reply: string) {
+      checkWorkspace()
+      return query((db) => {
+        const row = access(db, scope, owner, conversation, true)
+        if (row.work_mode !== 'workers') return
+        const proposal = proposedWork(db, scope, owner, conversation, reply)
+        if (!proposal) return
+        const prior = spent(db, owner, proposal.request, proposal.remote)
+        if (prior)
+          need(prior.kind === 'work' && prior.conversation_id === conversation && prior.run_id, 'Work item changed')
+        return { ...proposal, run: prior ? String(prior.run_id) : undefined }
+      })
     },
     workReceipt(conversation: string, id: string, request: string) {
       return query((db) => {

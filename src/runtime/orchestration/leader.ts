@@ -186,6 +186,7 @@ export async function startWork(
     authorize: () => void
     automation?: WorkOrigin['automation']
     remote?: WorkOrigin['remote']
+    proposal?: string
   },
 ) {
   need(!caller().role, 'Only the owner can start work')
@@ -197,6 +198,7 @@ export async function startWork(
     host?.automation,
     host?.remote,
   )
+  if (host?.proposal) origin.proposal = host.proposal
   const key =
     'work:' +
     createHash('sha256')
@@ -209,7 +211,7 @@ export async function startWork(
       agent,
       vendors: host?.vendors,
       key,
-      permissions: host?.automation ? 'auto' : 'ask',
+      permissions: host?.automation || host?.proposal ? 'auto' : 'ask',
       publish: host?.automation?.publication?.mode,
       multiline: true,
     },
