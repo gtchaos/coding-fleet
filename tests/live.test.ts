@@ -10,7 +10,6 @@ import { repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until 
 import { chatHost } from '../src/orchestration/chat.ts'
 import { claimSession } from '../src/orchestration/session.ts'
 import { workspace } from '../src/store/workspace.ts'
-import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { version } from '../src/paths.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { observe, route } from '../src/agents/agents.ts'
@@ -522,7 +521,6 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   t.after(() => {
     process.env.PATH = previous
   })
-  transaction((db) => db.exec(conversationTables))
   const starts = path.join(r.tmp, 'starts'),
     go = path.join(r.tmp, 'go')
   const answer = 'First ' + '蓝'.repeat(10000) + ' last'
@@ -608,7 +606,6 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   t.after(() => {
     process.env.PATH = previous
   })
-  transaction((db) => db.exec(conversationTables))
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
   const host = chatHost(ws, 'owner', agent)
@@ -676,7 +673,6 @@ test('a live chat never repeats an uncertain submission or silently continues on
   t.after(() => {
     process.env.PATH = previous
   })
-  transaction((db) => db.exec(conversationTables))
   const starts = path.join(r.tmp, 'starts'),
     go = path.join(r.tmp, 'go')
   const stub = slowCodex(starts, go)

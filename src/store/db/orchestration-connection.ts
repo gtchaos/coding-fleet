@@ -5,7 +5,12 @@ import path from 'node:path'
 import { need } from '../../governance/git.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
 import { coreTables } from './schema/create-core-tables-sql.ts'
-import { conversationVersion, replyIndex, turnIndex } from './schema/create-conversation-tables-sql.ts'
+import {
+  conversationTables,
+  conversationVersion,
+  replyIndex,
+  turnIndex,
+} from './schema/create-conversation-tables-sql.ts'
 import { graphTables } from './schema/create-graph-tables-sql.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
@@ -16,7 +21,7 @@ const application = 0x464c4554
 
 // Concurrent launches can race on a new profile. Publish a complete, closed
 // database without replacing the winner or exposing an unversioned schema.
-function initialize(file: string) {
+function initialize(file: string, chat: boolean) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = file + '.' + generateId('init')
   fs.closeSync(fs.openSync(tmp, 'wx', 0o600))
@@ -24,7 +29,9 @@ function initialize(file: string) {
     const db = new DatabaseSync(tmp)
     try {
       db.exec(coreTables + graphTables + activityTables)
-      db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=' + version + '; PRAGMA journal_mode=WAL')
+      db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=' + version)
+      if (chat) db.exec(conversationTables)
+      db.exec('PRAGMA journal_mode=WAL')
     } finally {
       db.close()
     }
@@ -48,9 +55,18 @@ export function retainConnections() {
     retained = undefined
   }
 }
-function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T {
+function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T, input?: 'first' | 'send'): T {
   const file = databaseFile()
-  if (mode === 'write' && !fs.existsSync(file)) initialize(file)
+  if (mode === 'write' && !fs.existsSync(file)) {
+    need(input !== 'send', 'Unknown conversation')
+    if (input === 'first') {
+      const orphaned = ['-wal', '-shm', '-journal'].some((suffix) =>
+        fs.lstatSync(file + suffix, { throwIfNoEntry: false }),
+      )
+      need(!orphaned || fs.existsSync(file), 'Found orphaned Fleet database files. Check the selected profile.')
+    }
+    initialize(file, input === 'first')
+  }
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid?.())
     throw Error('Missing or unsafe Fleet database. Check ' + file + ' and restore its private permissions (0600).')
@@ -70,7 +86,10 @@ function withDatabase<T>(mode: 'read' | 'write', fn: (db: DatabaseSync) => T): T
       db,
       mode + '_run',
       () => {
-        current(db, mode)
+        // A competing initializer may have won. Never upgrade an existing
+        // profile or run its legacy migrations on behalf of a chat send.
+        if (input) need(identity(db) === conversationVersion, 'Chat requires a fresh Fleet profile')
+        else current(db, mode)
         return fn(db)
       },
       mode,
@@ -95,6 +114,10 @@ export function query<T>(fn: (db: DatabaseSync) => T): T | undefined {
 // Keep Git work, process startup and observers outside the global write lock.
 export function transaction<T>(fn: (db: DatabaseSync) => T): T {
   return withDatabase('write', fn)
+}
+
+export function sendTransaction<T>(kind: 'first' | 'send', fn: (db: DatabaseSync) => T): T {
+  return withDatabase('write', fn, kind)
 }
 
 class Outdated extends Error {}

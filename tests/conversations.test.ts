@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
+import { dirname } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { repo, testFolder, native, task } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
@@ -15,7 +17,7 @@ import { workspace } from '../src/store/workspace.ts'
 import { storage } from '../src/store/storage.ts'
 import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
-import { conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
+import { conversationVersion, conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
 import { databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore } from '../src/store/db/backups.ts'
 
@@ -38,7 +40,6 @@ function project(t: TestContext) {
   })
   r.stub('codex', "throw Error('Admission cannot launch the agent')")
   const ws = workspace(r.cwd)
-  transaction((db) => db.exec(conversationTables))
   const chat = conversations(ws, 'owner')
   const { conversation } = chat.send(first)
   const request = { conversation, request: 'a', base: r.base, agent: 'codex' as const, goal: 'Implement A' }
@@ -631,7 +632,19 @@ test('a failed work link rolls back the Run, objective, receipt and directory to
 })
 
 test('two hosts race the first send and turn, then a restarted host recovers the receipt and full reply without a Run', async (t) => {
-  const { cwd, env, chat } = setup(t)
+  const { cwd, env } = testFolder(t)
+  const chat = conversations(workspace(cwd), 'owner')
+  assert.deepEqual(chat.work(), [])
+  assert.throws(() => chat.send({ ...first, body: '   ' }), /Expected a message/)
+  assert.throws(() => chat.send({ ...first, conversation: 'missing' }), /Unknown conversation/)
+  assert.equal(fs.existsSync(databaseFile()), false)
+  const wal = databaseFile() + '-wal'
+  fs.mkdirSync(dirname(wal), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(wal, 'unrecovered')
+  assert.throws(() => chat.send(first), /orphaned/)
+  assert.equal(fs.existsSync(databaseFile()), false)
+  assert.equal(fs.readFileSync(wal, 'utf8'), 'unrecovered')
+  fs.unlinkSync(wal)
   const child = async (operation: string) => {
     const code = `import { conversations } from '${new URL('../src/store/db/conversations.ts', import.meta.url)}'
       import { workspace } from '${new URL('../src/store/workspace.ts', import.meta.url)}'
@@ -648,6 +661,10 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   const compete = 'chat.claim(receipt.conversation)'
   const hosts = await Promise.all([child(compete), child(compete)])
   assert.deepEqual(hosts[0].receipt, hosts[1].receipt)
+  assert.equal(
+    query((db) => db.prepare('PRAGMA user_version').get()?.user_version),
+    conversationVersion,
+  )
   const winners = hosts.filter((host) => host.result)
   assert.equal(winners.length, 1)
   const { receipt, result: turn } = winners[0]
@@ -675,6 +692,24 @@ test('two hosts race the first send and turn, then a restarted host recovers the
     assert.equal(db.prepare('SELECT count(*) AS n FROM conversation_attempts').get()?.n, 1)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
   })
+})
+
+test('first send refuses to modify a pre-existing non-chat profile', (t) => {
+  const { cwd } = testFolder(t)
+  const chat = conversations(workspace(cwd), 'owner')
+  transaction((db) => db.exec('CREATE TABLE marker (id INTEGER); INSERT INTO marker VALUES(42)'))
+  const db = new DatabaseSync(databaseFile())
+  try {
+    for (const v of [2, 1]) {
+      db.exec('PRAGMA user_version=' + v)
+      assert.throws(() => chat.send(first), /fresh Fleet profile/)
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, v)
+      assert.equal(db.prepare('SELECT id FROM marker').get()?.id, 42)
+      assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='conversations'").get(), undefined)
+    }
+  } finally {
+    db.close()
+  }
 })
 
 test('release fences an abandoned claim; possible submission holds the queue until settlement', (t) => {
