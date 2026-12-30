@@ -62,9 +62,9 @@ Keep model calls, file transfers and waits on other processes outside the write 
 
 ## A worker cannot pass over unread input
 
-Serialize enqueue and [worker settlement](../../src/orchestration/workers.ts#L212-L216) on the same database writer. The unread check and the state change must use the same write transaction, not two calls on the same connection.
+Serialize enqueue and [worker settlement](../../src/runtime/orchestration/workers.ts#L212-L216) on the same database writer. The unread check and the state change must use the same write transaction, not two calls on the same connection.
 
-- **Enqueue first.** Stamp input with the current attempt at admission. If that attempt still owes a read, refuse the pass and preserve the input for recovery. A claim, display read or provider acknowledgment alone is not consumption. Keep the existing [owedMail](../../src/orchestration/protocol.ts#L323-L331) checks for agent instructions and replies.
+- **Enqueue first.** Stamp input with the current attempt at admission. If that attempt still owes a read, refuse the pass and preserve the input for recovery. A claim, display read or provider acknowledgment alone is not consumption. Keep the existing [owedMail](../../src/runtime/orchestration/protocol.ts#L323-L331) checks for agent instructions and replies.
 - **Settlement first.** Later input for the participant cannot attach to the closed attempt. Queue it and persist a wake for the next eligible attempt. Reject an explicitly stale attempt target instead of redirecting it.
 - **Crash on either side of commit.** Recover either the open attempt or the committed outcome and input dispositions. A duplicate completion cannot settle twice.
 
@@ -72,11 +72,11 @@ Serialize enqueue and [worker settlement](../../src/orchestration/workers.ts#L21
 
 ### B1 · One database and private attempt logs
 
-A normal text turn writes to SQLite at send, claim, submission and settlement. The [conversation host](../../src/orchestration/conversation.ts) streams deltas directly to viewers and keeps the text so far in memory for the current attempt. The private log keeps only the first [2,000 characters](../../src/orchestration/logs.ts#L62). Chunk size does not change the number of SQLite writes.
+A normal text turn writes to SQLite at send, claim, submission and settlement. The [conversation host](../../src/runtime/orchestration/conversation.ts) streams deltas directly to viewers and keeps the text so far in memory for the current attempt. The private log keeps only the first [2,000 characters](../../src/runtime/orchestration/logs.ts#L62). Chunk size does not change the number of SQLite writes.
 
 On reconnect, authorize the reader and prefer the committed reply. During submission the owning host can supply the full preview. Another host can read only the bounded prefix for that attempt. Label truncated previews in the UI. Never expose raw logs. Replace the preview with the complete final reply on settlement. Host loss can cost preview text. Never replay input to reconstruct it.
 
-[Chat host tests](../../tests/live.test.ts) cover disconnect, log loss and failed writes. Retry only the pending state change. A Conversation saves the complete authorized answer even though today's [live](../../src/orchestration/live-leader.ts#L397) and [background](../../src/orchestration/leader.ts#L1136) Run leaders retain only the last 8,000 characters and [mail](../../src/orchestration/leader.ts#L786) caps the report again.
+[Chat host tests](../../tests/live.test.ts) cover disconnect, log loss and failed writes. Retry only the pending state change. A Conversation saves the complete authorized answer even though today's [live](../../src/runtime/orchestration/live-leader.ts#L397) and [background](../../src/runtime/orchestration/leader.ts#L1136) Run leaders retain only the last 8,000 characters and [mail](../../src/runtime/orchestration/leader.ts#L786) caps the report again.
 
 Publish committed changes by stable source ID and revision. Ignore stale updates. Filter before pagination. Use a stable insertion order and an opaque cursor scoped to audience and roster. Reauthorize on reconnect and refresh a bounded page on a gap. No projection grants access.
 
@@ -139,7 +139,7 @@ All four trials verified the full stream, history, receipts, counts and Stops. I
 
 The baseline comparisons used a fresh temporary `NODE_COMPILE_CACHE` directory or JavaScript emitted with the [npm compiler options](../../tsconfig.npm.json) including the diagnostic. Each restart trial checked for 20 or 80 distinct host PIDs per case and waited for 360 host exits in total. The earlier cache comparison set the environment variable for the entire diagnostic, including its simulated agents and new clients.
 
-**TypeScript host startup.** The [Runtime](../../src/runtime/rpc/methods/conversation.ts) now creates a private temporary directory on demand for Node's compile cache. The [host](../../src/orchestration/conversation-host.ts) removes the temporary setting before launching the native CLI. A caller's explicit cache directory or opt-out takes precedence. The compiled npm build skips Fleet's cache. No database, session or reply is stored there. Normal Runtime exit removes the directory. A forced exit can leave files behind, which a new Runtime never reuses.
+**TypeScript host startup.** The [Runtime](../../src/runtime/rpc/methods/conversation.ts) now creates a private temporary directory on demand for Node's compile cache. The [host](../../src/runtime/orchestration/conversation-host.ts) removes the temporary setting before launching the native CLI. A caller's explicit cache directory or opt-out takes precedence. The compiled npm build skips Fleet's cache. No database, session or reply is stored there. Normal Runtime exit removes the directory. A forced exit can leave files behind, which a new Runtime never reuses.
 
 All three repeats passed on the same machine with the same workload and thresholds. The previously failing long Conversation with four hosts and 16-character chunks reached the first callback at 281.14 ms p95 without links and 303.25 ms with 24 linked Runs.
 

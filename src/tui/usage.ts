@@ -1,6 +1,6 @@
 import type { Fields } from '../types.ts'
 import type { UsageLimit } from '../agents/usage.ts'
-import type { participantUsage } from '../orchestration/logs.ts'
+import type { participantUsage } from '../runtime/orchestration/logs.ts'
 import { paint } from './theme.ts'
 import { clean } from './format.ts'
 

@@ -1,12 +1,12 @@
 /** Owns one conversation's native session and its turns outside any viewer. Closing a viewer ends the view, never the turn. */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import type { Permit } from '../agents/stream.ts'
+import type { Permit } from '../../agents/stream.ts'
 import { permissionPrompt } from './protocol.ts'
 import { fileURLToPath } from 'node:url'
-import { need } from '../governance/git.ts'
-import { conversations } from '../store/db/conversations.ts'
-import { workspace } from '../store/workspace.ts'
+import { need } from '../../governance/git.ts'
+import { conversations } from '../../store/db/conversations.ts'
+import { workspace } from '../../store/workspace.ts'
 import { conversationBinding, conversationHost, savedRoute, TurnStopped, UnsupportedImages } from './conversation.ts'
 import {
   answersPermission,
@@ -203,7 +203,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [root, owner, conversation, cache] = process.argv.slice(2)
   // Node has already opened this host's cache. The agent inherits only the caller's settings.
   if (cache === '--runtime-compile-cache') delete process.env.NODE_COMPILE_CACHE
-  const { attachRuntime } = await import('../runtime/rpc/client.ts')
+  const { attachRuntime } = await import('../rpc/client.ts')
   await attachRuntime()
   try {
     host(root, owner, conversation)

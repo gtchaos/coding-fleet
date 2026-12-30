@@ -18,8 +18,8 @@ import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
 import { observe } from '../src/runtime/rpc/methods/runs/observe.ts'
 import { managedLeader, read as readRun, selectRuns as allRuns } from '../src/store/store.ts'
-import { agentMessages, openGate } from '../src/orchestration/protocol.ts'
-import { replyPreview } from '../src/orchestration/logs.ts'
+import { agentMessages, openGate } from '../src/runtime/orchestration/protocol.ts'
+import { replyPreview } from '../src/runtime/orchestration/logs.ts'
 import type { Attempt } from '../src/types.ts'
 
 test('background Pi previews only current assistant text, not thinking or tool output', (t) => {
@@ -73,7 +73,7 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   openGate(dir, 'api', 'Which format?', { option: ['JSON', 'CSV'] })
   openGate(dir, 'docs', 'sensitive approval', { approval: true })
   const { edit } = await import('../src/store/store.ts')
-  const { post } = await import('../src/orchestration/protocol.ts')
+  const { post } = await import('../src/runtime/orchestration/protocol.ts')
   const long = 'x'.repeat(1999) + '🚀' + ' end of reply'
   edit(dir, (s) => {
     s.pr = pullRequest({

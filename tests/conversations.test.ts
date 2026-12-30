@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { pullRequest, repo, testFolder, native, task, until } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
-import { bind, claim, finish } from '../src/orchestration/workers.ts'
+import { bind, claim, finish } from '../src/runtime/orchestration/workers.ts'
 import { nativeBrief } from '../src/governance/brief.ts'
 import { asked } from '../src/store/rules.ts'
 import {
@@ -18,19 +18,25 @@ import {
   start,
   startWork,
   reply,
-} from '../src/orchestration/leader.ts'
-import { callers } from '../src/orchestration/caller.ts'
+} from '../src/runtime/orchestration/leader.ts'
+import { callers } from '../src/runtime/orchestration/caller.ts'
 import { audit, gate } from '../src/governance/audit.ts'
 import { managedLeader, edit, findRunById, read, selectRuns } from '../src/store/store.ts'
 import { settings, update } from '../src/store/settings.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { storage } from '../src/store/storage.ts'
-import { confirm } from '../src/orchestration/protocol.ts'
+import { confirm } from '../src/runtime/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, schemaVersion, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
-import { launchWork, checkFirst, tick, recoverSchedule, type TimerJob } from '../src/orchestration/automation.ts'
-import { conversationPrompt } from '../src/orchestration/conversation.ts'
+import {
+  launchWork,
+  checkFirst,
+  tick,
+  recoverSchedule,
+  type TimerJob,
+} from '../src/runtime/orchestration/automation.ts'
+import { conversationPrompt } from '../src/runtime/orchestration/conversation.ts'
 
 function setup(t: TestContext) {
   const { cwd, env } = testFolder(t)
@@ -987,7 +993,7 @@ test('PR-linked results remain passive, display only a matching PR number and ne
   assert.equal(item.passive, true)
   assert.equal(item.rationale, null)
   assert.equal(JSON.parse(item.body!).pr, 42)
-  const { delivery } = await import('../src/orchestration/delivery.ts')
+  const { delivery } = await import('../src/runtime/orchestration/delivery.ts')
   const linked = { conversation, run, head: commit, number: 42, transferId: null }
   assert.throws(() => delivery(dir, 'fix', { linked: { ...linked, head: 'old' } }), /Work or PR changed/)
   assert.throws(() => delivery(dir, 'fix', { linked: { ...linked, run: 'other' } }), /Work item changed/)

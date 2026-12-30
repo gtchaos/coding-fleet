@@ -1,5 +1,5 @@
-import { need } from '../governance/git.ts'
-import { groupOverride, validGroup, validAlias, validMember } from '../integrations/pr-message.ts'
+import { need } from '../../governance/git.ts'
+import { groupOverride, validGroup, validAlias, validMember } from '../../integrations/pr-message.ts'
 import {
   channelList,
   savedChannel,
@@ -7,8 +7,8 @@ import {
   pauseAll,
   enabledChannels,
   deliveryHistory,
-} from '../store/notifications.ts'
-import { update } from '../store/settings.ts'
+} from '../../store/notifications.ts'
+import { update } from '../../store/settings.ts'
 import { channels, channelName } from './channels.ts'
 import { alertEvents, events, sessionOverride, testChannel } from './notify.ts'
 

@@ -40,15 +40,15 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 
 | Part | Responsibility |
 | --- | --- |
-| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) assembles its [parts](../src/tui/dashboard) and connects them to the [Run monitor](../src/orchestration/run-monitor.ts). |
+| [Terminal UI](../src/tui) | Shows conversations, progress and decisions. Pi handles editing, selection, scrolling and layout. The [dashboard](../src/tui/dashboard.ts) assembles its [parts](../src/tui/dashboard) and connects them to the [Run monitor](../src/runtime/orchestration/run-monitor.ts). |
 | [Command line](../bin/fleet.ts) | Lets agents and scripts request the same actions and read results as JSON. |
 | [Fleet Remote](../src/remote/server.ts) | Serves a limited view of one workspace and forwards permitted actions from paired browsers. |
 | [RPC server](../src/runtime/server.ts) | Accepts local connections, routes requests and reuses SQLite connections. |
-| [Orchestration](../src/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
+| [Orchestration](../src/runtime/orchestration) | Assigns worktrees, delivers messages, tracks sessions and enforces delivery rules. |
 | [Orchestration store](../src/store/db) | Commits Run state, task dependencies, claims, messages and receipts in a single SQLite database. |
 | [Scheduler](../src/runtime/jobs/scheduler.ts) | Starts isolated hosts for agent turns, background jobs and PR operations. |
 | [Terminal hosts](../src/terminal) | Own the pseudo-terminal (PTY) and screen so a native pane can reconnect. |
-| [Delivery](../src/orchestration/delivery.ts) | Checks the integrated commit, independent review and publication authority before opening a PR. |
+| [Delivery](../src/runtime/orchestration/delivery.ts) | Checks the integrated commit, independent review and publication authority before opening a PR. |
 | [Agent adapters](../src/agents) | Start or resume native agents and translate requests and progress updates. |
 
 The TUI, CLI and permitted remote actions share the same orchestration rules. For example, answering a question in chat and answering it from a script record the same decision. Only the first valid answer counts.
@@ -69,7 +69,7 @@ The [scheduler](../src/runtime/jobs/scheduler.ts) starts detached hosts for work
 
 A host reports the outcome of its attempt until the Runtime has recorded it, for up to two minutes, as Orca does with `worker_done`. A repeated report gets the saved receipt and the wake, never a second event. The Runtime stays up while it still watches the agent of a dead host or is due to restart a PR monitor. A wake first settles a leader whose process is gone. The live leader host watches the Run itself, so an open page or a suspended dashboard does not hold up the team.
 
-Three rules keep an unattended Run moving without a coordinator process. They live in [turn handling](../src/orchestration/leader.ts), so live and background leaders share them. Orca also leaves each dispatch to its coordinating agent and relies on reports that wake it.
+Three rules keep an unattended Run moving without a coordinator process. They live in [turn handling](../src/runtime/orchestration/leader.ts), so live and background leaders share them. Orca also leaves each dispatch to its coordinating agent and relies on reports that wake it.
 
 - **An outage pauses the leader.** When the CLI reports an overloaded or unreachable provider, the background process dies or the turn runs out of time, the confirmed session continues after a pause, three times in a row at most. The event that resumes it is saved with the Run and stays queued until it is due. A stop withdraws it. Sign-in, quota and session conflicts never retry.
 - **A leader hears once about unfinished work.** If its turn ends with nothing running, nothing queued and no decision open, but a step remains that only the leader can take, it gets one event naming that step. The same state of the work never triggers a second one. A question from a running worker or a report of a dead process that a turn leaves unsettled is offered once more.
@@ -89,13 +89,13 @@ The optional [gateway](remote.md) runs in the foreground with `fleet remote serv
 
 The [device registry](../src/remote/devices.ts) keeps credential digests under `~/.coding-fleet/remote` scoped to the workspace and origin. The browser has no general RPC access. [Observation](../src/runtime/rpc/methods/runs/observe.ts) neither advances read positions nor suppresses notifications. It is the only access granted by default.
 
-The host can grant [specific actions](../src/shared/protocol/actions.ts). The [Runtime](../src/runtime/rpc/methods/runs/remote.ts) rechecks access under the Run write lock. A chat retry uses the device, Run and request ID to find the original receipt. An answer targets the original decision and a stop targets the displayed attempt. Chat, ordinary decisions and command approvals use distinct `remote.chat`, `remote.decision` and `remote.approval` methods. Like [Orca's phone routes](https://github.com/stablyai/orca/blob/425ecaac3288e6352abeb2a0cd8d0fb4870ce168/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts#L279-L315), these terminate on the execution host. The Runtime binds a one-time native choice to the immutable gate ID and attempt. The original controller delivers it to the waiting tool. The [publication path](../src/orchestration/remote-code.ts) separately verifies device access, Run visibility, the audit and delivery target. Governance overrides stay on the host. Privileged devices can also use a separate shell with full OS access.
+The host can grant [specific actions](../src/shared/protocol/actions.ts). The [Runtime](../src/runtime/rpc/methods/runs/remote.ts) rechecks access under the Run write lock. A chat retry uses the device, Run and request ID to find the original receipt. An answer targets the original decision and a stop targets the displayed attempt. Chat, ordinary decisions and command approvals use distinct `remote.chat`, `remote.decision` and `remote.approval` methods. Like [Orca's phone routes](https://github.com/stablyai/orca/blob/425ecaac3288e6352abeb2a0cd8d0fb4870ce168/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts#L279-L315), these terminate on the execution host. The Runtime binds a one-time native choice to the immutable gate ID and attempt. The original controller delivers it to the waiting tool. The [publication path](../src/runtime/orchestration/remote-code.ts) separately verifies device access, Run visibility, the audit and delivery target. Governance overrides stay on the host. Privileged devices can also use a separate shell with full OS access.
 
 The optional [supervisor](../src/remote/supervisor.ts) keeps a known build while testing the replacement gateway. [Maintenance](../src/remote/maintenance.ts) checks the Runtime instance, active connections, jobs, remote terminals and device access before switching. Its restart flow follows [Orca’s restart impact checks](https://github.com/stablyai/orca/blob/5c5656f888d4918b3d1bbb53abba88d07aaa5869/mobile/src/host-screen/identity/updates/host-orca-restart-impact.ts). Fleet waits for active Runtime work to finish.
 
 ### Worker startup and recovery
 
-When a user addresses a ready worker, the dashboard sends a structured start request to the runtime. As in Orca's [local worker start](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts#L167-L191), the runtime coordinates placement. Fleet launches a [worker host](../src/orchestration/worker-host.ts) in the Run root. The host requests a dispatch with its PID and a fresh ID. [Dispatch](../src/orchestration/dispatch.ts) checks the current assignment, dependencies and available slots under the Run lock. Git prepares the worktree on a separate runtime thread so a slow checkout leaves the mailbox responsive. The instruction and reservation commit together in SQLite. Git effects are outside that transaction.
+When a user addresses a ready worker, the dashboard sends a structured start request to the runtime. As in Orca's [local worker start](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts#L167-L191), the runtime coordinates placement. Fleet launches a [worker host](../src/runtime/orchestration/worker-host.ts) in the Run root. The host requests a dispatch with its PID and a fresh ID. [Dispatch](../src/runtime/orchestration/dispatch.ts) checks the current assignment, dependencies and available slots under the Run lock. Git prepares the worktree on a separate runtime thread so a slow checkout leaves the mailbox responsive. The instruction and reservation commit together in SQLite. Git effects are outside that transaction.
 
 Only the host matching both the dispatch ID and PID can start the native turn. Closing the window leaves the host running. A lost reply makes the host check its saved reservation before launching. If the host dies during checkout, Fleet retains the completed checkout and records the failed start. If it dies after reservation, inspect the task and use `fleet recover TASK` after the owner exits. The dashboard and Fleet Remote send the displayed attempt ID with a stop request. In scripts, pass `--attempt ID` to `fleet stop TASK` or `fleet recover TASK` to reject a stale request. Without it, Fleet selects the latest attempt when it acquires the lock.
 
@@ -160,7 +160,7 @@ The runtime tracks each dashboard visit through a dedicated socket. Notification
 
 ### Structured mail
 
-The [message protocol](../src/orchestration/protocol.ts) follows Orca's [agent message views](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/cli/orchestration/messages/message-agent-views.ts). A sender can attach a subject, thread ID and JSON object. Fleet keeps that object under `payload`. A sender cannot change the envelope, report a successful task or authorize publication through a payload field.
+The [message protocol](../src/runtime/orchestration/protocol.ts) follows Orca's [agent message views](https://github.com/stablyai/orca/blob/fe38095e5c3a75c80251d8293406332fc15be388/src/cli/orchestration/messages/message-agent-views.ts). A sender can attach a subject, thread ID and JSON object. Fleet keeps that object under `payload`. A sender cannot change the envelope, report a successful task or authorize publication through a payload field.
 
 ```sh
 fleet send api --message "Check the timeout" --subject "Regression" --thread-id issue-7 \
@@ -183,13 +183,13 @@ The process that starts an agent keeps its time limit and reads its stop request
 
 A live session is different. Its agent talks only to the process that started it, over that process's pipes. If that process is killed, nobody can reach the agent, so the guard ends it at once. The session is then free, and `fleet stop leader` or the next message settles the interrupted turn. Closing the dashboard is not that: the leader's host keeps running, and so does the turn.
 
-A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
+A busy worker can read a new instruction later because Fleet saves it in an [inbox](../src/runtime/orchestration/protocol.ts). If the worker exits before confirming it, Fleet can deliver it again. The recipient checks what already happened before repeating an action.
 
 To continue a stopped task, Fleet checks the native session ID. If it cannot confirm the session, it pauses for inspection. The same holds while a live session runs. A CLI that is asked to resume one session and opens another gets no message, and an agent that answers under another session ID ends its turn. Either way the leader waits with a session conflict, and no other process takes the turn instead. A handoff copies the changes allowed for that task to a new worktree and keeps the original checkout intact.
 
 ## Who controls a session?
 
-Fleet allows multiple observers and [one local writer](../src/orchestration/session.ts) per tool, storage location and native session ID. An idle live leader still owns its session. Closing a pane disconnects the viewer. Exiting the CLI releases control.
+Fleet allows multiple observers and [one local writer](../src/runtime/orchestration/session.ts) per tool, storage location and native session ID. An idle live leader still owns its session. Closing a pane disconnects the viewer. Exiting the CLI releases control.
 
 Each [CLI adapter](../src/agents/adapters.ts) declares its own interactive capabilities. Pi hosts providers such as DeepSeek and MiniMax. ACP sessions use the server’s advertised recovery method. A native fork creates a separate session and worktree without copying Fleet tasks, checks, review results or publication grants.
 
@@ -203,7 +203,7 @@ Imagine the reviewer approved commit **A**. A worker then changes the retry logi
 
 A developer writes the change and its tests in one worktree and runs them there. That finds problems early, and it is the developer's own account of its work. Fleet does not take it as evidence. A dedicated verification task is optional and the leader adds one when the work needs it.
 
-Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. The commands run in a checkout Fleet creates for that commit, after any setup the project pins, such as installing dependencies. They run as the project's own programs, without the identity Fleet gives an agent, so a project that itself runs Fleet is not mistaken for a participant. When a verification task already passed the same commands on the same commit, the audit uses that result. Protected changes also require an approval record. A change in a retained worker checkout or a task file on the checked-out integration branch invalidates the audit at the gate. Before [publishing](../src/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
+Fleet [checks the integrated commit](../src/governance/audit.ts) against the project's required commands and independent review. The commands run in a checkout Fleet creates for that commit, after any setup the project pins, such as installing dependencies. They run as the project's own programs, without the identity Fleet gives an agent, so a project that itself runs Fleet is not mistaken for a participant. When a verification task already passed the same commands on the same commit, the audit uses that result. Protected changes also require an approval record. A change in a retained worker checkout or a task file on the checked-out integration branch invalidates the audit at the gate. Before [publishing](../src/runtime/orchestration/delivery.ts), Fleet verifies that the evidence still matches the commit and that publication is authorized. See [how to open a draft PR](guide.md#open-a-pull-request).
 
 ## What does Fleet trust?
 

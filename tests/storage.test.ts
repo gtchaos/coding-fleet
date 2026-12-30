@@ -9,9 +9,9 @@ import { automaticBackup, backupStatus, backups, snapshot, restore } from '../sr
 import { databaseFile, transaction } from '../src/store/db/orchestration-connection.ts'
 import { watch, leave } from '../src/store/presence.ts'
 import { managedLeader, edit } from '../src/store/store.ts'
-import { send } from '../src/orchestration/leader.ts'
+import { send } from '../src/runtime/orchestration/leader.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
-import { post } from '../src/orchestration/protocol.ts'
+import { post } from '../src/runtime/orchestration/protocol.ts'
 
 test('storage snapshots preserve messages, protect active Runs and restore with a rollback point', async (t) => {
   const r = repo(t)

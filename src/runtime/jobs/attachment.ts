@@ -2,8 +2,8 @@ import { binding } from '../../store/db/runs/binding.ts'
 import { alive } from '../../agents/agents.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
-import { reserve } from '../../orchestration/attach.ts'
-import { listen } from '../../orchestration/notify.ts'
+import { reserve } from '../orchestration/attach.ts'
+import { listen } from '../orchestration/notify.ts'
 import { need, text } from '../../governance/git.ts'
 
 async function attach() {

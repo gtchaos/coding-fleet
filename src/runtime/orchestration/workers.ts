@@ -1,17 +1,17 @@
 import { caller } from './caller.ts'
 import { remoteTargets } from './remote.ts'
-import type { ProcessResult } from '../runtime/rpc/completion.ts'
-import { callHost } from '../runtime/jobs/actions.ts'
-import { byPriority } from '../store/db/messages/message-priority-order.ts'
-import { requirePlan } from '../store/workspace.ts'
-import type { Fields, Route, AttemptState, Attempt, Launched, Task, Leader, Run, PlannedRun } from '../types.ts'
+import type { ProcessResult } from '../rpc/completion.ts'
+import { callHost } from '../jobs/actions.ts'
+import { byPriority } from '../../store/db/messages/message-priority-order.ts'
+import { requirePlan } from '../../store/workspace.ts'
+import type { Fields, Route, AttemptState, Attempt, Launched, Task, Leader, Run, PlannedRun } from '../../types.ts'
 import { claiming } from './session.ts'
-import { instructions, nativeBrief, cliPrefix } from '../governance/brief.ts'
+import { instructions, nativeBrief, cliPrefix } from '../../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { requireSeparateSession, runChecks } from '../governance/audit.ts'
+import { requireSeparateSession, runChecks } from '../../governance/audit.ts'
 import {
   git,
   gitResult,
@@ -26,7 +26,7 @@ import {
   safeWorkspace,
   historyProtected,
   integrate,
-} from '../governance/git.ts'
+} from '../../governance/git.ts'
 import {
   isLeader,
   needsDesign,
@@ -37,8 +37,8 @@ import {
   idleTurns,
   slots,
   blockers,
-} from '../store/rules.ts'
-import { task, edit, read } from '../store/store.ts'
+} from '../../store/rules.ts'
+import { task, edit, read } from '../../store/store.ts'
 import {
   promptEvents,
   actor,
@@ -71,7 +71,7 @@ import {
   execute,
   observe,
   route,
-} from '../agents/agents.ts'
+} from '../../agents/agents.ts'
 
 export function ready(s: Run, name: string) {
   need(!needsDesign(s), 'Design review required. Run fleet audit --design')

@@ -1,12 +1,12 @@
 /** Owns the live leader outside the dashboard. Closing the dashboard ends the view, never the turn. */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
-import { binding } from '../store/db/runs/binding.ts'
-import { sessionChannel } from '../runtime/rpc/session.ts'
+import { binding } from '../../store/db/runs/binding.ts'
+import { sessionChannel } from '../rpc/session.ts'
 import { fileURLToPath } from 'node:url'
-import type { Fields } from '../types.ts'
-import { background } from '../runtime/jobs/client.ts'
-import { cleanEnv } from '../agents/agents.ts'
+import type { Fields } from '../../types.ts'
+import { background } from '../jobs/client.ts'
+import { cleanEnv } from '../../agents/agents.ts'
 import { createLiveLeader } from './live-leader.ts'
 import { applyUpdate, type LiveStreamState, restingStream, streamUpdates } from './live-stream.ts'
 import { listen } from './notify.ts'
@@ -166,7 +166,7 @@ async function host(dir: string) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   listen()
-  const { attachRuntime } = await import('../runtime/rpc/client.ts')
+  const { attachRuntime } = await import('../rpc/client.ts')
   await attachRuntime()
   await binding.run({ dir: process.argv[2], id: process.argv[3] }, () => host(process.argv[2]))
 }

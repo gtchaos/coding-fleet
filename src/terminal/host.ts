@@ -9,8 +9,8 @@ import { createInterface } from 'node:readline'
 import { need } from '../governance/git.ts'
 import { locked } from '../store/store.ts'
 import { terminalScreen } from './screen.ts'
-import { forkName, forkTerminal, localTerminal, workerTerminal } from '../orchestration/attach.ts'
-import { listen } from '../orchestration/notify.ts'
+import { forkName, forkTerminal, localTerminal, workerTerminal } from '../runtime/orchestration/attach.ts'
+import { listen } from '../runtime/orchestration/notify.ts'
 
 // Standalone CLIs belong to the checkout. Worker sessions belong to a particular
 // Run and attempt, even when two Runs use the same task name and CLI.

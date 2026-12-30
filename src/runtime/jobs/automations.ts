@@ -1,4 +1,4 @@
-import { tick, recoverSchedule, type TimerJob } from '../../orchestration/automation.ts'
+import { tick, recoverSchedule, type TimerJob } from '../orchestration/automation.ts'
 import { beginTick, keepOnline } from './hold.ts'
 
 // Only the Runtime that the owner enabled retains the launch environment.

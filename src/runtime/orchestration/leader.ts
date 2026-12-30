@@ -1,22 +1,22 @@
 import { createTask, taskRoot } from './project.ts'
-import { acquire } from '../store/lock.ts'
+import { acquire } from '../../store/lock.ts'
 import { remoteTargets } from './remote.ts'
 import { caller } from './caller.ts'
-import { readInbox } from '../store/db/messages/message-inbox.ts'
+import { readInbox } from '../../store/db/messages/message-inbox.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { attachFiles, type DraftAttachment, type DraftImage } from '../store/images.ts'
+import { attachFiles, type DraftAttachment, type DraftImage } from '../../store/images.ts'
 /** One short-lived native turn per batch of durable events. No timer invokes a model. */
-import type { Attempt, Launched, Fields, Leader, Message, Run, NewRun, StartRequest, Tool, Route } from '../types.ts'
-import { instructions, cliPrefix } from '../governance/brief.ts'
+import type { Attempt, Launched, Fields, Leader, Message, Run, NewRun, StartRequest, Tool, Route } from '../../types.ts'
+import { instructions, cliPrefix } from '../../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { publicationRepo } from '../integrations/github.ts'
+import { publicationRepo } from '../../integrations/github.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { leaderResult } from '../runtime/rpc/completion.ts'
-import { callHost } from '../runtime/jobs/actions.ts'
-import { commit, need, text, git } from '../governance/git.ts'
+import { leaderResult } from '../rpc/completion.ts'
+import { callHost } from '../jobs/actions.ts'
+import { commit, need, text, git } from '../../governance/git.ts'
 import {
   promptEvents,
   pointerInstructions,
@@ -50,15 +50,15 @@ import {
   task,
   recordLeaderAction,
   managedLeader,
-} from '../store/store.ts'
-import { workspace, workspaceHead, requireProject } from '../store/workspace.ts'
-import { conversations, type WorkOrigin, type FollowUp } from '../store/db/conversations.ts'
-import { binding } from '../store/db/runs/binding.ts'
-import { runId } from '../store/db/runs/run-store.ts'
-import { progress } from '../store/view.ts'
-import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../store/rules.ts'
-import { adapters } from '../agents/adapters.ts'
-import { checkStart, nativeModels } from '../agents/doctor.ts'
+} from '../../store/store.ts'
+import { workspace, workspaceHead, requireProject } from '../../store/workspace.ts'
+import { conversations, type WorkOrigin, type FollowUp } from '../../store/db/conversations.ts'
+import { binding } from '../../store/db/runs/binding.ts'
+import { runId } from '../../store/db/runs/run-store.ts'
+import { progress } from '../../store/view.ts'
+import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../../store/rules.ts'
+import { adapters } from '../../agents/adapters.ts'
+import { checkStart, nativeModels } from '../../agents/doctor.ts'
 import {
   attached,
   exited,
@@ -76,10 +76,10 @@ import {
   observe,
   cleanEnv,
   vendorList,
-} from '../agents/agents.ts'
+} from '../../agents/agents.ts'
 
 import { claiming, SessionBusy } from './session.ts'
-import { references } from '../paths.ts'
+import { references } from '../../paths.ts'
 const workflow = fileURLToPath(new URL('fleet.md', references))
 
 export function runCatalog({ runDir, list }: ReturnType<typeof location>) {

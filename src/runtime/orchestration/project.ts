@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { directory } from '../store/db/runs/home.ts'
-import { commit, git, gitOutput, need } from '../governance/git.ts'
-import { requireProject, workspace } from '../store/workspace.ts'
-import type { Run } from '../types.ts'
+import { directory } from '../../store/db/runs/home.ts'
+import { commit, git, gitOutput, need } from '../../governance/git.ts'
+import { requireProject, workspace } from '../../store/workspace.ts'
+import type { Run } from '../../types.ts'
 
 type Member = { name: string; base: string; source: string; checkout: string; identity: string }
 export type ProjectTask = { parent: string; branch: string; members: Member[]; identity: string }

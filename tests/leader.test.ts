@@ -6,7 +6,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { repo, cli, task, sid, waitForMail, openScreen, typesKeys, until } from './helpers.ts'
 import { managedLeader, optionalRun, edit } from '../src/store/store.ts'
-import { post, openGate, resolveGate, resting, waiting } from '../src/orchestration/protocol.ts'
+import { post, openGate, resolveGate, resting, waiting } from '../src/runtime/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { workspace } from '../src/store/workspace.ts'
 import {
@@ -16,7 +16,7 @@ import {
   beginLeaderTurn,
   checkTurnBudget,
   finishLeaderTurn,
-} from '../src/orchestration/leader.ts'
+} from '../src/runtime/orchestration/leader.ts'
 
 function mock(r: ReturnType<typeof repo>, tool: string, code: string) {
   r.stub(

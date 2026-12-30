@@ -1,4 +1,4 @@
-import type { monitorRun } from '../../orchestration/run-monitor.ts'
+import type { monitorRun } from '../../runtime/orchestration/run-monitor.ts'
 import type { runClient } from '../../runtime/rpc/run.ts'
 import type { teamBoard } from '../board.ts'
 import type { Choice } from '../chat.ts'

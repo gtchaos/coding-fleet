@@ -1,7 +1,7 @@
-import { remoteTargets } from '../../../../orchestration/remote.ts'
+import { remoteTargets } from '../../../orchestration/remote.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import type { selectRuns } from '../../../../store/store.ts'
-import { progressSteps, replyPreview } from '../../../../orchestration/logs.ts'
+import { progressSteps, replyPreview } from '../../../orchestration/logs.ts'
 import type { Attempt, Run, Message } from '../../../../types.ts'
 import { clean, prose } from '../../../../tui/format.ts'
 

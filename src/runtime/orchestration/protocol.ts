@@ -1,16 +1,16 @@
 import { taskRoot } from './project.ts'
 import { caller } from './caller.ts'
-import type { FollowUp } from '../store/db/conversations.ts'
-import { byPriority } from '../store/db/messages/message-priority-order.ts'
-import { readInbox, exchangeDeliveries } from '../store/db/messages/message-inbox.ts'
+import type { FollowUp } from '../../store/db/conversations.ts'
+import { byPriority } from '../../store/db/messages/message-priority-order.ts'
+import { readInbox, exchangeDeliveries } from '../../store/db/messages/message-inbox.ts'
 /** Local, fleet-scoped events. Call mutations inside the existing state lock. */
-import type { CheckRecord, Fields, Attempt, Task, Message, Run } from '../types.ts'
+import type { CheckRecord, Fields, Attempt, Task, Message, Run } from '../../types.ts'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { need, text } from '../governance/git.ts'
-import { edit, read, task, recordLeaderAction, managedLeader } from '../store/store.ts'
-import { ownCommand, autoAllow, mobileCommand } from '../governance/approval.ts'
-import { exited, answering, stalled, stalledAudit, stopRequested } from '../agents/agents.ts'
+import { need, text } from '../../governance/git.ts'
+import { edit, read, task, recordLeaderAction, managedLeader } from '../../store/store.ts'
+import { ownCommand, autoAllow, mobileCommand } from '../../governance/approval.ts'
+import { exited, answering, stalled, stalledAudit, stopRequested } from '../../agents/agents.ts'
 
 export function actor(s: Run) {
   const { role: who, turn } = caller()

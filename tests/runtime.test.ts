@@ -17,8 +17,8 @@ import { attachRuntime, callRuntime, UncertainDelivery } from '../src/runtime/rp
 import { workspace } from '../src/store/workspace.ts'
 import { acquire } from '../src/store/lock.ts'
 import { managedLeader, edit, read, savedRuns } from '../src/store/store.ts'
-import { unwatched } from '../src/orchestration/follow-pr.ts'
-import { post } from '../src/orchestration/protocol.ts'
+import { unwatched } from '../src/runtime/orchestration/follow-pr.ts'
+import { post } from '../src/runtime/orchestration/protocol.ts'
 
 const createArgs = {
   permissions: 'auto',
@@ -487,7 +487,7 @@ for (const lost of ['dashboard', 'host']) {
         }
       })
     const { entered, release } = pauseCheckout(r)
-    const host = fork(new URL('../src/orchestration/worker-host.ts', import.meta.url), [], {
+    const host = fork(new URL('../src/runtime/orchestration/worker-host.ts', import.meta.url), [], {
       cwd: r.cwd,
       env: r.env,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],

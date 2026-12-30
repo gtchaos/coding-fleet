@@ -2,10 +2,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { withWriteSlot } from '../../../../store/lock.ts'
 import { need, text } from '../../../../governance/git.ts'
 import { onChange } from '../../../../store/store.ts'
-import { news, alertEvents } from '../../../../orchestration/notify.ts'
+import { news, alertEvents } from '../../../orchestration/notify.ts'
 import { watched } from '../../../../store/presence.ts'
-import { askOwner, send, reply } from '../../../../orchestration/leader.ts'
-import { callers } from '../../../../orchestration/caller.ts'
+import { askOwner, send, reply } from '../../../orchestration/leader.ts'
+import { callers } from '../../../orchestration/caller.ts'
 import {
   ack,
   openGate,
@@ -15,7 +15,7 @@ import {
   readDelivery,
   inbox,
   ackBatch,
-} from '../../../../orchestration/protocol.ts'
+} from '../../../orchestration/protocol.ts'
 import type { MailboxMethod, RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
 function execute(dir: string, req: RuntimeRequest<MailboxMethod>): RuntimeResult {

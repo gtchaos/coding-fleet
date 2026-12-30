@@ -4,11 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { adapters } from '../agents/adapters.ts'
-import type { Run, Route, Tool } from '../types.ts'
-import { alive, discover, nativeSession } from '../agents/agents.ts'
-import { need } from '../governance/git.ts'
-import { edit, locked, receipt } from '../store/store.ts'
+import { adapters } from '../../agents/adapters.ts'
+import type { Run, Route, Tool } from '../../types.ts'
+import { alive, discover, nativeSession } from '../../agents/agents.ts'
+import { need } from '../../governance/git.ts'
+import { edit, locked, receipt } from '../../store/store.ts'
 
 export class SessionBusy extends Error {
   local: boolean

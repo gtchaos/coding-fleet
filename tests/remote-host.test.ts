@@ -247,7 +247,7 @@ test('push subscriptions accept only supported HTTPS services', async () => {
 test('Remote repository only reads regular Git blobs at the displayed commit', async (t) => {
   const r = repo(t)
   const fs = await import('node:fs')
-  const { repository } = await import('../src/orchestration/remote-code.ts')
+  const { repository } = await import('../src/runtime/orchestration/remote-code.ts')
   fs.writeFileSync(r.cwd + '/hello.txt', 'saved')
   fs.symlinkSync('/etc/passwd', r.cwd + '/outside')
   r.git(r.cwd, 'add', '.')

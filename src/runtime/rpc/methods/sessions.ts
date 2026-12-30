@@ -17,7 +17,7 @@ export function serveSession(request: SessionRequest, peer: Socket, id: unknown,
   signal.throwIfAborted()
   if (leader) void keepFollowing(dir, runId, env).catch(() => {})
   const host = leader
-    ? startHost('./orchestration/leader-host', root, env, [dir, runId])
+    ? startHost('./runtime/orchestration/leader-host', root, env, [dir, runId])
     : startHost('./runtime/jobs/attachment', root, env)
   // Events that arrive while the host closes find its session still taken. Whoever asked for the session comes first.
   let released = false

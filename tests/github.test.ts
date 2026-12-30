@@ -4,10 +4,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { edit, read } from '../src/store/store.ts'
-import { beginLeaderTurn, startWork, leaderPrompt } from '../src/orchestration/leader.ts'
+import { beginLeaderTurn, startWork, leaderPrompt } from '../src/runtime/orchestration/leader.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { repo, cli, sid, openScreen, typesKeys, task, until } from './helpers.ts'
-import { reviewAction, unwatched } from '../src/orchestration/follow-pr.ts'
+import { reviewAction, unwatched } from '../src/runtime/orchestration/follow-pr.ts'
 import { pollView, view } from '../src/store/view.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
 import { conversations, linkWork } from '../src/store/db/conversations.ts'
@@ -15,7 +15,7 @@ import { workspace } from '../src/store/workspace.ts'
 import { transaction } from '../src/store/db/orchestration-connection.ts'
 import { runId } from '../src/store/db/runs/run-store.ts'
 import { checks, publicationRepo } from '../src/integrations/github.ts'
-import { launchWork } from '../src/orchestration/automation.ts'
+import { launchWork } from '../src/runtime/orchestration/automation.ts'
 import { update } from '../src/store/settings.ts'
 
 const url = 'https://github.com/Acme/Example/pull/42'
@@ -158,7 +158,7 @@ test('Feishu existing PR requests need an unambiguous open PR and named recipien
 
 test('saved PR group works without exports and records no webhook or aliases in receipts', async (t) => {
   const r = existingPr(t)
-  const { configure, notificationDetails } = await import('../src/orchestration/notification-settings.ts')
+  const { configure, notificationDetails } = await import('../src/runtime/orchestration/notification-settings.ts')
   await configure(['feishu', r.env.FLEET_FEISHU_WEBHOOK!])
   await configure(['save-member', 'feishu', '小李', 'ou_2'])
   delete r.env.FLEET_FEISHU_MEMBERS
@@ -802,7 +802,7 @@ function automated(r: ReturnType<typeof fixture>, rounds?: string[]) {
   s.autoPublish = 'merge'
   if (rounds) s.follow = { ...s.pr, audit: s.gated, startRepairs: 0, rounds, phase: 'review' }
   r.replaceState(s)
-  const mod = new URL('../src/orchestration/follow-pr.ts', import.meta.url).href
+  const mod = new URL('../src/runtime/orchestration/follow-pr.ts', import.meta.url).href
   const poll = () =>
     execFileSync(
       process.execPath,
@@ -963,7 +963,7 @@ test('third repair wakes once per head and never merges with outstanding feedbac
   const next = r.integrate('fix', '--session', 'fix-session')
   r.call('audit', '--review', r.review(next))
   r.call('gate')
-  const deliveryModule = new URL('../src/orchestration/delivery.ts', import.meta.url).href
+  const deliveryModule = new URL('../src/runtime/orchestration/delivery.ts', import.meta.url).href
   assert.throws(
     () =>
       execFileSync(
@@ -1085,7 +1085,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const devices = registry(deviceDirectory(), scope(ws, origin))
   devices.exchange(devices.invite(['code', 'publish']))
   const device = devices.list()[0].id
-  const mod = new URL('../src/orchestration/remote-code.ts', import.meta.url).href
+  const mod = new URL('../src/runtime/orchestration/remote-code.ts', import.meta.url).href
   const invoke = (action: string, input: object) =>
     JSON.parse(
       execFileSync(
@@ -1116,7 +1116,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const saved = fs.readFileSync(original, 'utf8')
   const queue = r.tmp + '/queue.mjs'
   const store = new URL('../src/store/store.ts', import.meta.url).href
-  const protocol = new URL('../src/orchestration/protocol.ts', import.meta.url).href
+  const protocol = new URL('../src/runtime/orchestration/protocol.ts', import.meta.url).href
   fs.writeFileSync(
     queue,
     `import {edit} from ${JSON.stringify(store)}
