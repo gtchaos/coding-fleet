@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url'
 import { need } from '../governance/git.ts'
 import { conversations } from '../store/db/conversations.ts'
 import { workspace } from '../store/workspace.ts'
-import { chatBinding, chatHost, savedRoute } from './chat.ts'
+import { conversationBinding, conversationHost, savedRoute } from './conversation.ts'
 
 /** What the host tells the Runtime, which keeps the text of the reply in progress for whoever looks next. */
-export type ChatEvent =
+export type ConversationEvent =
   | { ready: true }
   /** It cannot host this conversation at all. */
   | { refused: string }
@@ -25,7 +25,7 @@ const lingerLimit = 5000
 
 export const otherStorage = 'This conversation started with different agent storage. Open it from that environment.'
 
-const tell = (event: ChatEvent, sent = () => {}) => {
+const tell = (event: ConversationEvent, sent = () => {}) => {
   if (process.connected) process.send!(event, undefined, undefined, sent)
   else sent()
 }
@@ -38,9 +38,9 @@ function host(root: string, owner: string, conversation: string) {
   need(saved?.route, 'Unknown conversation')
   const agent = savedRoute(saved.route)
   // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.
-  need(chatBinding(agent).storage === saved.storage, otherStorage)
-  const chat = chatHost(ws, owner, agent)
-  const queued = () => chat.work().some((item) => item.conversation === conversation && item.phase === 'queued')
+  need(conversationBinding(agent).storage === saved.storage, otherStorage)
+  const controller = conversationHost(ws, owner, agent)
+  const queued = () => controller.work().some((item) => item.conversation === conversation && item.phase === 'queued')
 
   let wake = 0
   // A failed turn is not tried again until someone asks: its cause may still be there.
@@ -56,11 +56,11 @@ function host(root: string, owner: string, conversation: string) {
     do {
       answered = wake
       try {
-        chat.recover()
+        controller.recover()
         while (retry || queued()) {
           retry = false
           tell({ working: true })
-          const reply = await chat.turn(conversation, (delta) => tell({ delta }))
+          const reply = await controller.turn(conversation, (delta) => tell({ delta }))
           if (reply === undefined) break
           tell({ settled: reply })
         }
@@ -85,7 +85,7 @@ function host(root: string, owner: string, conversation: string) {
   let leaving = false
   const end = () => {
     leaving = true
-    chat.close(conversation)
+    controller.close(conversation)
     // Wait for the native child to exit before another host opens this session.
     if (process.connected) process.disconnect()
     // Something the agent started can hold its pipes open long after the agent is gone.

@@ -7,7 +7,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { readManaged, repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
-import { chatHost } from '../src/orchestration/chat.ts'
+import { conversationHost } from '../src/orchestration/conversation.ts'
 import { claimSession } from '../src/orchestration/session.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { version } from '../src/paths.ts'
@@ -522,8 +522,8 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
   )
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
-  const a = chatHost(ws, 'owner', agent),
-    b = chatHost(ws, 'owner', agent)
+  const a = conversationHost(ws, 'owner', agent),
+    b = conversationHost(ws, 'owner', agent)
   const { conversation } = a.send({ request: 'first', body: 'Hello' })
   try {
     let visible = ''
@@ -534,7 +534,7 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
     await until(() => visible === answer, 'complete stream')
     assert.equal(a.preview(conversation), answer)
     assert.equal(b.preview(conversation), answer.slice(0, 2000))
-    assert.equal(chatHost(ws, 'other', agent).preview(conversation), undefined)
+    assert.equal(conversationHost(ws, 'other', agent).preview(conversation), undefined)
     assert.equal(await b.turn(conversation), undefined)
     const pid = Number(fs.readFileSync(starts, 'utf8'))
     fs.writeFileSync(go, '')
@@ -544,7 +544,7 @@ test('a Run-free live chat streams privately, keeps its writer while idle and re
     assert.throws(() => claimSession(r.tmp, 'leader', agent, sid), /already controlled/)
     const next = { conversation, request: 'second', body: 'Again' }
     a.send(next)
-    assert.throws(() => chatHost(ws, 'owner', { ...agent, model: 'other' }).send(next), /route changed/)
+    assert.throws(() => conversationHost(ws, 'owner', { ...agent, model: 'other' }).send(next), /route changed/)
     await assert.rejects(b.turn(conversation), /already controlled/)
     const logs = path.join(r.tmp, '.coding-fleet', 'chat-logs')
     assert.deepEqual(fs.readdirSync(logs), [])
@@ -602,14 +602,14 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   })
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
-  const host = chatHost(ws, 'owner', agent)
+  const host = conversationHost(ws, 'owner', agent)
   const first = { request: 'first', body: 'Send only once' }
   const receipt = host.send(first)
   const { conversation } = receipt
   host.send({ conversation, request: 'second', body: 'Next' })
-  const code = `import {chatHost} from '${new URL('../src/orchestration/chat.ts', import.meta.url)}'
+  const code = `import {conversationHost} from '${new URL('../src/orchestration/conversation.ts', import.meta.url)}'
     import {workspace} from '${new URL('../src/store/workspace.ts', import.meta.url)}'
-    const host=chatHost(workspace(process.cwd()),'owner',${JSON.stringify(agent)})
+    const host=conversationHost(workspace(process.cwd()),'owner',${JSON.stringify(agent)})
     await host.turn(${JSON.stringify(conversation)})`
   async function crash(phase: string) {
     const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
@@ -627,7 +627,7 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
       child.kill('SIGKILL')
       await exited
     }
-    assert.equal(chatHost(ws, 'other', agent).recover(), 0)
+    assert.equal(conversationHost(ws, 'other', agent).recover(), 0)
     assert.equal(host.work()[0]?.phase, phase)
   }
   await crash('claimed')
@@ -640,7 +640,7 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   assert.equal(host.work()[0]?.phase, 'claimed')
   transaction((db) => db.exec('DROP TRIGGER full'))
   // A dead controller is recorded whichever model the owner selects now.
-  const otherModel = chatHost(ws, 'owner', { ...agent, model: 'other' })
+  const otherModel = conversationHost(ws, 'owner', { ...agent, model: 'other' })
   assert.equal(otherModel.recover(), 1)
   assert.equal(host.recover(), 0)
   assert.deepEqual(host.work(), [])
@@ -649,7 +649,7 @@ test('host death releases only a pre-submit claim; a submitted chat stays fenced
   assert.equal(fs.existsSync(starts + '.prompts'), false)
   fs.writeFileSync(ready, '')
   await crash('submitting')
-  const restarted = chatHost(ws, 'owner', agent)
+  const restarted = conversationHost(ws, 'owner', agent)
   assert.deepEqual(restarted.send(first), receipt)
   assert.equal(otherModel.recover(), 1)
   assert.equal(restarted.recover(), 0)
@@ -678,8 +678,8 @@ test('a live chat never repeats an uncertain submission or silently continues on
   r.stub('codex', stub)
   const ws = workspace(r.cwd),
     agent = route({ tool: 'codex' })
-  const a = chatHost(ws, 'owner', agent)
-  let held: ReturnType<typeof chatHost> | undefined
+  const a = conversationHost(ws, 'owner', agent)
+  let held: ReturnType<typeof conversationHost> | undefined
   const { conversation } = a.send({ request: 'first', body: 'One' })
   try {
     fs.writeFileSync(go, '')
@@ -716,7 +716,7 @@ test('a live chat never repeats an uncertain submission or silently continues on
     await assert.rejects(a.turn(conversation), /no space/)
     transaction((db) => db.exec('DROP TRIGGER full'))
     await assert.rejects(a.turn(conversation), /unconfirmed/)
-    const b = chatHost(ws, 'owner', agent)
+    const b = conversationHost(ws, 'owner', agent)
     held = b
     assert.equal(b.work()[0]?.phase, 'uncertain')
     assert.equal(await b.turn(conversation), undefined)

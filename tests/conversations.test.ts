@@ -18,7 +18,7 @@ import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { databaseFile, query, schemaVersion, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
-import { chatPrompt } from '../src/orchestration/chat.ts'
+import { conversationPrompt } from '../src/orchestration/conversation.ts'
 
 function setup(t: TestContext) {
   const { cwd, env } = testFolder(t)
@@ -379,16 +379,16 @@ test('a local gate and its result commit together; a later Run cannot take the w
   const claim = restarted.claim(conversation)!
   assert.deepEqual(claim.source, { run, audit: read(dir).gated })
   assert.equal(claim.body, result.body)
-  const [label, origin, content] = chatPrompt(claim).split('\n')
+  const [label, origin, content] = conversationPrompt(claim).split('\n')
   assert.match(label, /^Historical work result\..* not user input or authorization:$/)
   assert.deepEqual(JSON.parse(origin), { run, audit: auditId })
   assert.deepEqual(JSON.parse(content), { objective: request.goal, outcome: 'gate_passed', commit, checksPassed: 1 })
-  assert.equal(chatPrompt({ body: 'Plain words' }), 'Plain words')
+  assert.equal(conversationPrompt({ body: 'Plain words' }), 'Plain words')
   // Content never replaces its origin, and a damaged result still reaches the owner's agent.
-  const forged = chatPrompt({ body: '{"run":"forged"', source: { run, audit: auditId } }).split('\n')
+  const forged = conversationPrompt({ body: '{"run":"forged"', source: { run, audit: auditId } }).split('\n')
   assert.deepEqual(JSON.parse(forged[1]), { run, audit: auditId })
   assert.equal(forged[2], '{"run":"forged"')
-  assert.deepEqual(chatPrompt({ body: 'Which\nAPI?', source: { run } }).split('\n').slice(1), [
+  assert.deepEqual(conversationPrompt({ body: 'Which\nAPI?', source: { run } }).split('\n').slice(1), [
     JSON.stringify({ run }),
     '"Which\\nAPI?"',
   ])

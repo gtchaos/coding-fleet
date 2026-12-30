@@ -113,7 +113,7 @@ test('shutdown does not admit a first conversation while its handler loads', asy
     `require('node:module').registerHooks({
       load(url, context, next) {
         const result = next(url, context);
-        if (url.endsWith('/methods/runs/conversation.ts')) result.source += ${JSON.stringify(pause)};
+        if (url.endsWith('/methods/runs/dashboard.ts')) result.source += ${JSON.stringify(pause)};
         return result;
       }
     });`,
@@ -374,9 +374,9 @@ test('dashboard launches a ready worker with its native environment and an atomi
   const old = process.env.PATH
   process.env.PATH = r.env.PATH
   try {
-    const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+    const { runClient } = await import('../src/runtime/rpc/run.ts')
     const ws = workspace(r.cwd)
-    const client = conversationClient(ws)
+    const client = runClient(ws)
     const dir = path.join(ws.home, 'demo')
     const initial = await client.snapshot(dir)
     assert.equal(await client.snapshot(dir), initial)
@@ -431,10 +431,10 @@ test('dashboard launches a ready worker with its native environment and an atomi
 
 test('first message resolves the workspace again if Git was initialized while the dashboard was open', async (t) => {
   const r = repo(t)
-  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { runClient } = await import('../src/runtime/rpc/run.ts')
   const folder = path.join(r.tmp, 'empty')
   fs.mkdirSync(folder)
-  const client = conversationClient(workspace(folder))
+  const client = runClient(workspace(folder))
   r.git(folder, 'init', '-q')
   const dir = await client.create(
     'Hello',
@@ -545,8 +545,8 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
     console.log(JSON.stringify({type:'turn.completed'}))
   `,
   )
-  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
-  const client = conversationClient(workspace(r.cwd))
+  const { runClient } = await import('../src/runtime/rpc/run.ts')
+  const client = runClient(workspace(r.cwd))
   const dir = await client.create(
     'First',
     { tool: 'codex', vendor: 'openai', provider: 'openai', binary: path.join(r.bin, 'codex') },
@@ -736,11 +736,11 @@ test('dashboard visits and read positions survive concurrent windows without ack
   r.init()
   const ws = workspace(r.cwd)
   const dir = path.join(ws.home, 'demo')
-  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { unreadMail } = await import('../src/tui/thread.ts')
   const { watched } = await import('../src/store/presence.ts')
-  const a = conversationClient(ws)
-  const b = conversationClient(ws)
+  const a = runClient(ws)
+  const b = runClient(ws)
   const [older, latest, other, privateMail, decision] = edit(dir, (s) => [
     post(s, 'api', 'user', 'first'),
     post(s, 'api', 'user', 'second'),
@@ -773,7 +773,7 @@ test('dashboard visits and read positions survive concurrent windows without ack
   assert.deepEqual(read(dir), before)
   await second.leave()
   assert.equal(watched(dir), false)
-  const reopened = conversationClient(ws)
+  const reopened = runClient(ws)
   const visit = await reopened.watch(dir)
   assert.ok(visit.since)
   await reopened.snapshot(dir)
@@ -790,9 +790,9 @@ test('a lost dashboard connection releases notification suppression even without
   r.init()
   const ws = workspace(r.cwd)
   const dir = path.join(ws.home, 'demo')
-  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { watched } = await import('../src/store/presence.ts')
-  const client = conversationClient(ws)
+  const client = runClient(ws)
   // Start with the original orchestration schema in this isolated profile.
   const db = new DatabaseSync(databaseFile())
   try {
@@ -843,8 +843,8 @@ test('dashboard refreshes log activity even when the conversation revision is un
       pid: process.pid,
     })
   })
-  const { conversationClient, rowDetail } = await import('../src/runtime/rpc/conversation.ts')
-  const client = conversationClient(workspace(r.cwd))
+  const { runClient, rowDetail } = await import('../src/runtime/rpc/run.ts')
+  const client = runClient(workspace(r.cwd))
   const first = await client.screen(dir)
   fs.appendFileSync(log, line(7))
   const second = await client.screen(dir)
@@ -940,8 +940,8 @@ test('foreground checkout rejects a stale turn and survives disconnect after adm
 test('a second dashboard cannot silently reuse a changed permission choice', async (t) => {
   const r = repo(t)
   const { update, chatPermissions } = await import('../src/store/settings.ts')
-  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
-  const client = conversationClient(workspace(r.cwd))
+  const { runClient } = await import('../src/runtime/rpc/run.ts')
+  const client = runClient(workspace(r.cwd))
   update((s) => {
     s.chatPermissions = 'auto'
   })
@@ -1034,12 +1034,12 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
   r.init()
   const ws = workspace(r.cwd)
   const dir = path.join(ws.home, 'demo')
-  const { conversationClient } = await import('../src/runtime/rpc/conversation.ts')
+  const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { save } = await import('../src/store/store.ts')
   edit(dir, (s) => {
     s.leader = { id: 'leader', goal: 'original', state: 'idle', agent: s.tasks[0].agent, attempts: [] }
   })
-  const old = conversationClient(ws)
+  const old = runClient(ws)
   const { state, next } = await old.screen(dir)
   const row = next.tasks.find((t) => t.task === 'leader')!
   const original = old.runId(dir)
@@ -1055,7 +1055,7 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
     callRuntime({ method: 'job', dir, job: { kind: 'wake' }, env: r.env, runId: original }),
     /Run replaced/,
   )
-  const fresh = conversationClient(ws)
+  const fresh = runClient(ws)
   const current = await fresh.screen(dir)
   assert.notEqual(fresh.runId(dir), original)
   assert.equal(managedLeader(current.state).goal, 'different')
