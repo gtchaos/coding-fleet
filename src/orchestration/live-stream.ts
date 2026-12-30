@@ -110,7 +110,8 @@ export function streamUpdates(stream: LiveStreamState) {
 export function endTurn(stream: LiveStreamState) {
   delete stream.turnId
   delete stream.permission
-  Object.assign(stream, { text: '', tools: [], progress: '' })
+  delete stream.progress
+  Object.assign(stream, restingStream())
 }
 
 export function applyUpdate(stream: LiveStreamState, { append, ...state }: StreamUpdate) {

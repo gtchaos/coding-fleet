@@ -68,9 +68,7 @@ function start(root: string, conversation: string, env: NodeJS.ProcessEnv, previ
   }
   // No turn is in progress any more, and every viewer shows that.
   function rest() {
-    delete hosted.stream.turnId
-    delete hosted.stream.permission
-    Object.assign(hosted.stream, restingStream())
+    endTurn(hosted.stream)
     tell({ stream: restingStream() })
   }
   let refusal: string | undefined

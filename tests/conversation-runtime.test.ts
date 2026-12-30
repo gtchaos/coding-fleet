@@ -1,7 +1,7 @@
 import { DashboardState } from '../src/tui/dashboard/state.ts'
 import { pendingWork } from '../src/tui/dashboard/work.ts'
 import { conversationScreen } from '../src/tui/dashboard/conversations.ts'
-import { restingStream } from '../src/orchestration/live-stream.ts'
+import { type LiveStreamState, restingStream } from '../src/orchestration/live-stream.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -310,7 +310,9 @@ test('a viewer sees what the turn is doing and since when, and nothing of it onc
   const before = Date.now()
   const { conversation } = await client.send('Run ls -la', { agent }, 'first')
   const phases: string[] = []
-  const view = await client.watch(conversation, (stream) => {
+  let atSettlement: LiveStreamState | undefined
+  const view = await client.watch(conversation, (stream, ended) => {
+    if (ended && 'settled' in ended) atSettlement = { progress: '', ...stream }
     if (stream.phase !== phases.at(-1)) phases.push(stream.phase)
   })
   t.after(() => view.detach())
@@ -326,8 +328,10 @@ test('a viewer sees what the turn is doing and since when, and nothing of it onc
 
   fs.writeFileSync(finish + '1', '')
   await until(() => saved.history(conversation)?.at(-1)?.from === 'agent', 'the reply')
-  await until(() => !view.stream.streaming, 'the turn to end')
+  await until(() => !view.stream.streaming && !late.stream.streaming, 'both views to finish the turn')
   const resting = { streaming: false, phase: '', progress: '', startedAt: 0, text: '', tools: [] }
+  // The final reply can render before the host reports the queue idle. No loader may remain in that frame.
+  assert.deepEqual(atSettlement, resting)
   assert.deepEqual({ progress: '', ...view.stream }, resting)
   assert.deepEqual({ progress: '', ...late.stream }, resting)
   assert.deepEqual(phases.filter(Boolean).slice(-2), ['running tool', 'streaming'])
