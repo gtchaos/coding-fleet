@@ -4,7 +4,6 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { repo, testFolder, native, task } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/orchestration/workers.ts'
@@ -17,8 +16,7 @@ import { workspace } from '../src/store/workspace.ts'
 import { storage } from '../src/store/storage.ts'
 import { confirm } from '../src/orchestration/protocol.ts'
 import { conversations } from '../src/store/db/conversations.ts'
-import { conversationVersion, conversationTables } from '../src/store/db/schema/create-conversation-tables-sql.ts'
-import { chatTransaction, databaseFile, query, transaction } from '../src/store/db/orchestration-connection.ts'
+import { databaseFile, query, schemaVersion, transaction } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore, checkChatIdle } from '../src/store/db/backups.ts'
 import { chatPrompt } from '../src/orchestration/chat.ts'
 
@@ -26,7 +24,6 @@ function setup(t: TestContext) {
   const { cwd, env } = testFolder(t)
   const ws = workspace(cwd)
   assert.equal(ws.repository, false)
-  transaction((db) => db.exec(conversationTables))
   return { cwd, env, ws, chat: conversations(ws, 'owner') }
 }
 
@@ -85,14 +82,7 @@ test('only explicitly reading an incoming item advances the owner across restart
   )
 })
 
-function emptyStage() {
-  const db = databaseFile()
-  for (const suffix of ['', '-wal', '-shm'])
-    if (fs.existsSync(db + suffix)) fs.renameSync(db + suffix, db + '.original' + suffix)
-  transaction((db) => db.exec(conversationTables))
-}
-
-test('restore a text snapshot into empty staging with pending input and receipt history paused', async (t) => {
+test('restore returns conversations to the snapshot, paused, and never frees a later request key or sequence', async (t) => {
   const { ws } = setup(t)
   const native = { route: 'test', storage: 'test' }
   const chat = conversations(ws, 'owner', native)
@@ -105,48 +95,56 @@ test('restore a text snapshot into empty staging with pending input and receipt 
   chat.markRead(conversation, reply)
   const pending = { request: 'pending', conversation, body: 'Do not replay' }
   const queued = chat.send(pending)
-  transaction((db) => db.exec("UPDATE sqlite_sequence SET seq=1000 WHERE name='conversation_items'"))
   const saved = await snapshot('manual')
   assert.ok(saved && !saved.historyOnly)
-  const later = { request: 'later', conversation, body: 'Do not rewind' }
+  const later = { request: 'later', conversation, body: 'Sent after the snapshot' }
   const extra = chat.send(later)
+  const fresh = { request: 'fresh', body: 'Started after the snapshot' }
+  const started = chat.send(fresh)
+  transaction((db) => db.exec("UPDATE sqlite_sequence SET seq=1000 WHERE name='conversation_items'"))
   const signal = new AbortController().signal
-  await assert.rejects(restore(saved.id, signal), /empty conversation storage/)
-  assert.deepEqual(chat.send(later), extra)
-  emptyStage()
-  transaction((db) =>
-    db.exec(
-      `CREATE TABLE user_settings(id INTEGER PRIMARY KEY,chat_permissions TEXT,notify TEXT); INSERT INTO user_settings VALUES(1,'ask',NULL)`,
-    ),
+  const { restored: id, safety } = await restore(saved.id, signal)
+  assert.equal(id, saved.id)
+  assert.ok(safety)
+
+  const restored = conversations(ws, 'owner', native)
+  assert.deepEqual(restored.send(first), receipt)
+  assert.deepEqual(restored.send(pending), queued)
+  assert.deepEqual(
+    restored.history(conversation)?.map((item) => item.body),
+    [first.body, answer, pending.body],
   )
-  await assert.rejects(restore(saved.id, signal), /text-only profile/)
-  assert.equal(
-    query((db) => db.prepare('SELECT chat_permissions FROM user_settings').get()?.chat_permissions),
-    'ask',
-  )
-  transaction((db) =>
-    db.exec(`DROP TABLE user_settings;CREATE TRIGGER unexpected AFTER INSERT ON conversations BEGIN SELECT 1; END`),
-  )
-  await assert.rejects(restore(saved.id, signal), /Unexpected trigger/)
-  transaction((db) => db.exec('DROP TRIGGER unexpected'))
-  assert.deepEqual(await restore(saved.id, signal), { restored: saved.id, staged: true })
+  assert.equal(restored.firstUnread(conversation), undefined)
+  assert.throws(() => restored.history(started.conversation), /Unknown conversation/)
+  // A request made after the snapshot is not repeated, and its key is not free for another.
+  assert.throws(() => restored.send(later), /removed by a restore/)
+  assert.throws(() => restored.send(fresh), /removed by a restore/)
+  assert.throws(() => restored.send({ ...later, body: 'Other text' }), /removed by a restore/)
+  // The native session may hold later turns. Nothing runs until the owner resumes.
   assert.equal(
     query((db) => db.prepare('SELECT session FROM conversations').get()?.session),
     null,
   )
-  assert.equal(
-    query((db) => db.prepare("SELECT seq FROM sqlite_sequence WHERE name='conversation_items'").get()?.seq),
-    1000,
-  )
-  const restored = conversations(ws, 'owner', native)
-  assert.deepEqual(restored.send(first), receipt)
-  assert.deepEqual(restored.send(pending), queued)
-  assert.equal(restored.history(conversation)?.[1].body, answer)
-  assert.equal(restored.firstUnread(conversation), undefined)
   assert.deepEqual(restored.work(), [])
   assert.throws(() => restored.claim(conversation), /paused/)
-  assert.throws(() => restored.send(later), /paused/)
-  assert.throws(() => conversations(ws, 'other', native).history(conversation), /Unknown conversation/)
+  assert.throws(() => restored.send({ request: 'new', conversation, body: 'New' }), /paused/)
+  assert.throws(() => conversations(ws, 'other', native).resume(conversation), /Unknown conversation/)
+  restored.resume(conversation)
+  const turn = restored.claim(conversation)!
+  assert.equal(turn.input, queued.input)
+  restored.release(turn)
+  const next = restored.send({ request: 'new', conversation, body: 'New' })
+  assert.equal(
+    query((db) => db.prepare('SELECT sequence FROM conversation_items WHERE id=?').get(next.input)?.sequence),
+    1001,
+  )
+
+  // The state before the restore is a snapshot like any other.
+  await restore(safety, signal)
+  assert.deepEqual(chat.send(later), extra)
+  assert.deepEqual(chat.send(fresh), started)
+  assert.equal(chat.history(conversation)?.length, 4)
+  assert.throws(() => chat.send({ request: 'new', conversation, body: 'New' }), /removed by a restore/)
   assert.deepEqual(
     query((db) => db.prepare('PRAGMA foreign_key_check').all()),
     [],
@@ -653,10 +651,13 @@ test('archiving fences new follow-ups, deleting a Run retires the launch and fol
   const retired = await snapshot('manual')
   assert.ok(linked && retired)
   assert.throws(() => send('fix'), /Unknown work item/)
-  emptyStage()
-  await assert.rejects(restore(linked.id, signal), /offline reconciliation/)
   await restore(retired.id, signal)
   assert.throws(() => send('fix'), /Unknown work item/)
+  // A snapshot from before the deletion returns the Run and its link together.
+  await restore(linked.id, signal)
+  assert.equal(chat.history(conversation)?.at(-1)?.run, run)
+  assert.deepEqual(send('fix'), receipt)
+  await restore(retired.id, signal)
   await assert.rejects(startWork(r.cwd, 'owner', request), /deleted/)
   assert.throws(() => chat.send({ conversation, request: 'fix', body: 'new' }), /Request changed/)
   assert.equal(chat.history(conversation)?.at(-1)?.run, null)
@@ -716,7 +717,6 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   const chat = conversations(workspace(cwd), 'owner')
   assert.deepEqual(chat.work(), [])
   assert.throws(() => chat.send({ ...first, body: '   ' }), /Expected a message/)
-  assert.throws(() => chat.send({ ...first, conversation: 'missing' }), /Unknown conversation/)
   assert.equal(fs.existsSync(databaseFile()), false)
   const wal = databaseFile() + '-wal'
   fs.mkdirSync(dirname(wal), { recursive: true, mode: 0o700 })
@@ -725,6 +725,7 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   assert.equal(fs.existsSync(databaseFile()), false)
   assert.equal(fs.readFileSync(wal, 'utf8'), 'unrecovered')
   fs.unlinkSync(wal)
+  assert.throws(() => chat.send({ ...first, conversation: 'missing' }), /Unknown conversation/)
   const child = async (operation: string) => {
     const code = `import { conversations } from '${new URL('../src/store/db/conversations.ts', import.meta.url)}'
       import { workspace } from '${new URL('../src/store/workspace.ts', import.meta.url)}'
@@ -743,7 +744,7 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   assert.deepEqual(hosts[0].receipt, hosts[1].receipt)
   assert.equal(
     query((db) => db.prepare('PRAGMA user_version').get()?.user_version),
-    conversationVersion,
+    schemaVersion,
   )
   const winners = hosts.filter((host) => host.result)
   assert.equal(winners.length, 1)
@@ -774,86 +775,13 @@ test('two hosts race the first send and turn, then a restarted host recovers the
   })
 })
 
-function ordinaryProfile(t: TestContext) {
-  const { cwd } = testFolder(t)
-  const chat = conversations(workspace(cwd), 'owner')
-  transaction((db) => db.exec('CREATE TABLE marker (id INTEGER); INSERT INTO marker VALUES(42)'))
-  const db = new DatabaseSync(databaseFile())
-  t.after(() => db.close())
-  const profile = () => ({
-    version: db.prepare('PRAGMA user_version').get()?.user_version,
-    marker: db.prepare('SELECT id FROM marker').get()?.id,
-    chatTables: db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'conversation%'").get()?.n,
-  })
-  return { chat, db, profile }
-}
-
-test('an ordinary profile has no conversations until a first message adds them in one write', (t) => {
-  const { chat, db, profile } = ordinaryProfile(t)
-  const ordinary = { version: 2, marker: 42, chatTables: 0 }
-  assert.deepEqual(chat.work(), [])
-  assert.deepEqual(chat.recover(), [])
-  assert.deepEqual(chat.held(), [])
-  assert.equal(chat.history('conversation_missing'), undefined)
-  assert.equal(chat.firstUnread('conversation_missing'), undefined)
-  assert.throws(() => chat.send({ ...first, conversation: 'conversation_missing' }), /Unknown conversation/)
-  assert.throws(() => chat.claim('conversation_missing'), /Unknown conversation/)
-  assert.throws(
-    () => chat.abandon({ conversation: 'conversation_missing', attempt: 'attempt_missing' }),
-    /Unknown conversation/,
-  )
-  assert.throws(() => chat.send({ ...first, body: ' ' }), /Expected a message/)
-  assert.deepEqual(profile(), ordinary)
-  // A failed install leaves nothing behind.
-  db.exec('CREATE INDEX one_reply ON marker(id)')
-  assert.throws(() => chat.send(first), /already exists/)
-  assert.deepEqual(profile(), ordinary)
-  db.exec('DROP INDEX one_reply')
-  assert.throws(
-    () =>
-      chatTransaction(() => {
-        throw Error('after install')
-      }, true),
-    /after install/,
-  )
-  assert.deepEqual(profile(), ordinary)
-  const receipt = chat.send(first)
-  assert.deepEqual(chat.send(first), receipt)
-  assert.equal(profile().version, conversationVersion)
-  assert.equal(profile().marker, 42)
-  assert.deepEqual(chat.work(), [{ conversation: receipt.conversation, attempt: null, phase: 'queued' }])
-  transaction((db) => db.exec('INSERT INTO marker VALUES(43)'))
-  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
-})
-
-// A Run that no conversation started, in a profile that holds none.
+// A Run that no conversation started.
 async function ordinaryRun(t: TestContext) {
   const r = stubbedRepo(t)
   const fields = { agent: 'codex', key: 'plain', permissions: 'ask', multiline: true }
   const { dir } = await start(r.cwd, fields, 'Plain work')
   return { dir, chat: conversations(workspace(r.cwd), 'owner') }
 }
-
-for (const [trigger, expected] of [
-  ['a conversation read', 2],
-  ['its first message', conversationVersion],
-] as const)
-  test(`a version 1 profile gets its fields renamed by ${trigger}`, async (t) => {
-    const { dir, chat } = await ordinaryRun(t)
-    const db = new DatabaseSync(databaseFile())
-    t.after(() => db.close())
-    db.exec(`UPDATE runs SET metadata=json_remove(json_set(metadata,
-      '$.leader.runs',json('[{"id":"t1","state":"passed"}]')),'$.leader.attempts');
-      PRAGMA user_version=1`)
-    if (expected === 2) assert.deepEqual(chat.work(), [])
-    else assert.equal(chat.history(chat.send(first).conversation)?.[0].body, first.body)
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, expected)
-    assert.deepEqual(
-      { ...db.prepare(`SELECT json_type(metadata,'$.leader.runs') AS old FROM runs`).get() },
-      { old: null },
-    )
-    assert.deepEqual(read(dir).leader.attempts, [{ id: 't1', state: 'passed' }])
-  })
 
 test('a Run that no conversation started cannot question the owner through chat', async (t) => {
   const { dir, chat } = await ordinaryRun(t)

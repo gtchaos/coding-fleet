@@ -6,8 +6,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { settings, update } from '../src/store/settings.ts'
 import { repo, task } from './helpers.ts'
 import { edit, read, save, onChange, lookupLaunch } from '../src/store/store.ts'
-import { databaseFile, query, transaction, retainConnections } from '../src/store/db/orchestration-connection.ts'
-import { conversationTables, conversationVersion } from '../src/store/db/schema/create-conversation-tables-sql.ts'
+import {
+  databaseFile,
+  query,
+  schemaVersion,
+  transaction,
+  retainConnections,
+} from '../src/store/db/orchestration-connection.ts'
 import { loadRun, writeRun } from '../src/store/db/runs/run-store.ts'
 import { runLifecycleWriteTransaction } from '../src/store/db/lifecycle-transition.ts'
 import { post, reserve, transferMail, confirm, inbox, ack, readDelivery } from '../src/orchestration/protocol.ts'
@@ -371,7 +376,7 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   assert.throws(() => read(bad), /Invalid Run directory/)
 })
 
-test('a retained reader and writer recheck the isolated chat version at every transaction', (t) => {
+test('a retained reader and writer recheck the profile version at every transaction', (t) => {
   const { tmp } = repo(t)
   const dir = create(tmp)
   const close = retainConnections()
@@ -382,42 +387,26 @@ test('a retained reader and writer recheck the isolated chat version at every tr
     const version = () => other.prepare('PRAGMA user_version').get()?.user_version
     send('before')
     assert.deepEqual(inspect(), ['before'])
-    assert.equal(version(), 2)
-    assert.throws(
-      () =>
-        transaction((db) => {
-          db.exec(conversationTables)
-          throw Error('abort install')
-        }),
-      /abort install/,
-    )
-    assert.equal(version(), 2)
-    other.exec('PRAGMA user_version=' + conversationVersion)
+    assert.equal(version(), schemaVersion)
+    other.exec('PRAGMA user_version=999')
     assert.throws(inspect, /Unknown Fleet database version/)
-    other.exec('PRAGMA user_version=2')
-    transaction((db) => db.exec(conversationTables))
-    assert.equal(version(), conversationVersion)
+    assert.throws(
+      () => transaction((db) => db.exec("UPDATE messages SET body='unsupported'")),
+      /Unknown Fleet database version/,
+    )
+    assert.equal(version(), 999)
+    other.exec('PRAGMA user_version=' + schemaVersion)
     send('after')
     assert.deepEqual(inspect(), ['before', 'after'])
-    for (const v of [1, 2, 999]) {
-      other.exec('PRAGMA user_version=' + v)
-      assert.throws(inspect, /Unknown Fleet database version/)
-      assert.throws(
-        () => transaction((db) => db.exec("UPDATE messages SET body='unsupported'")),
-        /Unknown Fleet database version/,
-      )
-      assert.equal(version(), v)
-    }
-    other.exec('PRAGMA user_version=' + conversationVersion)
-    assert.deepEqual(inspect(), ['before', 'after'])
-    other.exec(`DROP INDEX active_conversation_turn;
-      CREATE INDEX active_conversation_turn ON conversation_attempts(conversation_id)`)
-    assert.throws(() => send('unfenced'), /Unknown Fleet database version/)
   } finally {
     other.close()
     close()
   }
 })
+
+// What a profile held before conversations existed.
+const withoutConversations = `DROP TABLE conversation_attempts; DROP TABLE conversation_results;
+  DROP TABLE conversation_items; DROP TABLE conversations; DROP TABLE retired_chat_requests;`
 
 test('a version 1 database is upgraded once, on the first read, to the current names', (t) => {
   const { tmp } = repo(t)
@@ -435,6 +424,7 @@ test('a version 1 database is upgraded once, on the first read, to the current n
       '$.leader',json('{"id":"leader","state":"idle","runs":[{"id":"t1","state":"passed"}]}'),
       '$.audits[1].run',json('{"id":"a2","session":"s"}'));
     UPDATE tasks SET data=json_set(data,'$.runLimit',4) WHERE name='api';
+    ${withoutConversations}
     PRAGMA user_version=1`)
   old.close()
   const state = read(dir)
@@ -448,11 +438,20 @@ test('a version 1 database is upgraded once, on the first read, to the current n
   )
   assert.deepEqual([state.tasks[0].attemptLimit, state.tasks[0].goal, 'runLimit' in state.tasks[0]], [4, 'kept', false])
   const db = new DatabaseSync(databaseFile())
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 2)
-  db.close()
+  const profile = () => ({
+    ...db.prepare('SELECT user_version AS version FROM pragma_user_version').get(),
+    ...db.prepare('SELECT count(*) AS conversations FROM conversations').get(),
+  })
+  assert.deepEqual(profile(), { version: schemaVersion, conversations: 0 })
+  // Version 2 only lacked conversations. A write adds them and keeps the rest.
+  db.exec(withoutConversations + 'PRAGMA user_version=2')
+  edit(dir, (s) => {
+    s.tasks[0].goal = 'kept again'
+  })
+  assert.deepEqual(profile(), { version: schemaVersion, conversations: 0 })
+  assert.equal(read(dir).tasks[0].goal, 'kept again')
   // An unknown version is still refused.
-  const other = new DatabaseSync(databaseFile())
-  other.exec('PRAGMA user_version=3')
-  other.close()
+  db.exec('PRAGMA user_version=999')
+  db.close()
   assert.throws(() => read(dir), /Unknown Fleet database version/)
 })
