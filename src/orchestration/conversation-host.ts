@@ -56,7 +56,15 @@ function host(root: string, owner: string, conversation: string) {
   const stream = restingStream()
   const update = streamUpdates(stream)
   const report = coalesced(() => tell({ stream: update() }))
-  const show = streamHooks(stream, report)
+  const show = {
+    ...streamHooks(stream, report),
+    onStart(turnId: string) {
+      Object.assign(stream, restingStream(), { turnId, streaming: true, phase: 'thinking', startedAt: Date.now() })
+      report(true)
+    },
+  }
+  // Runtime disconnect still drains the queue. SIGTERM does not.
+  let ending = false
   // Whoever watches has seen all of the turn before hearing how it ended.
   function ended(end: TurnEnd) {
     report.flush()
@@ -70,10 +78,8 @@ function host(root: string, owner: string, conversation: string) {
       answered = wake
       try {
         controller.recover()
-        while (retry || queued()) {
+        while (!ending && (retry || queued())) {
           retry = false
-          Object.assign(stream, restingStream(), { streaming: true, phase: 'thinking', startedAt: Date.now() })
-          report(true)
           try {
             const reply = await controller.turn(conversation, show)
             if (reply === undefined) break
@@ -88,7 +94,7 @@ function host(root: string, owner: string, conversation: string) {
         stalled = true
         ended({ failed: error instanceof Error ? error.message : String(error) })
       }
-    } while (answered !== wake && !stalled)
+    } while (!ending && answered !== wake && !stalled)
     draining = false
     report.cancel()
     Object.assign(stream, restingStream())
@@ -106,7 +112,8 @@ function host(root: string, owner: string, conversation: string) {
 
   let leaving = false
   const end = () => {
-    leaving = true
+    if (ending) return
+    ending = leaving = true
     controller.close(conversation)
     // Wait for the native child to exit before another host opens this session.
     if (process.connected) process.disconnect()
@@ -119,7 +126,7 @@ function host(root: string, owner: string, conversation: string) {
     leaving = true
     try {
       await running
-      if (!stalled && queued()) await drain()
+      if (!ending && !stalled && queued()) await drain()
     } finally {
       end()
     }
@@ -131,7 +138,8 @@ function host(root: string, owner: string, conversation: string) {
     AsyncLocalStorage.bind((command: unknown) => {
       if (leaving) return
       if (Number.isSafeInteger(command)) pump(true, command as number)
-      else if (command === 'stop') controller.stop(conversation)
+      else if (command && typeof command === 'object' && 'stop' in command && typeof command.stop === 'string')
+        controller.stop(conversation, command.stop)
       // Nobody is watching and the Runtime has nothing more to ask. A wake that crosses this on its way gets a new host.
       else if (command === 'leave' && !draining) end()
     }),

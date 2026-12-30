@@ -84,10 +84,12 @@ export function streamUpdates(stream: LiveStreamState) {
 
 /** The turn is over: its reply is saved, or there is none. Nothing of it is in progress any more. */
 export function endTurn(stream: LiveStreamState) {
+  delete stream.turnId
   Object.assign(stream, { text: '', tools: [], progress: '' })
 }
 
 export function applyUpdate(stream: LiveStreamState, { append, ...state }: StreamUpdate) {
+  if (!state.streaming) delete stream.turnId
   Object.assign(stream, state)
   if (append) stream.text += append
 }

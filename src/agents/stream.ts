@@ -8,7 +8,13 @@ export const turnEnv = ['FLEET_ROLE', 'FLEET_TURN', 'FLEET_RUN'] as const
 export const cleanEnv = () =>
   Object.fromEntries(Object.entries(process.env).filter(([k]) => !(turnEnv as readonly string[]).includes(k)))
 
-export type LiveOptions = { old?: string; auto: boolean; token: string; signal?: AbortSignal }
+export type LiveOptions = {
+  old?: string
+  auto: boolean
+  token: string
+  signal?: AbortSignal
+  onSpawn?: (pid: number) => void
+}
 export type OpenLive = (
   agent: Installed,
   cwd: string,
@@ -201,12 +207,24 @@ export function killGroup(pid?: number) {
 
 /** Start the agent of a protocol session in a process group of its own. This process alone reaches it, over
  *  its pipes, so a guard ends the group should this process die first. `end` ends it now. */
-export function startAgent(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+export function startAgent(
+  binary: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  { signal, onSpawn }: LiveOptions,
+) {
   const child = spawn(binary, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'ignore'] })
   const keeper = child.pid ? guard(child.pid) : undefined
   child.once('exit', () => keeper?.dismiss())
   const kill = () => killGroup(child.pid)
   signal?.addEventListener('abort', kill, { once: true })
+  try {
+    if (child.pid) onSpawn?.(child.pid)
+  } catch (error) {
+    kill()
+    throw error
+  }
   return {
     child,
     end() {

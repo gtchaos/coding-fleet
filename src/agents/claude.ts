@@ -75,7 +75,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     ...(opts.auto ? ['--permission-mode', 'bypassPermissions'] : ['--permission-prompt-tool', 'stdio']),
     ...(opts.old ? ['--resume', opts.old] : ['--session-id', requested]),
   ]
-  const { child, end } = startAgent(binary, args, cwd, env, opts.signal)
+  const { child, end } = startAgent(binary, args, cwd, env, opts)
   let closed = false,
     sessionId: string | undefined = opts.old
   let activeTurn:
