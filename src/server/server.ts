@@ -34,6 +34,7 @@ const assets = new Map([
   ['/shared/pairing/invitation.js', ['../shared/pairing/invitation.js', 'text/javascript']],
   ['/shared/terminal/policy.js', ['../shared/terminal/policy.js', 'text/javascript']],
   ['/client/conversations.js', ['client/conversations.js', 'text/javascript']],
+  ['/client/hosts.js', ['client/hosts.js', 'text/javascript']],
   ['/client/target.js', ['client/target.js', 'text/javascript']],
   ['/team.js', ['team.js', 'text/javascript']],
   ['/syntax.js', ['syntax.js', 'text/javascript']],

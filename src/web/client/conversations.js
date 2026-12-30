@@ -8,8 +8,8 @@ globalThis.fleetChats = (() => {
   function select(id, replace = false) {
     const info = fleetTarget.load().info
     const state = { page: 6, child: true, conversation: id, scope: key(info, 'last') }
-    if (replace) history.replaceState(state, '')
-    else history.pushState(state, '')
+    if (replace) history.replaceState(fleetTarget.state(state), '')
+    else history.pushState(fleetTarget.state(state), '')
     localStorage.setItem(state.scope, id)
     go(6)
   }
@@ -276,7 +276,7 @@ globalThis.fleetChats = (() => {
         if (item.run) {
           add(block, 'small', 'Run ' + item.run)
           button(block, 'Open Run', () => {
-            history.pushState({ page: 0, run: item.run }, '')
+            history.pushState(fleetTarget.state({ page: 0, run: item.run }), '')
             go(0, item.run)
           })
         }
@@ -309,12 +309,7 @@ globalThis.fleetChats = (() => {
       { signal },
     )
     const opening = setTimeout(() => controller.abort(), 15000)
-    const res = await fetch(path + '/events', {
-      headers: { Authorization: 'Bearer ' + saved.token },
-      signal,
-      redirect: 'error',
-      credentials: 'omit',
-    }).finally(() => clearTimeout(opening))
+    const res = await fleetTarget.current(path + '/events', { signal }).finally(() => clearTimeout(opening))
     if (!res.ok) throw Error(String(res.status))
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''

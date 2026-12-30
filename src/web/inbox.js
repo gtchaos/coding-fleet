@@ -29,8 +29,7 @@ function saveDraft(id) {
     return false
   }
 }
-function forgetDrafts(remove) {
-  if (remove) for (const key of savedRows.keys()) localStorage.removeItem(draftKey(key))
+function forgetDrafts() {
   loadedDevice = undefined
   savedRows.clear()
   drafts.clear()
@@ -54,7 +53,7 @@ function clearSent(requestId) {
 }
 function loadDrafts(device) {
   if (loadedDevice === device) return
-  forgetDrafts(false)
+  forgetDrafts()
   loadedDevice = device
   // Snapshot the keys before migrating legacy drafts. Preserve a newer
   // draft if both versions wrote while switching gateway builds.
@@ -203,9 +202,11 @@ function outboxView() {
   }
 }
 async function pushControl(parent) {
-  if (!navigator.serviceWorker || !window.PushManager) return
+  if (!navigator.serviceWorker || !window.PushManager || !fleetTarget.local()) return
+  const version = fleetTarget.generation
+  const currentView = () => version === fleetTarget.generation && parent.isConnected
   const info = await request('pushKey', {})
-  if (!info.key || !parent.isConnected) return
+  if (!info.key || !currentView()) return
   const toggle = button(parent, info.enabled ? 'Disable notifications' : 'Enable notifications', async () => {
     toggle.disabled = true
     try {
@@ -228,7 +229,9 @@ async function pushControl(parent) {
         ? null
         : (current ??
           (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: info.key })))
+      if (!currentView()) return
       const result = await request('push', { subscription })
+      if (!currentView()) return
       if (result.enabled !== !info.enabled) throw Error()
       if (info.enabled) await current?.unsubscribe()
       if (parent.isConnected) {
@@ -236,6 +239,7 @@ async function pushControl(parent) {
         await pushControl(parent)
       }
     } catch {
+      if (!currentView()) return
       notify('Notifications unavailable. Check browser permissions.')
       toggle.disabled = false
     }
