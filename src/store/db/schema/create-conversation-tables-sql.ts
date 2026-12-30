@@ -7,7 +7,7 @@ export const replyIndex = `CREATE UNIQUE INDEX one_reply ON conversation_items(a
 export const turnIndex = `CREATE UNIQUE INDEX active_conversation_turn ON conversation_attempts(conversation_id)
   WHERE phase NOT IN ('released','settled')`
 
-// Phase 0: installed only in isolated profiles, not by the deployed schema initializer.
+// Only a first chat send can start a new profile with these tables.
 export const conversationTables = `
 ${archivedTable};
 CREATE TABLE conversations (

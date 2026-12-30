@@ -4,7 +4,7 @@ import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import type { workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
-import { query, transaction } from './orchestration-connection.ts'
+import { query, transaction, sendTransaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
 
 interface Send {
@@ -215,7 +215,8 @@ export function conversations(
       'Expected a message of 1–4000 characters',
     )
     const kind = conversation === undefined ? 'first' : 'send'
-    return transaction((db) => {
+    return sendTransaction(kind, (db) => {
+      checkWorkspace()
       const prior = db
         .prepare(`SELECT id,conversation_id,kind,body FROM conversation_items
         WHERE caller=? AND request_id=?`)
