@@ -32,6 +32,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     if(msg.method==='thread/start'){
       const open=()=>send({id:msg.id,result:{thread:{id:require('crypto').randomUUID()}}})
       if(!${fate === 'slow'}) return open()
+      fs.writeFileSync(${JSON.stringify(finish)}+'opening','')
       const wait=setInterval(()=>fs.existsSync(${JSON.stringify(finish)}+'start')&&(clearInterval(wait),open()),25)
       return
     }
@@ -373,7 +374,7 @@ test('stopping a reply ends its turn without one, and what waits behind it start
 test('a stop holds against an agent that ignores it, and before anything was sent the agent never sees the input', {
   timeout: 60000,
 }, async (t) => {
-  const { r, ws, client, agent, turns, finish, prompts, saved } = setup(t)
+  const { r, ws, client, agent, turns, finish, prompts, saved, leaves } = setup(t)
   const phase = (conversation: string, at: number) => saved.history(conversation)?.[at]?.phase
   r.stub('codex', agentStub(turns, finish, 'deaf'))
   const { conversation } = await client.send('First', { agent }, 'first')
@@ -391,15 +392,17 @@ test('a stop holds against an agent that ignores it, and before anything was sen
   fs.writeFileSync(finish + '1', '')
   await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Second', 'the second reply')
 
+  // Replace the CLI only after the host has retired its reusable process.
+  await leaves(1, 'the previous host to leave')
   r.stub('codex', agentStub(turns, finish, 'slow'))
   fs.rmSync(finish + '1')
   await client.send('Third', { conversation }, 'third')
   const view = await client.watch(conversation, () => {})
   t.after(() => view.detach())
-  await until(() => view.stream.streaming, 'the host to open a session')
+  await until(() => view.stream.turnId && fs.existsSync(finish + 'opening'), 'the CLI to begin opening a session')
   assert.equal(await client.stop(conversation, view.stream.turnId!), true)
-  fs.writeFileSync(finish + 'start', '')
   await until(() => phase(conversation, 3) === 'abandoned', 'the unsent turn to end', Boolean, 12000)
+  fs.writeFileSync(finish + 'start', '')
   await client.send('Fourth', { conversation }, 'fourth')
   fs.writeFileSync(finish + '1', '')
   await until(() => saved.history(conversation)?.at(-1)?.body === 'Re: Fourth', 'the fourth reply')
