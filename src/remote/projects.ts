@@ -4,7 +4,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { gitOutput, need } from '../governance/git.ts'
 import { type workspace, requireProject } from '../store/workspace.ts'
-import { deviceDirectory } from './devices.ts'
+import { deviceDirectory } from '../store/grants/devices.ts'
 type Workspace = ReturnType<typeof workspace>
 
 export async function trees(ws: Workspace) {

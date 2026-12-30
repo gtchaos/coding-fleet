@@ -7,7 +7,7 @@ import { entryPoint } from '../paths.ts'
 import { need } from '../governance/git.ts'
 import { acquire } from '../store/lock.ts'
 import type { Fields } from '../types.ts'
-import { deviceDirectory } from './devices.ts'
+import { deviceDirectory } from '../store/grants/devices.ts'
 
 const upstream = 'https://github.com/gtchaos/coding-fleet.git'
 const build = /^[a-f0-9]{40}$/
