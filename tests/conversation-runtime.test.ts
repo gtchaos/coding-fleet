@@ -2102,3 +2102,64 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   assert.equal(saved.history(conversation)?.length, 2)
   assert.ok(!JSON.stringify(await call(approval.grant, { op: 'list' })).includes(r.tmp))
 })
+
+test('an authorized Workers reply starts exactly one linked Auto Run without a viewer', async (t) => {
+  const { ws, saved, flags } = await workersRuntime(t)
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const { update } = await import('../src/store/settings.ts')
+  const { delegateProposal } = await import('../src/runtime/jobs/delegation.ts')
+  update((profile) => {
+    profile.chatPermissions = 'auto'
+  })
+  const repo = grantRepository()
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const trusted = repo.issue(target, ['chat', 'create'], {
+    mode: 'workers',
+    permissions: 'auto',
+    vendors: ['anthropic'],
+  })
+  const ordinary = repo.issue(target, ['chat', 'create'])
+  const send = async (grant: typeof trusted.grant, body: string) => {
+    const action = { op: 'create' as const, agent: 'claude', body, requestId: crypto.randomUUID() }
+    const { value } = await callRuntime({
+      method: 'conversation',
+      workspace: ws,
+      wakeEnv: process.env,
+      args: { op: 'device', grant, action },
+    })
+    const { conversation, input } = value as { conversation: string; input: string }
+    const reply = await until(
+      () => saved.history(conversation)?.find((i) => i.from === 'agent'),
+      'Workers reply',
+      Boolean,
+      5000,
+    )
+    assert.equal(reply?.replyTo, input)
+    return { conversation, reply: reply! }
+  }
+  const denied = await send(ordinary.grant, 'Edit')
+  assert.ok(denied.reply.proposal)
+  assert.equal(await delegateProposal(ws.root, denied.conversation, denied.reply.id, process.env), undefined)
+  const plain = await send(trusted.grant, 'Answer')
+  assert.equal(await delegateProposal(ws.root, plain.conversation, plain.reply.id, process.env), undefined)
+  const { conversation, reply } = await send(trusted.grant, 'Edit')
+  assert.ok(reply.proposal)
+  await until(() => saved.history(conversation)?.some((i) => i.from === 'work'), 'linked Run', Boolean, 5000)
+  const proposal = saved.proposal(conversation, reply.id)!
+  assert.ok(proposal.run)
+  assert.equal(proposal.goal, 'Add validation')
+  await until(() => fs.existsSync(flags + '.leaders'), 'leader without a viewer', Boolean, 10000)
+  assert.equal(await delegateProposal(ws.root, conversation, reply.id, process.env), proposal.run)
+  assert.equal(saved.history(conversation)?.filter((i) => i.from === 'work').length, 1)
+  assert.equal(
+    fs
+      .readFileSync(flags + '.leaders', 'utf8')
+      .trim()
+      .split('\n').length,
+    1,
+  )
+  repo.revoke(trusted.grant.id)
+  await assert.rejects(delegateProposal(ws.root, conversation, reply.id, process.env), /access/)
+})
