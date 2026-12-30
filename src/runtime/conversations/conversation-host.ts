@@ -119,7 +119,7 @@ function host(root: string, owner: string, conversation: string) {
     do {
       answered = wake
       try {
-        controller.recover()
+        controller.recover(conversation)
         while (!ending && (retry || queued())) {
           retry = false
           try {

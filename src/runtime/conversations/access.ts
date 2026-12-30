@@ -1,0 +1,56 @@
+import { route } from '../../agents/agents.ts'
+import { need } from '../../governance/git.ts'
+import { scope } from '../../store/grants/devices.ts'
+import { grantRepository, permits, type GrantRef, type Access } from '../../store/grants/repository.ts'
+import { checkSource, type RemoteSource } from '../../store/grants/source.ts'
+import type { Settings, WorkMode } from '../../store/settings.ts'
+import type { workspace } from '../../store/workspace.ts'
+import type { Route } from '../../types.ts'
+
+type Workspace = ReturnType<typeof workspace>
+export function authorizeDevice(ws: Workspace, ref: GrantRef, access: Access) {
+  const evidence = grantRepository().evidence(ref)
+  need(
+    evidence.state === 'allowed' &&
+      evidence.grant.revision === ref.revision &&
+      permits(evidence.grant, access) &&
+      scope(ws, ref.origin) === ref.workspace,
+    'Device access denied',
+  )
+  return evidence.grant
+}
+
+export interface Execution {
+  mode: WorkMode
+  auto: boolean
+  settings: Settings
+}
+
+export function canSend(source: RemoteSource, agent: Route, { mode, auto, settings }: Execution) {
+  const policy = source.policy
+  if (policy) {
+    if (policy.vendors.length && !policy.vendors.includes(agent.vendor)) return false
+    if (mode !== policy.mode || mode !== (settings.workMode ?? 'self')) return false
+    if (auto) return mode === 'self' && policy.permissions === 'auto' && settings.chatPermissions === 'auto'
+  }
+  // Only a restricted Claude process has both an isolated configuration and
+  // single-use tool decisions. Never reconnect an ordinary Self session as one.
+  return !auto && agent.tool === 'claude' && agent.transport !== 'acp' && (mode === 'workers' || !!agent.restricted)
+}
+
+export function admission(ws: Workspace, agent: Route, remoteOnly: () => boolean) {
+  const repository = grantRepository()
+  return {
+    get remoteOnly() {
+      return remoteOnly()
+    },
+    check(source: RemoteSource, execution: Execution) {
+      const state = checkSource(repository, source)
+      if (state !== 'allowed') return state
+      if (scope(ws, source.origin) !== source.workspace || !canSend(source, agent, execution)) return 'unavailable'
+      const current = route(agent)
+      if (current.binary !== agent.binary || current.vendor !== agent.vendor) return 'unavailable'
+      return 'allowed'
+    },
+  } as const
+}

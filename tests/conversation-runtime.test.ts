@@ -1979,3 +1979,52 @@ test('the dashboard confirms a linked goal and stays on the original chat', {
   assert.doesNotMatch(leader.prompt, /First goal|Still here|Hello/)
   await screen.see('idle')
 })
+
+test('the host rechecks the pinned scope and device at claim without starting a local turn', async (t) => {
+  const { ws, agent, prompts, finish, saved } = setup(t)
+  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/store/grants/devices.ts')
+  const { sourceOf, requestKey } = await import('../src/store/grants/source.ts')
+  const { canSend, authorizeDevice } = await import('../src/runtime/conversations/access.ts')
+  const { update } = await import('../src/store/settings.ts')
+  const repo = grantRepository()
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: [agent.vendor] }
+  const { grant, token } = repo.issue(target, ['chat', 'create'], policy)
+  const ordinary = sourceOf(repo.issue(target, ['chat', 'create']).grant)
+  assert.equal(canSend(ordinary, agent, { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } }), false)
+  assert.equal(canSend(ordinary, agent, { mode: 'self', auto: false, settings: {} }), false)
+  const source = sourceOf(authorizeDevice(ws, grant, 'chat'))
+  const store = conversations(ws, 'owner', conversationBinding(agent))
+  const send = (conversation?: string) =>
+    store.send(
+      {
+        conversation,
+        request: requestKey(source, crypto.randomUUID()),
+        body: 'Approved',
+        ...(!conversation ? { options: { permissions: 'auto' as const } } : {}),
+      },
+      source,
+    )
+  const { conversation } = send()
+  const host = conversationHost(ws, 'owner', agent, () => true)
+  t.after(() => host.close(conversation))
+  const fresh = repo.renew(grant, token)
+  assert.throws(() => authorizeDevice(ws, grant, 'read'), /denied/)
+  assert.equal(authorizeDevice(ws, fresh.grant, 'read').id, grant.id)
+  assert.equal(await host.turn(conversation), undefined)
+  assert.deepEqual(prompts(), [])
+  update((s) => {
+    s.chatPermissions = 'auto'
+  })
+  fs.writeFileSync(finish + '1', '')
+  assert.ok(await host.turn(conversation))
+  send(conversation)
+  repo.revoke(grant.id)
+  assert.equal(await host.turn(conversation), undefined)
+  assert.equal(saved.history(conversation)?.at(-1)?.phase, 'abandoned')
+  store.send({ conversation, request: 'local', body: 'Local' })
+  assert.equal(await host.turn(conversation), undefined)
+  assert.deepEqual(prompts(), ['Approved'])
+})

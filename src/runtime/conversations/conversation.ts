@@ -1,3 +1,4 @@
+import { admission } from './access.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -47,11 +48,16 @@ function running(pid: number) {
 }
 
 // The host owns this controller. A viewer leaving cannot release its native session or writer.
-export function conversationHost(ws: ReturnType<typeof workspace>, owner: string, selected: Route) {
+export function conversationHost(
+  ws: ReturnType<typeof workspace>,
+  owner: string,
+  selected: Route,
+  remoteOnly = () => false,
+) {
   const agent = { ...selected }
   const storage = () => conversationBinding(agent).storage
   const { route, storage: scope } = conversationBinding(agent)
-  const store = conversations(ws, owner, { route, storage: scope })
+  const store = conversations(ws, owner, { route, storage: scope }, admission(ws, agent, remoteOnly))
   const logs = path.join(path.dirname(databaseFile()), 'chat-logs')
   const log = (attempt: string) => path.join(logs, attempt + '.log')
   const sessions = new Map<string, { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>> }>()
@@ -441,9 +447,9 @@ export function conversationHost(ws: ReturnType<typeof workspace>, owner: string
     held: store.held,
     abandon: store.abandon,
     resume: store.resume,
-    recover() {
+    recover(only?: string) {
       need(scope === storage(), 'Native storage changed')
-      const attempts = store.recover()
+      const attempts = store.recover(only)
       for (const attempt of attempts) {
         if (!/^attempt_[0-9a-f]{24}$/.test(attempt)) continue
         removeLogs(attempt)
@@ -474,14 +480,16 @@ const routeFields = ['tool', 'transport', 'vendor', 'provider', 'model', 'effort
 /** What a conversation is bound to: its route, and where that tool keeps sessions in this process's environment. */
 export function conversationBinding(agent: Route) {
   return {
-    route: JSON.stringify(routeFields.map((field) => agent[field])),
+    route: JSON.stringify([...routeFields.map((field) => agent[field]), ...(agent.restricted ? ['restricted'] : [])]),
     storage: JSON.stringify([agent.tool, sessionStorage(agent.tool)]),
   }
 }
 /** The route a conversation was started on, read back as conversationHost saved it. */
 export function savedRoute(route: string) {
   const saved: unknown[] = JSON.parse(route)
-  return Object.fromEntries(routeFields.map((field, at) => [field, saved[at] ?? undefined])) as unknown as Route
+  const agent = Object.fromEntries(routeFields.map((field, at) => [field, saved[at] ?? undefined])) as unknown as Route
+  if (saved[routeFields.length] === 'restricted') agent.restricted = true
+  return agent
 }
 
 // The owner's own words go to the agent as they are. Anything a Run sends is

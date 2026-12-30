@@ -59,13 +59,11 @@ export function toolLabel(name: string, input: Fields | undefined) {
 
 // Tool availability is fixed at process startup, including resume. A structured reply
 // is only a proposal. No tool request can widen this set or authorize a Run.
+const isolated = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
 const workersArgs = [
   '--tools',
   'Read,Grep,Glob',
-  '--strict-mcp-config',
-  '--disable-slash-commands',
-  '--setting-sources',
-  '',
+  ...isolated,
   '--append-system-prompt',
   'Answer questions with kind answer. For requested code changes, propose one self-contained objective with kind work and end your turn. Clarify ambiguity first. Never execute work.',
   '--json-schema',
@@ -81,6 +79,7 @@ const allowOnce = 'allow'
 
 const openLive: OpenLive = async (agent, cwd, env, opts) => {
   const { binary } = agent
+  if (agent.restricted && opts.auto) throw Error('Restricted chat requires single-use permissions')
   const requested = opts.old ?? randomUUID()
   const args = [
     '--print',
@@ -90,7 +89,11 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     'stream-json',
     '--verbose',
     '--include-partial-messages',
-    ...(opts.workers ? workersArgs : []),
+    ...(opts.workers
+      ? workersArgs
+      : agent.restricted
+        ? [...isolated, '--permission-mode', 'default', '--tools', 'Read,Grep,Glob,Bash,Edit,Write']
+        : []),
     ...(agent.model ? ['--model', agent.model] : []),
     ...(agent.effort ? ['--effort', agent.effort] : []),
     // Without the bypass the CLI sends what it would prompt for to its host, as it does for the Agent SDK.
