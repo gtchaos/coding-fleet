@@ -1707,12 +1707,22 @@ test('A pending worker pane survives a lost launch response and releases only on
   const { read } = await import('../src/store/store.ts')
   r.stub(
     'codex',
-    "if(process.argv[2]==='resume'){require('fs').writeFileSync('manual','edit');process.stdin.resume()}else{require('fs').writeFileSync('api','managed');" +
+    "if(process.argv[2]==='resume'){require('fs').writeFileSync('manual','edit');setTimeout(()=>process.exit(1),30000).unref();process.stdin.resume()}else{require('fs').writeFileSync('api','managed');" +
       completed +
       '}',
   )
   r.init({ tasks: [task('api', { tool: 'codex' })] })
   r.call('dispatch', 'api', '--wait')
+  // Only this test should reconcile the lost launch. Retire the setup Runtime
+  // before it can discover the reservation in its background sweep.
+  const { callRuntime } = await import('../src/runtime/rpc/client.ts')
+  const { endpoint } = await import('../src/runtime/rpc/endpoint.ts')
+  const ws = workspace(r.cwd)
+  const status = await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
+  const { instance } = status.value as { instance: string }
+  const retired = await callRuntime({ method: 'restartIdle', workspace: ws, args: { instance } })
+  assert.equal((retired.value as { retiring: boolean }).retiring, true)
+  await until(() => !fs.existsSync(endpoint().socket), 'setup Runtime exit')
   const dir = path.join(r.cwd, '.git/fleet-node/demo')
   const worker = () => read(dir).tasks[0]
   const attempt = worker().attempts.at(-1)!
