@@ -1,13 +1,13 @@
-import type { conversationClient } from '../../runtime/rpc/conversation.ts'
+import type { views } from '../runtime.ts'
+import type { LiveStreamState } from '../../runtime/rpc/client.ts'
 import type { LinkedWork, ConversationItem, ConversationSummary } from '../../store/db/conversations.ts'
-import type { LiveStreamState } from '../../runtime/agent-session/live-stream.ts'
 import type { Block } from '../chat.ts'
 import { clean } from '../format.ts'
 import type { Decision } from './decisions.ts'
 import type { DashboardState } from './state.ts'
 import type { pendingWork } from './work.ts'
 
-type Client = ReturnType<typeof conversationClient>
+type Client = ReturnType<typeof views.conversationClient>
 
 export function progress(run: LinkedWork) {
   const parts = [run.archived ? 'archived' : run.state]

@@ -183,13 +183,6 @@ export function noteStalled(s: Run) {
     )
 }
 
-/** Checks and reviews outlast the shell command that asks for them. A managed leader gets a receipt at once and the
- *  outcome as an event, the same way a worker reports. */
-export interface Background {
-  started(receipt: Fields): void
-  /** Runs in the transaction that records the outcome, so neither is saved without the other. */
-  settled(s: Run, record: CheckRecord, originatingTurn?: string): void
-}
 export function reportChecks(s: Run, from: string, record: CheckRecord & { reviewAttempt?: Attempt; review?: Fields }) {
   const passed = record.state === 'pass',
     findings: string[] = record.review?.findings ?? []
@@ -600,26 +593,6 @@ export function transferMail(s: Run, t: Task) {
     delete m.turn
     delete m.attempt
     m.status = 'queued'
-  }
-}
-
-export function guidance(s: Run, t: Task) {
-  const decisions = (s.mail ?? [])
-    .filter((m) => m.to === t.id && m.kind === 'decision_resolved' && !m.permission)
-    .map((m) => ({ question: m.question, answer: m.body }))
-  const from = t.transfer?.from,
-    prior = t.transfer && t.attempts.find((r) => r.id === from)
-  const previous = prior && { vendor: prior.agent?.vendor, failure: prior.failure, changed: prior.changed }
-  // The developer prepares its checkout and tests its own work with the commands delivery will run on the final commit.
-  const commands = { setup: s.setup && Object.keys(s.setup).length ? s.setup : undefined, checks: s.checks }
-  return {
-    type: t.type,
-    design: s.design,
-    ...commands,
-    suggestedSkills: t.skills?.length ? t.skills : undefined,
-    previous,
-    findings: t.findings,
-    decisions: decisions.length ? decisions : undefined,
   }
 }
 

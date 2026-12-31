@@ -1,8 +1,7 @@
-import { taskRoot } from '../../runtime/orchestration/project.ts'
+import { views } from '../runtime.ts'
+import { background } from '../../runtime/rpc/client.ts'
 import type { Route } from '../../types.ts'
 import type { DraftImage } from '../../store/images.ts'
-import { choose, chatReadOnly as readOnly } from '../../runtime/orchestration/leader.ts'
-import { background } from '../../runtime/jobs/client.ts'
 import { clean } from '../format.ts'
 import { parseCommand } from '../commands.ts'
 import { channel } from '../thread.ts'
@@ -45,7 +44,7 @@ export function composer(
     const draft = ui.blank && !fresh ? ui.conversations.get(ui.chat) : undefined
     const workMode = ui.catalog.workMode ?? 'self'
     function start(permissions: 'ask' | 'auto', remember = false) {
-      const selected = agent ?? choose(ui.repo, { ...opts, catalog: ui.catalog })
+      const selected = agent ?? views.choose(ui.repo, { ...opts, catalog: ui.catalog })
       if (kind === 'conversation' && tools.allowed.length && !tools.allowed.includes(selected.vendor))
         throw Error('Agent outside authorized vendors')
       const origin = ui.navigation
@@ -143,7 +142,7 @@ export function composer(
         if (!ui.dir && ui.options.members)
           throw Error('Send the first message to create task worktrees before running shell commands')
         const talk = chats.current()
-        talk.shell.run(text, ui.snapshot.project ? taskRoot(ui.snapshot) : ui.repo, () => {
+        talk.shell.run(text, ui.snapshot.project ? views.taskRoot(ui.snapshot) : ui.repo, () => {
           if (ui.attaching) return
           if (ui.conversations.get(ui.chat) !== talk) {
             if (!talk.shell.running) draw()
@@ -190,7 +189,12 @@ export function composer(
         if (ui.options.model || ui.options.provider)
           throw Error('Start fleet --agent ' + name + ' with compatible model settings')
         if (cli.requiresModel) throw Error('Start fleet --agent ' + name + ' with explicit model settings')
-        return startChat(body, choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: name }), !ui.blank, images)
+        return startChat(
+          body,
+          views.choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: name }),
+          !ui.blank,
+          images,
+        )
       }
     }
     const row = ui.data.tasks[target]
@@ -220,7 +224,8 @@ export function composer(
       const governed = address || !ui.startsConversation
       return startChat(body, ui.draftAgent, false, images, governed ? 'run' : 'conversation')
     }
-    if (address && readOnly(row)) throw Error('@' + row.task + ' is read only · ask the leader about this task')
+    if (address && views.chatReadOnly(row))
+      throw Error('@' + row.task + ' is read only · ask the leader about this task')
     // Whoever's thread is open gets the message, exactly as if it had been addressed to them by name.
     const worker = ui.snapshot.tasks.find((t) => t.id === row.task)
     const destination = ui.dir

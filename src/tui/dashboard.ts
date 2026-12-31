@@ -1,12 +1,10 @@
+import { views } from './runtime.ts'
+import { inspector, type ForkTarget } from '../runtime/rpc/client.ts'
 import { workspace, workspaceHead } from '../store/workspace.ts'
-import { conversationClient } from '../runtime/rpc/conversation.ts'
-import { runClient, rowDetail } from '../runtime/rpc/run.ts'
 import { Sidebar, sideWidth, sidebarMin } from './sidebar.ts'
-import { choose, leaderBlockReason } from '../runtime/orchestration/leader.ts'
 import { teamBoard } from './board.ts'
 import { conversation, panel, type Choice, type Conversation } from './chat.ts'
 import { channel, unreadMail } from './thread.ts'
-import { monitorRun } from '../runtime/orchestration/run-monitor.ts'
 import {
   getKeybindings,
   TuiAltScreen,
@@ -25,10 +23,8 @@ import { terminalPanes } from './panes.ts'
 import { clean, prLink } from './format.ts'
 import { nextLabel } from './words.ts'
 import { historyBlocks, welcome, updateLive } from './conversation-view.ts'
-import { inspector } from '../runtime/rpc/inspect.ts'
 import { adopt } from './theme.ts'
 import type { Fields } from '../types.ts'
-import type { newFork } from '../runtime/orchestration/attach.ts'
 import { chatKeys } from './dashboard/chat-keys.ts'
 import { chatThreads } from './dashboard/chats.ts'
 import { commandHandlers } from './dashboard/command-handlers.ts'
@@ -50,17 +46,17 @@ interface DashboardOptions {
   cmd: string
   options: Fields
   startInChat: boolean | 'leader'
-  reconnect?: { target: string; attempt: string } | ReturnType<typeof newFork>
+  reconnect?: { target: string; attempt: string } | ForkTarget
 }
 
 /** Build the dashboard's parts, then draw them. What each part does lives in its own module under dashboard/. */
 export async function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
   const ws = workspace(repo)
-  const runtime = runClient(ws)
+  const runtime = views.runClient(ws)
   const catalog = await runtime
     .catalog()
     .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))
-  const draftAgent = dir ? undefined : choose(repo, { ...options, catalog }, true)
+  const draftAgent = dir ? undefined : views.choose(repo, { ...options, catalog }, true)
   const saved = dir ? await runtime.screen(dir) : undefined
   const ui = new DashboardState({ repo, cmd, dir, options, catalog, draftAgent, saved })
   if (startInChat === 'leader' ? ui.snapshot.leader : startInChat) ui.chat = ui.row ? channel(ui.row) : ''
@@ -97,7 +93,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       ui.notice = clean(message)
     },
   })
-  const monitor = monitorRun({
+  const monitor = views.monitorRun({
     snapshot: (dir) => run.observedSnapshot(dir),
     onStream() {
       const row = ui.row
@@ -144,7 +140,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const run = runSession(ui, {
     ...host,
     runtime,
-    client: conversationClient(ws, ui.options.vendors),
+    client: views.conversationClient(ws, ui.options.vendors),
     monitor,
     panes,
     board,
@@ -185,7 +181,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       ui.data.run,
       directory,
       ui.unread,
-      (task) => (ui.dir ? rowDetail(ui.data.tasks.find((row) => row.task === task)!)?.lines.at(-1) : undefined),
+      (task) => (ui.dir ? views.rowDetail(ui.data.tasks.find((row) => row.task === task)!)?.lines.at(-1) : undefined),
       board.reading,
       stdout.columns < sidebarMin || panes.active ? ui.notice : '',
     )
@@ -275,7 +271,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     handleInput: onKey(() => {
       if (ui.changed()) throw Error('Target changed. Esc to reopen.')
       const row = ui.row
-      ui.notice = (row.task === 'leader' && leaderBlockReason(row)) || 'Read only · Esc back to the leader'
+      ui.notice = (row.task === 'leader' && views.leaderBlockReason(row)) || 'Read only · Esc back to the leader'
     }),
   }
   const terminalLayout = panes.layout(

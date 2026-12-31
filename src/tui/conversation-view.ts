@@ -1,7 +1,7 @@
+import { views } from './runtime.ts'
+import type { LiveStreamState } from '../runtime/rpc/client.ts'
 import type { Fields, Run, Route } from '../types.ts'
 import { version } from '../paths.ts'
-import { rowDetail } from '../runtime/rpc/run.ts'
-import type { LiveStreamState } from '../runtime/agent-session/live-stream.ts'
 import type { Block, Conversation } from './chat.ts'
 import { clean, fit, hung } from './format.ts'
 import { outcome, recap, lasted, transcript } from './thread.ts'
@@ -45,7 +45,7 @@ export function historyBlocks(
   const runs = (row.task === 'leader' ? snapshot.leader : snapshot.tasks.find((t) => t.id === row.task))?.attempts ?? []
   const mail = transcript(snapshot.mail ?? [], row.task, runs, (attempt) => {
     if (attempt.state === 'running' && attempt === runs.at(-1)) return ''
-    const work = rowDetail(row)?.history.get(attempt.id) ?? { calls: [] }
+    const work = views.rowDetail(row)?.history.get(attempt.id) ?? { calls: [] }
     return { body: recap(work, expanded.has(attempt.id)), foldable: work.calls.length > 1 }
   })
   // The host can be connecting before it claims the first message. Only a
@@ -100,7 +100,7 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
   const worker = row.task === 'leader' ? undefined : snapshot.tasks.find((t) => t.id === row.task)
   const owner = row.task === 'leader' ? snapshot.leader : worker
   const attempt = owner?.attempts.at(-1)
-  let tokenStats = attempt?.state === 'running' ? undefined : rowDetail(row)?.current?.stats
+  let tokenStats = attempt?.state === 'running' ? undefined : views.rowDetail(row)?.current?.stats
   // A warm leader can still be idle between accepting a message and claiming it.
   const pendingTurn =
     row.task === 'leader' &&
@@ -111,9 +111,9 @@ export function updateLive(talk: Conversation, { snapshot, row, tasks, columns, 
       ? live.startedAt
       : Date.parse(worker?.checking?.startedAt ?? (attempt?.state === 'running' ? (attempt.startedAt ?? '') : ''))
     const seconds = start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : 0
-    const current = row.state === 'running' && attempt ? rowDetail(row)?.current : undefined
+    const current = row.state === 'running' && attempt ? views.rowDetail(row)?.current : undefined
     if (current) tokenStats = current.stats
-    const lines = live?.streaming ? rowDetail(row)?.tools : current?.lines
+    const lines = live?.streaming ? views.rowDetail(row)?.tools : current?.lines
     const tools = lines?.length ? lines : live?.streaming ? live.tools : []
     const activeId = live?.turnId ?? attempt?.id
     const expanded = !!activeId && talk.expanded.has(activeId)

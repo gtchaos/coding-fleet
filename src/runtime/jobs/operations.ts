@@ -1,4 +1,4 @@
-import { actor, reportChecks, type Background } from '../orchestration/protocol.ts'
+import { actor, reportChecks } from '../orchestration/protocol.ts'
 import { background } from './client.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
 import { init } from '../../store/plan.ts'
@@ -10,7 +10,7 @@ import { deliverNotice } from '../orchestration/notify.ts'
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
 import { vendorList } from '../../agents/agents.ts'
-import type { Fields, Attempt } from '../../types.ts'
+import type { Background, Fields, Attempt } from '../../types.ts'
 import type { Operation } from '../rpc/protocol.ts'
 
 // A foreground client can disappear while the module loads. Check before starting

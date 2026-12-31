@@ -7,10 +7,7 @@ export const maxInput = 4096
 export const maxShells = 8
 export const maxFrame = 256 * 1024
 
-export interface Handle {
-  terminalId: string
-  daemonEpoch: string
-}
+export type Handle = Pick<import('../../types.ts').TerminalBinding, 'terminalId' | 'daemonEpoch'>
 export interface Controller extends Handle {
   controllerId: string
   generation: number

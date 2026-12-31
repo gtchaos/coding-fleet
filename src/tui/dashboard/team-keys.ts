@@ -1,12 +1,11 @@
+import { views } from '../runtime.ts'
+import { runJob } from '../../runtime/rpc/client.ts'
 import { stdout } from 'node:process'
 import { Input, truncateToWidth } from '@earendil-works/pi-tui'
 import { clean } from '../format.ts'
 import { type TeamActions, centerKeys, teamAction } from '../keyboard.ts'
-import { runJob } from '../../runtime/jobs/client.ts'
 import type { Fields } from '../../types.ts'
 import { sidebarMin } from '../sidebar.ts'
-import { canDiff } from '../../runtime/orchestration/workers.ts'
-import { sessionActions } from '../../runtime/orchestration/attach.ts'
 import type { Sidebar } from '../sidebar.ts'
 import type { navigation } from './navigation.ts'
 import type { runSession } from './run.ts'
@@ -155,11 +154,11 @@ export function teamKeys(
       if (!side.highlights(row) || ui.changed()) return false
       switch (action) {
         case 'diff':
-          return canDiff(ui.currentWorker())
+          return views.canDiff(ui.currentWorker())
         case 'logs':
           return !!row.attempt
         case 'attach':
-          return sessionActions(ui.snapshot, row.task).attach
+          return views.sessionActions(ui.snapshot, row.task).attach
         case 'decide':
           return !!row.gate
         case 'resume':

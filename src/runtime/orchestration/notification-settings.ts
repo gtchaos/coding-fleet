@@ -9,7 +9,7 @@ import {
   deliveryHistory,
 } from '../../store/notifications.ts'
 import { update } from '../../store/settings.ts'
-import { channels, channelName } from './channels.ts'
+import { channels, channelName } from '../../integrations/channels.ts'
 import { alertEvents, events, sessionOverride, testChannel } from './notify.ts'
 
 export function notificationDetails() {

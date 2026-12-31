@@ -4,9 +4,20 @@ import type { ProcessResult } from '../rpc/completion.ts'
 import { callHost } from '../jobs/actions.ts'
 import { byPriority } from '../../store/db/messages/message-priority-order.ts'
 import { requirePlan } from '../../store/workspace.ts'
-import type { Fields, Route, AttemptState, Attempt, Launched, Task, Leader, Run, PlannedRun } from '../../types.ts'
+import type {
+  Background,
+  Fields,
+  Route,
+  AttemptState,
+  Attempt,
+  Launched,
+  Task,
+  Leader,
+  Run,
+  PlannedRun,
+} from '../../types.ts'
 import { claiming } from '../agent-session/session.ts'
-import { instructions, nativeBrief, cliPrefix } from '../../governance/brief.ts'
+import { guidance, instructions, nativeBrief, cliPrefix } from '../../governance/brief.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -51,12 +62,10 @@ import {
   owedMail,
   failedDispatch,
   transferMail,
-  guidance,
   confirm,
   permission,
   waiting,
   resting,
-  type Background,
 } from './protocol.ts'
 import {
   attached,

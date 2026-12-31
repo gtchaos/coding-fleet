@@ -1,6 +1,16 @@
+import {
+  attach,
+  callHost,
+  inspector,
+  manageStorage,
+  operate,
+  startWorker,
+  type AttachMode,
+  type ForkTarget,
+  type OperationPayload,
+} from '../runtime/rpc/client.ts'
 /** Terminal client. Keep input, output and terminal controls here. Runtime owns Run state. */
 import type { Fields } from '../types.ts'
-import type { OperationPayload } from '../runtime/rpc/protocol.ts'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { stdin, stdout } from 'node:process'
@@ -9,7 +19,6 @@ import { need, verify } from '../governance/git.ts'
 import type { view, summaries } from '../store/view.ts'
 import type { deliveryReport } from '../store/report.ts'
 import type { Diagnosis } from '../agents/doctor.ts'
-import type { attachMode, newFork } from '../runtime/orchestration/attach.ts'
 import { prLink, prSummary, clean, fit, format, roster } from '../tui/format.ts'
 
 import type { parseCommand } from '../cli/help.ts'
@@ -129,7 +138,6 @@ export async function runCommand(parsed: Command, tty: boolean) {
   }
   // The user's own settings. They apply to every repository, so no repository is needed.
   if (cmd === 'notify') {
-    const { operate } = await import('../runtime/jobs/client.ts')
     return console.log(
       await operate<string>({
         op: 'notify',
@@ -143,7 +151,6 @@ export async function runCommand(parsed: Command, tty: boolean) {
     console.log(a.json || typeof data === 'object' ? JSON.stringify(data, null, 2) : format(data))
   if (cmd === 'storage') {
     const { resolve } = await import('node:path')
-    const { manageStorage } = await import('../runtime/rpc/storage.ts')
     return output(await manageStorage(repo, sub, sub === 'import' && name ? resolve(name) : name, a.confirm))
   }
   if (cmd === 'doctor') {
@@ -205,13 +212,10 @@ export async function runCommand(parsed: Command, tty: boolean) {
     return output(data)
   }
   if (cmd === 'init') {
-    const { operate } = await import('../runtime/jobs/client.ts')
     return output(await operate({ op: cmd, dir: '', args: a, name }))
   }
-  const { inspector } = await import('../runtime/rpc/inspect.ts')
   const inspect = inspector(repo, a.run)
   async function runLeader(dir: string, resume?: Fields) {
-    const { operate } = await import('../runtime/jobs/client.ts')
     const live = !a.json && process.stderr.isTTY
     const color = live && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
     const paint = (s: string, code: number) => (color ? '\x1b[' + code + 'm' + s + '\x1b[0m' : s)
@@ -286,7 +290,6 @@ export async function runCommand(parsed: Command, tty: boolean) {
     return
   }
   if (cmd === 'run') {
-    const { operate } = await import('../runtime/jobs/client.ts')
     const { dir, duplicate } = await operate({ op: 'start', dir: '', args: { ...a, timeout: a.timeout }, name })
     if (!a.json && stdin.isTTY && stdout.isTTY) {
       const { dashboard } = await import('../tui/dashboard.ts')
@@ -342,7 +345,6 @@ export async function runCommand(parsed: Command, tty: boolean) {
       ? ''
       : await inspect<string>({ op: 'locate', cmd, chatFirst, resume: a.resume }, name)
   if (!panel) {
-    const { operate, startWorker } = await import('../runtime/jobs/client.ts')
     if (cmd === 'pr') {
       const pr = await operate({ op: cmd, dir, args: a, name, sub })
       if (sub && ['notify', 'follow', 'pause', 'allow'].includes(sub)) return output(pr)
@@ -374,14 +376,14 @@ export async function runCommand(parsed: Command, tty: boolean) {
     }
     if (cmd === 'fork') {
       need(tty, 'Fork requires an interactive terminal')
-      const fork = await operate<ReturnType<typeof newFork>>({ op: 'fork', dir, args: {}, name: name ?? 'leader' })
+      const fork = await operate<ForkTarget>({ op: 'fork', dir, args: {}, name: name ?? 'leader' })
       const { dashboard } = await import('../tui/dashboard.ts')
       return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: fork })
     }
     if (cmd === 'attach') {
       const target = name ?? 'leader'
       if (a.json) return output(await operate({ op: 'attachTarget', dir, args: {}, name: target }))
-      const { mode, attempt } = await inspect<ReturnType<typeof attachMode>>({ op: 'session', dir }, target)
+      const { mode, attempt } = await inspect<AttachMode>({ op: 'session', dir }, target)
       if (tty && mode === 'observe') {
         console.log('Observing ' + target + ' · Ctrl+C to leave the task running')
         return void (await inspect({ op: 'logs', dir, attempt, follow: true }, target, (line) => console.log(line)))
@@ -391,12 +393,10 @@ export async function runCommand(parsed: Command, tty: boolean) {
         const { dashboard } = await import('../tui/dashboard.ts')
         return dashboard({ dir, repo, cmd: 'tui', options: a, startInChat: true, reconnect: { target, attempt } })
       }
-      const { attach } = await import('../runtime/rpc/session.ts')
       await attach(dir, target, attempt)
       return
     }
     if (cmd === 'stop' || cmd === 'recover') {
-      const { callHost } = await import('../runtime/jobs/actions.ts')
       return output(
         (
           await callHost({

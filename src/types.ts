@@ -4,6 +4,17 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+// Persist the reservation and its child independently of any viewer lease.
+export interface TerminalBinding {
+  terminalId: string
+  daemonEpoch: string
+  reservationId: string
+}
+export interface ChildEvidence {
+  pid: number
+  startedAt: string
+}
+
 export type Checks = Record<string, string[]>
 export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
@@ -221,10 +232,10 @@ export interface Task {
         version: 1
         kind: 'pane'
         id: string
-        binding: import('./runtime/terminal/native.ts').TerminalBinding
+        binding: TerminalBinding
         attempt: string
         writer: string
-        child?: import('./runtime/terminal/native.ts').ChildEvidence
+        child?: ChildEvidence
       }
   // What it waits for.
   gate?: string
@@ -317,6 +328,13 @@ export interface Message {
 export interface Isolated {
   worktree?: string
   cleaned?: boolean
+}
+/** Checks and reviews outlast the shell command that asks for them. A managed leader gets a receipt at once and the
+ *  outcome as an event, the same way a worker reports. */
+export interface Background {
+  started(receipt: Fields): void
+  /** Runs in the transaction that records the outcome, so neither is saved without the other. */
+  settled(s: Run, record: CheckRecord, originatingTurn?: string): void
 }
 /** One run of the required checks against a commit. */
 export interface CheckRecord extends Supervision, Isolated {
@@ -437,6 +455,9 @@ interface RunPlan {
   singleVendorReason?: string
 }
 
+type ProjectMember = { name: string; base: string; source: string; checkout: string; identity: string }
+export type ProjectTask = { parent: string; branch: string; members: ProjectMember[]; identity: string }
+
 /** One collaboration on one objective. A conversation can precede the plan, and a plan can run without a leader. */
 export interface Run extends Partial<RunPlan> {
   name: string
@@ -448,7 +469,7 @@ export interface Run extends Partial<RunPlan> {
     linked?: true
     automation?: { id: string; active: boolean; publication?: WorkPublication }
   }
-  project?: import('./runtime/orchestration/project.ts').ProjectTask
+  project?: ProjectTask
   remoteTeam?: string
 
   // Startup policy belongs to the user who started the Run.

@@ -1,14 +1,12 @@
+import { views } from '../runtime.ts'
+import { background } from '../../runtime/rpc/client.ts'
 import { vendorList } from '../../agents/agents.ts'
 import { conversationScreen } from './conversations.ts'
-import type { conversationClient } from '../../runtime/rpc/conversation.ts'
 import type { ConversationSummary } from '../../store/db/conversations.ts'
-import { savedRoute } from '../../runtime/conversations/conversation.ts'
 import type { Fields, Run, Route } from '../../types.ts'
 import type { view } from '../../store/view.ts'
 import { unreadMail, away, channel } from '../thread.ts'
-import { background } from '../../runtime/jobs/client.ts'
 import type { Conversation } from '../chat.ts'
-import { choose } from '../../runtime/orchestration/leader.ts'
 import { clean } from '../format.ts'
 import type { Decision, decisionPrompts } from './decisions.ts'
 import type { navigation } from './navigation.ts'
@@ -18,7 +16,7 @@ import type { Board, Host, Monitor, Panes, Runtime } from './host.ts'
 
 interface Deps extends Pick<Host, 'draw' | 'refresh'> {
   runtime: Runtime
-  client: ReturnType<typeof conversationClient>
+  client: ReturnType<typeof views.conversationClient>
   monitor: Monitor
   panes: Panes
   board: Board
@@ -186,7 +184,7 @@ export function runSession(
   }
   async function openConversation(saved: ConversationSummary, draft?: Conversation) {
     if (!saved.route) throw Error('Conversation has no agent')
-    const agent = savedRoute(saved.route)
+    const agent = views.savedRoute(saved.route)
     const allowed = vendorList(ui.options.vendors)
     if (allowed.length && !allowed.includes(agent.vendor)) throw Error('Agent outside authorized vendors')
     const origin = ui.navigation
@@ -220,7 +218,7 @@ export function runSession(
   function resetComposer(agent?: Route) {
     clearRun()
     ui.dir = ''
-    setDraftAgent(agent ?? choose(ui.repo, { ...ui.options, catalog: ui.catalog }, true))
+    setDraftAgent(agent ?? views.choose(ui.repo, { ...ui.options, catalog: ui.catalog }, true))
     draw()
   }
   /** Whether the leader has a turn under way that a person can stop. One they already stopped is on its way out. */

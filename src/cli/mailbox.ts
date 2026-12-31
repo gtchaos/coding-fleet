@@ -1,9 +1,15 @@
+import {
+  background,
+  callRuntime,
+  notifyUser,
+  undelivered,
+  type Payload,
+  type MailboxMethod,
+} from '../runtime/rpc/client.ts'
 import type { Fields, Message } from '../types.ts'
 import { cleanEnv } from '../agents/stream.ts'
 import { workspace } from '../store/workspace.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import { callRuntime, undelivered } from '../runtime/rpc/client.ts'
-import type { Payload, MailboxMethod } from '../runtime/rpc/protocol.ts'
 
 function mailboxPayload(method: MailboxMethod, a: Fields, sub?: string): Payload<MailboxMethod> {
   const { message, key, option, approval, note } = a
@@ -57,11 +63,9 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
     wakeEnv: canWake ? cleanEnv() : undefined,
   })
   if (wake) {
-    const { background } = await import('../runtime/jobs/client.ts')
     background(wake, 'wake')
   }
   if (notice) {
-    const { notifyUser } = await import('../runtime/jobs/actions.ts')
     await notifyUser(notice)
   }
   if (method !== 'ask' || a.owner) return console.log(JSON.stringify(value, null, 2))

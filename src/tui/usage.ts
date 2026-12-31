@@ -1,6 +1,6 @@
+import type { ParticipantUsage } from '../runtime/rpc/client.ts'
 import type { Fields } from '../types.ts'
 import type { UsageLimit } from '../agents/usage.ts'
-import type { participantUsage } from '../runtime/orchestration/logs.ts'
 import { paint } from './theme.ts'
 import { clean } from './format.ts'
 
@@ -52,7 +52,7 @@ export function quota({ name, minutes, usedPercent, resetsAt }: UsageLimit, now:
 
 /** One read-only snapshot. Account limits can be shared by several participants. */
 export function usageView(
-  entries: Array<{ row: Fields } & Partial<ReturnType<typeof participantUsage>> & { limits: UsageLimit[] }>,
+  entries: Array<{ row: Fields } & Partial<ParticipantUsage> & { limits: UsageLimit[] }>,
   now = Date.now(),
 ) {
   return (width: number) => {

@@ -1,6 +1,6 @@
+import { operate } from '../../runtime/rpc/client.ts'
 import { wrapTextWithAnsi } from '@earendil-works/pi-tui'
 import { randomUUID } from 'node:crypto'
-import { operate } from '../../runtime/jobs/client.ts'
 import type { LinkedWork } from '../../store/db/conversations.ts'
 import { confirmAction } from '../agent-controls.ts'
 import { clean, prose } from '../format.ts'

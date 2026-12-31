@@ -13,7 +13,7 @@ export function storageMenu(ui: DashboardState, { work, draw, show }: Deps) {
     const run = (action: string, target?: string) => {
       const ticket = ui.inputSequence
       work.queue(async () => {
-        const { manageStorage } = await import('../../runtime/rpc/storage.ts')
+        const { manageStorage } = await import('../../runtime/rpc/client.ts')
         const result = await manageStorage(ui.repo, action, target)
         if (ticket !== ui.inputSequence) return
         if (action === 'status') {
