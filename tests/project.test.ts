@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { workersPolicy, readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
 import { attachTarget } from '../src/runtime/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/runtime/orchestration/project.ts'
-import { scope, deviceDirectory } from '../src/store/grants/devices.ts'
+import { scope, remoteDirectory } from '../src/devices/scope.ts'
 import { registry } from '../src/server/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { runId as identity } from '../src/store/db/runs/run-store.ts'
@@ -73,8 +73,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
   assert.equal(fs.readdirSync(r.tmp + '/fleet-worktrees').length, 1)
 
   const origin = 'https://example.test'
-  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
   const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
@@ -122,9 +122,9 @@ test('task creation rejects invalid members and cleans up a partial checkout wit
 test('phone creation and per-repo review bind the project, device, selected members and revision', async (t) => {
   const r = project(t)
   const ws = workspace(r.cwd)
-  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
   const origin = 'https://example.test'
-  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
   const grant = (...allow: Capability[]) =>
     devices.identify(devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined))!)!
   const device = grant('projects', 'chat', 'create', 'code', 'publish')

@@ -5,7 +5,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { gitOutput, need } from '../../governance/git.ts'
 import { workspace, requireProject } from '../../store/workspace.ts'
-import { deviceDirectory, devicePermissions } from '../../store/grants/devices.ts'
+import { remoteDirectory, devicePermissions } from '../../devices/scope.ts'
 type Workspace = ReturnType<typeof workspace>
 
 async function trees(ws: Workspace) {
@@ -47,7 +47,7 @@ export async function projects(
   if (branch !== '') {
     requireProject(ws)
     need(typeof branch === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(branch), 'Invalid branch')
-    const home = path.join(deviceDirectory(), 'worktrees')
+    const home = path.join(remoteDirectory(), 'worktrees')
     fs.mkdirSync(home, { recursive: true, mode: 0o700 })
     const dir = fs.mkdtempSync(path.join(home, branch + '-'))
     try {

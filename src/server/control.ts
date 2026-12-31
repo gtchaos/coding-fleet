@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { clean } from '../tui/format.ts'
 import { imageProtocol, pairing } from './pairing.ts'
 import { tailscale } from './tailscale.ts'
-import { grantRepository, type AgentPolicy } from '../store/grants/repository.ts'
+import { deviceRegistry, type AgentPolicy } from '../devices/registry.ts'
 import { grants } from './access.ts'
 import { capabilities } from '../shared/protocol/actions.ts'
 import path from 'node:path'
@@ -16,7 +16,7 @@ import { acquire } from '../store/lock.ts'
 import { callRuntime, agentManager, type AgentCommand } from '../runtime/rpc/client.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
-import { deviceDirectory, scope } from '../store/grants/devices.ts'
+import { remoteDirectory, scope } from '../devices/scope.ts'
 import { registry } from './devices.ts'
 import { previewOrigins } from './agents.ts'
 import { maintenance } from './maintenance.ts'
@@ -31,7 +31,7 @@ function privateDir(dir: string) {
   return dir
 }
 function administer(dir: string, action: 'devices' | 'revoke', id?: string) {
-  const repo = grantRepository(dir)
+  const repo = deviceRegistry(dir)
   if (action === 'revoke') {
     need(id, 'Missing device ID')
     const device = repo.revoke(id)
@@ -178,7 +178,7 @@ export async function remote(action: string | undefined, id: string | undefined,
   )
   need(action !== 'serve' || (!allow && !a.qr && !a['agent-policy'] && !a.renew), 'Pair separately with fleet pair')
   need(!a['allow-page-origin'] || a.tailscale, 'Use --allow-page-origin with --tailscale')
-  const dir = privateDir(deviceDirectory())
+  const dir = privateDir(remoteDirectory())
   // Keep the control socket short on macOS even with a long home directory.
   const key = createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)
   const socket = path.join(privateDir('/tmp/fleet-remote-' + key), 'control.sock')

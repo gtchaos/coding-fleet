@@ -120,7 +120,7 @@ src/
   store/
     db/                    # work records and transactions
       schema/              # tables and one numbered upgrade step per version
-    grants/                # Device grants, independent of orchestration.db
+  devices/                 # Device registry, scope and remote provenance
   shared/                  # protocol/, connection/, pairing/, terminal/
 mobile/                    # future app shell and platform transport
 ```
@@ -412,7 +412,7 @@ These are API visibility rules. A [terminal grant](../../src/shared/protocol/act
 
 ### Grant lifecycle
 
-Replace the [current credential-only format][fleet-devices] at P2. `store/grants/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, approved page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
+Replace the [current credential-only format][fleet-devices] at P2. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, approved page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
 
 For subsequent compatible grant format changes, migrate under the same repository lock and preserve grant identity, scope, revision, expiry and revocation evidence. Never widen a grant during conversion. The one-time P2 pairing exception is described in §8.
 
@@ -434,7 +434,7 @@ Keep the 30-day validity period. Traffic does not extend it. Commit the decision
 
 - **Server** authenticates the token and supplies verified target, grant ID and revision to Runtime. Never pass a bearer token into private IPC. Persist changes before notifying connected clients.
 - **Runtime** rechecks the current scope, action and revision at execution. Bind a remote shell to its verified workspace and stable grant ID. A request uses its presented revision. The child survives renewal of the same grant. Local shells and managed panes have no remote grant binding.
-- **Daemon** opens a read-only `store/grants/` reader in its own process. No callback to a running Runtime or Server is required. Given a scoped owner reference, the reader returns allowed, denied or unavailable with the applicable revision and deadline. Only Server applies the invocation’s page-origin allowlist. Daemon code receives no credential material. Read the versioned records directly without a second writable copy or authorization service.
+- **Daemon** opens a read-only `devices/` reader in its own process. No callback to a running Runtime or Server is required. Given a scoped owner reference, the reader returns allowed, denied or unavailable with the applicable revision and deadline. Only Server applies the invocation’s page-origin allowlist. Daemon code receives no credential material. Read the versioned records directly without a second writable copy or authorization service.
 
 Check before spawn, on protected operations, at expiry and periodically while detached. Read fresh evidence before enforcing an old deadline. Deny stale requests. On unavailable evidence block access and retry the check. Keep explicit revocation evidence until related shells are reconciled. Only confirmed denial triggers scoped termination. Bound and test the detection delay. Report denied access separately from verified exit. Already accepted commands and independently detached descendants may continue.
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { gateway } from '../src/server/server.ts'
-import { deviceDirectory, scope } from '../src/store/grants/devices.ts'
+import { remoteDirectory, scope } from '../src/devices/scope.ts'
 import type { Capability } from '../src/shared/protocol/actions.ts'
 import type { Fields } from '../src/types.ts'
 import { runId as identity } from '../src/store/db/runs/run-store.ts'
@@ -221,8 +221,8 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   probe.close()
   await once(probe, 'close')
   const origin = new URL('http://127.0.0.1:' + port)
-  fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(deviceDirectory(), scope(ws, origin.origin), origin.origin)
+  fs.mkdirSync(remoteDirectory(), { mode: 0o700, recursive: true })
+  const devices = registry(remoteDirectory(), scope(ws, origin.origin), origin.origin)
   const { server, revoke } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -342,8 +342,8 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   const leader = { id: 'leader', goal: 'goal', agent: r.history().tasks[0].agent, state: 'idle', attempts: [] }
   r.replaceState({ leader })
   const origin = 'https://host'
-  fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  fs.mkdirSync(remoteDirectory(), { mode: 0o700, recursive: true })
+  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
   const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
@@ -387,8 +387,8 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   })
   const dir = String(created.value)
   const origin = 'https://host'
-  fs.mkdirSync(deviceDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  fs.mkdirSync(remoteDirectory(), { mode: 0o700, recursive: true })
+  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
   const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
@@ -544,13 +544,13 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
     process.env.PATH = previous
   })
   const ws = workspace(r.cwd)
-  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const port = (probe.address() as net.AddressInfo).port
   await once(probe.close(), 'close')
   const origin = new URL('http://127.0.0.1:' + port)
-  const devices = registry(deviceDirectory(), scope(ws, origin.origin), origin.origin)
+  const devices = registry(remoteDirectory(), scope(ws, origin.origin), origin.origin)
   const { server } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -586,7 +586,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
     keys: { auth: 'a'.repeat(22), p256dh: 'b'.repeat(87) },
   }
   assert.equal((await post(original, 'push', { subscription })).status, 200)
-  const stored = () => fs.readFileSync(deviceDirectory() + '/' + scope(ws, origin.origin) + '.push.json', 'utf8')
+  const stored = () => fs.readFileSync(remoteDirectory() + '/' + scope(ws, origin.origin) + '.push.json', 'utf8')
   assert.ok(stored().includes(previousId))
   const exchange = (code: string) =>
     fetch(origin.origin + '/pair', {
@@ -746,8 +746,8 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   const port = (probe.address() as net.AddressInfo).port
   await once(probe.close(), 'close')
   const origin = new URL('http://127.0.0.1:' + port)
-  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(deviceDirectory(), scope(ws, origin.origin), origin.origin)
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(remoteDirectory(), scope(ws, origin.origin), origin.origin)
   const { server, revoke } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -1053,11 +1053,11 @@ test('Server cutover separates status, renews the same Device and reattaches sur
 test('offline administration waits for Server handover and never starts a listener', async (t) => {
   const r = repo(t)
   const origin = 'https://offline.example'
-  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(deviceDirectory(), scope(workspace(r.cwd), origin), origin)
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(remoteDirectory(), scope(workspace(r.cwd), origin), origin)
   const token = devices.exchange(devices.invite(['terminal']))!
   const id = devices.identify(token)!
-  const release = acquire(deviceDirectory(), 'serving', false)!
+  const release = acquire(remoteDirectory(), 'serving', false)!
   const child = spawn(process.execPath, [cli, 'pair', 'revoke', id], { cwd: r.cwd, env: r.env })
   const closed = once(child, 'close')
   t.after(() => {

@@ -1,15 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
-import { need } from '../../governance/git.ts'
+import { need } from '../governance/git.ts'
 import {
-  type grantRepository,
+  type deviceRegistry,
   type Grant,
   type GrantRef,
   type AgentPolicy,
   type Access,
   validScope,
   sameTarget,
-} from './repository.ts'
+} from './registry.ts'
 
 export interface RemoteSource extends GrantRef {
   version: 1
@@ -104,7 +104,7 @@ export function sameGrant(previous: RemoteSource | undefined, current: RemoteSou
     : !previous && !current
 }
 
-export function checkSource(repository: ReturnType<typeof grantRepository>, source: RemoteSource, exact = false) {
+export function checkSource(repository: ReturnType<typeof deviceRegistry>, source: RemoteSource, exact = false) {
   const evidence = repository.evidence(source)
   if (evidence.state !== 'allowed') return evidence.state
   if (exact && evidence.grant.revision !== source.revision) return 'unavailable'

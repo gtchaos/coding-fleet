@@ -1,7 +1,7 @@
 import { alive, hostRoute } from '../../agents/agents.ts'
 import { conversations } from '../../store/db/conversations.ts'
-import { type GrantRef, sameTarget, grantRepository } from '../../store/grants/repository.ts'
-import { readSource, checkSource } from '../../store/grants/source.ts'
+import { type GrantRef, sameTarget, deviceRegistry } from '../../devices/registry.ts'
+import { readSource, checkSource } from '../../devices/source.ts'
 import type { workspace } from '../../store/workspace.ts'
 import { authorizeDevice } from '../conversations/access.ts'
 import { localOwner } from '../conversations/actions.ts'
@@ -17,7 +17,7 @@ export async function recoverDevices(
   authorizeDevice(ws, grant, 'chat')
   const store = conversations(ws, localOwner)
   const work = store.deviceRecovery()
-  const repository = grantRepository()
+  const repository = deviceRegistry()
   let waiting = 0,
     started = 0,
     held = 0,

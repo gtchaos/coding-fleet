@@ -5,8 +5,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { testFolder } from './helpers.ts'
 import { workspace } from '../src/store/workspace.ts'
-import { grantRepository } from '../src/store/grants/repository.ts'
-import { scope } from '../src/store/grants/devices.ts'
+import { deviceRegistry } from '../src/devices/registry.ts'
+import { scope } from '../src/devices/scope.ts'
 import { resources } from '../src/server/resources.ts'
 import { conversations } from '../src/store/db/conversations.ts'
 import { endpoint } from '../src/runtime/rpc/endpoint.ts'
@@ -15,7 +15,7 @@ import fs from 'node:fs'
 async function fixture(t: test.TestContext) {
   const { cwd } = testFolder(t)
   const ws = workspace(cwd)
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const dispatch = resources(ws)
   const server = createServer((req, res) => {
     const token = req.headers.authorization?.slice(7) ?? ''

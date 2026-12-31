@@ -2,7 +2,7 @@ import { crc32, deflateSync } from 'node:zlib'
 import { detectCapabilities, encodeITerm2, encodeKitty } from '@earendil-works/pi-tui'
 import { encode, renderUnicodeCompact } from 'uqr'
 import os from 'node:os'
-import type { AgentPolicy } from '../store/grants/repository.ts'
+import type { AgentPolicy } from '../devices/registry.ts'
 import type { Capability } from '../shared/protocol/actions.ts'
 
 // The terminal receiving the invitation may be different from the one running the gateway.

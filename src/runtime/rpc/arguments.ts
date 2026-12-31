@@ -31,11 +31,11 @@ export type MailboxArgs = {
 
 export type ConversationArgs =
   | { op: 'devicePolicy' }
-  | { op: 'deviceActivity'; grant: import('../../store/grants/repository.ts').GrantRef }
-  | { op: 'recoverDevices'; grant: import('../../store/grants/repository.ts').GrantRef }
+  | { op: 'deviceActivity'; grant: import('../../devices/registry.ts').GrantRef }
+  | { op: 'recoverDevices'; grant: import('../../devices/registry.ts').GrantRef }
   | {
       op: 'device'
-      grant: import('../../store/grants/repository.ts').GrantRef
+      grant: import('../../devices/registry.ts').GrantRef
       action: import('../conversations/device.ts').DeviceAction
     }
   | AutomationAction

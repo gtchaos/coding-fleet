@@ -10,7 +10,7 @@ import {
   type TerminalCall,
 } from '../runtime/rpc/client.ts'
 import { exactFields } from '../shared/protocol/actions.ts'
-import { permits, type Grant, type GrantRef } from '../store/grants/repository.ts'
+import { permits, type Grant, type GrantRef } from '../devices/registry.ts'
 import type { workspace } from '../store/workspace.ts'
 import { need } from '../governance/git.ts'
 

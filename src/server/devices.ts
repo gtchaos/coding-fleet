@@ -1,22 +1,22 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import {
-  grantRepository,
+  deviceRegistry,
   sameTarget,
   validScope,
   type Access,
   type AgentPolicy,
   type GrantRef,
-} from '../store/grants/repository.ts'
+} from '../devices/registry.ts'
 import { need } from '../governance/git.ts'
 
-// A restart cancels invitations. Durable grants and revocation evidence belong to Store.
+// A restart cancels invitations. The Device registry keeps grants and revocation evidence across restarts.
 export function registry(
   dir: string,
   workspace: string,
   origin: string,
   pages: ReadonlySet<string> = new Set([origin]),
 ) {
-  const store = grantRepository(dir, () => Date.now())
+  const store = deviceRegistry(dir, () => Date.now())
   const target = { origin, page: origin, workspace, host: store.initialize() }
   // Removing a page disables its transport. Retain the grant for recovery and revocation.
   const list = () => store.list().filter((d) => sameTarget(d, { ...target, page: d.page }))

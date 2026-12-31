@@ -21,7 +21,7 @@ type Caller = {
 // Keep the method and its arguments together when narrowing a request.
 export type Payload<M extends keyof RuntimeArgs = keyof RuntimeArgs> = {
   [K in M]: { method: K; args: RuntimeArgs[K] } & (K extends 'shell'
-    ? { grant?: import('../../store/grants/repository.ts').GrantRef }
+    ? { grant?: import('../../devices/registry.ts').GrantRef }
     : unknown)
 }[M]
 export type RuntimeRequest<M extends keyof RuntimeArgs = keyof RuntimeArgs> = Caller & Payload<M>

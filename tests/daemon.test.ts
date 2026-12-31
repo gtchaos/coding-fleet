@@ -206,12 +206,12 @@ test('an incompatible endpoint cannot receive a launch or trigger a replacement'
 
 test('offline grant checks isolate real shells through renewal, lost evidence and revocation', async (t) => {
   const { cwd, env } = testFolder(t)
-  const { scope, deviceDirectory } = await import('../src/store/grants/devices.ts')
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope, remoteDirectory } = await import('../src/devices/scope.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { callDaemon } = await import('../src/runtime/terminal/client.ts')
   const { directory } = await import('../src/runtime/terminal/directory.ts')
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(workspace(cwd), origin) }
   const first = repo.issue(target, ['terminal'])
@@ -247,7 +247,7 @@ test('offline grant checks isolate real shells through renewal, lost evidence an
     await assert.rejects(direct(first.grant), /denied/)
     assert.deepEqual(await call(create, rotated.grant), a)
     assert.equal((await call(attach, rotated.grant)).status, 'attached')
-    const file = path.join(deviceDirectory(), 'grants.json')
+    const file = path.join(remoteDirectory(), 'grants.json')
     fs.renameSync(file, file + '.missing')
     try {
       await assert.rejects(direct(rotated.grant), /authorization unavailable/)

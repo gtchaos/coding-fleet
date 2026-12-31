@@ -1,5 +1,5 @@
 import { cleanEnv, callRuntime, deviceActivity, UncertainDelivery } from '../runtime/rpc/client.ts'
-import type { GrantRef } from '../store/grants/repository.ts'
+import type { GrantRef } from '../devices/registry.ts'
 import type { workspace } from '../store/workspace.ts'
 
 // One pass per target, independent of the lifetime of the HTTP caller.

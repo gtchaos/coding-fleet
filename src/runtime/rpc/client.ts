@@ -160,7 +160,7 @@ export async function callRuntime(
 
 export async function deviceActivity(
   workspace: RuntimeRequest<'conversation'>['workspace'],
-  grant: import('../../store/grants/repository.ts').GrantRef,
+  grant: import('../../devices/registry.ts').GrantRef,
   signal: AbortSignal,
 ) {
   const request: RuntimeRequest<'conversation'> = {
@@ -191,7 +191,7 @@ export async function previewRuns(
 // Passive Server observation must never start, retry or retain a Runtime.
 export async function previewConversation(
   workspace: RuntimeRequest<'conversation'>['workspace'],
-  grant: import('../../store/grants/repository.ts').GrantRef,
+  grant: import('../../devices/registry.ts').GrantRef,
   conversation: string,
   signal?: AbortSignal,
 ) {

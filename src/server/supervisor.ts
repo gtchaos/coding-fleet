@@ -7,10 +7,10 @@ import { entryPoint } from '../paths.ts'
 import { need } from '../governance/git.ts'
 import { acquire } from '../store/lock.ts'
 import type { Fields } from '../types.ts'
-import { deviceDirectory } from '../store/grants/devices.ts'
+import { remoteDirectory } from '../devices/scope.ts'
 
 import { fenceTerminalSwitch, terminalProtocol } from '../runtime/rpc/client.ts'
-import { grantVersion } from '../store/grants/repository.ts'
+import { grantVersion } from '../devices/registry.ts'
 const upstream = 'https://github.com/gtchaos/coding-fleet.git'
 const build = /^[a-f0-9]{40}$/
 const run = promisify(execFile)
@@ -25,7 +25,7 @@ function execute(signal: AbortSignal, cwd: string, command: string, args: string
   })
 }
 export async function latestMain(signal: AbortSignal) {
-  const { stdout } = await execute(signal, deviceDirectory(), 'git', [
+  const { stdout } = await execute(signal, remoteDirectory(), 'git', [
     'ls-remote',
     '--exit-code',
     upstream,
@@ -37,7 +37,7 @@ export async function latestMain(signal: AbortSignal) {
 }
 function slot(head: string) {
   need(build.test(head), 'Invalid build')
-  return path.join(deviceDirectory(), 'build-' + head)
+  return path.join(remoteDirectory(), 'build-' + head)
 }
 // Read compatibility data without loading any code from the candidate.
 export function compatibleTerminals(head: string, launcher?: string) {
@@ -53,7 +53,7 @@ export function compatibleTerminals(head: string, launcher?: string) {
 
 export async function prepare(head: string, signal: AbortSignal) {
   const target = slot(head)
-  const tmp = fs.mkdtempSync(path.join(deviceDirectory(), 'candidate-'))
+  const tmp = fs.mkdtempSync(path.join(remoteDirectory(), 'candidate-'))
   try {
     await execute(signal, tmp, 'git', ['clone', '--single-branch', '--branch', 'main', '--depth=1', upstream, '.'])
     const { stdout } = await execute(signal, tmp, 'git', ['rev-parse', 'HEAD'])
@@ -91,7 +91,7 @@ export interface Manager extends Installation {
 // The parent never imports the candidate. Only commit the pointer after the new
 // gateway has bound its listeners, checked its private route and queried Runtime.
 export async function supervise(args: Fields) {
-  const dir = deviceDirectory()
+  const dir = remoteDirectory()
   const release = acquire(dir, 'supervisor', false)
   need(release, 'Already supervised')
   const file = path.join(dir, 'installation.json')

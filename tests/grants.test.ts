@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import fs from 'node:fs'
 import { testFolder } from './helpers.ts'
-import { grantRepository, permits, validScope } from '../src/store/grants/repository.ts'
+import { deviceRegistry, permits, validScope } from '../src/devices/registry.ts'
 
 test('grant scope separates status, history, one-shot approval, shells and agent policy', () => {
   const policy = { mode: 'self', permissions: 'auto', vendors: ['test'] } as const
@@ -24,8 +24,8 @@ test('offline grant readers distinguish rotation, replacement, expiry and unavai
   const { tmp } = testFolder(t)
   const dir = path.join(tmp, 'grants')
   let time = 1
-  const store = grantRepository(dir, () => time)
-  const offline = grantRepository(dir, () => time)
+  const store = deviceRegistry(dir, () => time)
+  const offline = deviceRegistry(dir, () => time)
   const origin = 'https://test.example'
   const target = { origin, page: origin, workspace: 'a'.repeat(64), host: store.initialize() }
   const first = store.issue(target, ['terminal'])

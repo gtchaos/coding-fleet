@@ -3,9 +3,9 @@ import { hostRoute } from '../../agents/agents.ts'
 import { requireWorkers } from '../../agents/live.ts'
 import { need } from '../../governance/git.ts'
 import { conversations } from '../../store/db/conversations.ts'
-import { grantRepository } from '../../store/grants/repository.ts'
-import { checkSource } from '../../store/grants/source.ts'
-import { scope } from '../../store/grants/devices.ts'
+import { deviceRegistry } from '../../devices/registry.ts'
+import { checkSource } from '../../devices/source.ts'
+import { scope } from '../../devices/scope.ts'
 import { settings } from '../../store/settings.ts'
 import { workspace } from '../../store/workspace.ts'
 import { id } from '../../store/store.ts'
@@ -30,7 +30,7 @@ export async function delegateProposal(root: string, conversation: string, reply
     const profile = settings()
     need(
       scope(ws, remote.origin) === remote.workspace &&
-        checkSource(grantRepository(), remote) === 'allowed' &&
+        checkSource(deviceRegistry(), remote) === 'allowed' &&
         profile.chatPermissions === 'auto' &&
         canSend(remote, agent, { mode: 'workers', auto: false, settings: profile }) &&
         hostRoute(agent, env).binary === agent.binary &&

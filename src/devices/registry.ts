@@ -3,10 +3,10 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { need } from '../../governance/git.ts'
-import { capabilities, type Capability } from '../../shared/protocol/actions.ts'
-import { locked } from '../lock.ts'
-import { hash, deviceDirectory } from './location.ts'
+import { need } from '../governance/git.ts'
+import { capabilities, type Capability } from '../shared/protocol/actions.ts'
+import { locked } from '../store/lock.ts'
+import { hash, remoteDirectory } from './location.ts'
 
 export type Access = Capability
 export interface AgentPolicy {
@@ -107,7 +107,7 @@ function revoke(record: Stored, now: number) {
   record.revision++
 }
 
-export function grantRepository(dir = deviceDirectory(), now = Date.now) {
+export function deviceRegistry(dir = remoteDirectory(), now = Date.now) {
   const file = path.join(dir, 'grants.json')
   function load(): Registry {
     const folder = fs.lstatSync(dir)

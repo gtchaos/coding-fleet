@@ -59,7 +59,7 @@ export async function applyConversation(
   ws: ReturnType<typeof workspace>,
   a: ConversationAction,
   signal: AbortSignal,
-  remote?: import('../../store/grants/source.ts').RemoteSource,
+  remote?: import('../../devices/source.ts').RemoteSource,
 ) {
   const store = conversations(ws, localOwner)
   switch (a.op) {

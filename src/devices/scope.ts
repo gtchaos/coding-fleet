@@ -1,11 +1,11 @@
-import { grantRepository } from './repository.ts'
+import { deviceRegistry } from './registry.ts'
 import { hash } from './location.ts'
-export { deviceDirectory } from './location.ts'
+export { remoteDirectory } from './location.ts'
 import fs from 'node:fs'
 import path from 'node:path'
-import { need } from '../../governance/git.ts'
-import { directory } from '../db/runs/home.ts'
-import { folderHome, type workspace } from '../workspace.ts'
+import { need } from '../governance/git.ts'
+import { directory } from '../store/db/runs/home.ts'
+import { folderHome, type workspace } from '../store/workspace.ts'
 
 export function scope(ws: ReturnType<typeof workspace>, origin: string) {
   for (const home of new Set([ws.home, folderHome(ws.root)])) {
@@ -25,7 +25,7 @@ export function scope(ws: ReturnType<typeof workspace>, origin: string) {
 
 export function deviceGrant(ws: ReturnType<typeof workspace>, origin: string, id: string, revision = 1, page = origin) {
   const key = scope(ws, origin)
-  return grantRepository()
+  return deviceRegistry()
     .list()
     .find(
       (d) => d.id === id && d.origin === origin && d.page === page && d.workspace === key && d.revision === revision,
