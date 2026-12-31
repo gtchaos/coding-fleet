@@ -11,7 +11,12 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 | [0003 · Conversation storage and recovery](0003-chat-schema.md) | B1 accepted | One SQLite database holds durable state. The live host keeps the reply in progress and the private attempt log keeps a bounded preview. |
 | [0004 · Fleet Server](0004-fleet-server.md) | Accepted · [Implementation status](0004-fleet-server.md#implementation-status) | Direct access to paired Hosts, remote Conversations, Agent autonomy and independent PTY sessions. |
 
-[0006 · Projects, workspaces and agent sessions](0006-workspaces.md) is a draft for working across repositories, returning to a conversation or Bot, and safely reclaiming temporary checkouts.
+### Drafts for separate decisions
+
+| Document | Scope |
+| --- | --- |
+| [0006 · Projects, workspaces and agent sessions](0006-workspaces.md) | Workspace roots, multi-repository Runs, navigation, ownership upgrade and Device isolation through P4. |
+| [0007 · Temporary checkout cleanup](0007-workspace-cleanup.md) | Preview, single-checkout removal and optional scheduling. No automatic deletion follows from accepting RFC 0006. |
 
 ## Implementation status
 

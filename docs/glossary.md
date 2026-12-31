@@ -35,16 +35,21 @@ Each word has one meaning in code, messages and documentation. Use these words f
 
 ## Proposed terms in [RFC 0006](rfcs/0006-workspaces.md)
 
+At P2 replace the current Workspace definition with the proposed one, scope Run names to the workspace and update pairing, shell and Agent policy wording to use **workspace root**. Keep **binding** for Bots and Conversation recipients.
+
 | Word | Proposed meaning |
 | --- | --- |
 | Project | An optional, named collection of repositories and folders with defaults for creating workspaces on a Host. |
 | Project source | A Git repository or plain folder. Use `ProjectSource` in code and **Repositories and folders** in the interface. A source may stay ungrouped. |
-| Workspace identity | A stable ID for a working environment on one Host. It can include several verified checkouts. The Workspace definition above describes directory discovery today. |
-| Workspace binding | One verified directory for one source in a workspace. One binding is primary. A Bot binding separately associates a teammate with its authorized workspace. |
-| Shared folder | A reference to an existing folder binding. All linked workspaces see edits to the same files. Sharing grants no access to that folder's conversations or terminals. |
-| Temporary checkout | A linked Git worktree Fleet creates for one assignment. Cleanup targets the recorded checkout and preserves the workspace where work began. |
+| Workspace | A working environment with a stable ID on one Host. It can include several roots. |
+| Workspace root | One directory association in a workspace. Each active workspace has one primary root. A retired root preserves only local history and may have incomplete directory evidence. |
+| Shared folder | A reference to an existing folder root. All linked workspaces see edits to the same files. Sharing grants no access to that folder's conversations or terminals. |
 | Agent | A configured native tool and route. Several Sessions can use the same Agent concurrently. |
-| Run origin | The exact workspace and starting binding, fixed before setup. Short names are local to that workspace. Each participating repository has its own base and delivery evidence. |
+| Run origin | The exact workspace and starting root, fixed before setup. Short names are local to that workspace. Each participating repository has its own base and delivery evidence. |
+
+## Proposed term in [RFC 0007](rfcs/0007-workspace-cleanup.md)
+
+A **temporary checkout** is a linked Git worktree Fleet creates for one assignment. Cleanup targets the recorded checkout and preserves the workspace where work began.
 
 ## States
 
@@ -65,7 +70,8 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | Self | Code-work preference for direct editing by the native chat agent under existing permissions, without a governed Run. |
 | Workers | Code-work preference for delegating an objective to a governed Run. It does not grant authority to start or publish work. |
 | Automation | A rule specifying a trigger, execution Chat, action and result destination. |
-| Result card | A passive reference to an authorized Automation result in a Chat. Reading it cannot launch work. |\n| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
+| Result card | A passive reference to an authorized Automation result in a Chat. Reading it cannot launch work. |
+| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
 | Bot | A recurring teammate with a profile identity and separately granted workspace access. |
 | Home | The owner’s default conversation with one Bot in an authorized workspace. |
 | Room | A shared view of separate recipient conversations. Each recipient can have independent Runs. |
