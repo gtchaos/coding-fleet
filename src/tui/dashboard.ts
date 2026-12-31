@@ -87,7 +87,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     root,
     tools: () => tools.local().map((t) => t.tool),
     state: () => ({ dir: ui.dir, snapshot: ui.snapshot, tasks: ui.data.tasks, index: ui.index, chat: ui.chat }),
-    forks: () => runtime.forks(ui.dir),
     size: () => [chatWidth(), Math.max(1, rows() - 1)],
     redraw: () => tui.requestRender(),
     refresh,

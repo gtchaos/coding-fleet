@@ -1,13 +1,12 @@
 import { taskRoot } from './project.ts'
 import { activeTurn } from '../../store/rules.ts'
 import { requireGitRun } from '../../store/workspace.ts'
-import { loadPty } from '../../terminal/pty.ts'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { existsSync, lstatSync } from 'node:fs'
 import path from 'node:path'
 import type { Run } from '../../types.ts'
-import { attachArgs, attached, cleanEnv, discover, forkArgs, identified } from '../../agents/agents.ts'
+import { attachArgs, attached, forkArgs, identified } from '../../agents/agents.ts'
 import { commit, git, need, safeWorkspace, snapshot } from '../../governance/git.ts'
 import { edit, id, read, task } from '../../store/store.ts'
 import { background } from '../jobs/client.ts'
@@ -63,13 +62,10 @@ export function attachTarget(s: Run, target: string, expected?: string | null) {
 }
 
 // Reserve under the same lock as wake/dispatch. Never hold the writer lock during interaction.
-export function reserve(dir: string, name: string, expected?: string | null, embedded = false) {
+export function reserve(dir: string, name: string, expected?: string | null) {
   const id = randomUUID()
   const { spec, writer } = claiming(dir, (s, claim) => {
     const { owner, session, spec } = attachSession(s, name, expected)
-    if (embedded) {
-      need(!owner.gate && owner.state !== 'done', 'Select a confirmed, unfinished worker session')
-    }
     const writer = claim(name, owner.agent, session)
     owner.attachment = { version: 1, kind: 'process', id, pid: process.pid, startedAt: new Date().toISOString() }
     return { spec, writer }
@@ -105,68 +101,6 @@ export function inspectInteractive(worker: Run['tasks'][number]) {
   }
   worker.state = 'inspection_required'
   attempt.error = 'Checkout changed during attach. Inspect the diff before handoff.'
-}
-
-type Closed = (message: string) => void
-
-function spawnTerminal(
-  name: string,
-  cwd: string,
-  argv: string[],
-  cols: number,
-  rows: number,
-  closed: Closed,
-  release?: () => void,
-) {
-  const child = loadPty().spawn(argv[0], argv.slice(1), {
-    cols,
-    rows,
-    cwd,
-    name: 'xterm-256color',
-    env: { ...cleanEnv(), TERM: 'xterm-256color' },
-  })
-  child.onExit(({ exitCode, signal }) => {
-    try {
-      release?.()
-    } catch (e) {
-      closed('Unable to release @' + name + ': ' + String(e))
-      return
-    }
-    closed(
-      '@' +
-        name +
-        ' · native terminal closed' +
-        (signal ? ' · signal ' + signal : exitCode ? ' · exit ' + exitCode : ''),
-    )
-  })
-  return child
-}
-
-// Start an independent CLI with its normal permissions. No prompt, shell or managed session ID.
-export function localTerminal(repo: string, tool: string, cols: number, rows: number, closed: Closed) {
-  need(!process.env.FLEET_ROLE, 'Only a user can open a native terminal')
-  const found = discover()
-  need(Object.hasOwn(found, tool), 'CLI unavailable: ' + tool)
-  return spawnTerminal(tool, repo, [found[tool]], cols, rows, closed)
-}
-
-/** Hiding a worker pane keeps its session reserved until the child exits. */
-export function workerTerminal(dir: string, name: string, attempt: string, cols: number, rows: number, closed: Closed) {
-  need(name !== 'leader' && attempt, 'Select a worker with a confirmed session')
-  const { target, writer, release } = reserve(dir, name, attempt, true)
-  try {
-    const child = spawnTerminal(name, target.cwd, target.argv, cols, rows, closed, release)
-    try {
-      writer?.track(child.pid)
-    } catch (e) {
-      child.kill()
-      throw e
-    }
-    return child
-  } catch (e) {
-    release()
-    throw e
-  }
 }
 
 // A fork reads the original history once. It never reserves or resumes the original writer.
@@ -225,10 +159,4 @@ export function prepareFork(dir: string, name: string, attempt: string, env = pr
   git(s.root, 'worktree', 'add', '-b', 'fleet-fork/' + s.name + '/' + key, dest, head)
 
   return { cwd: dest, argv, tool, retained: dest }
-}
-export function forkTerminal(dir: string, name: string, attempt: string, cols: number, rows: number, closed: Closed) {
-  const { cwd, argv, retained } = prepareFork(dir, name, attempt)
-  return spawnTerminal(name, cwd, argv, cols, rows, (message) =>
-    closed(message + (retained ? ' · worktree ' + retained : '')),
-  )
 }

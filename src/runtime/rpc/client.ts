@@ -264,3 +264,5 @@ export type RunObservation = Awaited<ReturnType<typeof import('./methods/runs/ob
 export { drainTerminals, fenceTerminalSwitch } from '../terminal/maintenance.ts'
 export { protocolVersion as terminalProtocol } from '../terminal/protocol.ts'
 export { agentManager, type AgentCommand } from './agent-manager.ts'
+
+export { connectTerminal, listPanes } from './pane.ts'

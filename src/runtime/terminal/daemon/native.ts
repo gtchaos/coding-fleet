@@ -154,7 +154,7 @@ export function nativePanes(epoch: string, now = () => performance.now()) {
       if (row) need(row.fingerprint === fingerprint, 'Native launch changed')
       else {
         if (retired.has(reservationId)) return { status: 'unknown' }
-        need(records.size < 128 && retired.size < 4096 && children < 8, 'Native terminal limit reached')
+        if (records.size >= 128 || retired.size >= 4096 || children >= 8) return { status: 'busy' }
         row = { terminalId, fingerprint, generation: 0 }
         records.set(reservationId, row)
         try {

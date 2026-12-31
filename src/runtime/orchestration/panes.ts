@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { cleanEnv, discover } from '../../agents/agents.ts'
+import { alive, cleanEnv, discover } from '../../agents/agents.ts'
 import { need } from '../../governance/git.ts'
 import { binding } from '../../store/db/runs/binding.ts'
 import { loadRun } from '../../store/db/runs/run-store.ts'
@@ -24,9 +24,28 @@ function checkout(path: string) {
   return { cwd, directory: directory(cwd) }
 }
 
+// Pre-v15 independent panes had no Store attachment. Their private socket
+// is a veto on a duplicate launch only. Never attach to it or remove it.
+function checkPreviousHost(dir: string, name: string) {
+  const home = '/tmp/fleet-panes-' + process.getuid!()
+  const stat = fs.lstatSync(home, { throwIfNoEntry: false })
+  if (!stat) return
+  need(stat.isDirectory() && stat.uid === process.getuid!() && !(stat.mode & 0o077), 'Unsafe terminal socket directory')
+  const root = fs.realpathSync(dir)
+  const { dev, ino } = fs.statSync(root)
+  const prefix = identity(JSON.stringify([root, dev, ino, name])).slice(0, 32) + '.'
+  for (const entry of fs.readdirSync(home)) {
+    if (!entry.startsWith(prefix)) continue
+    const pid = entry.slice(prefix.length)
+    if (!/^[1-9]\d*$/.test(pid) || !fs.lstatSync(home + '/' + entry, { throwIfNoEntry: false })?.isSocket()) continue
+    need(!alive(Number(pid)), 'Close @' + name + ' with the previous Fleet version before opening it here')
+  }
+}
+
 export function reservePane(target: PaneTarget, env: NodeJS.ProcessEnv, handle: TerminalBinding) {
   const { name, attempt, cwd: dir } = target
   need(!env.FLEET_ROLE && !env.FLEET_TURN, 'Only a user can open a native terminal')
+  if (!attempt || forkName.test(name)) checkPreviousHost(dir, name)
   if (!attempt) {
     const tools = discover(env)
     need(Object.hasOwn(tools, name), 'CLI unavailable: ' + name)
@@ -110,7 +129,7 @@ async function finish(owner: PaneOwner) {
   if (!updatePane(owner, 'settled')) return
   // Persist the comparison before acknowledging the exit. A lost ack or a
   // crash between these operations can then be retried without another edit.
-  await callNative({ ...owner.pane.binding, op: 'settled' }).catch(() => {})
+  await callNative({ ...owner.pane.binding, op: 'settled' })
   updatePane(owner, 'release')
 }
 export async function reconcilePane(owner: PaneOwner, reply?: NativeReply) {
@@ -135,8 +154,7 @@ export async function reconcilePane(owner: PaneOwner, reply?: NativeReply) {
   await finish(owner)
 }
 
-export async function reconcilePanes() {
-  const all = paneOwners()
+export async function reconcilePanes(all = paneOwners()) {
   await Promise.allSettled(all.map((owner) => reconcilePane(owner)))
 }
 export function paneList(dir: string) {
@@ -176,6 +194,12 @@ export async function openPane(target: PaneTarget, env: NodeJS.ProcessEnv, size:
     env: { ...cleanEnv(env), TERM: 'xterm-256color', PWD: pane.cwd } as Record<string, string>,
   }
   const reply = await callNative({ ...handle, op: 'launch', launch })
+  if (reply.status === 'busy') {
+    // This epoch declined admission before recording or starting a child.
+    recordWorker(owner)
+    updatePane(owner, 'release')
+    throw Error('Native terminal limit reached')
+  }
   const current = await reconcilePane(owner, reply)
   need(current, 'Native terminal failed to start' + (pane.retained ? ' · worktree ' + pane.retained : ''))
   return current

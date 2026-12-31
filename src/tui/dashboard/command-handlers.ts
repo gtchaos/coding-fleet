@@ -76,7 +76,9 @@ export function commandHandlers(
     const row = ui.row
     const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
     const jobs =
-      chats.runningShells().length > 0 || panes.size > 0 || canSuggest(() => panes.targets(nav.openChat).length > 0)
+      chats.runningShells().length > 0 ||
+      panes.size > 0 ||
+      canSuggest(() => panes.targets(nav.openChat).length > 0 || panes.detachedTargets().length > 0)
     const resume = ui.catalog.hasConversations || ui.catalog.names.some((name) => !ui.dir || name !== ui.data.run)
     const ready: Partial<Record<CommandName, boolean>> = {
       mode: ui.startsConversation,
@@ -103,7 +105,7 @@ export function commandHandlers(
     if (ready.decide) commands.sort((a, b) => Number(b.name === 'decide') - Number(a.name === 'decide'))
     return commands
   }
-  function terminalMenu() {
+  async function terminalMenu() {
     const targets = panes.targets(nav.openChat)
     for (const { key, talk, task } of chats.runningShells()) {
       const entry = talk.shell.history.at(-1)!
@@ -120,22 +122,43 @@ export function commandHandlers(
         },
       })
     }
-    if (!targets.length) {
-      ui.notice = 'No background terminals'
+    // A shortcut can arrive in the same input burst as /ps. Show the
+    // known commands immediately and only append newly discovered panes.
+    function present(id: string, current?: string) {
+      show({
+        id,
+        current,
+        title: 'Background terminals',
+        items: targets.map(({ label, description }, i) => ({ value: String(i), label, description })),
+        hint: '↑↓ select · Enter view · s stop · Esc cancel',
+        pick: (value) => targets[Number(value)].select('view'),
+        stop(value) {
+          const target = targets[Number(value)]
+          const detail = truncateToWidth(target.description, Math.max(12, chatWidth() - 6), '…')
+          confirmAction(show, 'Stop ' + target.label + '?', detail, 'Stop', () => target.select('stop'))
+        },
+      })
+      draw()
+    }
+    if (targets.length) present('ps-local')
+    const menu = ui.menu
+    const talk = chats.current()
+    try {
+      await panes.discover()
+    } catch (e) {
+      ui.notice = clean(e)
+      draw()
       return
     }
-    show({
-      id: 'ps',
-      title: 'Background terminals',
-      items: targets.map(({ label, description }, i) => ({ value: String(i), label, description })),
-      hint: '↑↓ select · Enter view · s stop · Esc cancel',
-      pick: (value) => targets[Number(value)].select('view'),
-      stop(value) {
-        const target = targets[Number(value)]
-        const detail = truncateToWidth(target.description, Math.max(12, chatWidth() - 6), '…')
-        confirmAction(show, 'Stop ' + target.label + '?', detail, 'Stop', () => target.select('stop'))
-      },
-    })
+    if (ui.menu !== menu || talk !== chats.current()) return
+    const detached = panes.detachedTargets()
+    if (detached.length) {
+      targets.push(...detached)
+      present('ps', talk.selectedValue)
+    } else if (!targets.length) {
+      ui.notice = 'No background terminals'
+      draw()
+    }
   }
   function selectAgentTool(tool: Tool | 'auto', pickModel: boolean) {
     function apply(provider?: string, model?: string, effort?: string) {

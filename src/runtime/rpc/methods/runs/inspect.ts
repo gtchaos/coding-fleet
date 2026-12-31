@@ -59,7 +59,6 @@ export function participantDetails(s: Run, row: Fields) {
 // the saved Run, and a matching client revision never needs the mail again.
 const screens = new Map<string, { state: Run; version: string }>()
 export async function screen(dir: string, known?: string, gitPath?: string) {
-  const { forkNames } = await import('../../../../terminal/host.ts')
   let saved = screens.get(dir)
   let positions: ReturnType<typeof changedRun>['positions'] = []
   function load() {
@@ -73,18 +72,17 @@ export async function screen(dir: string, known?: string, gitPath?: string) {
     return Promise.resolve(saved!.state)
   }
   const { state, next } = await pollView(dir, load, gitPath)
-  const version = saved!.version,
-    forks = forkNames(dir)
+  const version = saved!.version
   for (const row of next.tasks) {
     // Preserve the empty host field on the details page across JSON encoding.
     if ('originalHost' in row) row.originalHost ??= null
     row.details = participantDetails(state, row)
   }
-  if (version === known) return { version, positions, forks, next }
+  if (version === known) return { version, positions, next }
   const history = [...(state.leader?.attempts ?? []), ...state.tasks.flatMap((t) => t.attempts)]
     .filter((r: Attempt) => r.state !== 'running' && r.log)
     .map((r: Attempt) => [r.id, record(r)] as const)
-  return { version, positions, forks, next, state, history }
+  return { version, positions, next, state, history }
 }
 
 export async function inspect(

@@ -31,7 +31,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
   }
   let cache: { dir: string; state: Run; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
-  let frame: { dir: string; version: string; state: Run; forks: string[]; history: RowDetail['history'] } | undefined
+  let frame: { dir: string; version: string; state: Run; history: RowDetail['history'] } | undefined
   function call(payload: Payload<keyof RunArgs | 'catalog' | 'list' | 'usage' | 'create'>, name?: string) {
     const {
       method,
@@ -74,13 +74,10 @@ export function runClient(ws: ReturnType<typeof workspace>) {
         delete row.details
       }
       if (ticket === sequence) {
-        frame = { dir, version, state, history, forks: response.forks }
+        frame = { dir, version, state, history }
         cache = { dir, state, version, positions: new Map(positions) }
       }
       return { state, next }
-    },
-    forks(dir: string) {
-      return frame?.dir === dir ? frame.forks : []
     },
     async snapshot(dir: string) {
       const ticket = ++sequence

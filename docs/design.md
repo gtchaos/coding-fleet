@@ -50,8 +50,8 @@ Native agents use the Fleet CLI to send messages and acknowledge work. A paired 
 | [Orchestration](../src/runtime/orchestration) | Assigns worktrees, delivers messages and enforces delivery rules for Runs. |
 | [Orchestration store](../src/store/db) | Commits Run state, task dependencies, claims, messages and receipts in a single SQLite database. |
 | [Scheduler](../src/runtime/jobs/scheduler.ts) | Starts isolated hosts for agent turns, background jobs and PR operations. |
-| [Native terminal hosts](../src/terminal) | Own the pseudo-terminal (PTY) and screen so a native pane can reconnect. |
-| [Terminal Daemon](../src/runtime/terminal/daemon) | Keeps independent shells in a detached process per profile. Only the [private Runtime service](../src/runtime/terminal/service.ts) can start it on a create request. |
+| [Terminal primitives](../src/terminal) | Load the PTY binding and render parsed cells for native panes. |
+| [Terminal Daemon](../src/runtime/terminal/daemon) | Keeps independent shells and native panes in one detached process per profile. Runtime admits new children and mediates every viewer. |
 | [Delivery](../src/runtime/orchestration/delivery.ts) | Checks the integrated commit, independent review and publication authority before opening a PR. |
 | [Agent adapters](../src/agents) | Start or resume native agents and translate requests and progress updates. |
 
@@ -183,7 +183,7 @@ For a managed CLI launched with a prompt argument, a structured payload or a lar
 
 ### What keeps running
 
-A [terminal host](../src/terminal/host.ts) keeps the CLI and screen alive in memory. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
+The [Terminal Daemon](../src/runtime/terminal/daemon/native.ts) keeps the CLI and screen alive in memory. The TUI exchanges keys, resize events and bounded screen frames through a [Runtime stream](../src/runtime/rpc/methods/pane.ts). Runtime checks [the native reservation](../src/runtime/orchestration/panes.ts) before reconnecting and retains the writer until it can verify an exit. A missing Daemon or missing exit receipt blocks automatic resume and agent maintenance. Standalone terminals belong to a checkout. Embedded workers belong to one task attempt in one Run. Closing Fleet disconnects the window and leaves the worker reserved. Only one window can reconnect at a time. A reboot ends the process.
 
 The process that starts an agent keeps its time limit and reads its stop request. The request is a marker left beside the attempt's log before the Run records it, so a stop still counts as the user's when that record was never written. If that process is killed, a small [guard](../src/agents/guard.ts) takes over both, so `fleet stop` still ends the agent and the limit still applies. The attempt then waits for `fleet recover` like any other that ended without reporting.
 

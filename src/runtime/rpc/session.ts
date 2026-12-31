@@ -5,12 +5,17 @@ import type { Socket } from 'node:net'
 import type { Fields } from '../../types.ts'
 import { need } from '../../governance/git.ts'
 import { openRuntime, UncertainDelivery } from './client.ts'
-import { requestLimit, type ConversationStreamRequest, type SessionRequest } from './protocol.ts'
+import {
+  requestLimit,
+  type ConversationStreamRequest,
+  type PaneStreamRequest,
+  type SessionRequest,
+} from './protocol.ts'
 
 // A connection owns a single subscription. Wait for admission before sending
 // commands so a coalesced first packet cannot change the initial request.
 export function sessionChannel(
-  request: SessionRequest | ConversationStreamRequest,
+  request: SessionRequest | ConversationStreamRequest | PaneStreamRequest,
   receive: (message: Fields) => void,
 ) {
   let peer: Socket | undefined,
@@ -23,6 +28,8 @@ export function sessionChannel(
   function send(command: string) {
     if (closed) return
     if (!ready) queued.add(command)
+    else if (request.method === 'paneStream' && peer && peer.writableLength > 256 * 1024)
+      peer.destroy(new UncertainDelivery())
     else peer?.write(command + '\n')
   }
   const done = (async () => {
@@ -33,6 +40,7 @@ export function sessionChannel(
     try {
       peer.setTimeout(15000, () => peer?.destroy(new UncertainDelivery()))
       const lines = createInterface({ input: peer })
+      peer.once('close', () => lines.close())
       peer.write(frame)
       for await (const line of lines) {
         const response = JSON.parse(line)

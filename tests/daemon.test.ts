@@ -455,3 +455,33 @@ test('A standalone reservation without Daemon evidence blocks relaunch and maint
   assert.equal(discover(terminalDirectory()), undefined)
   assert.equal(fs.existsSync(path.join(tmp, '.coding-fleet', 'orchestration.db')), false)
 })
+
+test('A legacy standalone pane must close before the same checkout starts a shared Daemon pane', async (t) => {
+  const { cwd, env, stub } = testFolder(t)
+  stub('codex', "throw Error('must never spawn')")
+  const { reservePane } = await import('../src/runtime/orchestration/panes.ts')
+  const { createHash } = await import('node:crypto')
+  const { createServer } = await import('node:net')
+  const root = fs.realpathSync(cwd)
+  const { dev, ino } = fs.statSync(root)
+  const prefix = createHash('sha256')
+    .update(JSON.stringify([root, dev, ino, 'codex']))
+    .digest('hex')
+    .slice(0, 32)
+  const home = '/tmp/fleet-panes-' + process.getuid!()
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 })
+  const socket = path.join(home, prefix + '.' + process.pid)
+  const server = createServer()
+  server.listen(socket)
+  await once(server, 'listening')
+  const handle = { daemonEpoch: randomUUID(), terminalId: randomUUID(), reservationId: randomUUID() }
+  const reserve = () => reservePane({ cwd, name: 'codex' }, env, handle)
+  try {
+    assert.throws(reserve, /previous Fleet version/)
+    assert.equal(fs.lstatSync(socket).isSocket(), true)
+  } finally {
+    server.close()
+    await once(server, 'close')
+  }
+  assert.equal(reserve().owner.pane.binding.reservationId, handle.reservationId)
+})

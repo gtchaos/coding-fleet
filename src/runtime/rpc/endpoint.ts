@@ -2,7 +2,7 @@ import path from 'node:path'
 import { runtimeDirectory } from '../profile.ts'
 import { cli, version } from '../../paths.ts'
 
-const protocolVersion = 30
+const protocolVersion = 31
 
 // macOS limits Unix socket paths to 103 bytes, even with a long home directory.
 // Separate installed builds so an upgrade never sends requests to an old handler.

@@ -1765,9 +1765,22 @@ test('A pending worker pane survives a lost launch response and releases only on
   assert.equal(exit.status, 'exited')
   await assert.rejects(reconcilePane(resumed, { ...exit, pid: exit.pid + 1 }), /changed/)
   assert.equal(worker().attachment?.id, handle.reservationId)
-  await reconcilePane(resumed)
-  assert.equal(worker().attachment, undefined)
-  assert.equal(worker().state, 'inspection_required')
+  // Lose the transport after the exit has been verified. Retain the
+  // acknowledgment to retry without a second edit of the worker.
+  const { discover, terminalDirectory } = await import('../src/runtime/terminal/endpoint.ts')
+  const { socket } = discover(terminalDirectory())!
+  fs.renameSync(socket, socket + '.offline')
+  try {
+    await assert.rejects(reconcilePane(resumed, exit), /ENOENT/)
+    assert.equal(paneOwners()[0].pane.settled, true)
+    assert.equal(worker().attachment, undefined)
+    assert.equal(worker().state, 'inspection_required')
+    assert.throws(conflict, /already controlled/)
+  } finally {
+    fs.renameSync(socket + '.offline', socket)
+  }
+  await reconcilePane(paneOwners()[0])
+  assert.deepEqual(paneOwners(), [])
   const next = conflict()
   await reconcilePane(resumed, exit)
   assert.throws(conflict, /already controlled/)

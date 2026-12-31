@@ -63,11 +63,12 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 
 | Word | Meaning |
 | --- | --- |
-| Host | The target machine. Use Conversation process, job process or pane process for a running program. |
+| Host | The target machine. Use Conversation process, job process or Terminal Daemon for a running program. |
 | Owner | The local user whose workspace, Conversations and native context Fleet uses. |
 | Device | One browser or app instance paired independently with a target. |
 | Grant | The Device's authority for a Host, workspace and origin, with capabilities, revision and expiry. |
 | Fleet Server | The optional network entry point on a Host. It serves Web, handles pairing and calls Runtime. |
-| Terminal Daemon | A detached process owned by Runtime that manages PTYs for one user profile. |
+| Terminal Daemon | A detached process owned by Runtime that manages independent shells and native panes for one user profile. |
 | PTY session | A live pseudoterminal, its child process and screen state. Independent shells need no Run or native Agent Session. |
+| Native pane | An interactive native CLI in a PTY. Its reservation outlives the viewer and binds the child to its checkout, tool and any managed attempt. |
 | Attachment | A viewer's temporary connection to a PTY session. Releasing it leaves the child running. |
