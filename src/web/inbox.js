@@ -202,7 +202,7 @@ function outboxView() {
   }
 }
 async function pushControl(parent) {
-  if (!navigator.serviceWorker || !window.PushManager || !fleetTarget.local()) return
+  if (!navigator.serviceWorker || !window.PushManager) return
   const version = fleetTarget.generation
   const currentView = () => version === fleetTarget.generation && parent.isConnected
   const info = await request('pushKey', {})

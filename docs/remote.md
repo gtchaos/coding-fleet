@@ -13,7 +13,7 @@ Fleet keeps conversations, activity and occasional tools separate, following [Or
 - **Chats** lists Conversations and saved Runs. Tap **New chat** to draft a message and choose an eligible native agent. Sending creates the Conversation. Opening the draft creates nothing on the Host. Follow the reply in place and tap **Mark read** to advance the shared read position. **Stop reply** targets the displayed attempt. Tap **View image** to load an image attached to a message. The browser requests the image only when you open it.
 - **Check delivery** looks up the original request after a lost response. A cold reopen revalidates the target and checks the receipt without submitting again. Drafts and reading positions stay on this browser. Open a linked Run for its own progress, approvals and cancellation controls.
 - **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
-- **More** contains **Hosts** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
+- **More** contains **Host** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
 
 In a multi-agent Run, tap **View activity** to open the participant list at a running worker. You can inspect recent tool outcomes without changing the recipient of your draft. Tap **Message** on a participant to switch recipients when available. **Review** jumps to the original tool request for a decision.
 
@@ -23,7 +23,7 @@ If a draft outgrows its text box, tap **Expand**. **Collapse** or Escape returns
 
 The page shows the current snapshot first. If you were reading an older message in the selected Run, Fleet looks back up to three pages for it. Scrolling takes precedence over the saved position. Use **Load earlier messages** to go further, or tap **Latest** or the new-message count to return to the bottom. To browse older messages from another room member, open that member's Run.
 
-Open **More → Hosts → Connection** for the last stream update, the time to receive the first snapshot of a connection and the last interruption. Updates include heartbeats. These measurements stay in page memory and clear on reload or pairing. **Checking delivery** means Fleet is looking up a receipt. **Queued** means the host accepted the message. Check activity for actual execution progress.
+Open **More → Host → Connection** for the last stream update, the time to receive the first snapshot of a connection and the last interruption. Updates include heartbeats. These measurements stay in page memory and clear on reload or pairing. **Checking delivery** means Fleet is looking up a receipt. **Queued** means the host accepted the message. Check activity for actual execution progress.
 
 ## Address a teammate
 
@@ -151,7 +151,7 @@ Without `--origin`, pairing targets the primary listener. Invitations, devices a
 
 ## Manage access
 
-One Server runs per local user profile. Listing and revocation work while offline. **More → Hosts** shows the current browser's ID.
+One Server runs per local user profile. Listing and revocation work while offline. **More → Host** shows the current browser's ID.
 
 ```sh
 fleet pair devices
@@ -167,7 +167,7 @@ On startup, Server moves an existing `~/.coding-fleet/remote/grants.json` into p
 
 ## Grant control to a trusted browser
 
-Run one pairing command on the Host. Unrecognized or repeated grants are rejected. To change access, choose **More → Hosts → Update pairing**. Revoke lost devices from the Host. Use `--agent-policy` with explicit `chat,create` for work within the displayed workspace, Self or Workers mode, vendor list and permission ceiling. Publication and merge require independent authorization.
+Run one pairing command on the Host. Unrecognized or repeated grants are rejected. To change access, choose **More → Host → Update pairing**. Revoke lost devices from the Host. Use `--agent-policy` with explicit `chat,create` for work within the displayed workspace, Self or Workers mode, vendor list and permission ceiling. Publication and merge require independent authorization.
 
 ```sh
 fleet pair --allow read,decision
@@ -188,7 +188,7 @@ fleet pair --qr --allow-all
 | maintain | Restart Runtime and manage builds. | Installation-wide. Managed mode enables main updates and rollback. |
 | code | Browse repository files and diffs. | Can reveal sensitive tracked content. |
 | publish | Authorize publication and merge a reviewed PR. | Requires code and current delivery evidence. |
-| projects | List configured projects, open previews and create worktrees. | Pair each workspace separately. In a folder this grant also allows selecting repositories for an isolated multi-repo task. |
+| projects | List and create worktrees and open previews in this workspace. | Pair each workspace separately. In a folder this grant also allows selecting repositories for an isolated multi-repo task. |
 | terminal | Open a shell as the host user. | Unrestricted OS account access. |
 | agents | Check accounts and usage, run configured actions. | A host-configured account switch or CLI update can affect other projects using the same native CLI. Sign in on the host. |
 
@@ -198,7 +198,7 @@ Sign in to the native agent on the Host first. Ordinary Conversation sends requi
 
 ### Review a tool request
 
-Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **More → Hosts → Update pairing** to replace an existing grant with a fresh code.
+Grant `approval` only to trusted browsers. The command can contain sensitive text and allowing it can modify files or run code. This grant applies across the workspace. Browsers without this grant receive a host-only notice for these prompts. Choose **More → Host → Update pairing** to replace an existing grant with a fresh code.
 
 In an ask-mode conversation, a wake from an approval-enabled device prefers Fleet's live leader controller. It can receive native requests without an open TUI. Keep the host online. Open **Activity** and select a Run. Review the command, its requester and any agent-supplied reason. The reason is untrusted text. Approval can permit execution outside the sandbox. A choice applies once to that native prompt. Reload if the response is uncertain and check the current state before acting again. Closing the page cannot cancel a submitted choice.
 
@@ -224,9 +224,9 @@ fleet serve --managed --tailscale
 
 Existing pairings keep their grants. Replace a pairing with `fleet pair --qr --allow chat,create,decision,approval,stop,maintain,code,publish,projects,agents` to enable these controls on a trusted device.
 
-1. Open **More → Hosts** to check the Runtime, open shells and running work. **Restart Runtime** works with or without managed mode. Active clients, attached dashboards and supervised work block retirement. A busy host offers to wait up to an hour. You can cancel a pending request.
+1. Open **More → Host** to check the Runtime, open shells and running work. **Restart Runtime** works with or without managed mode. Active clients, attached dashboards and supervised work block retirement. A busy host offers to wait up to an hour. You can cancel a pending request.
 2. In managed mode, tap **Check main**. Review the target commit before choosing **Install**. The supervisor uses the HTTPS origin of `gtchaos/coding-fleet`, Node 24+, Git and npm on the host. It clones the selected main revision into private storage, checks the SHA again, runs `npm ci --ignore-scripts` and typechecks the candidate. If main moves, check again. This channel trusts the upstream source and dependencies.
-3. Server waits for Runtime to be idle. A compatible build reconnects to existing shells. If terminal or grant compatibility is unknown or changes, close the shells and allow the Daemon to drain before switching. The phone reconnects at the same origin. Check the build and result in **More → Hosts**. Reload for the new web assets.
+3. Server waits for Runtime to be idle. A compatible build reconnects to existing shells. If terminal or grant compatibility is unknown or changes, close the shells and allow the Daemon to drain before switching. The phone reconnects at the same origin. Check the build and result in **More → Host**. Reload for the new web assets.
 4. A candidate must start the gateway and answer Runtime status and workspace snapshot requests before the supervisor saves the active build. A startup failure triggers one fallback. **Roll back** switches to the previous build. The initial target named **launcher** is the installation used to start the supervisor.
 
 Managed mode upgrades the gateway and the Runtime it launches. Your project, global CLI, separate installations and their active clients keep their own versions. A build rollback does not reverse database migrations or agent changes. Keep backups. The supervisor also runs in the foreground and needs a live host. A failure of both builds or the network still needs host access.
@@ -247,36 +247,11 @@ For a project with several repositories, start `fleet serve --tailscale` in the 
 - **Projects** allows listing direct clones and selecting them at creation. **Review repositories** uses both **Projects** and **Code**. Choose a repository to compare its worktree with the starting commit and browse files at the current commit. When GitHub reports a matching PR for that branch and head, use its review links for the published changes. Open **Changes** for local edits on top.
 - The project conversation cannot authorize publication or merge for any member. Each repository needs its own governed Run for Fleet delivery.
 
-## Switch Hosts on one page
+## Use more than one Host
 
-Use the same browser on a phone that can reach A, B and C over private Tailscale HTTPS. The phone connects to each Host directly. The Hosts need no access to each other. Replace the example names below with the exact lowercase HTTPS origins printed by Fleet in your tailnet, without a trailing slash.
+Open each Host's own HTTPS address in a separate browser tab. On each machine, start `fleet serve --tailscale` and run `fleet pair --qr` in another terminal. Add `--allow read` to the pairing command to read Conversations and Runs. Check the address in **More → Host** before acting.
 
-1. On A, start `fleet serve --tailscale`. Open its page on the phone. Run `fleet pair --qr --allow read` in a second terminal in the same workspace to read A's Conversations and Runs.
-2. On B, start the Server with A's page origin. In another terminal on B, issue a code for that same page. Repeat both commands on C.
-
-   ```sh
-   fleet serve --tailscale --allow-page-origin https://a.example.ts.net
-   fleet pair --page-origin https://a.example.ts.net --allow read
-   ```
-
-3. On A's page, tap the Host name at the top or **Hosts** if unpaired. Enter B's exact origin and B's code, then tap **Connect host**. Repeat for C. Adding `--qr` to the pairing command opens A's page with the destination filled in. Check it before connecting.
-4. Tap the Host name to see each workspace and its available chats, Runs and shells. **Open** changes the destination in place. Check the Host and workspace above the input before typing. Switching releases the old terminal viewer and leaves work running. Return to a Host to resume its own view and drafts.
-
-**Trust the page before granting access.** Code running on A's page can use the credentials you grant it on B and C. With `approval`, `terminal`, `--agent-policy` or `--allow-all`, compromised code on A could act as your OS account on the target. Use each Host's own page if you cannot extend that trust. A bare pairing grants status only. Each target decides its own permissions. To trust additional pages, repeat `--allow-page-origin` on that target and pair each page separately.
-
-- A loaded page can still use B and C if A goes offline. Reloading needs A again. A's page receives push notifications only from A. To enable background notifications for B, pair on B's own page.
-- Renew an existing Device on B with `fleet pair --page-origin https://a.example.ts.net --renew ID`. Use **Pair again** in the original browser. Renewal preserves permissions. A different browser or page origin needs its own pairing.
-- Restarting B without A's `--allow-page-origin` blocks requests from A. Restoring the flag lets a still-valid Device reconnect. Shells and accepted work continue. To end access permanently run `fleet pair devices` and `fleet pair revoke ID` on B.
-- **Forget** deletes that pairing and local drafts from this browser. It leaves the Device grant on the Host and keeps its shells running. Earlier bookmarks confer no access.
-
-### Check a three-Host deployment
-
-Use temporary workspaces and a phone that can reach all three HTTPS origins while the Hosts cannot reach each other. For the shell and chat checks, grant `--allow chat,create,terminal` on the test targets only if you trust A with full OS account access.
-
-1. Leave different drafts on B and C. While an agent is responding on B, create two shells in the same workspace. Run `echo B-$$` in each and compare the PIDs. Switch to C and run `echo C-$$` in its shell. Check each draft and screen when switching back.
-2. Disconnect B and keep working on C. Restart B without A's page flag and check that the page cannot read B. Restore the flag and verify the same shell PIDs, one copy of the accepted message and no repeated keystrokes.
-3. Take A offline while the page is loaded and use C. Bring A back before reloading. Verify that the selected target and shell return. Revoke the test Device on B. Check that B refuses the page and both A and C still work.
-4. Stop the remaining test shells and revoke the test Devices on their respective Hosts. Record only whether identities matched. Keep tokens, invitation codes, messages and terminal contents private.
+Each site has its own pairing, drafts and notification subscription. To end access on one machine, run `fleet pair devices` and `fleet pair revoke DEVICE_ID` there. Other Hosts keep their connections.
 
 ## Projects, shells and agents
 
@@ -303,7 +278,7 @@ For more projects on one machine, configure separate origins and ports in the ex
 
 ## Activity and notifications
 
-Tap **More → Hosts → Enable notifications** on a supported secure browser and allow notifications. A service worker receives generic alerts about pending decisions and tasks leaving the running state. On iOS, use the Home Screen app. The gateway samples activity every ten seconds while subscriptions exist. Short transitions may be missed. Push is best effort and requires access to a supported Apple, Google or Mozilla push service. Notification payloads omit project titles, commands, prompts and replies. Keep the private push keys and subscriptions under the Remote directory protected.
+Tap **More → Host → Enable notifications** on a supported secure browser and allow notifications. A service worker receives generic alerts about pending decisions and tasks leaving the running state. On iOS, use the Home Screen app. The gateway samples activity every ten seconds while subscriptions exist. Short transitions may be missed. Push is best effort and requires access to a supported Apple, Google or Mozilla push service. Notification payloads omit project titles, commands, prompts and replies. Keep the private push keys and subscriptions under the Remote directory protected.
 
 ## What the phone can see
 

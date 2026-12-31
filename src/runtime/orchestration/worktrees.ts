@@ -30,17 +30,14 @@ async function trees(ws: Workspace) {
 export async function projects(
   ws: Workspace,
   branch: string,
-  grant: { device: string; origin: string; page?: string; revision?: number },
+  grant: { device: string; origin: string; revision?: number },
 ) {
   function authorize() {
     need(
       !process.env.FLEET_ROLE && !process.env.FLEET_TURN && isDeepStrictEqual(workspace(ws.root), ws),
       'Workspace changed',
     )
-    need(
-      devicePermissions(ws, grant.origin, grant.device, grant.revision, grant.page).includes('projects'),
-      'Access revoked',
-    )
+    need(devicePermissions(ws, grant.origin, grant.device, grant.revision).includes('projects'), 'Access revoked')
   }
   authorize()
   if (!ws.repository && branch === '') return { members: projectMembers(ws.root), trees: [] }

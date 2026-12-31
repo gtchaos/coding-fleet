@@ -4,7 +4,7 @@
 
 - Native panes now share the Terminal Daemon with independent shells. Reopen a detached pane with `/ps` after a Runtime restart. Before upgrading, finish old panes with the Fleet version that owns them. The v15 Store upgrade waits for unresolved attachments to be released and keeps saved work in place.
 
-- [Switch Hosts on one page](docs/remote.md#switch-hosts-on-one-page) lets a phone connect directly to several Fleet Servers on the same tailnet. Approve the exact page on each target with `fleet serve --tailscale --allow-page-origin`, then pair it with `fleet pair --page-origin`. Existing same-origin pairings continue to work.
+- [Fleet Web](docs/remote.md#use-more-than-one-host) now connects only to the site that served it. Remove `--allow-page-origin` and `--page-origin` from launch and pairing commands. For a Host previously accessed through another site, open its own page, pair there and revoke the unused Device on that Host. Revoking it stops its independent shells.
 
 - [Fleet Server](docs/remote.md) replaces `fleet remote` with `fleet serve` and `fleet pair`. Pair each old Fleet Remote device once when switching to Fleet Server. Use `fleet pair --qr --allow read` for the previous Observe access. Bare pairing provides status only.
 

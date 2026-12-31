@@ -6,7 +6,6 @@ import { once } from 'node:events'
 import { monitorRecovery } from './recovery.ts'
 import { resources, passiveProbe, reference } from './resources.ts'
 import { permits } from '../devices/registry.ts'
-import { admitPage } from './pages.ts'
 import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
 import {
@@ -29,7 +28,6 @@ const assets = new Map([
   ['/shared/pairing/invitation.js', ['../shared/pairing/invitation.js', 'text/javascript']],
   ['/shared/terminal/policy.js', ['../shared/terminal/policy.js', 'text/javascript']],
   ['/client/conversations.js', ['client/conversations.js', 'text/javascript']],
-  ['/client/hosts.js', ['client/hosts.js', 'text/javascript']],
   ['/client/target.js', ['client/target.js', 'text/javascript']],
   ['/team.js', ['team.js', 'text/javascript']],
   ['/syntax.js', ['syntax.js', 'text/javascript']],
@@ -87,10 +85,8 @@ export function gateway(
   origin: URL,
   devices: ReturnType<typeof registry>,
   host?: ReturnType<typeof maintenance>,
-  projects?: { name: string; origin: string }[],
   agents = agentManager(),
   previews: string[] = [],
-  suffix?: string,
 ) {
   const key = scope(ws, origin.origin)
   function active(device: string) {
@@ -144,7 +140,7 @@ export function gateway(
               selected,
               checkHead: noHead === undefined,
               toolPath: devices.permissions(id).includes('create') ? process.env.PATH : undefined,
-              approval: { device: id, origin: origin.origin, page: devices.grant(id)?.page, revision },
+              approval: { device: id, origin: origin.origin, revision },
             },
             signal,
           ),
@@ -169,7 +165,6 @@ export function gateway(
         folder: !ws.repository,
         noHead,
         previews: devices.permissions(id).includes('projects') ? previews : undefined,
-        projects: devices.permissions(id).includes('projects') ? projects : undefined,
         device: id,
         allow: devices.permissions(id),
         uploads: devices.permissions(id).includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
@@ -195,8 +190,7 @@ export function gateway(
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      (suffix ? "connect-src 'self' https://*." + suffix + '; ' : '') +
-        (previews.length ? 'frame-src https:; ' : '') +
+      (previews.length ? 'frame-src https:; ' : '') +
         "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -204,19 +198,15 @@ export function gateway(
     const deny = (status: number) => res.writeHead(status).end()
     if (!server.listening || host?.switching()) return deny(503)
     const url = req.url ?? ''
-    const page = admitPage(req, res, origin, devices.pages)
-    if (!page) return
+    if (req.headers.host !== origin.host || (req.headers.origin !== undefined && req.headers.origin !== origin.origin))
+      return deny(403)
     const expectedHost = req.headers['x-fleet-host'],
       expectedWorkspace = req.headers['x-fleet-workspace']
-    if (
-      (page !== origin.origin && url !== '/descriptor' && url !== '/pair') ||
-      expectedHost !== undefined ||
-      expectedWorkspace !== undefined
-    )
+    if (expectedHost !== undefined || expectedWorkspace !== undefined)
       if (expectedHost !== devices.target.host || expectedWorkspace !== key) return deny(403)
     const identify = () => {
       const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
-      return devices.identify(token ?? '', page)
+      return devices.identify(token ?? '')
     }
     if (req.method === 'POST' && url === '/pair') {
       if (Number(req.headers['content-length']) !== 16) return deny(400)
@@ -234,7 +224,7 @@ export function gateway(
             res.setHeader('X-Fleet-Device', 'expired')
             return deny(401)
           }
-          const token = devices.exchange(code, replace, req.headers.authorization?.slice(7), page)
+          const token = devices.exchange(code, replace, req.headers.authorization?.slice(7))
           if (!token) return deny(401)
           if (replace) disconnect(replace)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
@@ -246,7 +236,7 @@ export function gateway(
     }
     if (/^\/(?:descriptor|conversations|terminals|runs)(?:\/|$)/.test(url)) {
       const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : ''
-      const grant = devices.authenticate(token, page)
+      const grant = devices.authenticate(token)
       if (!grant || !active(grant.id)) return deny(401)
       const valid = () =>
         server.listening &&
@@ -256,7 +246,6 @@ export function gateway(
       if (url === '/descriptor' && req.method === 'GET') {
         const data = {
           ...reference(grant),
-          ...(suffix ? { tailnet: suffix } : {}),
           allow: grant.allow,
           policy: grant.policy,
           expires: grant.expires,
@@ -274,7 +263,7 @@ export function gateway(
           args: {
             op: 'observe',
             selected: run[1],
-            approval: { device: grant.id, revision: grant.revision, origin: origin.origin, page },
+            approval: { device: grant.id, revision: grant.revision, origin: origin.origin },
           },
         })
           .then(({ value }) => {
@@ -325,7 +314,7 @@ export function gateway(
             devices.grant(device)?.revision === revision &&
             (permission === 'observe' || permits(current, permission))
           try {
-            const result = await actions.execute(action, input, device, authorized, revision, page)
+            const result = await actions.execute(action, input, device, authorized, revision)
             if (!authorized()) return deny(403)
             if (result === undefined) return deny(409)
             res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
@@ -347,7 +336,7 @@ export function gateway(
             method: `remote.${action}`,
             runId: input.runId,
             workspace: ws,
-            args: { input, device, revision, origin: origin.origin, page },
+            args: { input, device, revision, origin: origin.origin },
             wakeEnv:
               (action === 'create' && !agents.busy()) ||
               action === 'decision' ||

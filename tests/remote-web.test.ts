@@ -94,11 +94,11 @@ function remotePage(
   hash = '',
   shared = new Map<string, string>(),
   features: string[] = [],
-  targets = false,
+  useStorage = false,
 ) {
   const location = {
     hostname: 'dev.example.ts.net',
-    protocol: hash || targets ? 'https:' : 'http:',
+    protocol: hash || useStorage ? 'https:' : 'http:',
     hash,
     origin: 'https://dev.example.ts.net',
   }
@@ -128,6 +128,7 @@ function remotePage(
     signal: AbortSignal
     body?: string
     headers: Record<string, string>
+    mode?: string
     redirect?: string
     credentials?: string
     reply: (response: Response) => void
@@ -148,7 +149,6 @@ function remotePage(
     'inbox.js',
     'workbench.js',
     'team.js',
-    'client/hosts.js',
     'app.js',
   ].map((name) => readFileSync(new URL('../src/web/' + name, import.meta.url), 'utf8'))
   const entries: unknown[] = [null]
@@ -183,9 +183,10 @@ function remotePage(
       },
       key: (i: number) => [...shared.keys()][i],
       getItem: (k: string) => {
-        if (targets) return storage.get(k) ?? null
+        if (useStorage) return storage.get(k) ?? null
         const info = {
           origin: location.origin,
+          page: location.origin,
           host: 'server',
           workspace: 'test',
           id: 'phone',
@@ -905,14 +906,14 @@ test('Worker activity opens the live team panel without changing the addressed d
   assert.equal(requests.length, 2)
 })
 
-test('Hosts shows stream health and interruption type without saving diagnostics or exposing errors', async (t) => {
+test('Host shows stream health and interruption type without saving diagnostics or exposing errors', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { stream, requests, element, network, storage } = remotePage(t)
   stream(0)('Run list')
   await setImmediate()
   element('nav').children[2].onclick!()
   const panel = element('#content')
-  panel.find((el) => el.tag === 'button' && el.text.includes('Hosts'))!.onclick!()
+  panel.find((el) => el.tag === 'button' && el.text.includes('Host'))!.onclick!()
   const live = stream(requests.length - 1)
   live('Private project')
   await setImmediate()
@@ -1578,7 +1579,7 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   await setImmediate()
   element('nav').children[2].onclick!()
   const panel = element('#content')
-  assert.match(content(), /Hosts/)
+  assert.match(content(), /Host/)
   assert.doesNotMatch(content(), /Code|Terminal/)
   stream(1).folder(true)
   await setImmediate()
@@ -1801,212 +1802,95 @@ test('Cold Web recovers the shell creation receipt but never replays input or su
   assert.ok(fourth.requests.every((req) => !req.body))
 })
 
-test('The picker binds identical shell and grant IDs to the right Host and ignores stale input results', async (t) => {
-  const storage = new Map<string, string>()
-  const a = 'https://dev.example.ts.net'
-  const host = (name: string) => {
-    const info = {
-      origin: 'https://' + name + '.example.ts.net',
-      page: a,
-      host: name,
-      workspace: 'test',
-      workspaceName: 'Project',
-      id: 'phone',
-      revision: 1,
-      allow: ['terminal'],
-      features: ['terminals'],
-    }
-    const key = 'fleet.grant.v1.' + JSON.stringify([name, info.origin, 'test', 'phone'])
-    storage.set(key, JSON.stringify({ info, token: name.repeat(43) }))
-    return { info, key }
-  }
-  const b = host('b'),
-    c = host('c')
-  storage.set('fleet.active.v1', b.key)
-  const { client, element, requests } = remotePage(t, '', storage, [], true)
-  const dialog = element('#hosts')
-  for (const path of ['/actions/push', '/actions/pushKey']) {
-    await assert.rejects(client.fleetResource(path, { subscription: 'page A only' }), /Push is local/)
-    assert.ok(!requests.some((r) => r.url.endsWith(path)))
-  }
-  async function answer(target: typeof b, path: string, data: unknown) {
-    const req = requests.findLast((r) => r.url === target.info.origin + path)!
-    assert.ok(req, path)
-    req.reply(Response.json(data))
-    await setImmediate()
-    return req
-  }
-  const handle = { terminalId: 'same', daemonEpoch: 'same' }
-  async function attach(target: typeof b) {
-    await answer(target, '/descriptor', target.info)
-    await answer(target, '/terminals', { items: [handle] })
-    const panel = element('#content')
-    panel.find((el) => el.tag === 'button' && el.text.includes('Shell 1'))!.onclick!()
-    await answer(target, '/terminals/same/attach', {
-      ...handle,
-      status: 'attached',
-      controllerId: 'private-' + target.info.host,
-      generation: 1,
-      next: 0,
-      lines: [target.info.host + ' shell'],
-    })
-    return panel
-  }
-  const panel = await attach(b)
-  panel.find((el) => el.tag === 'input')!.value = 'only for B'
-  click(panel, 'Enter')
-  const delayed = requests.at(-1)!
-  assert.match(delayed.body!, /only for B/)
-  element('#switch-host').onclick!()
-  await answer(c, '/descriptor', c.info)
-  await answer(c, '/terminals', { items: [handle] })
-  assert.match(dialog.text, /1 shell/)
-  assert.equal(dialog.find((el) => el.tag === 'button' && el.textContent === 'Open')!.disabled, false)
-  const switching = click(dialog, 'Open')
-  await answer(c, '/descriptor', c.info)
-  await switching
-  assert.equal(requests.at(-2)!.url, b.info.origin + '/terminals/same/detach')
-  await attach(c)
-  delayed.reply(Response.json({ status: 'accepted' }))
-  await setImmediate()
-  assert.match(panel.text, /c shell/)
-  assert.doesNotMatch(panel.text, /b shell/)
-  assert.ok(!requests.some((r) => r.url === c.info.origin + '/terminals/same/input'))
-  for (const request of requests) {
-    const name = new URL(request.url).hostname.split('.')[0]
-    assert.equal(request.headers.Authorization, 'Bearer ' + name.repeat(43))
-    assert.equal(request.headers['X-Fleet-Host'], name)
-    assert.equal(request.headers['X-Fleet-Workspace'], 'test')
-    assert.equal(request.credentials, 'omit')
-    assert.equal(request.redirect, 'error')
-  }
-  assert.doesNotMatch(JSON.stringify([...storage]), /private-|only for B/)
-  assert.equal(storage.get('fleet.active.v1'), c.key)
-  element('#switch-host').onclick!()
-  await answer(b, '/descriptor', { ...b.info, workspace: 'different' })
-  assert.match(dialog.text, /Identity changed/)
-  assert.ok(dialog.find((el) => el.tag === 'button' && el.textContent === 'Open')!.disabled)
-})
-
-test('The Host picker rejects unsafe targets before sending the code', async (t) => {
-  const { element, requests } = remotePage(t, '', new Map(), [], true)
-  element('#switch-host').onclick!()
-  const dialog = element('#hosts')
-  const [address, code] = dialog.querySelectorAll('.picker')
-  for (const invalid of [
-    'http://b.example.ts.net',
-    'https://b.another.ts.net',
-    'https://b.example.ts.net?x',
-    'https://name@b.example.ts.net',
-    'https://b.example.ts.net/other',
-    'https://*.ts.net',
-    'https://b.example.ts.net#secret',
+test('Web never contacts another origin or uses its pairing, drafts or terminal receipts', (t) => {
+  const here = 'https://dev.example.ts.net'
+  const other = 'https://b.example.ts.net'
+  for (const [origin, page] of [
+    [other, here],
+    [here, other],
   ]) {
-    address.value = invalid
-    code.value = 'a'.repeat(16)
-    await click(dialog, 'Connect host')
-    assert.equal(requests.length, 0)
-  }
-  address.value = 'https://b.example.ts.net'
-  click(dialog, 'Connect host')
-  assert.equal(requests[0].url, address.value + '/pair')
-  assert.equal(requests[0].headers.Authorization, undefined)
-  assert.equal(requests[0].redirect, 'error')
-})
-
-test('Switching between identical Conversation IDs isolates drafts and late receipt lookups', async (t) => {
-  const storage = new Map<string, string>()
-  function host(name: string) {
     const info = {
-      host: name,
-      origin: 'https://' + name + '.example.ts.net',
-      page: 'https://dev.example.ts.net',
-      workspace: 'same',
-      workspaceName: 'Project',
-      id: 'phone',
-      allow: ['chat'],
-      features: ['conversations'],
-    }
-    const key = [info.host, info.origin, info.workspace, info.id]
-    const grant = 'fleet.grant.v1.' + JSON.stringify(key)
-    const view = (kind: string, id = '') => 'fleet.conversation.v1.' + JSON.stringify([...key, kind, id])
-    storage.set(grant, JSON.stringify({ token: name.repeat(43), info }))
-    storage.set(view('last'), 'same')
-    storage.set(view('draft', 'same'), JSON.stringify({ body: 'draft ' + name }))
-    return { info, grant, draft: view('draft', 'same') }
-  }
-  const b = host('b'),
-    c = host('c')
-  storage.set('fleet.active.v1', b.grant)
-  const { requests, element } = remotePage(t, '', storage, [], true)
-  async function answer(target: typeof b, path: string, body: unknown) {
-    const r = requests.findLast((req) => req.url === target.info.origin + path)
-    assert.ok(r, path)
-    r.reply(Response.json(body))
-    await setImmediate()
-  }
-  const dock = element('#dock')
-  async function open(target: typeof b) {
-    await answer(target, '/descriptor', target.info)
-    await answer(target, '/conversations/same/history', { send: true, items: [] })
-    assert.equal(dock.querySelector('textarea')!.value, 'draft ' + target.info.host)
-  }
-  await open(b)
-  const stream = requests.at(-1)!
-  const sending = click(dock, 'Send')
-  const delayed = requests.at(-1)!
-  assert.equal(delayed.url, b.info.origin + '/conversations/same/messages')
-  const pending = storage.get(b.draft)!
-  assert.ok(JSON.parse(pending).requestId)
-  element('#switch-host').onclick!()
-  await answer(c, '/descriptor', c.info)
-  await answer(c, '/conversations', [{ title: 'C only' }])
-  await answer(c, '/runs', [{ title: 'Run C', id: 'same' }])
-  const dialog = element('#hosts')
-  assert.match(dialog.text, /Run C/)
-  const switching = click(dialog, 'Open')
-  await answer(c, '/descriptor', c.info)
-  await switching
-  assert.equal(stream.signal?.aborted, true)
-  await open(c)
-  delayed.reply(new Response(null, { status: 503 }))
-  await sending
-  assert.equal(storage.get(b.draft), pending)
-  assert.equal(JSON.parse(storage.get(c.draft)!).body, 'draft c')
-  assert.ok(!requests.some((r) => r.url.startsWith(c.info.origin) && (r.body || r.url.includes('/receipts/'))))
-})
-
-test('Identical Run and recipient IDs on two Hosts keep separate message drafts', async (t) => {
-  const storage = new Map<string, string>()
-  for (const name of ['b', 'c', 'b']) {
-    const origin = 'https://' + name + '.example.ts.net'
-    const info = {
-      host: name,
       origin,
-      page: 'https://dev.example.ts.net',
-      workspace: 'same',
-      workspaceName: 'Project',
+      page,
+      host: 'server',
+      workspace: 'test',
       id: 'phone',
-      allow: ['chat'],
-      features: ['conversations'],
+      features: ['terminals'],
+      allow: ['terminal'],
     }
-    const scope = JSON.stringify([name, origin, 'same', 'phone'])
-    const grant = 'fleet.grant.v1.' + scope
-    const opening = storage.has(grant)
-    storage.set('fleet.active.v1', grant)
-    storage.set(grant, JSON.stringify({ token: name.repeat(43), info }))
-    storage.set('fleet.view.v1.' + scope + '.selection', JSON.stringify({ page: 0, run: 'demo' }))
-    const page = remotePage(t, '', storage, [], true)
-    assert.equal(page.requests[0].url, origin + '/descriptor')
-    page.requests[0].reply(Response.json(info))
-    await setImmediate()
-    assert.equal(page.requests[1].url, origin + '/events/demo')
-    page.stream(1)('Run ' + name, 'demo', ['chat'])
-    await setImmediate()
-    const field = page.element('#dock').querySelector('textarea')!
-    assert.equal(field.value, opening ? 'draft b' : '')
-    field.value = 'draft ' + name
-    field.oninput!()
-    assert.ok(page.requests.every((req) => req.url.startsWith(origin + '/') && !req.body))
+    const id = JSON.stringify([info.host, origin, info.workspace, info.id])
+    const key = 'fleet.grant.v1.' + id
+    const storage = new Map([
+      ['fleet.active.v1', key],
+      [key, JSON.stringify({ token: 'b'.repeat(43), info })],
+      ['fleet.v1.draft.' + JSON.stringify([key, 'demo', 'chat-v3']), JSON.stringify({ message: 'unsent' })],
+      ['fleet.view.v1.' + id + '.selection', JSON.stringify({ page: 4 })],
+      ['fleet.view.v1.' + id + '.shell', JSON.stringify({ terminalId: 'same' })],
+    ])
+    const before = new Map(storage)
+    const browser = remotePage(t, '', storage, [], true)
+    assert.equal(browser.requests.length, 0)
+    assert.equal(browser.element('form').hidden, false)
+    assert.deepEqual(storage, before)
   }
+  const scan = remotePage(t, '#pair=abcdef0123456789&target=' + encodeURIComponent(other), new Map(), [], true)
+  assert.equal(scan.location.hash, '')
+  assert.equal(scan.element('#code').value, '')
+  assert.equal(scan.requests.length, 0)
+})
+
+test('Pairing and authenticated requests stay on this page and pin the verified Host and workspace', async (t) => {
+  const browser = remotePage(t, '#pair=abcdef0123456789', new Map(), [], true)
+  const { requests, element, location } = browser
+  const form = element('form') as Element & { onsubmit: (event: Event) => Promise<void> }
+  const done = form.onsubmit(new Event('submit'))
+  assert.equal(requests[0].url, '/pair')
+  const token = 'a'.repeat(43)
+  requests[0].reply(new Response(token))
+  await setImmediate()
+  assert.equal(requests[1].url, '/descriptor')
+  requests[1].reply(
+    Response.json({
+      origin: location.origin,
+      page: location.origin,
+      host: 'one',
+      workspace: 'test',
+      id: 'phone',
+      allow: ['read'],
+      features: [],
+    }),
+  )
+  await done
+  assert.equal(requests[2].url, '/events')
+  assert.equal(requests[2].headers['X-Fleet-Host'], 'one')
+  assert.equal(requests[2].headers['X-Fleet-Workspace'], 'test')
+  assert.equal(requests[2].headers.Authorization, 'Bearer ' + token)
+  for (const req of requests) {
+    assert.equal(req.mode, 'same-origin')
+    assert.equal(req.redirect, 'error')
+    assert.equal(req.credentials, 'omit')
+  }
+})
+
+test('Web refuses a descriptor that names a different origin before saving the credential', async (t) => {
+  const storage = new Map<string, string>()
+  const { requests, element, location } = remotePage(t, '#pair=abcdef0123456789', storage, [], true)
+  const form = element('form') as Element & { onsubmit: (event: Event) => Promise<void> }
+  const done = form.onsubmit(new Event('submit'))
+  requests[0].reply(new Response('a'.repeat(43)))
+  await setImmediate()
+  requests[1].reply(
+    Response.json({
+      origin: 'https://other.example.ts.net',
+      page: location.origin,
+      host: 'other',
+      workspace: 'test',
+      id: 'phone',
+      allow: [],
+    }),
+  )
+  await done
+  assert.equal(storage.size, 0)
+  assert.equal(requests.length, 2)
+  assert.match(element('#error').textContent, /Pairing unavailable/)
 })

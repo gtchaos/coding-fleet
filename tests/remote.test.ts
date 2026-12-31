@@ -151,9 +151,10 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   )
   assert.ok(!JSON.stringify(detail.frame).includes('sensitive approval'))
   assert.equal(detail.frame.snapshot.current.pr, undefined)
-  const granted = await pair(origin, local('pair', '--allow', 'read,code').split(' ').at(-1)!)
+  const granted = await pair(origin, local('pair', '--allow', 'read,code,projects').split(' ').at(-1)!)
   const codeDetail = await read(await get('/events/' + run.id, await granted.text()))
   assert.deepEqual(codeDetail.frame.snapshot.current.pr, { repo: 'acme/example', number: 42 })
+  assert.equal(codeDetail.frame.projects, undefined)
   await codeDetail.reader.cancel()
   const history = '/history/' + run.id
   const latest = detail.frame.snapshot.current

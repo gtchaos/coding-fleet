@@ -23,12 +23,12 @@ export function scope(ws: ReturnType<typeof workspace>, origin: string) {
   )
 }
 
-export function deviceGrant(ws: ReturnType<typeof workspace>, origin: string, id: string, revision = 1, page = origin) {
+export function deviceGrant(ws: ReturnType<typeof workspace>, origin: string, id: string, revision = 1) {
   const key = scope(ws, origin)
   return deviceRegistry()
     .list()
     .find(
-      (d) => d.id === id && d.origin === origin && d.page === page && d.workspace === key && d.revision === revision,
+      (d) => d.id === id && d.origin === origin && d.page === origin && d.workspace === key && d.revision === revision,
     )
 }
 

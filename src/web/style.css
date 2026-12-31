@@ -1416,35 +1416,3 @@ section.device .action {
   max-width: 100%;
   height: auto;
 }
-
-#switch-host:not([hidden]) {
-  display: block;
-  width: min(calc(100% - 40px), 620px);
-  margin: 0 auto 8px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  color: var(--accent);
-  background: var(--lavender);
-  text-align: left;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 13px;
-}
-#hosts .actions {
-  display: flex;
-  justify-content: space-between;
-}
-#hosts h2 {
-  margin: 14px 0;
-}
-#hosts .picker {
-  margin: 8px 0;
-}
-#hosts code {
-  display: block;
-  overflow-wrap: anywhere;
-}
-#hosts .device {
-  overflow-wrap: anywhere;
-}
