@@ -41,7 +41,7 @@ async function fixture(t: test.TestContext) {
     })
   return { target, ws, repo, call }
 }
-test('HTTP shells isolate two Devices, deduplicate creation and require the exact writer', async (t) => {
+test('HTTP shells share one workspace, isolate receipts and require the exact writer', async (t) => {
   const { repo, target, call } = await fixture(t)
   const a = repo.issue(target, ['terminal'])
   const b = repo.issue(target, ['terminal'])
@@ -67,16 +67,24 @@ test('HTTP shells isolate two Devices, deduplicate creation and require the exac
     assert.deepEqual(await create(requestId), one)
     assert.notEqual(one.pid, two.pid)
     assert.deepEqual(await (await call(a.token, path + '/receipts/' + requestId)).json(), one)
-    assert.deepEqual(await (await call(b.token, path)).json(), { status: 'list', items: [] })
-    assert.equal((await call(b.token, url + '/attach', epoch)).status, 409)
+    assert.deepEqual(await (await call(b.token, path)).json(), await (await call(a.token, path)).json())
+    assert.equal((await (await call(b.token, path + '/receipts/' + requestId)).json()).status, 'unknown')
     const writer = await (await call(a.token, url + '/attach', epoch)).json()
     assert.equal(writer.status, 'attached')
     assert.equal((await (await call(a.token, url + '/attach', epoch)).json()).status, 'busy')
     const lease = { ...epoch, controllerId: writer.controllerId, generation: writer.generation }
     const input = { ...lease, sequence: 0, input: 'echo fleet\r' }
+    const busy = await (await call(b.token, url + '/attach', epoch)).json()
+    assert.deepEqual(Object.keys(busy).sort(), ['retryMs', 'status'])
+    assert.equal(busy.status, 'busy')
+    assert.equal((await call(b.token, url + '/input', input)).status, 409)
     assert.equal((await (await call(a.token, url + '/input', input)).json()).status, 'accepted')
+    assert.equal((await (await call(b.token, url + '/receipt', { ...lease, sequence: 0 })).json()).status, 'unknown')
     assert.equal((await (await call(a.token, url + '/detach', lease)).json()).status, 'detached')
+    const next = await (await call(b.token, url + '/attach', epoch)).json()
+    assert.equal(next.status, 'attached')
     assert.equal((await call(a.token, url + '/input', { ...input, sequence: 1 })).status, 409)
+    assert.equal((await call(b.token, url + '/input', { ...input, sequence: 1 })).status, 409)
     assert.equal((await (await call(a.token, url + '/receipt', { ...lease, sequence: 0 })).json()).status, 'accepted')
   } finally {
     for (const s of [one, two]) await call(a.token, path + '/' + s.terminalId + '/stop', { daemonEpoch: s.daemonEpoch })

@@ -69,6 +69,6 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | Grant | The Device's authority for a Host, workspace and origin, with capabilities, revision and expiry. |
 | Fleet Server | The optional network entry point on a Host. It serves Web, handles pairing and calls Runtime. |
 | Terminal Daemon | A detached process owned by Runtime that manages independent shells and native panes for one user profile. |
-| PTY session | A live pseudoterminal, its child process and screen state. A shell can start in a workspace without a Run or native Agent Session. A remote shell also belongs to the Device grant that created it. |
+| PTY session | A live pseudoterminal, its child process and screen state. A shell can start in a workspace without a Run or native Agent Session. The workspace owns the shell. Terminal access lets a Device control existing workspace shells. |
 | Native pane | An interactive native CLI in a PTY. Its reservation outlives the viewer and binds the child to its checkout, tool and any managed attempt. |
 | Attachment | A viewer's temporary connection to a PTY session. Releasing it leaves the child running. |

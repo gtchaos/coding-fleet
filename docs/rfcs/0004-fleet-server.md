@@ -20,7 +20,7 @@ The phone must reach Fleet Server on every selected Host. Tailscale chooses the 
 
 **PTY management belongs to Fleet core.** Runtime starts one detached Terminal Daemon per user profile on demand. Each managed shell or embedded agent has a separate PTY and child. Closing a view releases its input control. The Daemon can keep eligible sessions alive across Server and Runtime restarts. Runtime can manage independent shells with Fleet Server disabled, without a Run or agent login.
 
-**Local interaction stays unchanged.** Ghostty and iTerm2 own ordinary local terminals. Fleet keeps its existing native agent panes. Only Fleet Web adds a multi-shell interface. No new local terminal picker, tabs, splits or shell-management commands.
+**Local interaction stays unchanged.** Ghostty and iTerm2 own ordinary local terminals. Fleet keeps its existing native agent panes. Use the existing local `/ps` picker to reattach or stop a workspace shell. Web can create shells.
 
 ### Fleet Server commands
 
@@ -278,7 +278,7 @@ Use one terminal handler for local and remote callers. Keep the same-user bounda
 
 ### Open a shell without a Run
 
-1. Open Terminals in an authorized workspace. `GET /terminals` lists the caller's shells without starting a Daemon. Require the explicit `terminal` grant for all remote shell calls. Neither `chat` nor `create` is required or sufficient.
+1. Open Terminals in an authorized workspace. `GET /terminals` lists the workspace's shells without starting a Daemon. Require the explicit `terminal` grant for all remote shell calls. Neither `chat` nor `create` is required or sufficient.
 2. Choose New Terminal twice. Each `POST /terminals` has a fresh request ID. Runtime resolves an allowed directory and default shell on the Host. The Daemon returns a distinct `terminalId` and its `daemonEpoch` for each ready child. Look up a lost reply through `GET /terminals/receipts/{requestId}`.
 3. Attach to the chosen `/terminals/{id}` with its epoch. Read the screen, send input and resize under the returned controller lease. Opening an existing tab never creates a PTY. The same directory can have two independent shells with different working state.
 4. Leaving a tab detaches its view. Explicit stop targets only that shell. Agent completion, chat cancellation and Run closure do not close it. A CLI typed at the shell prompt stays an ordinary child (§7).
@@ -291,7 +291,7 @@ The [Runtime endpoint][fleet-endpoint] is build-specific. All compatible builds,
 - A listening socket proves transport readiness only. Confirm child spawn and screen initialization with valid dimensions before acknowledging an independent shell. Bound startup and count unresolved launches until reconciled.
 - List, diagnostics, reconnect and stop never spawn a replacement. Distinguish an empty inventory from an unavailable Daemon. Permit idle exit after all pending, live and unresolved work settles and the receipt window closes.
 
-Each PTY gets a new opaque ID. The Daemon binds its kind, verified directory identity, launch provenance and any remote grant. Keep bounded receipts in memory. Runtime rebuilds filtered views from verified inventory. Keep native ownership evidence in existing records (§7). No second session database, per-shell reservation files or persistent transcript. Exclude input, screens, tokens and environment from logs.
+Each PTY gets a new opaque ID. The Daemon binds its kind, verified directory identity, launch provenance and workspace. Keep bounded receipts in memory. Runtime rebuilds filtered views from verified inventory. Keep native ownership evidence in existing records (§7). No second session database, per-shell reservation files or persistent transcript. Exclude input, screens, tokens and environment from logs.
 
 A fatal Daemon failure can affect all PTYs in the profile. Isolate parser errors and schedule output fairly. Bound each PTY's scrollback bytes and queued I/O, each client's subscriptions and the profile's aggregate memory. Declare and test the limits before P2. Evict oldest scrollback, coalesce superseded screen frames and reject excess input before accepting it. Never silently drop an accepted input or let one noisy PTY starve siblings.
 
@@ -360,7 +360,7 @@ The UI owns drafts and reading position. The platform client reconciles pending 
 1. **Reachability.** Run `fleet serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
 2. **Pair locally.** Run `fleet pair --qr` on the target and open its own page. Each page connects only to its serving origin. Use a separate browser tab for each Host. Pair every workspace independently.
 3. **Check identity.** Verify the returned Host ID, workspace scope, issuing page and target origin before saving a credential. Include the expected `X-Fleet-Host` and `X-Fleet-Workspace` on subsequent Web calls. Reject mismatches and redirects. Keep tokens out of history, URLs and logs. See Orca's [instance identity][orca-instance].
-4. **Manage access.** Renew with the original grant. Forgetting a pairing clears local state. Revoke access on the target to close the associated shells.
+4. **Manage access.** Renew with the original grant. Forgetting a pairing clears local state. Revoke access on the target to block that Device. Stop a shell separately.
 
 ### Browser boundary
 
@@ -382,11 +382,13 @@ Pair the app independently with each target. Never copy browser grants, imperson
 
 ### PTY permissions
 
-| Caller | Local shell | Shell created under grant G | Native agent pane |
-| --- | --- | --- | --- |
-| Local profile owner | Manage through Runtime | Inspect and explicitly stop through Runtime. No implicit writer takeover. | Existing native controls |
-| Device with terminal grant G for this target | Hidden | List, attach, use, detach and stop | Existing authorized agent operations only |
-| Any other Device or target | Hidden | Hidden | Existing authorized agent operations only |
+The workspace owns each independent shell. A Device can disappear while a second Device or the local TUI is using the same shell. Revoking its creator must leave that work running. Use the verified canonical workspace root and directory identity within this profile. Other directories and managed native panes stay separate.
+
+| Caller | Workspace shells | Native agent pane |
+| --- | --- | --- |
+| Local profile owner | List, reattach or explicitly stop through `/ps`. | Existing native controls |
+| Device with terminal access to this workspace | List, create, attach, use, detach and stop any shell in the workspace. | Existing authorized agent operations only |
+| Other callers | Hidden | Existing authorized agent operations only |
 
 These are API visibility rules. A [terminal grant](../../src/shared/protocol/actions.ts) permits commands with the Host user’s full OS privileges, including access outside a worktree. Grant it through `--allow terminal` or `--allow-all`. Fleet cannot enforce application-level isolation against arbitrary shell commands by the same OS user. Keep publication, decision and approval checks independent.
 
@@ -394,34 +396,32 @@ These are API visibility rules. A [terminal grant](../../src/shared/protocol/act
 
 P2 replaced the [credential-only format][fleet-devices]. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, issuing page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
 
-Restoring a work snapshot must leave revoked Devices blocked. The [Daemon](../../src/runtime/terminal/daemon/inventory.ts) checks live grants for Device-owned shells even while Runtime is offline. A revoked record tells the Daemon to stop those shells. A read failure alone cannot establish revocation. Local shells and managed panes have no Device grant.
+Restoring a work snapshot must leave revoked Devices blocked. The Terminal Daemon owns PTYs independently of Device access. Runtime checks the registry on each remote operation. The Daemon sees an opaque writer identity and revision for lease and receipt isolation. It never reads the grant file.
 
 The [Device registry](../../src/devices/registry.ts) lives in `~/.coding-fleet/fleet-devices.json`. Reader version 2 recognizes this location and the original `remote/grants.json`. The record format stays at version 1. At Server startup, validate the file under the original grant lock. Move it by atomic rename only while holding the Terminal election lock with no live Daemon. Otherwise continue using the original file for all readers and writers, including offline revocation. Refuse ambiguous profiles containing both files. This move preserves Host identity and every grant and requires no pairing reset.
 
 For subsequent compatible grant format changes, migrate under the same repository lock and preserve grant identity, scope, revision, expiry and revocation evidence. Never widen a grant during conversion. The one-time P2 pairing exception is described in §8.
 
-Server owns issuance and renewal. CLI listing and revocation use the same repository. Serialize all writes under a profile lock, reread current state and atomically persist each change. Replace a revoked credential with a durable marker containing its identity, revision and revocation time. Retain it until affected shells and queued work are reconciled and stale credentials have expired. A concurrent renewal cannot restore a revoked grant.
+Server owns issuance and renewal. CLI listing and revocation use the same repository. Serialize all writes under a profile lock, reread current state and atomically persist each change. Replace a revoked credential with a durable marker containing its identity, revision and revocation time. Retain it until queued work is reconciled and stale credentials have expired. A concurrent renewal cannot restore a revoked grant.
 
 | Event | Credential and grant | Session effect |
 | --- | --- | --- |
-| First pairing | New Device ID and token | No access to another Device's shells. |
+| First pairing | New Device ID and token | Terminal access includes existing workspace shells. Creation and input receipts remain private to the caller. |
 | Reconnect or Server restart | Reuse the valid grant unchanged | Reattach to the exact surviving PTY. |
 | Explicit renewal before expiry | Require the current credential and owner approval for the same Device, target, origin and permissions. Atomically rotate the token and increment the revision. | Invalidate old requests and streams. Keep the children and reattach with the new credential. |
-| Replacement | Issue a new Device ID and invalidate the previous grant | Stop only shells owned by the replaced grant. No inheritance. |
-| Revocation or expiry | Deny new requests and close streams. Apply §3 to queued inputs. | Stop only the affected remote shells. Keep local PTYs, other grants and submitted agent work intact. |
-| Loss of terminal permission | Deny terminal operations and invalidate affected attachments. | Stop only shells bound to that permission. Other authorized operations continue. |
+| Replacement | Issue a new Device ID and invalidate the previous grant | Keep the shell and require a new attachment. |
+| Revocation or expiry | Deny new requests and close streams. Apply §3 to queued inputs. | Keep all PTYs and submitted work. Fence the old writer. |
+| Loss of terminal permission | Deny terminal operations | The next authorized client can attach once the old lease is invalidated. |
 
 Keep the 30-day validity period. Traffic does not extend it. Commit the decision before closing streams and requesting cleanup. On uncertain rotation, verify the outcome or recover with the owner. Never restore an old token.
 
 ### Offline grant enforcement
 
 - **Server** authenticates the token and supplies verified target, grant ID and revision to Runtime. Never pass a bearer token into private IPC. Persist changes before notifying connected clients.
-- **Runtime** rechecks the current scope, action and revision at execution. Bind a remote shell to its verified workspace and stable grant ID. A request uses its presented revision. The child survives renewal of the same grant. Local shells and managed panes have no remote grant binding.
-- **Daemon** opens a read-only `devices/` reader in its own process. No callback to a running Runtime or Server is required. Given a scoped owner reference, the reader returns allowed, denied or unavailable with the applicable revision and deadline. Daemon code receives no credential material. Read the versioned records directly without a second writable copy or authorization service.
+- **Runtime** rechecks the current workspace, action and grant revision for every request and again after a create waits for election. If an attachment meets a remote writer, Runtime checks whether that writer still has terminal access. A revoked, expired or superseded writer can be replaced immediately. Missing evidence leaves the bounded lease in place.
+- **Daemon** admits a single writer per PTY. Compare the expected generation before transferring a lease. Keep a live local writer or a newer generation. Reject another caller using a copied controller handle. Scope receipts by caller, including after detach. A disconnected writer loses its lease within 15 seconds.
 
-Check before spawn, on protected operations, at expiry and periodically while detached. Read fresh evidence before enforcing an old deadline. Deny stale requests. On unavailable evidence block access and retry the check. Keep explicit revocation evidence until related shells are reconciled. Only confirmed denial triggers scoped termination. Bound and test the detection delay. Report denied access separately from verified exit. Already accepted commands and independently detached descendants may continue.
-
-With Server down, `fleet pair devices` and `fleet pair revoke DEVICE_ID` still work. Use local control when available. For direct offline access, acquire the same serving lock used for startup, then use the Device registry. If the instance is starting or stopping, retry discovery. Never open a listener to revoke a lost phone. Report durable revocation separately from pending shell cleanup. An ordinary Server stop records no denial.
+With Server down, `fleet pair devices` and `fleet pair revoke DEVICE_ID` still work. Use local control when available. For direct offline access, acquire the same serving lock used for startup, then use the Device registry. If the instance is starting or stopping, retry discovery. Never open a listener to revoke a lost phone. Report that shells remain available on the Host. An ordinary Server stop records no denial.
 
 ## 6. Shutdown and maintenance
 
@@ -522,7 +522,7 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 2. With active sessions, press Ctrl+C in the `fleet serve --tailscale` terminal. Verify the process exits and all Server listeners and streams close. From the Host verify that the same agent work and PTYs continue while access is unavailable. Run `fleet serve --tailscale` again and reattach without pairing. Repeat with a deliberate managed stop (verify no relaunch), a Server crash, an upgrade and an independent Runtime restart.
 3. Race two tabs for one writer. Drop detach, delay an old resize and flood a sibling PTY. Verify exclusive control, bounded queues, responsive input on the other terminal and a current snapshot after reconnect.
 4. Drop a create reply and an input acknowledgement, including during Server shutdown. Verify one child and at most one command execution. Show unknown delivery if no receipt confirms the result. Never resubmit to guess.
-5. Renew a grant before expiry. Reject the old credential and keep its children past the old deadline. Separately persist revocation or replacement, interrupt cleanup and stop Server and Runtime. Verify Daemon enforcement while both are offline. Test natural expiry separately. Only affected shells may exit.
+5. Rotate, revoke, replace and expire a grant. Verify denial with the prior credentials. Repeat while Server and Runtime are stopped. Reopen through another authorized Device or local `/ps`, with the original shell ID, epoch, PID and output. A valid writer remains exclusive. Explicit stop ends only the selected shell.
 6. Kill the Daemon in a separate test. Report lost or unavailable sessions accurately. Do not substitute a new shell or restart an agent automatically.
 
 ### Additional verification
@@ -532,7 +532,7 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 - **Platform clients (P2)** — exercise portable policies without a DOM using a fake clock and transport. Run [Web regressions][fleet-web-tests] against browser wiring. Race foreground signals with a stale stream. Verify one active subscription per view, no duplicate chat submission, no replayed keys and no stop on disposal.
 - **Future app acceptance** — repeat the single-host checks with WebView reload and app termination. Reject calls from an old view or another origin. Verify that the page receives no token, only one reconnect loop runs per target and the original PTY survives.
 - **Daemon and Runtime** — extend `tests/terminal.test.ts` and `tests/runtime.test.ts`. Race startup, idle exit and maintenance from two builds. Drop create and input replies. Test expired receipts, incompatible peers, PID reuse and loss of the Daemon. Assert no duplicate launch, replay or guessed kill. Flood one PTY, stall a reader and fail a parser. Verify isolation of sibling input, screens, cwd, environment and limits.
-- **Server and grants** — confirm that old tokens fail at P2, fresh pairings survive restart, and stop never cancels work. Block a new grant writer against an incompatible live reader. Simulate unreadable evidence and distinguish renewed, expired and revoked records after recovery. Verify cleanup and rollback.
+- **Server and grants** — confirm that old tokens fail at P2, fresh pairings survive restart, and stop never cancels work. Block a new grant writer against an incompatible live reader. Simulate unreadable evidence and distinguish renewed, expired and revoked records after recovery. Verify writer transfer and rollback.
 - **Store upgrades** — extend [SQLite tests][fleet-sqlite-tests] with an actual v13 profile holding committed WAL data. Open it with the new build and compare it with a fresh profile: layout, IDs, messages, images, claims, Runs, receipts, Automations and cursors. Exercise v13 → P2 → P4 and both steps in one open. Start two openers together and expect one upgrade. Refuse a newer version and a version number patched onto the wrong schema without writing.
 - **Failure recovery** — fail a step, interrupt before and after commit and fill the disk. Verify the profile is the complete source or the complete target and that a retry converges without duplicate work. Hold a table rebuild while a process of the previous build has the database open. Test an unresolved pane blocking P4, NULL provenance and an expired grant. Keep the existing no-write test for unsupported WAL profiles. No implicit execution or credential restoration.
 - **Managed panes** — race reserve, spawn and bind with Runtime exit. Interrupt the TUI stream while resizing and verify attach-only recovery with one writer. Lose or delay an exit past a new attempt. Confirm exact cleanup and checkout retention. Block competing launches and maintenance after Daemon death with an unresolved child.

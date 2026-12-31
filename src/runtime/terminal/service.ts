@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import { need } from '../../governance/git.ts'
 import { directory } from './directory.ts'
 import { callDaemon } from './client.ts'
-import { maxInput, type TerminalCall } from './protocol.ts'
+import { maxInput, type Reply, type TerminalCall } from './protocol.ts'
 
 const ids = ['terminalId', 'daemonEpoch']
 const writer = [...ids, 'controllerId', 'generation']
@@ -49,19 +49,46 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
   const cwd = fs.realpathSync(root)
   const identity = directory(cwd)
   const owner = JSON.stringify(['local', cwd, identity])
-  if (grant !== undefined) {
+  function authorize() {
+    if (grant === undefined) return
+    need(
+      grant.page === grant.origin && grant.workspace === scope(workspace(cwd), grant.origin),
+      'Terminal access denied',
+    )
     const evidence = deviceRegistry().evidence(grant)
+    need(evidence.state !== 'unavailable', 'Terminal authorization unavailable')
     need(
       evidence.state === 'allowed' &&
         evidence.grant.allow.includes('terminal') &&
-        evidence.grant.revision === grant.revision &&
-        grant.workspace === scope(workspace(cwd), grant.origin),
+        evidence.grant.revision === grant.revision,
       'Terminal access denied',
     )
-    const { host, workspace: boundary, origin, page, id, revision } = evidence.grant
-    grant = { host, workspace: boundary, origin, page, id, revision }
+    const { id, revision } = evidence.grant
+    return { id, revision }
   }
-  if (call.op !== 'create') return callDaemon({ owner, call, grant })
+  const device = authorize()
+  if (call.op === 'attach') return attach()
+  if (call.op !== 'create') return callDaemon({ owner, call, device })
+
+  async function attach(): Promise<Reply> {
+    let result = await callDaemon({ owner, call, device })
+    if (result.status !== 'busy' || !result.holder) return result
+    // Runtime may have been offline during revocation. Recheck only a
+    // contended remote lease, then replace that exact generation atomically.
+    const { id, revision, generation } = result.holder
+    let active = true
+    try {
+      active = deviceRegistry()
+        .list()
+        .some((d) => d.id === id && d.revision === revision && d.allow.includes('terminal'))
+    } catch {
+      // Missing evidence cannot displace a writer. Its lease is bounded.
+    }
+    if (!active) result = await callDaemon({ owner, call, device: authorize(), releaseGeneration: generation })
+    if (result.status === 'busy') return { status: 'busy', retryMs: result.retryMs }
+    return result
+  }
+
   const shell = environment.SHELL || '/bin/sh'
   need(path.isAbsolute(shell), 'Invalid login shell')
   fs.accessSync(shell, fs.constants.X_OK)
@@ -70,5 +97,6 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
     const value = environment[k]
     if (value !== undefined) env[k] = value
   }
-  return callDaemon({ owner, call, grant, launch: { cwd, directory: identity, shell, env } })
+  // A create can wait for Daemon election. Check the same grant again before sending.
+  return callDaemon({ owner, call, device, launch: { cwd, directory: identity, shell, env } }, authorize)
 }

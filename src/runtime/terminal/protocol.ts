@@ -1,6 +1,5 @@
 // Private Runtime ↔ Daemon protocol. Agent launch never goes over the public shell API.
-import type { GrantRef } from '../../devices/registry.ts'
-export const protocolVersion = 3
+export const protocolVersion = 4
 export const leaseMs = 15000
 export const receiptMs = 60000
 export const maxInput = 4096
@@ -29,18 +28,19 @@ export interface Launch {
 }
 export interface Request {
   inventory?: true
+  releaseGeneration?: number
   owner: string
-  grant?: GrantRef
+  device?: { id: string; revision: number }
   call: TerminalCall
   launch?: Launch
 }
 export type TerminalInfo = Handle & { pid: number; state: 'running' | 'stopping' | 'exited' }
 export type Screen = { revision: number; lines: string[]; next: number }
 export type Reply =
-  | { status: 'inventory'; active: number; grants: number }
+  | { status: 'inventory'; active: number }
   | { status: 'list'; items: TerminalInfo[] }
   | ({ status: 'ready' } & TerminalInfo)
   | { status: 'unknown' | 'failed' | 'exited' | 'stopping' | 'detached' | 'accepted' | 'refused' }
-  | { status: 'busy'; retryMs: number }
+  | { status: 'busy'; retryMs: number; holder?: { id: string; revision: number; generation: number } }
   | ({ status: 'attached'; leaseMs: number; renewMs: number } & Controller & Screen)
   | ({ status: 'screen' } & Screen)

@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { grantReaderVersion, deviceRegistry, type GrantRef } from '../../../devices/registry.ts'
 import type { IPty } from '@lydell/node-pty'
 import { need } from '../../../governance/git.ts'
 import {
@@ -16,11 +15,9 @@ import { launchShell, viewport } from './pty.ts'
 
 type Shell = {
   owner: string
-  grant?: GrantRef
-  checkTimer?: NodeJS.Timeout
   info: TerminalInfo
   generation: number
-  writer?: Controller & { until: number; next: number }
+  writer?: Controller & { until: number; next: number; device?: Request['device'] }
   screen: ReturnType<typeof viewport> | undefined
   stop(): void
   expires?: number
@@ -31,23 +28,6 @@ type Receipt = { digest: string; status: 'accepted' | 'refused' | 'unknown'; exp
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 
 export function inventory(daemonEpoch: string, now = () => performance.now(), spawn = launchShell) {
-  const grants = deviceRegistry()
-  function inspect(shell: Shell) {
-    if (!shell.grant || shell.info.state !== 'running') return
-    const evidence = grants.evidence(shell.grant)
-    clearTimeout(shell.checkTimer)
-    const delay = evidence.state === 'allowed' ? Math.min(1000, evidence.grant.expires - Date.now()) : 1000
-    shell.checkTimer = setTimeout(() => inspect(shell), Math.max(1, delay)).unref()
-    if (evidence.state === 'unavailable') return
-    if (evidence.state === 'denied' || !evidence.grant.allow.includes('terminal')) {
-      shell.stop()
-      return
-    }
-    if (shell.grant.revision !== evidence.grant.revision) {
-      shell.grant.revision = evidence.grant.revision
-      shell.writer = undefined
-    }
-  }
   const shells = new Map<string, Shell>()
   const creates = new Map<string, Create>()
   const writes = new Map<string, Receipt>()
@@ -89,7 +69,6 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     const info: TerminalInfo = { daemonEpoch, terminalId: randomUUID(), pid: child.pid, state: 'running' }
     const shell: Shell = {
       owner: request.owner,
-      grant: request.grant && { ...request.grant },
       info,
       generation: 0,
       screen: undefined,
@@ -112,7 +91,6 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     shells.set(info.terminalId, shell)
     child.onExit(() => {
       clearTimeout(force)
-      clearTimeout(shell.checkTimer)
       info.state = 'exited'
       shell.writer = undefined
       shell.screen = undefined
@@ -126,31 +104,19 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
       shell.stop()
       return { status: 'failed' }
     }
-    if (shell.grant) inspect(shell)
     receipt.shell = shell
     return { status: 'ready', ...info }
   }
   function execute(request: Request): Reply {
     sweep()
-    const { call: a, owner, grant } = request
-    if (grant !== undefined) {
-      const evidence = grants.evidence(grant)
-      need(evidence.state !== 'unavailable', 'Terminal authorization unavailable')
-      need(
-        evidence.state === 'allowed' &&
-          evidence.grant.allow.includes('terminal') &&
-          evidence.grant.revision === grant.revision,
-        'Terminal access denied',
-      )
-    }
+    const { call: a, owner, device } = request
     function visible(shell: Shell) {
-      return shell.owner === owner && (!grant || shell.grant?.id === grant.id)
+      return shell.owner === owner
     }
     if (request.inventory) {
-      need(owner === '' && !grant && a.op === 'list', 'Invalid terminal inventory request')
+      need(owner === '' && !device && a.op === 'list', 'Invalid terminal inventory request')
       return {
         status: 'inventory',
-        grants: grantReaderVersion,
         active: [...shells.values()].filter((s) => s.info.state !== 'exited').length,
       }
     }
@@ -160,7 +126,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
         items: [...shells.values()].filter((s) => visible(s) && s.info.state !== 'exited').map((s) => ({ ...s.info })),
       }
     if (a.op === 'create' || a.op === 'lookup') {
-      const key = JSON.stringify([owner, grant?.id, a.requestId])
+      const key = JSON.stringify([owner, device?.id, a.requestId])
       if (a.op === 'create') return create(request, key)
       const found = creates.get(key)
       return !found
@@ -171,16 +137,12 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     }
     need('terminalId' in a && a.daemonEpoch === daemonEpoch, 'Terminal lost')
     const shell = shells.get(a.terminalId)
-    need(shell && visible(shell) && (grant || !shell.grant || a.op === 'stop'), 'Terminal unavailable')
-    if (grant && grant.revision !== shell.grant?.revision) {
-      inspect(shell)
-      need(grant.revision === shell.grant?.revision, 'Terminal access denied')
-    }
+    need(shell && visible(shell), 'Terminal unavailable')
     if (a.op === 'stop') shell.stop()
     let key = ''
     if (a.op === 'input' || a.op === 'receipt') {
       need(Number.isSafeInteger(a.sequence) && a.sequence >= 0, 'Invalid terminal sequence')
-      key = JSON.stringify([a.terminalId, a.controllerId, a.generation, a.sequence])
+      key = JSON.stringify([a.terminalId, device?.id, a.controllerId, a.generation, a.sequence])
       const prior = writes.get(key)
       if (a.op === 'receipt') return { status: prior?.status ?? 'unknown' }
     }
@@ -189,7 +151,13 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     need(screen, 'Terminal unavailable')
     const writer = shell.writer
     if (a.op === 'attach') {
-      if (writer) return { status: 'busy', retryMs: Math.max(1, Math.ceil(writer.until - now())) }
+      // A delayed release must never displace a newer writer or a local pane.
+      if (writer && (!writer.device || writer.generation !== request.releaseGeneration))
+        return {
+          status: 'busy',
+          retryMs: Math.max(1, Math.ceil(writer.until - now())),
+          ...(writer.device ? { holder: { ...writer.device, generation: writer.generation } } : {}),
+        }
       const controller = {
         controllerId: randomUUID(),
         generation: ++shell.generation,
@@ -197,11 +165,16 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
         daemonEpoch,
       }
       const view = screen.snapshot()
-      shell.writer = { ...controller, until: now() + leaseMs, next: 0 }
+      shell.writer = { ...controller, device, until: now() + leaseMs, next: 0 }
       return { status: 'attached', ...controller, ...view, leaseMs, renewMs: leaseMs / 3, next: 0 }
     }
     need(
-      'controllerId' in a && writer && writer.generation === a.generation && writer.controllerId === a.controllerId,
+      'controllerId' in a &&
+        writer &&
+        writer.device?.id === device?.id &&
+        writer.device?.revision === device?.revision &&
+        writer.generation === a.generation &&
+        writer.controllerId === a.controllerId,
       'Stale terminal attachment',
     )
     if (a.op === 'detach') {

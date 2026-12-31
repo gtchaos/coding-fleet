@@ -2,7 +2,8 @@ import { stdout } from 'node:process'
 import { HStack } from '@earendil-works/pi-tui'
 import type { Run, Fields } from '../types.ts'
 import { nativeSession } from '../agents/agents.ts'
-import { connectTerminal, listPanes } from '../runtime/rpc/client.ts'
+import { shellPane } from './shell-pane.ts'
+import { connectTerminal, independentTerminal, listPanes, type TerminalInfo } from '../runtime/rpc/client.ts'
 import { panel, type Parts } from './chat.ts'
 import { channel } from './thread.ts'
 import { paint } from './theme.ts'
@@ -14,6 +15,7 @@ interface TerminalTarget {
 }
 
 interface Workspace {
+  workspace: Parameters<typeof independentTerminal>[0]
   root: string
   tools: () => string[]
   state: () => { dir: string; snapshot: Run; tasks: Fields[]; index: number; chat: string }
@@ -29,7 +31,14 @@ export function terminalPanes(ui: Workspace) {
   const terminals = new Map<string, ReturnType<typeof connectTerminal> & { task: string }>()
   // Worker panes use the managed channel key. Independent CLIs are keyed by @tool.
   let native = ''
-  const pane = () => terminals.get(native)
+  let shells: TerminalInfo[] = []
+  let shell: ReturnType<typeof shellPane> | undefined
+  const pane = () => shell ?? terminals.get(native)
+  function blur() {
+    shell?.detach()
+    shell = undefined
+    native = ''
+  }
   const standalone = (key: string) => key.startsWith('@') && !key.startsWith('@fork:')
   const localPanes = () => [...terminals.keys()].filter((key) => key.startsWith('@'))
   let availablePanes = new Map<string, string>()
@@ -38,8 +47,12 @@ export function terminalPanes(ui: Workspace) {
     if (process.env.FLEET_ROLE || process.env.FLEET_TURN) return
     const id = ++discovery
     const { dir } = ui.state()
-    const list = await listPanes(ui.root, dir)
+    const [list, inventory] = await Promise.all([
+      listPanes(ui.root, dir),
+      independentTerminal(ui.workspace, { op: 'list' }),
+    ])
     if (id !== discovery || dir !== ui.state().dir) return
+    shells = inventory.status === 'list' ? inventory.items : []
     const tools = ui.tools()
     availablePanes = new Map(
       list
@@ -87,12 +100,15 @@ export function terminalPanes(ui: Workspace) {
       const screen = connectTerminal(target, cols, rows, closed, redraw, expected)
       terminals.set(key, { task: tool ?? row.task, ...screen })
     }
+    blur()
     native = key
     ui.refresh()
   }
   function detachWorkers() {
     discovery++
     availablePanes.clear()
+    shells = []
+    if (shell) blur()
     for (const [key, screen] of terminals)
       if (!standalone(key)) {
         screen.detach()
@@ -162,6 +178,29 @@ export function terminalPanes(ui: Workspace) {
         },
       })
     }
+    for (const item of shells) {
+      const { terminalId, daemonEpoch, pid } = item
+      targets.push({
+        label: 'Shell ' + pid,
+        description: 'Workspace shell · ' + item.state,
+        select(action) {
+          if (action === 'stop') {
+            void independentTerminal(ui.workspace, { op: 'stop', terminalId, daemonEpoch })
+              .then((result) => ui.notify('Shell ' + pid + ' · ' + result.status), ui.notify)
+              .finally(ui.refresh)
+            return
+          }
+          blur()
+          shell = shellPane(ui.workspace, item, ui.redraw, (message) => {
+            blur()
+            ui.blur()
+            ui.notify(message)
+            ui.refresh()
+          })
+          ui.refresh()
+        },
+      })
+    }
     return targets
   }
 
@@ -169,16 +208,17 @@ export function terminalPanes(ui: Workspace) {
     const terminalPane = panel((width) => {
       const screen = pane()
       if (!screen) return []
-      const keys = native.startsWith('@')
-        ? chord()
-          ? 'A agents · F Fleet'
-          : '^X F Fleet · ^X A agents'
-        : chord()
-          ? 'A agents · J chat · F Fleet'
-          : '^X F Fleet · ^X A agents · ^X J chat'
+      const keys =
+        shell || native.startsWith('@')
+          ? chord()
+            ? 'A agents · F Fleet'
+            : '^X F Fleet · ^X A agents'
+          : chord()
+            ? 'A agents · J chat · F Fleet'
+            : '^X F Fleet · ^X A agents · ^X J chat'
       return [
         ...screen.render(width, Math.max(1, stdout.rows - 1), !focused()),
-        paint(' ' + keys + ' · Interactive @' + screen.task, 'muted'),
+        paint(' ' + keys + (shell ? ' · ' : ' · Interactive @') + screen.task, 'muted'),
       ]
     })
     terminalPane.handleMouse = (event) => {
@@ -201,7 +241,7 @@ export function terminalPanes(ui: Workspace) {
     workerAddress: workerPane,
     enter: enterTerminal,
     get active() {
-      return native
+      return shell ? '@shell' : native
     },
     get current() {
       return pane()
@@ -210,9 +250,7 @@ export function terminalPanes(ui: Workspace) {
       return terminals.size
     },
     has: (key: string) => terminals.has(key),
-    blur() {
-      native = ''
-    },
+    blur,
     discover,
     address: (key: string) => availablePanes.get(key),
     standalone: () => localPanes().filter(standalone),

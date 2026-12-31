@@ -118,7 +118,7 @@ test('matching private background Serve stays intact and redirected startup neve
   assert.equal(full.status, 0, full.stderr)
   assert.match(full.stdout, /Read, Chat, New chats, Decisions, Stop attempts/)
   assert.match(full.stdout, /^Warning · Full OS account access/)
-  assert.match(full.stdout, /Tool approvals.*Publish and merge.*Full host shell/)
+  assert.match(full.stdout, /Tool approvals.*Publish and merge.*All workspace shells, including existing sessions/)
   assert.match(full.stdout, /Agent policy .*vendors/)
   assert.ok(full.stdout.indexOf('Agent policy') < full.stdout.indexOf('█'))
   const reply = r.invoke('pair', '--qr')
@@ -312,14 +312,23 @@ test('Web accepts only its own origin and preserves the paired shell across Serv
     assert.equal(writer.status, 'attached')
     assert.equal(r.invoke('pair', 'revoke', descriptor.id).status, 0)
     assert.equal((await call('/terminals', origin)).status, 401)
+    const next = r.invoke('pair', '--allow', 'terminal')
+    assert.equal(next.status, 0)
+    token = ''
+    token = (await call('/pair', origin, next.stdout.trim().split(' ').at(-1)!)).body
+    const [retained] = JSON.parse((await call('/terminals', origin)).body).items
+    assert.deepEqual(retained, same)
+    const transfer = JSON.parse((await call(path + '/attach', origin, { daemonEpoch: same.daemonEpoch })).body)
+    assert.equal(transfer.status, 'attached')
+    assert.ok(transfer.generation > writer.generation)
     await restored()
-    // Keep the revocation marker available until the detached Daemon observes it.
-    await until(() => !alive(shell.pid), 'revoked shell exit after Server shutdown', Boolean, 7000)
+    assert.ok(alive(shell.pid))
   } finally {
     if (alive(shell.pid)) {
       await terminal(r.cwd, { op: 'stop', terminalId: shell.terminalId, daemonEpoch: shell.daemonEpoch }, r.env).catch(
         () => {},
       )
+      await until(() => !alive(shell.pid), 'explicit local shell stop', Boolean, 7000)
     }
   }
 })

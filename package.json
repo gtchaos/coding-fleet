@@ -1,7 +1,7 @@
 {
   "name": "coding-fleet",
   "private": true,
-  "fleetTerminal": { "protocol": 3, "grants": 2 },
+  "fleetTerminal": { "protocol": 4, "grants": 2 },
   "license": "MIT",
   "type": "module",
   "engines": {

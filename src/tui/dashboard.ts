@@ -80,6 +80,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const branch = workspaceHead(ws) ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim() : 'Folder mode'
   const chatWidth = () => Math.max(1, stdout.columns - (stdout.columns >= parts.splitAt ? sideWidth : 0))
   const panes = terminalPanes({
+    workspace: ws,
     root,
     tools: () => tools.local().map((t) => t.tool),
     state: () => ({ dir: ui.dir, snapshot: ui.snapshot, tasks: ui.data.tasks, index: ui.index, chat: ui.chat }),
@@ -349,6 +350,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   run.bindLive()
 
   function restore() {
+    panes.blur()
     for (const talk of ui.conversations.values()) talk.shell.stop(true)
     // A completed turn may already be on disk while its last stream frame is still visible.
     let working = run.leaderBusy()

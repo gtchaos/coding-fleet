@@ -2812,6 +2812,56 @@ test('standalone panes survive quit and terminal loss with one writer, the origi
   assert.deepEqual(r.call('list'), [])
 })
 
+test('local /ps attaches to the exact shell after Device revocation and stops it explicitly', {
+  skip: !typesKeys,
+  timeout: 25000,
+}, async (t) => {
+  const r = repo(t)
+  const { scope } = await import('../src/devices/scope.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const { terminal } = await import('../src/runtime/terminal/service.ts')
+  const devices = deviceRegistry()
+  const ws = workspace(r.cwd)
+  const origin = 'https://test.example'
+  const target = { host: devices.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const { grant } = devices.issue(target, ['terminal'])
+  const shell = await terminal(
+    ws.root,
+    { op: 'create', requestId: crypto.randomUUID() },
+    { ...r.env, SHELL: '/bin/sh' },
+    grant,
+  )
+  assert.equal(shell.status, 'ready')
+  const { terminalId, daemonEpoch, pid } = shell
+  try {
+    devices.revoke(grant.id)
+    const s = openScreen('node "' + cli + '"', 100, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
+    t.after(() => s.child.kill())
+    await s.see('Ask Fleet anything')
+    s.type('/ps\r')
+    await s.see('Shell ' + pid)
+    s.type('\r')
+    await s.see('^X F Fleet')
+    s.type('echo host-$$\r')
+    await s.see('host-' + pid)
+    s.type('\x18f')
+    await s.see('Ask Fleet anything')
+    s.type('/ps\r')
+    await s.see('Shell ' + pid)
+    s.type('s')
+    await s.see('Stop Shell ' + pid + '?')
+    s.type('\x1b[B\r')
+    await s.see('Shell ' + pid + ' · stopping')
+    s.type('/ps\r')
+    await s.see('No background terminals')
+    s.type('\x04')
+    assert.equal(await s.exited, 0)
+  } finally {
+    await terminal(ws.root, { terminalId, daemonEpoch, op: 'stop' }, r.env).catch(() => {})
+  }
+})
+
 test('installed @tools open native panes without a Run and reuse their original process', {
   skip: !typesKeys,
   timeout: 25000,

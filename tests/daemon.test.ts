@@ -158,20 +158,44 @@ test('terminal receipts, attachments and parser failures stay bounded and isolat
   children[0].queue.push({ buffer: Buffer.alloc(65536) })
   assert.equal(call({ ...current, op: 'input', sequence: 0, input: 'x' }).status, 'refused')
   assert.deepEqual(children[0].keys, ['abc'])
-  for (let i = 1; i < maxShells; i++) call({ op: 'create', requestId: randomUUID() })
+  const device = { id: randomUUID(), revision: 1 }
+  const phone = (call: TerminalCall) => state.execute({ owner: 'owner', call, launch, device })
+  const remote = phone({ op: 'create', requestId })
+  assert.equal(remote.status, 'ready')
+  const attach = { op: 'attach' as const, daemonEpoch: epoch, terminalId: remote.terminalId }
+  const mobile = phone(attach)
+  assert.equal(mobile.status, 'attached')
+  assert.equal(call(attach).status, 'busy')
+  for (let i = 2; i < maxShells; i++) call({ op: 'create', requestId: randomUUID() })
   assert.deepEqual(call({ op: 'create', requestId }), created)
   assert.throws(
     () => state.execute({ owner: 'owner', call: { op: 'create', requestId }, launch: { ...launch, cwd: '/other' } }),
     /changed/,
   )
   assert.throws(() => call({ op: 'create', requestId: randomUUID() }), /limit/)
-  children[1].send('noisy')
+  children[2].send('noisy')
   const list = call({ op: 'list' })
   assert.equal(list.status, 'list')
   assert.equal(list.items.length, maxShells - 1)
   assert.equal(call({ ...current, op: 'read' }).status, 'screen')
+  // With no more admitted remote requests, the lease lapses even while Runtime is down.
+  at += leaseMs
+  assert.equal(call(attach).status, 'attached')
+  const late = state.execute({ owner: 'owner', call: attach, device, releaseGeneration: mobile.generation })
+  assert.equal(late.status, 'busy')
+  assert.throws(
+    () =>
+      phone({
+        op: 'detach',
+        terminalId: remote.terminalId,
+        daemonEpoch: epoch,
+        controllerId: mobile.controllerId,
+        generation: mobile.generation,
+      }),
+    /Stale/,
+  )
   children.forEach((c, i) => {
-    if (i !== 1) c.close()
+    if (i !== 2) c.close()
   })
   at += receiptMs
   assert.equal(state.sweep(), true)
@@ -204,13 +228,11 @@ test('an incompatible endpoint cannot receive a launch or trigger a replacement'
   }
 })
 
-test('offline grant checks isolate real shells through renewal, lost evidence and revocation', async (t) => {
+test('Workspace shells survive revocation and transfer their exact writer to another Device or the local TUI', async (t) => {
   const { tmp, cwd, env } = testFolder(t)
   const { scope } = await import('../src/devices/scope.ts')
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
-  const { callDaemon } = await import('../src/runtime/terminal/client.ts')
-  const { directory } = await import('../src/runtime/terminal/directory.ts')
   const repo = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(workspace(cwd), origin) }
@@ -221,6 +243,17 @@ test('offline grant checks isolate real shells through renewal, lost evidence an
   const create = { op: 'create' as const, requestId: randomUUID() }
   assert.throws(() => call(create, read.grant), /denied/)
   assert.throws(() => call(create, { ...first.grant, workspace: 'b'.repeat(64) }), /denied/)
+  const { fenceTerminalSwitch } = await import('../src/runtime/terminal/maintenance.ts')
+  const pending = repo.issue(target, ['terminal'])
+  const release = fenceTerminalSwitch()
+  const blocked = call(create, pending.grant)
+  try {
+    repo.revoke(pending.grant.id)
+  } finally {
+    release()
+  }
+  await assert.rejects(blocked, /denied/)
+  assert.deepEqual(await call({ op: 'list' }), { status: 'list', items: [] })
   const a = await call(create, first.grant)
   const b = await call(create, second.grant)
   assert.equal(a.status, 'ready')
@@ -233,20 +266,26 @@ test('offline grant checks isolate real shells through renewal, lost evidence an
   const targetA = { terminalId: a.terminalId, daemonEpoch: a.daemonEpoch }
   const targetB = { terminalId: b.terminalId, daemonEpoch: b.daemonEpoch }
   const attach = { op: 'attach' as const, ...targetA }
-  const direct = (grant: typeof first.grant) =>
-    callDaemon({ owner: JSON.stringify(['local', cwd, directory(cwd)]), grant, call: attach })
   try {
     assert.notEqual(a.pid, b.pid)
     assert.deepEqual(await local(), [a.pid, b.pid])
-    await assert.rejects(call(attach), /unavailable/)
-    await assert.rejects(call(attach, second.grant), /unavailable/)
+    assert.deepEqual(await call({ op: 'list' }, second.grant), await call({ op: 'list' }))
+    const other = path.join(tmp, 'other')
+    fs.mkdirSync(other)
+    assert.deepEqual(await terminal(other, { op: 'list' }, env), { status: 'list', items: [] })
+    await assert.rejects(terminal(other, attach, env), /unavailable/)
     const writer = await call(attach, first.grant)
     assert.equal(writer.status, 'attached')
+    const prior = { ...targetA, controllerId: writer.controllerId, generation: writer.generation }
+    assert.equal((await call(attach)).status, 'busy')
+    await assert.rejects(call({ ...prior, op: 'read' }), /Stale/)
     const rotated = repo.renew(first.grant, first.token)
     assert.throws(() => call(attach, first.grant), /denied/)
-    await assert.rejects(direct(first.grant), /denied/)
     assert.deepEqual(await call(create, rotated.grant), a)
-    assert.equal((await call(attach, rotated.grant)).status, 'attached')
+    const live = await call(attach, rotated.grant)
+    assert.equal(live.status, 'attached')
+    await assert.rejects(call({ ...prior, op: 'read' }, rotated.grant), /Stale/)
+    const controller = { ...targetA, controllerId: live.controllerId, generation: live.generation }
     // An upgrade while the Daemon is detached must keep using its live registry.
     const { registry } = await import('../src/server/devices.ts')
     const current = path.join(tmp, '.coding-fleet', 'fleet-devices.json')
@@ -256,17 +295,40 @@ test('offline grant checks isolate real shells through renewal, lost evidence an
     assert.ok(!fs.existsSync(current))
     fs.renameSync(file, file + '.missing')
     try {
-      await assert.rejects(direct(rotated.grant), /authorization unavailable/)
-      await wait(2200)
+      assert.throws(() => call(attach, rotated.grant), /authorization unavailable/)
       assert.deepEqual(await local(), [a.pid, b.pid])
     } finally {
       fs.renameSync(file + '.missing', file)
     }
-    repo.revoke(rotated.grant.id)
-    await wait(2750)
-    assert.deepEqual(await local(), [b.pid])
-    await assert.rejects(direct(rotated.grant), /denied/)
-    assert.equal((await call({ ...targetB, op: 'attach' }, second.grant)).status, 'attached')
+    await call({ ...controller, op: 'detach' }, rotated.grant)
+    const localWriter = await call(attach)
+    assert.equal(localWriter.status, 'attached')
+    const host = { ...targetA, controllerId: localWriter.controllerId, generation: localWriter.generation }
+    const renewed = repo.renew(rotated.grant, rotated.token)
+    assert.equal((await call(attach, renewed.grant)).status, 'busy')
+    await assert.rejects(call({ ...host, op: 'read' }, renewed.grant), /Stale/)
+    repo.revoke(renewed.grant.id)
+    assert.throws(() => call({ ...controller, op: 'input', sequence: 0, input: 'exit\n' }, renewed.grant), /denied/)
+    assert.throws(() => call({ ...targetA, op: 'stop' }, renewed.grant), /denied/)
+    const replacement = repo.issue(target, ['terminal'])
+    assert.deepEqual(await call({ op: 'list' }, replacement.grant), await call({ op: 'list' }))
+    assert.equal((await call(attach, replacement.grant)).status, 'busy')
+    assert.equal((await call({ ...host, op: 'read' })).status, 'screen')
+    assert.deepEqual(await local(), [a.pid, b.pid])
+    const phone = await call({ ...targetB, op: 'attach' }, second.grant)
+    assert.equal(phone.status, 'attached')
+    repo.revoke(second.grant.id)
+    assert.throws(
+      () =>
+        call({ ...targetB, op: 'read', generation: phone.generation, controllerId: phone.controllerId }, second.grant),
+      /denied/,
+    )
+    const takeover = await call({ ...targetB, op: 'attach' }, replacement.grant)
+    assert.equal(takeover.status, 'attached')
+    assert.ok(takeover.generation > phone.generation)
+    repo.revoke(replacement.grant.id)
+    assert.equal((await call({ ...targetB, op: 'attach' })).status, 'attached')
+    assert.deepEqual(await local(), [a.pid, b.pid])
   } finally {
     await Promise.allSettled([targetA, targetB].map((h) => call({ ...h, op: 'stop' })))
   }
