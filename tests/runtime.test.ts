@@ -1218,14 +1218,29 @@ test('passive Device previews never start Runtime, acquire agent access or postp
   const { acquireAgentAccess } = await import('../src/runtime/agent-access.ts')
   const release = acquireAgentAccess('exclusive')
   try {
+    // Let a passive request straddle the idle deadline, between accept and classification.
+    const pending = createConnection(socket)
+    t.after(() => pending.destroy())
+    await once(pending, 'connect')
+    const request = {
+      method: 'conversation',
+      workspace: ws,
+      args: { op: 'device', grant, action: { op: 'preview', conversation } },
+    }
+    pending.write(JSON.stringify({ id: 'late', request }))
     const first = (await peek()) as { instance: string; snapshot: { last: string; state: string } }
     assert.equal(first.snapshot.last, input)
     assert.equal(first.snapshot.state, 'queued')
     assert.deepEqual(((await runs()).value as { runs: unknown[] }).runs, [])
-    for (let i = 0; i < 40 && runtime.exitCode === null; i++) {
+    const deadline = performance.now() + 1100
+    while (performance.now() < deadline) {
       await delay(60)
-      await Promise.all([peek(), runs()]).catch(() => {})
+      await Promise.all([peek(), runs()])
     }
+    // Once the last pending request proves passive, retire before serving it.
+    pending.write('\n')
+    for await (const _ of pending) assert.fail('late preview renewed the idle interval')
+    await until(() => runtime.exitCode !== null, 'idle Runtime exit', Boolean, 2500)
     assert.equal(runtime.exitCode, 0)
     await assert.rejects(peek())
     await assert.rejects(runs())
