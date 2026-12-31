@@ -2,16 +2,14 @@ import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
 import { runLifecycleWriteTransaction } from '../lifecycle-transition.ts'
-import { version14, remoteColumn } from './014-remote-source.ts'
+import { version14 } from './014-remote-source.ts'
 import { version15 } from './015-native-attachments.ts'
-import { activityTables } from './create-activity-tables-sql.ts'
-import { coreTables } from './create-core-tables-sql.ts'
-import { conversationTables } from './create-conversation-tables-sql.ts'
-import { graphTables } from './create-graph-tables-sql.ts'
+import { version16 } from './016-workspaces.ts'
+import { version17, creationSQL } from './017-creations.ts'
 
 export const application = 0x464c4554
 export const minimumVersion = 13
-export const createTables = coreTables + graphTables + activityTables + conversationTables(', ' + remoteColumn)
+export const createTables = version17.source + creationSQL
 
 // Keep each source definition until the corresponding step is retired.
 // A fresh profile executes only the current definition.
@@ -26,7 +24,7 @@ export interface Schema {
   current: string
   steps: readonly Upgrade[]
 }
-const profile: Schema = { current: createTables, steps: [version14, version15] }
+const profile: Schema = { current: createTables, steps: [version14, version15, version16, version17] }
 export const schemaVersion = minimumVersion + profile.steps.length
 
 // Known builds for readers of profiles that predate in-place upgrades.

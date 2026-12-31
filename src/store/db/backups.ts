@@ -1,3 +1,5 @@
+import { creationTables } from './schema/017-creations.ts'
+import { catalogTables } from './schema/016-workspaces.ts'
 import * as optional from './schema/optional.ts'
 import { verifyCurrentLayout } from './schema/upgrade.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
@@ -350,7 +352,10 @@ export async function restore(id: string, signal: AbortSignal) {
   // Open a matching profile or initialize a fresh one before the safety snapshot.
   transaction(() => {})
   const db = maintenance()
+  let release
   try {
+    release = acquire(path.dirname(databaseFile()), 'provisioning', false)
+    need(release, 'Workspace creation in progress. Retry restore when idle.')
     const version = () => db.prepare('PRAGMA data_version').get()!.data_version
     const before = version()
     const safety = await snapshot('safety')
@@ -365,6 +370,8 @@ export async function restore(id: string, signal: AbortSignal) {
       // The whole profile returns to the snapshot: a Run and the conversation
       // that started it come from the same moment, so nothing is merged.
       const names = [
+        ...catalogTables,
+        ...creationTables,
         'runs',
         'leader_history',
         'messages',
@@ -400,7 +407,13 @@ export async function restore(id: string, signal: AbortSignal) {
         'retired_chat_requests',
       ]
       // What was removed stays removed, and a used request key stays used.
-      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions', 'retired_chat_requests'])
+      const merge = new Set([
+        'catalog_requests',
+        'deleted_launches',
+        'discarded_requests',
+        'retired_revisions',
+        'retired_chat_requests',
+      ])
       for (const schema of ['main', 'saved']) {
         for (const row of db
           .prepare('SELECT name FROM ' + schema + ".sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -427,6 +440,11 @@ export async function restore(id: string, signal: AbortSignal) {
           (merge.has(name) ? 'INSERT OR IGNORE' : 'INSERT') + ' INTO main.' + name + ' SELECT * FROM saved.' + name,
         )
       }
+      db.prepare('UPDATE catalog_state SET generation=? WHERE singleton=1').run(randomUUID())
+      // No restored request can resume. Keep ambiguous allocations for inspection, but
+      // an unused reservation has no checkout to protect.
+      db.exec(`UPDATE workspace_allocations SET phase='released' WHERE phase='planned';
+        UPDATE workspace_creations SET state='retained' WHERE state='pending'`)
       // Keep the original route for receipt matching, never its native session:
       // it may hold later turns than the snapshot. The owner resumes each one.
       db.exec('UPDATE conversations SET paused=1,session=NULL')
@@ -461,6 +479,7 @@ export async function restore(id: string, signal: AbortSignal) {
       return { restored: id, safety: safety?.id }
     })
   } finally {
+    release?.()
     db.close()
   }
 }
