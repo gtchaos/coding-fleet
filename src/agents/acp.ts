@@ -1,7 +1,39 @@
-import type { Fields, AcpOptions } from '../types.ts'
+import type { Fields, AcpOptions, Adapter, Tool } from '../types.ts'
 import { createInterface } from 'node:readline'
 import { need } from '../governance/git.ts'
+import { adapters } from './adapters.ts'
 import { permissionQueue, type Permit } from './stream.ts'
+
+function adapterOf(tool?: string): Adapter | undefined {
+  return tool !== undefined && Object.hasOwn(adapters, tool) ? adapters[tool as Tool] : undefined
+}
+
+const release = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+
+/** Whether a named release is older than the floor. A pre-release is older than the release it leads to.
+ *  A name that is not a release is older than nothing. */
+export function olderRelease(named: unknown, floor: string) {
+  const mine = typeof named === 'string' ? release.exec(named) : null,
+    least = release.exec(floor)
+  if (!mine || !least) return false
+  for (const part of [1, 2, 3]) if (+mine[part] !== +least[part]) return +mine[part] < +least[part]
+  return !!mine[4] && !least[4]
+}
+
+/** Refuses an agent older than its adapter runs, by the release it named when the protocol opened. One that names
+ *  none is left to run. Both the one-turn and the persistent transport ask. */
+export function requireRelease(tool: string | undefined, init: Fields) {
+  const floor = adapterOf(tool)?.acpMinimum,
+    named = init.agentInfo?.version
+  need(!floor || !olderRelease(named, floor), `ACP needs ${tool} ${floor} or newer · ${named} is installed`)
+}
+
+/** The failure when an agent stopped to ask for a sign-in instead of opening the protocol. Whatever Fleet sent next
+ *  would be read as the answer. The line itself is a credential in the making and goes nowhere. */
+export function signInAsked(tool: string | undefined, line: string) {
+  if (line.length <= 8192 && adapterOf(tool)?.asksSignIn?.(line))
+    return Error('Authentication required · sign in with the ' + tool + ' CLI first')
+}
 
 // Context occupancy is a snapshot, separate from the billable usage in the prompt reply.
 export function contextUpdate(update?: Fields) {
@@ -70,7 +102,10 @@ export async function converse(
       try {
         msg = JSON.parse(value)
       } catch {
-        continue
+        const asked = signInAsked(options.tool, value)
+        if (!asked) continue
+        emit({ ok: false, error: 'unauthenticated' })
+        throw asked
       }
       if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') continue
       if (msg.method) {
@@ -130,6 +165,7 @@ export async function converse(
   try {
     const init = await call('initialize', { protocolVersion: 1, clientCapabilities: {} })
     need(init.protocolVersion === 1, 'Unsupported ACP version')
+    requireRelease(options.tool, init)
     const caps = init.agentCapabilities
     const resume = caps?.sessionCapabilities?.resume ? 'session/resume' : caps?.loadSession ? 'session/load' : null
     if (options.probe) return emit({ protocolVersion: 1, resume })

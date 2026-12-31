@@ -240,7 +240,8 @@ export function invocation(agent: Route, previous?: Partial<Attempt>, review = f
     transport === 'acp'
       ? [binary, ...adapter.acp!]
       : adapter.launch!({ ...agent, binary, folder }, old, session, review, auto)
-  const acp = transport === 'acp' ? { old, model: agent.model, effort: agent.effort, env: adapter.env } : undefined
+  const acp =
+    transport === 'acp' ? { tool, old, model: agent.model, effort: agent.effort, env: adapter.env } : undefined
   const evidence: Attempt['evidence'] = session ? 'requested' : 'unknown'
   return { agent, argv, transport, acp, session, requested: session, resuming: !!old, evidence }
 }

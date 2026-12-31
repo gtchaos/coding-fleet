@@ -6,7 +6,10 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import { participantUsage } from '../src/runtime/orchestration/logs.ts'
-import { execute } from '../src/agents/agents.ts'
+import { execute, invocation, route } from '../src/agents/agents.ts'
+import { olderRelease, requireRelease } from '../src/agents/acp.ts'
+import { adapters } from '../src/agents/adapters.ts'
+import { openLiveSession } from '../src/agents/live.ts'
 import { repo, task, cli, until } from './helpers.ts'
 
 // No transport: ACP is agy's default.
@@ -759,3 +762,127 @@ for (const cancelled of [false, true])
     if (!cancelled) assert.match(run.error, /pending permission requests/)
     assert.deepEqual(r.call('gates'), [])
   })
+
+// A Gemini stand-in that follows what the real CLI was seen to do: signed out with a Google account selected it
+// prints a link on stdout and reads the code from stdin, and otherwise it names its release when the protocol opens.
+const signInLink =
+  'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode' +
+  '&access_type=offline&code_challenge_method=S256&code_challenge=challenge&state=state'
+function gemini(t: import('node:test').TestContext, mode: string) {
+  const r = repo(t)
+  r.env.TRACE = r.tmp + '/trace'
+  r.env.MODE = mode
+  r.stub(
+    'gemini',
+    String.raw`
+    const fs=require('fs'), mode=process.env.MODE
+    const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
+    setTimeout(()=>process.exit(8),40000) // A failed test leaves nothing behind.
+    if(mode==='sign-in') console.log('\x1b[2J\x1b[H\nPlease visit the following URL to authorize the application:\n\n${signInLink}\n')
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line)
+      fs.appendFileSync(process.env.TRACE,method+'\n')
+      if(mode==='sign-in') return
+      if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{},
+        agentInfo:mode?{name:'gemini-cli',version:mode}:undefined}})
+      if(method==='session/new') return emit({id,result:{sessionId:'gemini-1'}})
+      if(method==='session/prompt') return emit({id,result:{stopReason:'end_turn'}})
+    })`,
+  )
+  const prev = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = prev
+  })
+  const agent = route({ tool: 'gemini', transport: 'acp' })
+  const trace = () => fs.readFileSync(r.env.TRACE!, 'utf8').trim().split('\n')
+  return {
+    trace,
+    async turn(name: string) {
+      const launch = invocation(agent)
+      const log = path.join(r.tmp, name)
+      const result = await execute([...launch.argv, 'prompt'], r.cwd, log, 20, undefined, r.env, launch.acp)
+      return {
+        state: result.state,
+        error: 'error' in result ? result.error : undefined,
+        log: fs.readFileSync(log, 'utf8'),
+      }
+    },
+    open: () => openLiveSession(agent, r.cwd, r.env, { auto: false, token: 'test' }),
+  }
+}
+
+test('a Gemini that stops to ask for a sign-in ends as signed out instead of waiting, and its link is not kept', async (t) => {
+  const { turn, open } = gemini(t, 'sign-in')
+  const { state, error, log } = await turn('turn')
+  assert.deepEqual([state, error], ['failed', 'Authentication required · sign in with the gemini CLI first'])
+  assert.deepEqual(JSON.parse(log), { ok: false, error: 'unauthenticated' })
+  assert.doesNotMatch(log, /accounts\.google\.com/)
+  await assert.rejects(open(), /^Error: Authentication required · sign in with the gemini CLI first$/)
+})
+
+test('only the sign-in link of the Gemini CLI is read as a request to sign in', () => {
+  const asks = (line: string) => adapters.gemini.asksSignIn!(line)
+  assert.equal(asks(signInLink), true)
+  assert.equal(asks('  ' + signInLink + '\r'), true)
+  for (const other of [
+    'Please visit the following URL to authorize the application:',
+    'Enter the authorization code: ',
+    signInLink.replace('codeassist.google.com%2Fauthcode', 'example.com%2Fauthcode'),
+    signInLink.replace('/o/oauth2/v2/auth', '/signin'),
+    signInLink.replace('accounts.google.com', 'accounts.google.com.example.com'),
+    'see ' + signInLink,
+    '',
+  ])
+    assert.equal(asks(other), false, other)
+})
+
+test('a Gemini older than the adapter runs over ACP is refused before a session opens', async (t) => {
+  const old = gemini(t, '0.67.9')
+  const { state, error, log } = await old.turn('turn')
+  assert.deepEqual([state, error, log], ['failed', 'ACP needs gemini 0.68.0 or newer · 0.67.9 is installed', ''])
+  await assert.rejects(old.open(), /^Error: ACP needs gemini 0\.68\.0 or newer · 0\.67\.9 is installed$/)
+  assert.deepEqual(old.trace(), ['initialize', 'initialize'])
+})
+
+for (const named of ['0.68.0', ''])
+  test('a Gemini that names ' + (named || 'no release') + ' runs over ACP', async (t) => {
+    const current = gemini(t, named)
+    const { state, log } = await current.turn('turn')
+    assert.equal(state, 'passed')
+    assert.deepEqual(
+      log
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+      [{ sid: 'gemini-1' }, { ok: true }],
+    )
+    const session = await current.open()
+    t.after(() => session.close())
+    assert.equal(session.sessionId, 'gemini-1')
+  })
+
+test('a release is older than the floor by its numbers, and a pre-release is older than its release', () => {
+  const cases: [named: unknown, floor: string, older: boolean][] = [
+    ['0.67.9', '0.68.0', true],
+    ['0.9.0', '0.68.0', true],
+    ['0.68.0-preview.1', '0.68.0', true],
+    ['0.68.0-nightly.20261201.abc123', '0.68.0', true],
+    ['0.68.0', '0.68.0', false],
+    ['v0.68.1', '0.68.0', false],
+    ['0.100.0', '0.68.0', false],
+    ['1.0.0-preview.0', '0.68.0', false],
+    ['0.68.0+build.5', '0.68.0', false],
+    // Not a release: nothing to compare, so nothing to refuse.
+    ['latest', '0.68.0', false],
+    ['0.67', '0.68.0', false],
+    [undefined, '0.68.0', false],
+    [{ version: '0.1.0' }, '0.68.0', false],
+  ]
+  for (const [named, floor, older] of cases) assert.equal(olderRelease(named, floor), older, String(named))
+  // An adapter without a floor refuses no release, and neither does an agent Fleet has no adapter for.
+  requireRelease('agy', { agentInfo: { version: '0.0.1' } })
+  requireRelease('unknown', { agentInfo: { version: '0.0.1' } })
+  requireRelease(undefined, { agentInfo: { version: '0.0.1' } })
+  assert.throws(() => requireRelease('gemini', { agentInfo: { version: '0.0.1' } }), /ACP needs gemini 0\.68\.0/)
+})

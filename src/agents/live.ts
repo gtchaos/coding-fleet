@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { adapters } from './adapters.ts'
 import { discover } from './agents.ts'
 import { need } from '../governance/git.ts'
-import { contextUpdate, namedSession, permissionReply } from './acp.ts'
+import { contextUpdate, namedSession, permissionReply, requireRelease, signInAsked } from './acp.ts'
 import {
   killGroup,
   startAgent,
@@ -87,6 +87,11 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
     try {
       msg = JSON.parse(line)
     } catch {
+      const asked = signInAsked(agent.tool, line)
+      if (asked) {
+        cleanup(asked.message)
+        killGroup(child.pid)
+      }
       return
     }
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return
@@ -126,6 +131,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   try {
     const init = await request('initialize', { protocolVersion: 1, clientCapabilities: {} }, 8000)
     need(init.protocolVersion === 1, 'Unsupported ACP version')
+    requireRelease(agent.tool, init)
     const caps = init.agentCapabilities
     acceptsImages = caps?.promptCapabilities?.image === true
     const resume = caps?.sessionCapabilities?.resume ? 'session/resume' : caps?.loadSession ? 'session/load' : null

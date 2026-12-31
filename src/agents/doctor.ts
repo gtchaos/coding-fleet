@@ -199,7 +199,7 @@ export async function probeAcp({ tools, root }: Pick<Diagnosis, 'tools' | 'root'
       8,
       undefined,
       process.env,
-      { probe: !catalog, catalog, env: adapters[tool as Tool].env },
+      { tool, probe: !catalog, catalog, env: adapters[tool as Tool].env },
     )
     need(result.state === 'passed', 'ACP handshake unavailable')
     return JSON.parse(fs.readFileSync(log, 'utf8'))
