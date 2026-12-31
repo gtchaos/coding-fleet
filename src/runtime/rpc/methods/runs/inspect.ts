@@ -108,7 +108,7 @@ export async function inspect(
     const { observe } = await import('./observe.ts')
     const observer = a.approval
     const permissions = observer
-      ? devicePermissions(workspace, observer.origin, observer.device, observer.revision, observer.page)
+      ? devicePermissions(workspace, observer.origin, observer.device, observer.revision)
       : []
     return observe(
       ws,

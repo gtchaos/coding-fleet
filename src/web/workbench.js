@@ -337,11 +337,7 @@ async function previewFile(input) {
   highlight(code, input.path, text)
 }
 
-function hostDirectory(parent) {
-  const card = add(parent, 'section', '', 'device')
-  add(card, 'strong', fleetTarget.load()?.info.origin ?? location.origin)
-  if (fleetTarget.suffix) button(card, 'Switch host', () => fleetHosts.open())
-  else add(card, 'p', 'Use a private Tailscale HTTPS page to pair more hosts.')
+function worktrees(parent) {
   if (data.noHead || !data.allow.includes('projects')) return
   const trees = add(parent, 'section', '', 'device')
   async function load(branch = '') {
@@ -715,7 +711,7 @@ globalThis.fleetWorkbench = {
   detachTerminal,
   terminalView,
   projectCode,
-  hostDirectory,
+  worktrees,
   previews,
   agentCard,
 }

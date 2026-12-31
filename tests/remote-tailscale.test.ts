@@ -6,6 +6,7 @@ import http from 'node:http'
 import net from 'node:net'
 import test, { type TestContext } from 'node:test'
 import { alive } from '../src/agents/agents.ts'
+import { deviceRegistry } from '../src/devices/registry.ts'
 import { terminal } from '../src/runtime/terminal/service.ts'
 import { renderUnicodeCompact } from 'uqr'
 import { cli, openScreen, repo, until } from './helpers.ts'
@@ -190,13 +191,13 @@ test('pairing refuses a route that became public after startup', async (t) => {
   await done
 })
 
-test('A trusted page is bound to its invitation and grant, independently of listener restarts', async (t) => {
+test('Web accepts only its own origin and preserves the paired shell across Server restarts', async (t) => {
   const { r, args, target, route, write } = await setup(t)
   write(route)
   const a = 'https://a.example.ts.net',
     c = 'https://c.example.ts.net'
-  async function start(...pages: string[]) {
-    const child = spawn(process.execPath, [cli, ...args, ...pages.flatMap((page) => ['--allow-page-origin', page])], {
+  async function start() {
+    const child = spawn(process.execPath, [cli, ...args], {
       env: r.env,
       cwd: r.cwd,
     })
@@ -254,91 +255,63 @@ test('A trusted page is bound to its invitation and grant, independently of list
       req.end(content)
     })
   }
-  for (const invalid of [
-    'https://*.example.ts.net',
-    'https://a.other.ts.net',
-    a + '/route',
-    'http://a.example.ts.net',
-    'https://user@a.example.ts.net',
-  ]) {
-    assert.match(r.invoke(...args, '--allow-page-origin', invalid).stderr, /exact HTTPS page origin/)
-  }
-  const stop = await start(a, c, a)
+  assert.notEqual(r.invoke(...args, '--allow-page-origin', a).status, 0)
+  const stop = await start()
+  assert.notEqual(r.invoke('pair', '--page-origin', a).status, 0)
   const policy = (await call('/', undefined)).headers['content-security-policy']
-  assert.match(String(policy), /connect-src 'self' https:\/\/\*\.example\.ts\.net;/)
-  assert.doesNotMatch(String(policy), /https:\/\/\*\.ts\.net/)
-  const pre = (url: string, page = a, method = 'GET', headers = 'Authorization,X-Fleet-Host,X-Fleet-Workspace') =>
-    call(
-      url,
-      page,
-      undefined,
-      { 'access-control-request-method': method, 'access-control-request-headers': headers },
-      'OPTIONS',
-    )
-  const ok = await pre('/conversations')
-  assert.equal(ok.status, 204)
-  assert.equal(ok.headers['access-control-allow-origin'], a)
-  assert.equal(ok.headers.vary, 'Origin')
-  assert.equal(ok.headers['access-control-allow-credentials'], undefined)
-  assert.equal((await pre('/pair', c, 'POST', 'content-type')).status, 204)
-  for (const page of ['null', 'https://bad.example.ts.net', a + '.evil', a + ':8080']) {
-    const response = await pre('/descriptor', page)
+  assert.match(String(policy), /default-src 'self'/)
+  assert.doesNotMatch(String(policy), /\*\./)
+  for (const page of ['null', a, c, a + '.evil', a + ':8080']) {
+    const response = await call('/descriptor', page, undefined, { 'access-control-request-method': 'GET' }, 'OPTIONS')
     assert.equal(response.status, 403)
     assert.equal(response.headers['access-control-allow-origin'], undefined)
   }
-  for (const denied of [
-    pre('/actions/pushKey', a, 'POST'),
-    pre('/rpc', a, 'POST'),
-    pre('/app.js'),
-    pre('/conversations', a, 'DELETE'),
-    pre('/events', a, 'GET', 'x-wrong'),
-  ])
-    assert.equal((await denied).status, 403)
-  const invite = r.invoke('pair', '--page-origin', a, '--allow', 'read,terminal')
+  const invite = r.invoke('pair', '--allow', 'read,terminal')
   assert.equal(invite.status, 0, invite.stderr)
-  assert.ok(invite.stdout.includes(a))
-  assert.match(invite.stdout, /Compromised code.*OS user/)
   const code = invite.stdout.trim().split(' ').at(-1)!
-  assert.notEqual(r.invoke('pair', '--page-origin', 'https://bad.example.ts.net').status, 0)
-  assert.equal((await call('/pair', c, code)).status, 401)
-  assert.equal((await call('/pair', origin, code)).status, 401)
-  const paired = await call('/pair', a, code)
+  for (const page of [undefined, a, c]) assert.equal((await call('/pair', page, code)).status, 403)
+  const paired = await call('/pair', origin, code)
   assert.equal(paired.status, 200)
   token = paired.body
-  for (const page of [undefined, c, origin]) assert.equal((await call('/descriptor', page)).status, 401)
-  assert.equal((await call('/descriptor', a, undefined, { host: 'wrong' })).status, 403)
-  const descriptor = JSON.parse((await call('/descriptor', a)).body)
-  assert.equal(descriptor.page, a)
+  assert.equal((await call('/descriptor', origin, undefined, { host: 'wrong' })).status, 403)
+  const descriptor = JSON.parse((await call('/descriptor', origin)).body)
+  assert.equal(descriptor.page, origin)
   assert.equal(descriptor.origin, origin)
-  assert.equal((await call('/terminals', a)).status, 403)
+  const other = deviceRegistry().issue({ host: descriptor.host, workspace: descriptor.workspace, origin, page: a }, [
+    'read',
+  ])
+  token = other.token
+  assert.equal((await call('/descriptor', origin)).status, 401)
+  assert.equal((await call('/descriptor', undefined)).status, 401)
+  assert.equal((await call('/descriptor', a)).status, 403)
+  assert.notEqual(r.invoke('pair', '--renew', other.grant.id).status, 0)
+  assert.ok(r.invoke('pair', 'devices').stdout.includes(other.grant.id))
+  assert.equal(r.invoke('pair', 'revoke', other.grant.id).status, 0)
+  token = paired.body
   identity['x-fleet-host'] = descriptor.host
   identity['x-fleet-workspace'] = descriptor.workspace
-  assert.equal((await call('/terminals', a, undefined, { 'x-fleet-workspace': 'wrong' })).status, 403)
-  assert.equal((await call('/runs', a)).status, 200)
-  assert.equal((await call('/actions/projects', a, { branch: '' })).status, 403)
-  assert.equal((await call('/events', c)).status, 401)
-  assert.equal((await call('/runs', a, undefined, { 'x-fleet-host': 'other' })).status, 403)
-  const shell = JSON.parse((await call('/terminals', a, { requestId: crypto.randomUUID() })).body)
+  assert.equal((await call('/terminals', origin, undefined, { 'x-fleet-workspace': 'wrong' })).status, 403)
+  assert.equal((await call('/runs', origin)).status, 200)
+  assert.equal((await call('/actions/projects', origin, { branch: '' })).status, 403)
+  assert.equal((await call('/events', c)).status, 403)
+  assert.equal((await call('/terminals', a, { requestId: crypto.randomUUID() })).status, 403)
+  assert.equal((await call('/runs', origin, undefined, { 'x-fleet-host': 'other' })).status, 403)
+  const shell = JSON.parse((await call('/terminals', origin, { requestId: crypto.randomUUID() })).body)
   assert.equal(shell.status, 'ready')
   try {
     assert.ok(Number.isSafeInteger(shell.pid) && shell.pid > 0 && alive(shell.pid))
     await stop()
-    const privateOnly = await start()
-    assert.equal((await call('/descriptor', a)).status, 403)
-    assert.notEqual(r.invoke('pair', '--page-origin', a).status, 0)
-    assert.ok(r.invoke('pair', 'devices').stdout.includes(descriptor.id))
-    await privateOnly()
-    const restored = await start(a)
-    assert.deepEqual(JSON.parse((await call('/descriptor', a)).body), descriptor)
-    const [same] = JSON.parse((await call('/terminals', a)).body).items
+    const restored = await start()
+    assert.deepEqual(JSON.parse((await call('/descriptor', origin)).body), descriptor)
+    const [same] = JSON.parse((await call('/terminals', origin)).body).items
     assert.equal(same.pid, shell.pid)
     assert.equal(same.daemonEpoch, shell.daemonEpoch)
     assert.equal(same.terminalId, shell.terminalId)
     const path = '/terminals/' + same.terminalId
-    const writer = JSON.parse((await call(path + '/attach', a, { daemonEpoch: same.daemonEpoch })).body)
+    const writer = JSON.parse((await call(path + '/attach', origin, { daemonEpoch: same.daemonEpoch })).body)
     assert.equal(writer.status, 'attached')
     assert.equal(r.invoke('pair', 'revoke', descriptor.id).status, 0)
-    assert.equal((await call('/terminals', a)).status, 401)
+    assert.equal((await call('/terminals', origin)).status, 401)
     await restored()
     // Keep the revocation marker available until the detached Daemon observes it.
     await until(() => !alive(shell.pid), 'revoked shell exit after Server shutdown', Boolean, 7000)

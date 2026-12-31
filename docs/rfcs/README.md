@@ -9,11 +9,11 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 | [0001 · Fleet Bots](0001-fleet-bots.md) | Product roadmap | How chat, governed work, Automation, Bots, Home and Rooms fit together. The core can ship independently of Bots. |
 | [0002 · Conversations, Runs and coordinator ownership](0002-conversations.md) | Accepted architecture | A Conversation holds the exchange. Each governed objective gets a Run and a fresh leader. The chat agent routes requests. |
 | [0003 · Conversation storage and recovery](0003-chat-schema.md) | B1 accepted | One SQLite database holds durable state. The live host keeps the reply in progress and the private attempt log keeps a bounded preview. |
-| [0004 · Fleet Server](0004-fleet-server.md) | Accepted · [P0–P4 implemented](0004-fleet-server.md#implementation-status) | Direct access to paired Hosts, remote Conversations, Agent autonomy and independent PTY sessions. |
+| [0004 · Fleet Server](0004-fleet-server.md) | Accepted · [Implementation status](0004-fleet-server.md#implementation-status) | Direct access to paired Hosts, remote Conversations, Agent autonomy and independent PTY sessions. |
 
 ## Implementation status
 
-Fleet Server and Web are on `main`. The single-Host phone check passed. The [three-Host Tailscale check](../remote.md#check-a-three-host-deployment) remains open on physical Hosts. Fleet Mobile is future work.
+Fleet Server and Web are on `main`. The single-Host phone check passed. [Web pairs with its own origin](../remote.md#use-more-than-one-host). The future native app will manage multiple Hosts, credentials and connections.
 
 The [TUI composer](../../src/tui/dashboard/composer.ts) sends ordinary messages through the [Conversation client](../../src/runtime/rpc/conversation.ts). Use `/resume` to open saved Conversations and Runs, and `/new GOAL` for a separate Run. The [store](../../src/store/db/conversations.ts) and [host](../../src/runtime/conversations/conversation.ts) support multiple linked Runs, directed follow-ups, questions, results and recovery.
 

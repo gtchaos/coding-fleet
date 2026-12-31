@@ -1,6 +1,6 @@
 # RFC 0004 — Fleet Server, remote Conversations and independent PTY sessions
 
-**Accepted** · [P0–P4 implemented, P3 deployment check pending](#implementation-status) · [RFC index](README.md) · [Glossary](../glossary.md)
+**Accepted** · [Implementation status](#implementation-status) · [RFC index](README.md) · [Glossary](../glossary.md)
 
 ## 1. Decision
 
@@ -14,7 +14,7 @@ A workspace exposes three views in **Fleet Web** and, later, **Fleet Mobile**. O
 
 **Make one Host reliable first.** Pair the phone directly with a development machine. Open a shell alongside a running agent. After sleep, a network change or a Server restart, the user should return to the same live shell without pairing again while the grant is valid.
 
-Multi-host support repeats that workflow in one trusted page. Pair with each additional machine separately. Switching from AWS to the office machine and back changes the selected connection without reloading the page.
+**One origin per Web client.** Open each machine's own page and pair there. The native app will own the Host list, credentials and independent connections. A third-party page with a privileged grant could act as the OS user on another machine. Keep that trust decision out of Web configuration.
 
 The phone must reach Fleet Server on every selected Host. Tailscale chooses the network path. Hosts need no connections to one another.
 
@@ -30,7 +30,6 @@ Follow Orca's [serve][orca-cli-serve] and [pair][orca-cli-pair] structure. Start
 | --- | --- |
 | `fleet serve` | Start Fleet Server in the foreground with a loopback listener. |
 | `fleet serve --tailscale` | Start with private HTTPS through Tailscale Serve. Keep the listener on loopback. |
-| `fleet serve --tailscale --allow-page-origin ORIGIN` | P3. Accept a trusted HTTPS page origin on this target. Repeat for additional origins. |
 | `fleet pair` or `fleet pair --qr` | Issue a single-use invitation for status only. QR requires a configured HTTPS origin. |
 | `fleet pair --qr --allow read` | Follow Conversations and Runs without sending instructions or changing work. |
 | `fleet pair --qr --allow chat,create` | Continue or start Conversations in the selected workspace (§3). |
@@ -38,7 +37,6 @@ Follow Orca's [serve][orca-cli-serve] and [pair][orca-cli-pair] structure. Start
 | `fleet pair --qr --allow chat,approval` | Send messages and answer individual tool prompts. Each approval is single-use. |
 | `fleet pair --qr --allow terminal` | Grant independent shells. Add `terminal` to an explicit capability list to combine the two workflows. |
 | `fleet pair --qr --allow-all` | Grant every capability and the workspace Agent policy, including full OS account access. |
-| `fleet pair --page-origin ORIGIN --allow read` | P3. Bind this invitation to one page origin allowed by the running Server. |
 | `fleet pair devices` | List grants even when offline. Show verified Server status and the supervisor PID for managed launches (§6). |
 | `fleet pair revoke DEVICE_ID` | Revoke locally without opening a listener (§5). |
 | Ctrl+C or service manager stop | Stop remote access only (§6). |
@@ -53,22 +51,21 @@ Help works offline. Issuing and renewing invitations require the running Server'
 
 ## 2. Architecture
 
-### One page, independent connections
+### One connection per target
 
 ```mermaid
 flowchart TD
-  Web["Fleet Web loaded from A"] --> CA["Connection to A"]
-  Web --> CB["Connection to B"]
-  Web --> CC["Connection to C"]
-  CA -->|HTTPS| A["Mac A · Fleet Server"]
-  CB -->|HTTPS| B["AWS B · Fleet Server"]
-  CC -->|HTTPS| C["Office C · Fleet Server"]
+  WA["Web on A"] -->|same origin| A["Fleet Server A"]
+  WB["Web on B"] -->|same origin| B["Fleet Server B"]
+  App["Future native app"] --> CA["Client A"]
+  App --> CB["Client B"]
+  CA -->|HTTPS| A
+  CB -->|HTTPS| B
   A --> RA["Runtime A"]
   B --> RB["Runtime B"]
-  C --> RC["Runtime C"]
 ```
 
-A serves the page and can also be a target. When the user selects B, the browser sends B's requests directly to B. No request for B passes through Fleet Server on A. A failure at B affects only B. If A goes offline after the page loads, the open page can still use B and C. Loading the page again requires its origin to be available.
+The browser keeps each site's credential in that site's storage. The app keeps credentials in platform storage and binds every request and subscription to a verified target. A failure at B affects only B. Neither Server proxies the other.
 
 ### Inside one Host
 
@@ -160,7 +157,7 @@ Runtime owns all execution domains, including `src/runtime/orchestration/`. Crea
 | P1.2 · Mechanical move | In a standalone change between features, use `git mv src/orchestration src/runtime/orchestration`. Update imports and source references only, including tests. No behavioral changes, extractions, forwarding modules or old-path aliases. |
 | P1.3 · Domain extraction | Extract [Conversation logic][fleet-conv-method], [native ownership][fleet-writers] and Automation decisions where ownership changes. Leave the [leader][fleet-leader] and Run logic in `src/runtime/orchestration/`. Bind transport callbacks in RPC or Jobs. |
 | P2 | Move [HTTP][fleet-server], [control][fleet-control] and [Device administration][fleet-devices] to Server and the Device registry. Move browser assets to Web. Replace [HTTP-owned shells][fleet-shell] with Terminal. Route [Host actions][fleet-host], [worktrees][fleet-projects] and [Agent maintenance][fleet-updater] through Runtime. |
-| P3 | Extend Web connections per target. Reuse public contracts and per-Host handlers. |
+| P3 | Enforce one origin per Web client. Reserve the multi-Host connection manager for the native app. |
 | P4 | Route [native panes][fleet-panes] through Runtime and retire the per-pane process (§7). |
 
 Before P1.2, check open changes touching either path and coordinate the move between feature merges. The pinned tree has 26 files. Recount importers at implementation time. Update the ownership table in `AGENTS.md` and current-tree references in `docs/design.md`, `docs/glossary.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md` and RFCs 0001–0003 in the same change. Keep historical commit links pinned. Verify the rename diff and typecheck before P1.3. Migrate remaining external callers to the RPC client in the behavioral stages, never in the mechanical move.
@@ -169,13 +166,13 @@ Before P1.2, check open changes touching either path and coordinate the move bet
 
 The references pin the comparison to Fleet [fe93e0c](https://github.com/gtchaos/coding-fleet/commit/fe93e0c4365b4b70aa4865dc3798ce0f1a4b0424), Orca [39a8d5f](https://github.com/stablyai/orca/commit/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). The pinned Fleet links describe the baseline before the cutover. See the [Runtime guide](../design.md) for the current implementation.
 
-Orca separates [Web networking][orca-web-client], [mobile transport][orca-mobile-client], [desktop connections][orca-env] and [RPC types][orca-contract]. Adopt platform-specific connections and shared contracts. Fleet has no Electron main or renderer boundary to reproduce. Keep the Host list on the device and omit relay, delegated authorization and a second execution Host.
+Orca separates [Web networking][orca-web-client], [mobile transport][orca-mobile-client], [desktop connections][orca-env] and [RPC types][orca-contract]. Adopt platform-specific connections and shared contracts. Fleet has no Electron main or renderer boundary to reproduce. Keep the Host list in the native app and omit relay, delegated authorization and a second execution Host.
 
 | Reference | What Fleet adopts |
 | --- | --- |
 | Oh My Term [direct setup][omt-direct], [device selection][omt-devices] and [connection pool][omt-pool] | Select a device in the client and isolate callbacks by connection generation. Fleet uses browser HTTPS and Tailscale. |
 | Oh My Term [holder][omt-holder] | Separate transport from live PTY ownership. Keep agent orchestration in Fleet Runtime. |
-| Orca [mobile profiles][orca-mobile-host], [credential storage][orca-mobile-store] and [multiple clients][orca-multi] | Keep one client context per saved target. Fleet Web connects directly to multiple Hosts. Orca's [browser API][orca-web] retains one directly paired server. |
+| Orca [mobile profiles][orca-mobile-host], [credential storage][orca-mobile-store] and [multiple clients][orca-multi] | Follow Orca's [browser API][orca-web] for one directly paired server. Use a client per saved target in the native app. |
 | Orca [terminal creation][orca-launch], [listing][orca-list], [PTY registry][orca-pty] and [TerminalHost][orca-daemon] | Runtime presents authorized views from a shared persistent process. [Attach-only][orca-create-attach] never creates a missing PTY. [Runtime shutdown][orca-supervision] releases the IPC connection without killing the PTY. |
 | Fleet [native panes][fleet-jobs] use a [detached process][fleet-pane] per pane. [Current actions][fleet-host] own [one shell per Device][fleet-shell] with a five-minute timeout. | Reuse the [PTY binding][fleet-pty] and screen parser. Move independent shells first and migrate native panes after ownership checks pass. |
 
@@ -189,7 +186,7 @@ Keep the existing JavaScript UI and serve its built assets from Fleet Server. Mo
 | --- | --- | --- |
 | [app.js][fleet-app] | Pairing form, navigation, conversation rendering and reading position | Pairing exchange, event stream, reconnect backoff, history requests, actions and receipt lookup |
 | [inbox.js][fleet-inbox] | Draft editing, send consent and delivery indicators | Scope pending requests to the original grant, reuse the existing claim and withdrawal checks and reconcile uncertain delivery |
-| [workbench.js][fleet-workbench] | Host picker, shell screen, shortcut keys and stop confirmation | Resolve saved targets, manage terminal attachments, polling, input sequencing and lease renewal per §4 |
+| [workbench.js][fleet-workbench] | Host details, shell screen, shortcut keys and stop confirmation | Manage terminal attachments, polling, input sequencing and lease renewal per §4 |
 
 ### Remote Conversations
 
@@ -335,7 +332,7 @@ A pairing can have two tabs. Each view gets a distinct attachment when admitted.
 
 A **Host** is the target machine running a Server. Use a stable Host ID for display grouping. One Server may serve [multiple workspace endpoints][fleet-control]. A **workspace** is the project or folder exposed by an endpoint. A **Device** is a paired client instance as recognized by that target. No global Device identity is required.
 
-Key a connection by verified Host ID, exact target origin and workspace scope. Bind each Device grant to that target and, for cross-origin access, the approved page origin. Two workspaces on one Host can share a Server and Daemon, but must never share a grant implicitly. Display the Host once with its workspaces beneath it. A name or URL alone cannot authorize a request.
+Key a connection by verified Host ID, exact target origin and workspace scope. Bind each Device grant to that target. Web requires the page to share the exact origin. Two workspaces on one Host can share a Server and Daemon, but must never share a grant implicitly. Group workspaces by Host in the native app. A name or URL alone cannot authorize a request.
 
 ### Client behavior
 
@@ -361,42 +358,25 @@ The UI owns drafts and reading position. The platform client reconciles pending 
 ### Pair one machine at a time
 
 1. **Reachability.** Run `fleet serve --tailscale` on each machine. Reuse Fleet's [Tailscale integration][fleet-tailscale] and [local control path][fleet-control]. Allow the phone to reach each machine's private HTTPS endpoint through the tailnet using [private Serve](https://tailscale.com/docs/features/tailscale-serve). Keep loopback binding and the existing rejection of public Funnel. Single-host deployments retain their existing transport options.
-2. **Authorize the page on each target.** Open A’s HTTPS page and tap the Host name or **Hosts** to open its picker. Separately start B and C with `fleet serve --tailscale --allow-page-origin https://a.example` using A’s actual origin. The repeatable flag defines the Server’s exact allowlist for this invocation. Without it, only same-origin access is available. This has no effect on durable grants or children. Opening the picker controls UI only. This keeps status-only pages usable without a separate setting.
-3. **Add and pair.** Enter B’s canonical HTTPS origin in A’s page. On B run `fleet pair --page-origin https://a.example --allow read` for monitoring or choose the needed capabilities. Local control must verify that the running Server allows the exact origin before creating the invitation. Omission means same-origin only. Exchange directly with B. Repeat for C. Never share credentials between Hosts.
-4. **Verify.** Read an authenticated descriptor containing stable Host ID, workspace scope and supported features, even for a status-only grant. Bind the saved entry to that identity and check it before enabling actions. After initial pairing and descriptor discovery, require `X-Fleet-Host` and `X-Fleet-Workspace` on cross-origin requests. The client also sends both on authenticated same-origin requests. Reject changes of origin, Host ID or scope until confirmed and paired afresh. Never send an old token to an edited address. See Orca's [instance identity][orca-instance].
+2. **Pair locally.** Run `fleet pair --qr` on the target and open its own page. Each page connects only to its serving origin. Use a separate browser tab for each Host. Pair every workspace independently.
+3. **Check identity.** Verify the returned Host ID, workspace scope, issuing page and target origin before saving a credential. Include the expected `X-Fleet-Host` and `X-Fleet-Workspace` on subsequent Web calls. Reject mismatches and redirects. Keep tokens out of history, URLs and logs. See Orca's [instance identity][orca-instance].
+4. **Manage access.** Renew with the original grant. Forgetting a pairing clears local state. Revoke access on the target to close the associated shells.
 
-Keep the existing Device pairing scope per Host, origin and workspace. Reconnecting reuses a valid pairing. Adding a different origin requires its own pairing.
+### Browser boundary
 
-### Browser state and request isolation
+Fleet Web uses same-origin fetch with no ambient credentials. Restrict connections to self in the page policy. Check the Host header and any supplied Origin on the Server. Require the exact Origin for pairing and mutations. Never authorize another site's preflight. Keep the directory of other endpoints out of browser snapshots. Bind every grant to its issuing origin and recheck permissions before returning protected data.
 
-Replace [bookmark links][fleet-workbench] and the [global credential][fleet-app] with page-origin `localStorage` entries keyed by verified Host, target origin, workspace and grant. Keep controller handles in memory. Never import legacy credentials or route by label. Stored bearer credentials remain accessible to scripts from the page origin.
-
-- **List.** Fetch authorized Conversation, Run and independent Terminal summaries directly from each target with bounded concurrency and independent timeouts. Group results by Host. Show offline, unpaired or unsupported separately from an empty list. Subscribe to detailed output only for the selected view.
-- **Switch.** Show Host and workspace above the input. Bind the destination, credential, request ID and resource handle when the action starts. Detach the old writer, cancel obsolete reads and discard late responses by connection generation. Scope drafts, tabs, receipts and live terminal handles to their target. Never retry on a different Host.
-- **Forget.** Close this client's views and delete its local credential and cached data. Explain that forgetting cannot revoke server access or stop a shell. The owner revokes on the affected machine. A different page origin, browser or cleared storage requires new pairings.
-
-### Browser security boundary
-
-**Trust the page explicitly.** Same-origin is the default, including for approval, terminal and autonomous work. To keep one-page multi-host control, P3 allows those capabilities across origins only when the owner of B explicitly names A's exact approved HTTPS page origin on that invitation and opts into each powerful capability (§1). Reject `--page-origin` unless it appears in the running target’s `--allow-page-origin` list. Enabling the picker alone grants no access. Reject mismatches before issuing or redeeming a code. Display that compromised code on A could act as the OS user on B. Use B's own page when that trust is inappropriate. Never export credentials to Host lists, URLs, logs or diagnostics.
-
-The [original server][fleet-server] enforced same-origin requests. Cross-origin requests must satisfy both [Content Security Policy](https://www.w3.org/TR/CSP3/#directive-connect-src) and [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol).
-
-- **Page policy on A.** Keep scripts and application assets same-origin. On pages that support the Host picker, restrict `connect-src` to self and HTTPS under the owner’s specific tailnet DNS suffix. Never allow all of `*.ts.net`. Within that boundary the client contacts only user-added exact origins. Accept only HTTPS origins. Reject embedded credentials, non-root paths, queries, fragments and redirects. Never derive an endpoint from an agent response or terminal output.
-- **Request policy on B.** Retain B's own Host header and workspace checks. Allow only explicitly configured HTTPS page origins for pairing, scoped reads and typed actions. Match the full origin. Reject wildcard, null and unapproved origins. Reject a missing Origin on cross-origin grants. Answer CORS preflight only for allowed paths, methods and headers. Use the matched origin for `Access-Control-Allow-Origin`, set `Vary: Origin` and expose `X-Fleet-Device` only when needed. Keep local administration private.
-- **Every actual request.** Use the destination's bearer token, omit ambient cookies and recheck permissions before sending protected output. A preflight or tailnet connection supplies no application authority. Bind each cross-origin grant to the approved page origin.
-- **Omitted origin.** If B starts without A on its allowlist, deny new requests from A and close any affected streams. This is a transport decision only. Do not change grant revision or expiry, cancel queued or running work, or signal a PTY. Already admitted inputs follow normal execution and grant checks. The writer lease may expire. Restore the exact flag and reuse the valid grant to reattach to the same terminal ID and epoch. No pairing or replay. If access must end permanently, revoke the Device.
+The original P3 implementation let one trusted page connect to several Servers. This required a separate allowlist on every target and put every credential within reach of the scripts served by one Host. We removed that mode along with both page-origin flags. A saved grant from another page cannot authenticate here. The owner can still list and revoke it. No work or shell is stopped by changing the browser boundary.
 
 ### Web Push
 
-P2 retains opt-in [Web Push][fleet-push] on the serving origin. At cutover discard old server subscriptions and clear the old browser subscription on first load. After pairing, offer fresh registration for a grant with `read` on that origin. Check status and visibility before each delivery. Stop on revocation. Keep notification payloads free of message bodies and credentials.
-
-P3 keeps the [service worker registration][fleet-inbox] and application server key local to the page origin. A's page receives push only from A. Switching to B or C never replaces A's subscription or shares its endpoint. Use live updates for other targets while connected. For background push from B, open B's own page and opt in there. No relay or shared signing keys.
+Use opt-in [Web Push][fleet-push] on the serving origin. Keep the [service worker registration][fleet-inbox] and application server key local to that origin. Check read access and visibility before delivery. Stop on revocation. Keep message bodies and credentials out of notifications.
 
 ### Future iOS and Android apps
 
-Follow Orca's [app-owned connection][orca-bridge] and [credential storage][orca-keychain] pattern. Start with Fleet's existing responsive Web views bundled in the app. Defer Orca's [separate mobile Web build][orca-mobile-build] and Host distribution. A native screen can later replace one view without changing session rules.
+Follow Orca's [app-owned connection][orca-bridge] and [credential storage][orca-keychain] pattern. The native app owns the Host catalog, credential references and one connection per verified target. Add a Host by pairing directly with it. Store the secret in the platform keychain. Route subscriptions, terminal input and receipts through the client that opened the view. Closing a view releases its subscriptions and writer lease. Keep other Hosts connected. Never allow a changed address or a late response to redirect a pending action.
 
-Use `mobile/src/transport/` for the app's connections, protected credentials and foreground signals. Reuse the portable policies in `shared/` and disable browser networking inside the bundled views. A bundled WebView calls the same scoped operations through a narrow bridge. Bind calls to a trusted view and its target, validate arguments and reject stale views, arbitrary URLs, raw RPC and token reads. Keep external pages off the bridge. On reload, remove the old subscriptions and attempt detach. Let the lease expire if detach fails. After app termination, recover from the Host with a valid grant. Assume no background connection survives.
+Use `mobile/src/transport/` for connections, protected credentials and foreground signals. Start with Fleet's responsive views bundled in the app. Reuse the portable policies in `shared/` and disable browser networking inside the bundled views. Bind each bridge call to a trusted view and its target. Reject stale views, arbitrary URLs, raw RPC and token reads. Keep external pages off the bridge. Recover from the Host after an app restart.
 
 Pair the app independently with each target. Never copy browser grants, impersonate a Web origin or relax browser checks. Specify and test native request authentication and revocation before enabling app access. App delivery and framework selection are outside P0–P4.
 
@@ -412,7 +392,7 @@ These are API visibility rules. A [terminal grant](../../src/shared/protocol/act
 
 ### Grant lifecycle
 
-P2 replaced the [credential-only format][fleet-devices]. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, approved page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
+P2 replaced the [credential-only format][fleet-devices]. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, issuing page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
 
 Restoring a work snapshot must leave revoked Devices blocked. The [Daemon](../../src/runtime/terminal/daemon/inventory.ts) checks live grants for Device-owned shells even while Runtime is offline. A revoked record tells the Daemon to stop those shells. A read failure alone cannot establish revocation. Local shells and managed panes have no Device grant.
 
@@ -426,7 +406,6 @@ Server owns issuance and renewal. CLI listing and revocation use the same reposi
 | --- | --- | --- |
 | First pairing | New Device ID and token | No access to another Device's shells. |
 | Reconnect or Server restart | Reuse the valid grant unchanged | Reattach to the exact surviving PTY. |
-| Page origin absent from this invocation | Refuse requests bound to that origin. Keep the grant unchanged. | Existing work and PTYs continue. Restore the origin to reconnect. |
 | Explicit renewal before expiry | Require the current credential and owner approval for the same Device, target, origin and permissions. Atomically rotate the token and increment the revision. | Invalidate old requests and streams. Keep the children and reattach with the new credential. |
 | Replacement | Issue a new Device ID and invalidate the previous grant | Stop only shells owned by the replaced grant. No inheritance. |
 | Revocation or expiry | Deny new requests and close streams. Apply §3 to queued inputs. | Stop only the affected remote shells. Keep local PTYs, other grants and submitted agent work intact. |
@@ -438,7 +417,7 @@ Keep the 30-day validity period. Traffic does not extend it. Commit the decision
 
 - **Server** authenticates the token and supplies verified target, grant ID and revision to Runtime. Never pass a bearer token into private IPC. Persist changes before notifying connected clients.
 - **Runtime** rechecks the current scope, action and revision at execution. Bind a remote shell to its verified workspace and stable grant ID. A request uses its presented revision. The child survives renewal of the same grant. Local shells and managed panes have no remote grant binding.
-- **Daemon** opens a read-only `devices/` reader in its own process. No callback to a running Runtime or Server is required. Given a scoped owner reference, the reader returns allowed, denied or unavailable with the applicable revision and deadline. Only Server applies the invocation’s page-origin allowlist. Daemon code receives no credential material. Read the versioned records directly without a second writable copy or authorization service.
+- **Daemon** opens a read-only `devices/` reader in its own process. No callback to a running Runtime or Server is required. Given a scoped owner reference, the reader returns allowed, denied or unavailable with the applicable revision and deadline. Daemon code receives no credential material. Read the versioned records directly without a second writable copy or authorization service.
 
 Check before spawn, on protected operations, at expiry and periodically while detached. Read fresh evidence before enforcing an old deadline. Deny stale requests. On unavailable evidence block access and retry the check. Keep explicit revocation evidence until related shells are reconciled. Only confirmed denial triggers scoped termination. Bound and test the detection delay. Report denied access separately from verified exit. Already accepted commands and independently detached descendants may continue.
 
@@ -492,7 +471,7 @@ Daemon death can release the process lock while a child survives. Under exclusiv
 
 ## 8. Delivery and acceptance
 
-Ship P0–P2 as one single-host workflow. Follow the source changes in §2 at each stage. P2.1 gates P3. P3 reuses each target's connection and recovery logic.
+Ship P0–P2 as one single-host workflow. Follow the source changes in §2 at each stage. P3 covers the Web origin boundary. Multi-Host switching belongs to the future native app.
 
 | Stage | Deliverable | Acceptance |
 | --- | --- | --- |
@@ -500,7 +479,7 @@ Ship P0–P2 as one single-host workflow. Follow the source changes in §2 at ea
 | P1 | Runtime integration | Complete P1.1–P1.3 in order. Land and test the upgrade path before any new schema is required. With Server disabled and zero Runs, retire Runtime and reattach to both shells. Verify startup election, admission and maintenance. Exercise Conversation handlers without a Run. |
 | P2 | Fleet Server and Web on one Host | Upgrade a populated profile in place. Pair, open a fresh Conversation, send and recover its first reply. Use two shells with zero Runs. Verify automatic delegation for an authorized goal and independent cancellation. |
 | P2.1 | Real-phone resilience checks | Pass the single-host scenarios below before enabling multi-host work. |
-| P3 | Direct multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
+| P3 | Web origin isolation | Pair at each Host's own origin. Reject cross-origin requests, foreign credentials and changed Host or workspace identity. Preserve a live shell across a Server restart. |
 | P4 | Managed native panes | Upgrade attachment records in place. Use the same Daemon after passing ownership and maintenance tests. Preserve TUI behavior and structured provider I/O. |
 
 ### Implementation status
@@ -509,7 +488,7 @@ P0–P4 are implemented on `main`. The [dependency checks](../../tests/dependenc
 
 - **P0–P2 and P4.** Linux checks used real PTYs and offline agent fixtures to exercise independent shells, managed panes and reattachment after a Runtime restart. See the [Runtime guide](../design.md) and [phone access guide](../remote.md).
 - **P2.1.** The owner confirmed the [single-Host check on a real phone](../remote.md#check-one-host-on-a-real-phone) before P3.
-- **P3.** Chromium connected to three HTTPS origins on one Linux machine with inter-Host traffic blocked and a Tailscale CLI fixture. The [deployment check on three physical Hosts](../remote.md#check-a-three-host-deployment) over Tailscale remains open.
+- **P3.** The owner retired browser-based Host switching in favor of app-owned connections. The Web and private Serve tests cover same-origin pairing, foreign page rejection, target identity and shell recovery. Testing multiple physical Hosts in one client moves to native app acceptance.
 
 ### In-place Store upgrades
 
@@ -562,10 +541,10 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 - **Remote authority** — under `--allow read,chat,create,decision,stop`, send a message that raises a tool prompt. Verify the same Device cannot answer it or inherit auto-approval. With `approval`, accept one answer and reject reuse. Verify that `--allow-all` shows the full account warning before the code, grants all capabilities and preserves the Host policy. Race revocation with claim, submission and a prompt. Ensure no unauthorized launch or cancellation of submitted work.
 - **Read-only access** — hide private content by default. With `read`, follow a TUI Conversation and saved Run directly and by link. Deny write operations and verify no read-cursor movement or Agent wake. With `chat`, continue the same Conversation. Isolate workspaces.
 - **Remote recovery** — crash after commit before wake and recover once without viewers. Mix local and remote inputs in both orders. Stop at the first local item even after a successful remote claim. Local-only startup executes nothing. Hold uncertain attempts. An idle tab must never launch Runtime or activate timers. Detect a later Runtime and resume from the cursor.
-- **Web Push** — opt in again at cutover. While viewing B from A, retain A's key and subscription. Verify no push from B via A. Suppress delivery after revocation and retry passive result delivery without another execution.
+- **Web Push** — opt in separately on each site. Suppress delivery after revocation and keep message content out of notifications.
 - **Independent shells** — with only terminal access and no agent login, list, create, attach and stop two shells. The [orchestration database][fleet-store] stays absent on a fresh profile. A first chat afterwards works normally. Confirm the terminal API cannot target a native pane and chat access cannot open a shell.
-- **Multi-host browser** — use three HTTPS origins. Test absent, repeated and removed `--allow-page-origin` values. Restart B without A's flag while a shell and accepted input exist. Assert denied access, unchanged grant and child PID, no lost or duplicate work, and attach-only recovery after restoring A. Repeat with an intervening revocation and require denial. Reject an unlisted `--page-origin` before invitation creation even when the picker is enabled. Test allowed and denied preflight, actual requests, pairing, event streams and expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. With colliding Device, Conversation, Run and terminal IDs, prove that credentials, drafts, receipts and keystrokes for B never reach C.
-- **End to end** — load the page on A. With no A-to-B, A-to-C or B-to-C connectivity, create two shells on B alongside an agent. Switch to C with a colliding terminal label and delay B’s response. Verify input, output and drafts remain scoped. Disconnect B, keep using C, reconnect B and verify the original children. Revoke B and confirm A and C are unaffected. Take A offline and exercise C from the loaded page. Check reload behavior separately.
+- **Web isolation** — deny foreign preflights, invitations, event streams and mutations, including other pages in the same tailnet. Reject wrong Host and workspace headers. A foreign saved credential or QR target must cause no requests. Verify that the correct site can still pair after a rejected attempt.
+- **Native multi-Host acceptance** — connect the app directly to A, B and C with inter-Host traffic blocked. Switch between colliding resource IDs while delaying B's replies. Keep input, output, drafts and receipts scoped. Disconnect and reconnect B, verify the original children and revoke B. Keep A and C usable throughout.
 
 Follow the project checks for each implementation change. Compare the [pre-cutover design][fleet-design] and [previous CLI guide][fleet-remote] with the [implementation status](#implementation-status).
 

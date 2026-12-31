@@ -10,7 +10,6 @@ if (location.protocol === 'https:')
   document.querySelector('#pair-command').textContent += ' --origin ' + location.origin
 // Keep stream and mutations on one credential for this page lifetime.
 let credential = fleetTarget.load()?.token
-fleetTarget.recover(form)
 window.addEventListener('storage', (event) => {
   if (fleetTarget.changed(event.key)) location.reload()
 })
@@ -48,6 +47,18 @@ function resume() {
   if (!navigator.onLine) return status('Offline')
   lifecycle.resume(!data)
 }
+function forgetPairing(card) {
+  button(card, 'Forget on this browser', () => {
+    if (
+      !window.confirm(
+        'Remove this pairing and its drafts from this browser? Host access and running work will continue.',
+      )
+    )
+      return
+    fleetTarget.forget(true)
+    pair()
+  })
+}
 function pair(renew = false) {
   fleetWorkbench.detachTerminal()
   fleetWorkbench.closePreview()
@@ -70,12 +81,6 @@ function pair(renew = false) {
     if (credential === fleetTarget.load()?.token) fleetTarget.forget()
     credential = null
   }
-  fleetHosts.label()
-  const target = fleetTarget.load()?.info.origin ?? location.origin
-  document.querySelector('#pair-command').textContent =
-    target === location.origin
-      ? 'fleet pair' + (location.protocol === 'https:' ? ' --origin ' + location.origin : '')
-      : 'fleet pair --page-origin ' + location.origin
   form.querySelector('h1').textContent = renew ? 'Update pairing' : 'Pair this device'
   form.querySelector('.cancel').hidden = !renew
   code.value = error.textContent = ''
@@ -105,15 +110,13 @@ form.onsubmit = async (event) => {
   error.textContent = ''
   try {
     const previous = fleetTarget.load()
-    const origin = previous?.info.origin ?? location.origin
     const version = fleetTarget.generation
-    const res = await fleetTarget.exchange(origin, code.value.trim(), previous)
+    const res = await fleetTarget.exchange(code.value.trim(), previous)
     if (version !== fleetTarget.generation) return
     if (res.status === 401) {
       if (credential && res.headers.get('X-Fleet-Device') === 'expired') {
         const pending = code.value
         pair()
-        if (origin !== location.origin) return fleetHosts.open(origin, pending)
         code.value = pending
         error.textContent = 'Previous access expired. Tap Connect to Fleet to pair again.'
         return
@@ -124,10 +127,8 @@ form.onsubmit = async (event) => {
     if (!res.ok) throw Error()
     const token = await res.text()
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error()
-    const entry = await fleetTarget.save(token, origin, previous)
-    fleetTarget.select(entry)
+    await fleetTarget.save(token, previous)
     credential = token
-    fleetHosts.label()
     code.value = ''
     form.hidden = true
     connect(true)
@@ -146,23 +147,6 @@ async function connect(navigation = false) {
   const active = new AbortController()
   lifecycle.begin(active)
   const saved = fleetTarget.load()
-  if (
-    saved &&
-    fleetTarget.suffix &&
-    tab !== 6 &&
-    tab !== 4 &&
-    saved.info.allow.some((c) => c === 'read' || c === 'chat')
-  ) {
-    try {
-      await fleetTarget.verify(saved, AbortSignal.any([active.signal, AbortSignal.timeout(8000)]))
-    } catch (error) {
-      if (lifecycle.current !== active) return
-      status(error.message === 'Target changed' ? 'Identity changed' : 'Unavailable')
-      if (!['Target changed', '401', '403'].includes(error.message)) lifecycle.schedule(active, 4000)
-      return
-    }
-    if (lifecycle.current !== active) return
-  }
   const dedicated = tab === 4 && saved?.info.features?.includes('terminals') && saved.info.allow.includes('terminal')
   if (saved && (dedicated || !saved.info.allow.some((c) => c === 'read' || c === 'chat'))) {
     try {
@@ -185,7 +169,7 @@ async function connect(navigation = false) {
       add(card, 'small', info.host + ' · ' + info.features.join(', '))
       add(card, 'p', info.allow.join(' · ') || 'Connected · status only')
       button(card, 'Update pairing', () => pair(true))
-      button(card, 'Forget on this browser', () => fleetHosts.forget(saved, true))
+      forgetPairing(card)
       if (info.allow.includes('terminal')) fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
     } catch (error) {
       if (lifecycle.current !== active) return
@@ -261,10 +245,7 @@ async function connect(navigation = false) {
         }
         if (!record.startsWith('data: ')) continue
         const frame = JSON.parse(record.slice(6))
-        if (saved && !fleetTarget.local()) {
-          if (frame.device !== saved.info.id) throw Error('Device changed')
-          frame.device = fleetTarget.device(saved.info)
-        }
+        if (saved && frame.device !== saved.info.id) throw Error('Device changed')
         data = frame
         fleetInbox.loadDrafts(data.device)
         syncHistory(data.snapshot.current)
@@ -987,7 +968,7 @@ function render({ position } = {}) {
     compose('create', {}, undefined, add(start, 'div', '', 'first-message'))
     return
   }
-  const heading = add(content, 'h1', ['Chats', 'Activity', 'More', 'Code', 'Terminal', 'Hosts'][tab])
+  const heading = add(content, 'h1', ['Chats', 'Activity', 'More', 'Code', 'Terminal', 'Host'][tab])
   if (tab === 4) return fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
   if (tab === 2) {
     const list = add(content, 'section', '', 'list')
@@ -1003,9 +984,9 @@ function render({ position } = {}) {
     if (data.allow.includes('terminal')) tool(4, 'Terminal', 'terminal', 'Open a shell on this host')
     tool(
       5,
-      'Hosts',
+      'Host',
       'device',
-      data.allow.includes('maintain') ? 'Updates, restart and device access' : 'Connections and device access',
+      data.allow.includes('maintain') ? 'Updates, restart and device access' : 'Connection and device access',
     )
     return
   }
@@ -1030,18 +1011,19 @@ function render({ position } = {}) {
     const home = add(content, 'div', '', 'workbench')
     const connectionCard = add(home, 'section', '', 'device')
     add(connectionCard, 'strong', 'Connection')
+    add(connectionCard, 'small', location.origin)
     add(connectionCard, 'p', '', 'connection-info')
     showConnection()
     if (data.allow.includes('maintain')) hostCard(add(home, 'section', 'Loading host…', 'device'))
-    fleetWorkbench.hostDirectory(home)
+    fleetWorkbench.worktrees(home)
     fleetWorkbench.previews(home)
     if (data.allow.includes('agents')) fleetWorkbench.agentCard(home)
     const card = add(home, 'section', '', 'device')
     icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
     add(card, 'p', 'Use a new code from your host to replace access for this browser.')
-    fleetTarget.recover(card)
-    if (fleetTarget.local()) void fleetInbox.pushControl(card)
+    void fleetInbox.pushControl(card)
     button(card, 'Update pairing', () => pair(true))
+    forgetPairing(card)
     add(card, 'p', 'To disconnect this browser, run this command on the host.')
     add(card, 'code', 'fleet pair revoke ' + fleetTarget.load().info.id)
     return
@@ -1844,7 +1826,6 @@ function compose(action, target, gate, starter) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    fleetHosts.close()
     fleetWorkbench.detachTerminal()
     viewVersion++
     rememberPosition()
@@ -1877,46 +1858,15 @@ window.addEventListener('offline', () => {
 window.addEventListener('online', resume)
 // Require a tap before exchanging or replacing a credential, even on a scanned link.
 function scanInvitation() {
-  const link = /^#pair=([A-Za-z0-9_-]{16})&target=([^&]+)$/.exec(location.hash)
-  if (link && fleetTarget.suffix) {
-    history.replaceState(null, '', '/')
-    try {
-      const target = decodeURIComponent(link[2])
-      if (fleetTarget.accepts(target)) {
-        fleetHosts.open(target, link[1])
-        return false
-      }
-    } catch {}
-    notify('Invalid pairing address.')
-    return false
-  }
   const invitation = fleetInvitation(location.protocol, location.hash)
   if (invitation === undefined) return false
   history.replaceState(null, '', '/')
-  if (fleetTarget.suffix && credential && !fleetTarget.local()) {
-    fleetHosts.open(location.origin, invitation)
-    return false
-  }
   pair(!!credential)
   if (invitation) code.value = invitation
   else error.textContent = 'Invalid pairing link. Scan a new code.'
   return true
 }
 window.addEventListener('hashchange', scanInvitation)
-function switchHost(entry) {
-  if (tab === 3 && fleetTarget.load()?.token === credential) {
-    const { codeRun, codeMember } = history.state ?? {}
-    fleetTarget.remember('selection', { page: tab, codeRun, codeMember })
-  }
-  pair(true)
-  fleetTarget.select(entry)
-  credential = entry.token
-  submittingFirst = sendingChat = undefined
-  listOffset = 0
-  form.hidden = true
-  fleetHosts.label()
-  restoreView()
-}
 function restoreView() {
   const saved = credential && fleetTarget.recall('selection')
   if (!fleetTarget.owns(history.state)) history.replaceState(null, '')
@@ -1935,7 +1885,6 @@ function restoreView() {
   else connect(true)
 }
 
-fleetHosts.mount(switchHost)
 if (!scanInvitation()) restoreView()
 
 async function hostCard(card, retries = 4) {

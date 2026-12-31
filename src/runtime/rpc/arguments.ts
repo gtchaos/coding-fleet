@@ -43,7 +43,7 @@ export type ConversationArgs =
   | { op: 'stop'; conversation: string; attempt: string }
   | ({ op: 'answer' } & PermissionAnswer & Bound)
 
-type Device = { device: string; origin: string; page?: string; revision?: number }
+type Device = { device: string; origin: string; revision?: number }
 export type Inspection =
   | { op: 'list' | 'status' | 'history' | 'session' | 'brief' | 'diff' | 'report'; dir?: string }
   | { op: 'locate'; cmd: string; chatFirst?: boolean; resume?: string }

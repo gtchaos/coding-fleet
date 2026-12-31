@@ -29,7 +29,7 @@ Each word has one meaning in code, messages and documentation. Use these words f
 
 | Word | Meaning | Defined in |
 | --- | --- | --- |
-| Workspace | The folder Fleet was opened in: a Git repository or a plain folder. Its Runs are listed together. | [`workspace.ts`](../src/store/workspace.ts) |
+| Workspace | The current Git worktree root or, outside Git, the folder opened in Fleet. It scopes Conversations and Runs. Opening a folder requires no setup. | [`workspace.ts`](../src/store/workspace.ts) |
 | Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/runtime/orchestration/workers.ts) |
 | Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
@@ -69,6 +69,6 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | Grant | The Device's authority for a Host, workspace and origin, with capabilities, revision and expiry. |
 | Fleet Server | The optional network entry point on a Host. It serves Web, handles pairing and calls Runtime. |
 | Terminal Daemon | A detached process owned by Runtime that manages independent shells and native panes for one user profile. |
-| PTY session | A live pseudoterminal, its child process and screen state. Independent shells need no Run or native Agent Session. |
+| PTY session | A live pseudoterminal, its child process and screen state. A shell can start in a workspace without a Run or native Agent Session. A remote shell also belongs to the Device grant that created it. |
 | Native pane | An interactive native CLI in a PTY. Its reservation outlives the viewer and binds the child to its checkout, tool and any managed attempt. |
 | Attachment | A viewer's temporary connection to a PTY session. Releasing it leaves the child running. |
