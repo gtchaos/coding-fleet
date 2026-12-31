@@ -104,6 +104,7 @@ export async function serve(idleMs = 60000) {
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
+  let idleExpired = false
   let stopping = false
   let drained = false
   let terminalWrites = 0
@@ -112,12 +113,21 @@ export async function serve(idleMs = 60000) {
     close()
     process.exit(0)
   }
+  function resetIdleTimer() {
+    clearTimeout(idle)
+    idle = undefined
+    idleExpired = false
+  }
   function schedule() {
     if (clients.size !== polling.size || stopping || idle) return
+    // A socket accepted just before expiry may still be sending its first frame.
+    // Once classified, only an active request can reset the idle interval.
+    if (idleExpired && !holding() && !scheduled() && !inFlight) return stop()
+    idleExpired = false
     idle = setTimeout(() => {
       idle = undefined
-      if (holding() || scheduled() || inFlight || clients.size !== polling.size) schedule()
-      else stop()
+      idleExpired = true
+      schedule()
     }, idleMs)
   }
   function stop() {
@@ -158,6 +168,7 @@ export async function serve(idleMs = 60000) {
         try {
           usesStore = true
           useAgents(peer)
+          resetIdleTimer()
           // Release the dashboard lease before the socket acknowledges EOF.
           // The client may request exclusive agent access before 'close' runs.
           peer.once('end', () => {
@@ -210,9 +221,9 @@ export async function serve(idleMs = 60000) {
         if (poll) {
           polling.add(peer)
           schedule()
+          if (stopping) return
         } else {
-          clearTimeout(idle)
-          idle = undefined
+          resetIdleTimer()
         }
         const agent = needsAgents(parsed.request)
         if (agent) useAgents(peer)
