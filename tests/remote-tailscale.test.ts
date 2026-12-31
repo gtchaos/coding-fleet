@@ -5,6 +5,8 @@ import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import test, { type TestContext } from 'node:test'
+import { alive } from '../src/agents/agents.ts'
+import { terminal } from '../src/runtime/terminal/service.ts'
 import { renderUnicodeCompact } from 'uqr'
 import { cli, openScreen, repo, until } from './helpers.ts'
 
@@ -318,22 +320,33 @@ test('A trusted page is bound to its invitation and grant, independently of list
   assert.equal((await call('/runs', a, undefined, { 'x-fleet-host': 'other' })).status, 403)
   const shell = JSON.parse((await call('/terminals', a, { requestId: crypto.randomUUID() })).body)
   assert.equal(shell.status, 'ready')
-  await stop()
-  const privateOnly = await start()
-  assert.equal((await call('/descriptor', a)).status, 403)
-  assert.notEqual(r.invoke('pair', '--page-origin', a).status, 0)
-  assert.ok(r.invoke('pair', 'devices').stdout.includes(descriptor.id))
-  await privateOnly()
-  const restored = await start(a)
-  assert.deepEqual(JSON.parse((await call('/descriptor', a)).body), descriptor)
-  const [same] = JSON.parse((await call('/terminals', a)).body).items
-  assert.equal(same.pid, shell.pid)
-  assert.equal(same.daemonEpoch, shell.daemonEpoch)
-  assert.equal(same.terminalId, shell.terminalId)
-  const path = '/terminals/' + same.terminalId
-  const writer = JSON.parse((await call(path + '/attach', a, { daemonEpoch: same.daemonEpoch })).body)
-  assert.equal(writer.status, 'attached')
-  assert.equal(r.invoke('pair', 'revoke', descriptor.id).status, 0)
-  assert.equal((await call('/terminals', a)).status, 401)
-  await restored()
+  try {
+    assert.ok(Number.isSafeInteger(shell.pid) && shell.pid > 0 && alive(shell.pid))
+    await stop()
+    const privateOnly = await start()
+    assert.equal((await call('/descriptor', a)).status, 403)
+    assert.notEqual(r.invoke('pair', '--page-origin', a).status, 0)
+    assert.ok(r.invoke('pair', 'devices').stdout.includes(descriptor.id))
+    await privateOnly()
+    const restored = await start(a)
+    assert.deepEqual(JSON.parse((await call('/descriptor', a)).body), descriptor)
+    const [same] = JSON.parse((await call('/terminals', a)).body).items
+    assert.equal(same.pid, shell.pid)
+    assert.equal(same.daemonEpoch, shell.daemonEpoch)
+    assert.equal(same.terminalId, shell.terminalId)
+    const path = '/terminals/' + same.terminalId
+    const writer = JSON.parse((await call(path + '/attach', a, { daemonEpoch: same.daemonEpoch })).body)
+    assert.equal(writer.status, 'attached')
+    assert.equal(r.invoke('pair', 'revoke', descriptor.id).status, 0)
+    assert.equal((await call('/terminals', a)).status, 401)
+    await restored()
+    // Keep the revocation marker available until the detached Daemon observes it.
+    await until(() => !alive(shell.pid), 'revoked shell exit after Server shutdown', Boolean, 7000)
+  } finally {
+    if (alive(shell.pid)) {
+      await terminal(r.cwd, { op: 'stop', terminalId: shell.terminalId, daemonEpoch: shell.daemonEpoch }, r.env).catch(
+        () => {},
+      )
+    }
+  }
 })
