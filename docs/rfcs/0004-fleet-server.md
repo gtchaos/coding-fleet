@@ -295,6 +295,10 @@ Each PTY gets a new opaque ID. The Daemon binds its kind, verified directory ide
 
 A fatal Daemon failure can affect all PTYs in the profile. Isolate parser errors and schedule output fairly. Bound each PTY's scrollback bytes and queued I/O, each client's subscriptions and the profile's aggregate memory. Declare and test the limits before P2. Evict oldest scrollback, coalesce superseded screen frames and reject excess input before accepting it. Never silently drop an accepted input or let one noisy PTY starve siblings.
 
+### Idle shell screens
+
+After 60 seconds of inactivity on a detached independent shell, compress the quiescent screen cell arrays in memory. Keep the parser and its cursor, attributes and incomplete control sequences live. Restore cells before parsing new output, resizing or drawing. Skip compaction when the pinned xterm representation is unavailable or compression saves no space. Never persist terminal data, replay child output or signal a process for inactivity.
+
 ### Directory lifetime
 
 Check the launch directory and user home by directory identity. Track the profile directory only once it exists. Check asynchronously every 30 seconds and require at least five minutes of confirmed absence before stopping an independent shell. A restored directory or inconclusive I/O error resets its timer. Missing Device files, idle shells, disconnected viewers and a changed working directory inside the shell have no effect. Use the existing PTY stop and exit callbacks. Never kill by a stored PID. Native agents retain the ownership and reconciliation rules in §7.

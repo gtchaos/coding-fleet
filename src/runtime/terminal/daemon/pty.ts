@@ -5,6 +5,7 @@ import type { Launch } from '../protocol.ts'
 import { need } from '../../../governance/git.ts'
 import fs from 'node:fs'
 
+import { compactCells } from './cells.ts'
 import { directory } from '../directory.ts'
 export function launchShell({ cwd, directory: identity, shell, env }: Launch) {
   const pty = loadPty()
@@ -29,7 +30,7 @@ export function canWrite(child: IPty, bytes: number) {
 
 // Independent shells only need the latest viewport. Keep no scrollback.
 // Pause each source while its chunk is being parsed to bound the xterm queue.
-export function viewport(child: IPty, failed: () => void) {
+export function viewport(child: IPty, failed: () => void, now = () => performance.now()) {
   const term = new headless.Terminal({
     allowProposedApi: true,
     cols: child.cols,
@@ -38,7 +39,15 @@ export function viewport(child: IPty, failed: () => void) {
     logLevel: 'off',
   })
   let revision = 0,
-    closed = false
+    closed = false,
+    pending = 0,
+    active = now()
+  let packed: ReturnType<typeof compactCells>
+  function wake() {
+    active = now()
+    packed?.restore()
+    packed = undefined
+  }
   const write = (data: string) => {
     if (closed || !canWrite(child, Buffer.byteLength(data))) return false
     child.write(data)
@@ -53,6 +62,7 @@ export function viewport(child: IPty, failed: () => void) {
   })
   child.onExit(() => {
     closed = true
+    packed = undefined
     term.dispose()
   })
   child.onData((data) => {
@@ -60,7 +70,11 @@ export function viewport(child: IPty, failed: () => void) {
     try {
       child.pause()
       if (Buffer.byteLength(data) > 256 * 1024) return failed()
+      wake()
+      pending++
       term.write(data, () => {
+        pending--
+        active = now()
         if (closed) return
         revision++
         try {
@@ -75,16 +89,29 @@ export function viewport(child: IPty, failed: () => void) {
   })
   return {
     write,
+    compact() {
+      if (closed || pending || packed || now() - active < 60_000) return 0
+      active = now()
+      try {
+        packed = compactCells(term)
+        return packed?.saved ?? 0
+      } catch {
+        // A failed optimization must not end an otherwise healthy PTY.
+        return 0
+      }
+    },
     resize(cols: number, rows: number) {
       need(
         Number.isSafeInteger(cols) && cols >= 2 && cols <= 160 && Number.isSafeInteger(rows) && rows > 0 && rows <= 60,
         'Invalid terminal size',
       )
+      wake()
       child.resize(cols, rows)
       term.resize(cols, rows)
       revision++
     },
     snapshot() {
+      wake()
       const buffer = term.buffer.active
       const cell = buffer.getNullCell()
       const lines = Array.from({ length: term.rows }, (_, y) => {
