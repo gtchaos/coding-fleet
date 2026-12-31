@@ -111,8 +111,10 @@ export async function nativeEpoch() {
 }
 export async function callNative(native: NativeRequest) {
   const dir = terminalDirectory()
-  function send() {
+  async function send(): Promise<NativeReply> {
     const owner = discover(dir)
+    // Only a verified and durably settled exit can outlive its receipt.
+    if (native.op === 'settled' && owner?.epoch !== native.daemonEpoch) return { status: 'unknown' }
     need(owner && owner.epoch === native.daemonEpoch, 'Native terminal owner unavailable')
     return exchange(owner, { native })
   }

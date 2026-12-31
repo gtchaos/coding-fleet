@@ -2,7 +2,7 @@ import { stdout } from 'node:process'
 import { HStack } from '@earendil-works/pi-tui'
 import type { Run, Fields } from '../types.ts'
 import { nativeSession } from '../agents/agents.ts'
-import { connectTerminal, existingTerminal } from '../terminal/host.ts'
+import { connectTerminal, listPanes } from '../runtime/rpc/client.ts'
 import { panel, type Parts } from './chat.ts'
 import { channel } from './thread.ts'
 import { paint } from './theme.ts'
@@ -16,7 +16,6 @@ interface TerminalTarget {
 interface Workspace {
   root: string
   tools: () => string[]
-  forks: () => string[]
   state: () => { dir: string; snapshot: Run; tasks: Fields[]; index: number; chat: string }
   size: () => [number, number]
   notify: (message: unknown) => void
@@ -33,37 +32,28 @@ export function terminalPanes(ui: Workspace) {
   const pane = () => terminals.get(native)
   const standalone = (key: string) => key.startsWith('@') && !key.startsWith('@fork:')
   const localPanes = () => [...terminals.keys()].filter((key) => key.startsWith('@'))
-  function otherPanes() {
-    const found = new Map<string, string>()
-    if (process.env.FLEET_ROLE) return found
-    const { dir } = ui.state()
-    const names = ui.tools()
-    if (dir) names.push(...ui.forks())
-    for (const tool of names) {
-      if (terminals.has('@' + tool)) continue
-      try {
-        const address = existingTerminal(localTarget(tool))
-        if (address) found.set('@' + tool, address)
-      } catch (e) {
-        ui.notify(e)
-        break
-      }
-    }
-    return found
-  }
-  // Discover on demand. Opening a fresh chat never claims a background terminal.
   let availablePanes = new Map<string, string>()
+  let discovery = 0
+  async function discover() {
+    if (process.env.FLEET_ROLE || process.env.FLEET_TURN) return
+    const id = ++discovery
+    const { dir } = ui.state()
+    const list = await listPanes(ui.root, dir)
+    if (id !== discovery || dir !== ui.state().dir) return
+    const tools = ui.tools()
+    availablePanes = new Map(
+      list
+        .filter((item) => item.name.startsWith('fork:') || tools.includes(item.name))
+        .map((item) => ['@' + item.name, item.id]),
+    )
+    ui.redraw()
+  }
   const workerSession = (row: Fields) => (row.type ? nativeSession(row.tool, row.transport) : undefined)
   const workerTarget = (row: Fields) => ({ cwd: ui.state().dir, name: row.task, attempt: row.attempt })
   function workerPane(row: Fields) {
     if (!row.interactive || !workerSession(row) || !row.attempt) return
     const owner = ui.state().snapshot.tasks.find((t) => t.id === row.task)?.attachment
-    if (!owner) return
-    try {
-      return existingTerminal(workerTarget(row), owner.pid)
-    } catch (e) {
-      ui.notify(e)
-    }
+    if (owner?.kind === 'pane' && owner.attempt === row.attempt) return owner.binding.reservationId
   }
   const localTarget = (name: string) => ({ cwd: name.startsWith('fork:') ? ui.state().dir : ui.root, name })
   function enterTerminal(tool?: string, expected?: string, attempt?: string) {
@@ -101,6 +91,8 @@ export function terminalPanes(ui: Workspace) {
     ui.refresh()
   }
   function detachWorkers() {
+    discovery++
+    availablePanes.clear()
     for (const [key, screen] of terminals)
       if (!standalone(key)) {
         screen.detach()
@@ -152,7 +144,12 @@ export function terminalPanes(ui: Workspace) {
           },
         })
     }
-    for (const [key, address] of otherPanes()) {
+    return targets
+  }
+  function detachedTargets() {
+    const targets: TerminalTarget[] = []
+    for (const [key, address] of availablePanes) {
+      if (terminals.has(key)) continue
       targets.push({
         label: key,
         description: key.startsWith('@fork:') ? 'Isolated fork · reconnect' : 'Native CLI · reconnect',
@@ -198,6 +195,7 @@ export function terminalPanes(ui: Workspace) {
   return {
     layout,
     targets,
+    detachedTargets,
     detachWorkers,
     local: localPanes,
     workerAddress: workerPane,
@@ -215,9 +213,7 @@ export function terminalPanes(ui: Workspace) {
     blur() {
       native = ''
     },
-    discover() {
-      availablePanes = otherPanes()
-    },
+    discover,
     address: (key: string) => availablePanes.get(key),
     standalone: () => localPanes().filter(standalone),
     workers: () => [...terminals].filter(([key]) => !standalone(key)).map(([, screen]) => '@' + screen.task),

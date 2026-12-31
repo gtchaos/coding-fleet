@@ -118,6 +118,13 @@ export type OperationPayload = {
 }[keyof OperationArgs]
 export type Operation = { dir: string; name?: string; sub?: string } & OperationPayload
 export type OperationRequest = Operation & { method: 'operation'; cwd: string; env: NodeJS.ProcessEnv }
+export interface PaneStreamRequest {
+  method: 'paneStream'
+  target: import('../orchestration/panes.ts').PaneTarget
+  expected?: string
+  size: import('../terminal/native.ts').PaneSize
+  env: NodeJS.ProcessEnv
+}
 export type SessionRequest = { runId?: string; dir: string; env: NodeJS.ProcessEnv } & (
   | { method: 'leaderStream' }
   | { method: 'attachSession'; name: string; attempt?: string | null }
@@ -134,7 +141,7 @@ export type ConversationStreamRequest = {
   turn?: string
 }
 export type HostRequest = { runId?: string } & (
-  | { method: 'terminal'; dir: string; env: NodeJS.ProcessEnv; name: string; attempt?: string }
+  | { method: 'paneList'; root: string; dir: string; env: NodeJS.ProcessEnv }
   | OperationRequest
   | { method: 'prMonitor'; dir: string; pid: number; action: FollowAction }
   | {

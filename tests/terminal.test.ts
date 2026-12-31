@@ -2576,7 +2576,9 @@ test('a Claude worker keeps its exclusive PTY across quit, reconnect and abrupt 
   s.type('q')
   assert.equal(await s.exited, 0)
   const owner = r.call('history').tasks[1].attachment
-  assert.ok(owner?.pid)
+  assert.equal(owner?.kind, 'pane')
+  assert.ok(owner?.binding.reservationId)
+  assert.equal(String(owner?.child.pid), String(pid))
   assert.match(r.fail('dispatch', 'api').message, /already attached/)
   assert.match(r.fail('finish', 'api').message, /already attached/)
   assert.match(r.fail('attach', 'api').message, /already attached/)

@@ -1235,3 +1235,71 @@ test('passive Device previews never start Runtime, acquire agent access or postp
     release()
   }
 })
+
+test('a native stream detaches during resize and reopens the exact reservation after Runtime retirement', {
+  timeout: 20000,
+}, async (t) => {
+  const { testFolder } = await import('./helpers.ts')
+  const { sessionChannel } = await import('../src/runtime/rpc/session.ts')
+  const { cwd, env, stub } = testFolder(t)
+  const ws = workspace(cwd)
+  const { socket } = endpoint()
+  stub(
+    'codex',
+    `
+ const fs=require('fs')
+ fs.appendFileSync('starts',process.pid+'\\n')
+ process.stdout.write('running '+process.pid+'\\r\\n')
+ process.stdin.setRawMode(true)
+ process.stdin.on('data',chunk=>process.stdout.write(chunk))
+ `,
+  )
+  const target = { cwd, name: 'codex' }
+  const list = async () =>
+    (await callRuntime({ method: 'paneList', root: cwd, dir: '', env })).value as { name: string; id: string }[]
+  function connect(expected?: string) {
+    const frames: string[] = []
+    const stream = sessionChannel({ method: 'paneStream', target, env, expected, size: [80, 20, true] }, (event) => {
+      assert.equal(event.controllerId, undefined)
+      assert.equal(event.daemonEpoch, undefined)
+      frames.push(event.closed ?? event.lines.join('\n'))
+    })
+    t.after(() => stream.detach())
+    return { stream, frames }
+  }
+  const first = connect()
+  await until(() => first.frames.some((row) => row.includes('running ')), 'native startup')
+  const pid = fs.readFileSync(path.join(cwd, 'starts'), 'utf8').trim()
+  const [item] = await list()
+  assert.equal(fs.existsSync(databaseFile()), false)
+  assert.equal(item.name, 'codex')
+  for (const input of ['x', 'x', 'y']) first.stream.send(JSON.stringify({ input }))
+  await until(() => first.frames.some((row) => row.includes('xxy')), 'ordered keys')
+  first.stream.send(JSON.stringify({ size: [92, 17, true] }))
+  first.stream.detach()
+  await first.stream.done
+  const status = async () =>
+    (await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })).value as {
+      busy: boolean
+      instance: string
+    }
+  for (let i = 0; i < 100 && (await status()).busy; i++) await delay(20)
+  const previous = await status()
+  assert.equal(previous.busy, false)
+  const retired = await callRuntime({ method: 'restartIdle', workspace: ws, args: { instance: previous.instance } })
+  assert.equal((retired.value as { retiring: boolean }).retiring, true)
+  await until(() => !fs.existsSync(socket), 'Runtime exit')
+  assert.deepEqual(await list(), [item])
+  assert.notEqual((await status()).instance, previous.instance)
+  const next = connect(item.id)
+  await until(
+    () => next.frames.some((row) => row.includes('running ' + pid) && row.includes('xxy')),
+    'same native screen',
+  )
+  next.stream.send(JSON.stringify({ stop: true }))
+  await next.stream.done
+  assert.match(next.frames.at(-1)!, /native terminal closed/)
+  assert.deepEqual(await list(), [])
+  await assert.rejects(connect(item.id).stream.done, /already closed/)
+  assert.equal(fs.readFileSync(path.join(cwd, 'starts'), 'utf8'), pid + '\n')
+})

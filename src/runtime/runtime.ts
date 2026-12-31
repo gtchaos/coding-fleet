@@ -16,7 +16,7 @@ import { holding, onJobsIdle, scheduled } from './jobs/hold.ts'
 // Classify before taking agent access. A passive query or shell has no
 // native assignment. Unknown operations keep the conservative default.
 function needsAgents(request: RpcRequest) {
-  if (request.method === 'shell') return false
+  if (request.method === 'shell' || request.method === 'paneList') return false
   if (request.method === 'operation' && request.op === 'remoteProjects') return false
   if (request.method === 'inspect' && request.args.op === 'observe') return false
   if (request.method === 'conversation' && request.args.op === 'device')
@@ -84,6 +84,23 @@ export async function serve(idleMs = 60000) {
     reserveAgents()
     users.add(peer)
   }
+  // An unwatched child can exit after the viewer or its Runtime left.
+  // A missing receipt keeps the claim. Never launch work from a sweep.
+  let sweeping: Promise<void> | undefined
+  function reconcile() {
+    return (sweeping ??= (async () => {
+      const { paneOwners } = await import('./agent-session/owners.ts')
+      const owners = paneOwners()
+      if (!owners.length) return
+      const { reconcilePanes } = await import('./orchestration/panes.ts')
+      await reconcilePanes(owners)
+    })().finally(() => {
+      sweeping = undefined
+    }))
+  }
+  setInterval(() => {
+    if (!stopping && usesStore) void reconcile().catch(() => {})
+  }, 1500).unref()
   const clients = new Set<Socket>()
   const shutdown = new AbortController()
   let idle: NodeJS.Timeout | undefined
@@ -200,8 +217,12 @@ export async function serve(idleMs = 60000) {
         const agent = needsAgents(parsed.request)
         if (agent) useAgents(peer)
         const watchesConversation = parsed.request.method === 'conversationStream'
+        const pane = parsed.request.method === 'paneStream'
         const streaming =
-          watchesConversation || parsed.request.method === 'leaderStream' || parsed.request.method === 'attachSession'
+          pane ||
+          watchesConversation ||
+          parsed.request.method === 'leaderStream' ||
+          parsed.request.method === 'attachSession'
         peer.setTimeout(streaming ? 0 : requestTimeout(parsed.request))
         const disconnected = new AbortController()
         peer.once('close', () => disconnected.abort())
@@ -209,6 +230,11 @@ export async function serve(idleMs = 60000) {
         const signal = AbortSignal.any([shutdown.signal, disconnected.signal])
         // A dashboard lease needs only the listener. Load the relevant handler on the first request.
         const invoke = async () => {
+          if (agent || parsed.request.method === 'paneList') await reconcile()
+          if (pane) {
+            const { servePane } = await import('./rpc/methods/pane.ts')
+            return servePane(parsed.request, peer, id, signal)
+          }
           if (watchesConversation) {
             const { serveConversation } = await import('./rpc/methods/conversation.ts')
             signal.throwIfAborted()

@@ -218,7 +218,6 @@ export interface Task {
         attempt: string
         writer: string
         child?: import('./runtime/terminal/native.ts').ChildEvidence
-        pid?: never
       }
   // What it waits for.
   gate?: string

@@ -36,7 +36,10 @@ export function navigation(ui: DashboardState, { side, panes, refresh }: Deps) {
   let browsedFrom: { task: string; chat: string } | undefined
   let sidebarPinned: boolean | undefined
   function focusSidebar(row: Fields, pending = false) {
-    panes.discover()
+    void panes.discover().catch((e) => {
+      ui.notice = clean(e)
+      refresh()
+    })
     if (!side.focused && ui.chat) browsedFrom = { task: ui.row.task, chat: ui.chat }
     side.focus(row, pending)
     preview()

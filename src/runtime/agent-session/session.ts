@@ -45,13 +45,13 @@ function resumes(args: string[], words: string[], id: string) {
 // External CLIs need not honor Fleet locks, so this is a best effort: running CLIs that resume the session,
 // and optional native activity reports. A session a CLI switches to from inside its own interface cannot be
 // seen. The command line is never logged.
-function checkExternal(agent: Route, root: string, id: string) {
+function checkExternal(agent: Route, root: string, id: string, env = process.env) {
   const { tool } = agent,
     session = nativeSession(tool, agent.transport)
   if (!session) return
   const conflict = 'Session active outside Fleet. Close the other session before resuming.'
   if (session.active) {
-    const binary = discover()[tool]
+    const binary = discover(env)[tool]
     need(binary && binary === agent.binary, 'CLI unavailable or changed')
     need(!session.active(binary, root, id), conflict)
   }
@@ -133,7 +133,7 @@ export function claimSession(
   const root = sessionStorage(agent.tool, env)
   const writer = claimWriter(dir, name, JSON.stringify([agent.tool, root, id]), live, pane)
   try {
-    if (!fresh) checkExternal(agent, root, id)
+    if (!fresh) checkExternal(agent, root, id, env)
     return writer
   } catch (e) {
     writer.release()
