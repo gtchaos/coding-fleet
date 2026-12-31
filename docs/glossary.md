@@ -35,17 +35,17 @@ Each word has one meaning in code, messages and documentation. Use these words f
 
 ## Proposed terms in [RFC 0006](rfcs/0006-workspaces.md)
 
-At P2 replace the current Workspace definition with the proposed one, scope Run names to the workspace and update pairing, shell and Agent policy wording to use **workspace root**. Keep **binding** for Bots and Conversation recipients.
+At RFC 0006 P2 replace the current Workspace definition with the proposed one, scope Run names to the workspace and update pairing, shell and Agent policy wording to use **workspace root**. Keep **binding** for Bots and Conversation recipients.
 
 | Word | Proposed meaning |
 | --- | --- |
 | Project | An optional, named collection of repositories and folders with defaults for creating workspaces on a Host. |
 | Project source | A Git repository or plain folder. Use `ProjectSource` in code and **Repositories and folders** in the interface. A source may stay ungrouped. |
 | Workspace | A working environment with a stable ID on one Host. It can include several roots. |
-| Workspace root | One directory association in a workspace. Each active workspace has one primary root. A retired root preserves only local history and may have incomplete directory evidence. |
+| Workspace root | One directory association in a workspace. Each active workspace has one primary root. An imported root waits for local verification before use. A retired root preserves local history only. |
 | Shared folder | A reference to an existing folder root. All linked workspaces see edits to the same files. Sharing grants no access to that folder's conversations or terminals. |
 | Agent | A configured native tool and route. Several Sessions can use the same Agent concurrently. |
-| Run origin | The exact workspace and starting root, fixed before setup. Short names are local to that workspace. Each participating repository has its own base and delivery evidence. |
+| Run origin | The exact workspace and starting root, fixed before setup. Short names are local to that workspace. Managed agents use the global Run ID. Each participating repository has its own base and delivery evidence. |
 
 ## Proposed term in [RFC 0007](rfcs/0007-workspace-cleanup.md)
 

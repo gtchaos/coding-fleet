@@ -60,6 +60,6 @@ Deliver each step separately. Use a numbered Store upgrade for new tables. Do no
 
 | Step | Deliverable | Exit criteria |
 | --- | --- | --- |
-| P0 | Cleanup preview | Use real worktrees and a controlled clock. Cover every target class, pins, ignored secrets, squash with and without proof, idle thresholds and unavailable owners. Prove preview makes no changes. |
-| P1 | Single-checkout removal | Race preview with an edit, path reuse, new claim, restore and shell launch before first save. Reattach a detached idle shell from another Device. Interrupt removal on both sides of the Git call. Verify sibling checkouts, branches, history and evidence survive. |
-| P2 | Scheduled cleanup | Verify opt-in, project restrictions, regrouping, disable during a scan, concurrent Jobs, bounded restart, manual run and restored snapshots. Show a clean eligible checkout is actually reclaimed. Prove stale or missing authority cannot remove anything. |
+| C0 | Cleanup preview | Use real worktrees and a controlled clock. Cover every target class, pins, ignored secrets, squash with and without proof, idle thresholds and unavailable owners. Prove preview makes no changes. |
+| C1 | Single-checkout removal | Race preview with an edit, path reuse, new claim, restore and shell launch before first save. Reattach a detached idle shell from another Device. Interrupt removal on both sides of the Git call. Verify sibling checkouts, branches, history and evidence survive. |
+| C2 | Scheduled cleanup | Verify opt-in, project restrictions, regrouping, disable during a scan, concurrent Jobs, bounded restart, manual run and restored snapshots. Show a clean eligible checkout is actually reclaimed. Prove stale or missing authority cannot remove anything. |

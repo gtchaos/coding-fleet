@@ -15,8 +15,8 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 
 | Document | Scope |
 | --- | --- |
-| [0006 · Projects, workspaces and agent sessions](0006-workspaces.md) | Workspace roots, multi-repository Runs, navigation, ownership upgrade and Device isolation through P4. |
-| [0007 · Temporary checkout cleanup](0007-workspace-cleanup.md) | Preview, single-checkout removal and optional scheduling. No automatic deletion follows from accepting RFC 0006. |
+| [0006 · Projects, workspaces and agent sessions](0006-workspaces.md) | Workspace roots, multi-repository Runs, local upgrade verification and Device grant continuity through P4. |
+| [0007 · Temporary checkout cleanup](0007-workspace-cleanup.md) | C0–C2 cover preview, single-checkout removal and optional scheduling. No automatic deletion follows from accepting RFC 0006. |
 
 ## Implementation status
 
