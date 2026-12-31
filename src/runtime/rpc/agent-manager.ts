@@ -43,13 +43,14 @@ export function agentManager(commands: AgentCommand[] = []) {
       if (busy) return { agents: [], busy, result, revision }
       reading++
       try {
-        const usage = callRuntime({ method: 'usage', workspace: ws, args: { scope: 'global' } })
-          .then((r) => r.value as ReturnType<typeof workspaceUsage>)
-          .catch(() => undefined)
+        // A denied listing must not leave a usage scan holding Runtime
+        // busy after the caller has already received the rejection.
         const agentsInfo = (await deviceOperation({ op: 'remoteAgents', args: { ws, ...access } })) as Awaited<
           ReturnType<typeof agentInfo>
         >
-        const totals = await usage
+        const totals = await callRuntime({ method: 'usage', workspace: ws, args: { scope: 'global' } })
+          .then((r) => r.value as ReturnType<typeof workspaceUsage>)
+          .catch(() => undefined)
         const agents = agentsInfo.map(({ tool, vendor, auth, version }) => {
           const report = totals?.reports?.filter((r) => r.agent === tool).sort((a, b) => b.time - a.time)[0]
           const tokens = totals?.samples.filter((r) => r.agent === tool).reduce((n, s) => n + s.tokens, 0)
