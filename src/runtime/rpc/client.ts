@@ -265,6 +265,7 @@ export { drainTerminals, fenceTerminalSwitch } from '../terminal/maintenance.ts'
 export { protocolVersion as terminalProtocol } from '../terminal/protocol.ts'
 export { agentManager, type AgentCommand } from './agent-manager.ts'
 
+export { ptyStatus } from '../terminal/binding.ts'
 export { connectTerminal, listPanes } from './pane.ts'
 
 // Local CLI and TUI operations. Keep the dashboard's snapshot readers and

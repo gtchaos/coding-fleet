@@ -1,6 +1,6 @@
 import type { IPty } from '@lydell/node-pty'
 import headless from '@xterm/headless'
-import { loadPty } from '../../../terminal/pty.ts'
+import { loadPty } from '../binding.ts'
 import type { Launch } from '../protocol.ts'
 import { need } from '../../../governance/git.ts'
 import fs from 'node:fs'

@@ -4,8 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { gitSupport, workspace, workspaceHead } from '../store/workspace.ts'
-import { callRuntime } from '../runtime/rpc/client.ts'
-import { loadPty } from '../terminal/pty.ts'
+import { callRuntime, ptyStatus } from '../runtime/rpc/client.ts'
 import { githubStatus } from '../integrations/github.ts'
 import { authStatus } from './auth.ts'
 import os from 'node:os'
@@ -126,12 +125,7 @@ export async function doctor(repo: string, tool?: string) {
   const { value } = await callRuntime({ method: 'access', workspace: ws, args: { committed: mode === 'git' } })
   const { paths, local } = value as ReturnType<typeof workspaceAccess>
   const git = gitSupport(root)
-  let pty = 'ok'
-  try {
-    loadPty()
-  } catch (error) {
-    pty = (error as Error).message
-  }
+  const pty = ptyStatus()
   const sandbox = tools.codex
     ? new Promise<string>((resolve) => {
         execFile(tools.codex, sandboxArgs(paths), { ...sandboxOptions, cwd: root }, (err, out) =>
