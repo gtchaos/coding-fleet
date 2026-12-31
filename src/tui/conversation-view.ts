@@ -17,6 +17,7 @@ export function welcome(
   publish: string | undefined,
   access: string,
   installed: number,
+  preview = false,
 ): Block[] {
   const intro = agent
     ? 'Ask a question or describe a task.'
@@ -27,7 +28,12 @@ export function welcome(
     {
       id: 'welcome',
       head: 'Coding Fleet v' + version(),
-      body: [intro, access !== 'ok' && access + ' · /doctor', publish && 'PR publication enabled · ' + publish]
+      body: [
+        intro,
+        preview && 'Workspace upgrade preview · /doctor',
+        access !== 'ok' && access + ' · /doctor',
+        publish && 'PR publication enabled · ' + publish,
+      ]
         .filter(Boolean)
         .join('\n'),
     },

@@ -1,3 +1,4 @@
+import { workspaceUpgrade } from '../src/runtime/workspaces/preview.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -48,6 +49,11 @@ test('one native conversation edits two isolated repositories and keeps its laun
   const ws = workspace(r.cwd)
   const dir = selectRuns(ws).runDir('two')
   const saved = read(dir)
+  const report = (await workspaceUpgrade()).roots[0]
+  assert.equal(report.root, ws.root)
+  assert.equal(report.status, 'ready')
+  assert.equal(report.branches, 2)
+  assert.equal(report.checkouts, 2)
   assert.equal(saved.root, p.root)
   assert.equal(saved.project?.parent, fs.realpathSync(r.cwd))
   const priorPath = process.env.PATH

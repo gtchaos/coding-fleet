@@ -542,7 +542,15 @@ test('a populated v13 WAL upgrades once on concurrent first reads and matches a 
   ]
   function rows(db: DatabaseSync) {
     return [
-      ...tables.map((t) => db.prepare('SELECT * FROM ' + t).all()),
+      ...tables.map((t) =>
+        db
+          .prepare('SELECT * FROM ' + t)
+          .all()
+          .map(({ task_folder = null, ...row }) => {
+            assert.equal(task_folder, null)
+            return row
+          }),
+      ),
       db
         .prepare('SELECT id,sequence,request_id,attempt_id,run_id,body FROM conversation_items ORDER BY sequence')
         .all(),
@@ -568,7 +576,13 @@ test('a populated v13 WAL upgrades once on concurrent first reads and matches a 
       ],
       { env: { ...process.env, HOME: tmp } },
     )
-  for (const result of await Promise.all([open(), open()])) assert.equal(result.stdout.trim(), String(schemaVersion))
+  // The Run-source rebuild requires other readers to close. Competing openers
+  // can both defer, and the next isolated read completes the upgrade.
+  for (const result of await Promise.allSettled([open(), open()])) {
+    if (result.status === 'fulfilled') assert.equal(result.value.stdout.trim(), String(schemaVersion))
+    else assert.match(result.reason.stderr, /Close Fleet processes/)
+  }
+  assert.equal((await open()).stdout.trim(), String(schemaVersion))
   const fresh = new DatabaseSync(':memory:')
   try {
     fresh.exec(createTables)

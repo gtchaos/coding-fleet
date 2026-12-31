@@ -1,15 +1,19 @@
+import { projectedTask } from './sources.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { need } from '../../../governance/git.ts'
 import type { Attempt, Run } from '../../../types.ts'
 
 type RunMetadata = Omit<Run, 'name' | 'tasks' | 'mail' | 'updated' | 'startRequest'>
-export type RunHistoryRow = { id: string; metadata: string; history_count: number }
+export type RunHistoryRow = { id: string; metadata: string; history_count: number; task_folder: string | null }
 
 // The current attempt stays with the Run. Admission and backup checks need
 // its identity and live status without reading the leader's entire history.
 export function runMetadata(db: DatabaseSync, row: RunHistoryRow) {
   const state: RunMetadata = JSON.parse(row.metadata)
+  need(!Object.hasOwn(state, 'project'), 'Unexpected embedded Run project')
+  const task = projectedTask(db, row.id, state.root, row.task_folder)
+  if (task) Object.assign(state, task)
   const history = db.prepare('SELECT position,data FROM leader_history WHERE run_id=? ORDER BY position').all(row.id)
   need(
     history.length === row.history_count && history.every((entry, i) => entry.position === i),

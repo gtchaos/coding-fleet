@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Workspace upgrade preview.** Open `/doctor` or run `fleet doctor` to inspect saved work before workspace ownership changes. Finish pending decisions and queued work, restore missing mounts and check conflicting Git locations. Close older Fleet processes before the v18 Store upgrade. It preserves the original project folder and ordered task checkouts. Keep a backup with its matching build.
+- In the upcoming ownership update, Run names will be local to a workspace. Sibling checkouts will no longer share short names. Devices will keep their existing permissions and target. Git access will require a matching checkout before Fleet records new evidence. A phone cannot verify saved work for you. An incompatible Terminal Daemon may require finishing existing shells first.
+
 - **Terminal access now includes every independent shell in the workspace.** Review existing Device grants before upgrading. Revoke untrusted Devices and stop old shells and native panes using the build that owns them before switching Terminal Daemon protocols. Reconnect to workspace shells through [`/ps`](docs/guide.md#return-to-a-native-terminal) or another authorized Device. Disconnecting or revoking a Device leaves the shell running.
 
 - Native panes now share the Terminal Daemon with independent shells. Reopen a detached pane with `/ps` after a Runtime restart. Before upgrading, finish old panes with the Fleet version that owns them. The v15 Store upgrade waits for unresolved attachments to be released and keeps saved work in place.

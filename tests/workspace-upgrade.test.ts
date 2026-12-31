@@ -1,0 +1,221 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { scope, remoteDirectory } from '../src/devices/scope.ts'
+import { registry } from '../src/server/devices.ts'
+import { remoteCode } from '../src/runtime/orchestration/remote-code.ts'
+import { post } from '../src/runtime/orchestration/protocol.ts'
+import { cli, openScreen, typesKeys, testFolder, repo, pullRequest, emptyRun, workersPolicy } from './helpers.ts'
+import { update } from '../src/store/settings.ts'
+import { workspace } from '../src/store/workspace.ts'
+import { save, read, edit } from '../src/store/store.ts'
+import { directory } from '../src/store/db/runs/home.ts'
+import { query, transaction, databaseFile } from '../src/store/db/orchestration-connection.ts'
+import { application } from '../src/store/db/schema/upgrade.ts'
+import { version18 } from '../src/store/db/schema/018-run-sources.ts'
+import { snapshot, restore } from '../src/store/db/backups.ts'
+import { conversations } from '../src/store/db/conversations.ts'
+import { workspaceUpgrade } from '../src/runtime/workspaces/preview.ts'
+import { hasWorkspaceHistory } from '../src/store/db/workspaces/preview.ts'
+import { terminalDirectory } from '../src/runtime/terminal/endpoint.ts'
+import { upgradeLines } from '../src/tui/workspace-upgrade.ts'
+
+test('v17 project backfill rolls back malformed evidence, retries in order and round trips through restore', async (t) => {
+  const { cwd, tmp } = testFolder(t)
+  const ws = workspace(cwd)
+  const dir = path.join(ws.home, 'demo')
+  fs.mkdirSync(dir, { recursive: true })
+  const root = path.join(tmp, 'offline task')
+  const project = {
+    parent: ws.root,
+    branch: 'fleet/original',
+    identity: 'task',
+    members: ['web', 'api'].map((name) => ({
+      name,
+      base: (name === 'web' ? 'a' : 'b').repeat(40),
+      identity: 'id-' + name,
+      source: 'source-' + name,
+      checkout: '/git/' + name,
+    })),
+  }
+  const original = JSON.stringify({ root, project, base: '', audits: [], title: 'original' })
+  const file = databaseFile()
+  const db = new DatabaseSync(file)
+  fs.chmodSync(file, 0o600)
+  db.exec(version18.source)
+  db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=17; PRAGMA journal_mode=WAL')
+  const add = db.prepare("INSERT INTO runs(id,name,home,directory,updated_at,metadata) VALUES(?,?,?,?,'today',?)")
+  add.run('r', 'demo', ws.home, directory(dir), original)
+  add.run(
+    'bad',
+    'other',
+    ws.home,
+    'other',
+    JSON.stringify({ root, project: { ...project, unknown: 'cannot discard' } }),
+  )
+  db.close()
+  assert.throws(() => read(dir), /Cannot preserve Run sources/)
+  const repair = new DatabaseSync(file)
+  try {
+    assert.equal(repair.prepare('PRAGMA user_version').get()?.user_version, 17)
+    assert.equal(repair.prepare("SELECT metadata FROM runs WHERE id='r'").get()?.metadata, original)
+    assert.equal(repair.prepare("SELECT 1 FROM sqlite_schema WHERE name='run_sources'").get(), undefined)
+    repair.exec("DELETE FROM runs WHERE id='bad'")
+  } finally {
+    repair.close()
+  }
+  // A phone may be the first reader after the upgrade. This must not consume the local notice.
+  const origin = 'https://example.test'
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(scope(ws, origin), origin)
+  const device = devices.identify(devices.exchange(devices.invite(['projects', 'code']))!)
+  const input = { kind: 'summary', runId: 'r' }
+  assert.deepEqual(remoteCode({ origin, device, ws, input, action: 'repository' }), { members: ['web', 'api'] })
+  assert.equal(hasWorkspaceHistory(), true)
+  assert.equal((await workspaceUpgrade()).roots[0].status, 'missing')
+  const saved = read(dir)
+  assert.deepEqual(saved.project, project)
+  assert.equal(saved.root, root)
+  assert.equal(fs.existsSync(root), false)
+  const metadata = () =>
+    query((db) => JSON.parse(String(db.prepare("SELECT metadata FROM runs WHERE id='r'").get()?.metadata)))
+  assert.deepEqual(metadata(), { root: ws.root, base: '', audits: [], title: 'original' })
+  assert.throws(() => edit(dir, (s) => s.project!.members.reverse()), /Run source changed/)
+  edit(dir, (s) => {
+    s.title = 'changed'
+  })
+  assert.equal(metadata().project, undefined)
+  const backup = await snapshot('manual')
+  transaction((db) => db.exec("DELETE FROM runs WHERE id='r'"))
+  assert.equal(
+    query((db) => db.prepare('SELECT count(*) AS n FROM run_sources').get()?.n),
+    0,
+  )
+  await restore(backup!.id, new AbortController().signal)
+  assert.deepEqual(read(dir).project, project)
+  assert.equal(read(dir).title, 'changed')
+  transaction((db) => db.exec('UPDATE runs SET task_folder=NULL'))
+  assert.throws(() => read(dir), /Missing Run task folder binding/)
+  transaction((db) => db.exec('UPDATE runs SET task_folder=id'))
+  transaction((db) => db.exec('DELETE FROM run_sources WHERE ordinal=1'))
+  assert.throws(() => read(dir), /Incomplete Run sources/)
+  await assert.rejects(snapshot('manual'), /Incomplete Run sources/)
+})
+
+test('preview counts work without touching evidence, isolates missing paths and flags replaced locations and unknown Daemons', async (t) => {
+  const r = repo(t)
+  assert.equal(hasWorkspaceHistory(), false)
+  assert.deepEqual((await workspaceUpgrade()).roots, [])
+  assert.equal(fs.existsSync(databaseFile()), false)
+  const ws = workspace(r.cwd)
+
+  const chat = conversations(ws, 'owner', {
+    route: JSON.stringify(['claude', null, 'anthropic', 'anthropic']),
+    storage: 'local',
+  })
+  workersPolicy()
+  const { conversation } = chat.send({
+    request: 'start',
+    body: 'private message',
+    options: { workMode: 'workers', permissions: 'ask' },
+  })
+  chat.saveAutomation(conversation, 'private rule', 'current')
+  update((profile) => {
+    profile.workMode = 'self'
+  })
+  const missing = path.join(r.tmp, 'missing')
+  const replaced = path.join(r.tmp, 'replaced')
+  for (const dir of [missing, replaced]) {
+    fs.mkdirSync(dir)
+    conversations(workspace(dir), 'owner').send({ request: dir, body: 'private' })
+    fs.renameSync(dir, dir + '-old')
+  }
+  fs.mkdirSync(replaced)
+  fs.mkdirSync(ws.home, { recursive: true })
+  save(path.join(ws.home, 'demo'), emptyRun(ws.root, 'demo'))
+  transaction((db) => db.exec("UPDATE runs SET metadata=json_set(metadata,'$.leader.gate','decision')"))
+  assert.equal(hasWorkspaceHistory(), true)
+  const terminal = terminalDirectory(false)
+  const before = fs.readFileSync(databaseFile())
+  const report = await workspaceUpgrade()
+  assert.equal(report.daemon, 'absent')
+  assert.equal(fs.existsSync(terminal), false)
+  assert.deepEqual(
+    report.roots.find((row) => row.root === ws.root),
+    { root: ws.root, status: 'ready', inputs: 1, decisions: 1, unpublished: 1, rules: 1, checkouts: 0, branches: 0 },
+  )
+  assert.equal(report.roots.find((row) => row.root.endsWith('/missing'))?.status, 'missing')
+  assert.equal(report.roots.find((row) => row.root.endsWith('/replaced'))?.status, 'conflict')
+  assert.doesNotMatch(JSON.stringify(report), /private message|private rule/)
+  assert.deepEqual(fs.readFileSync(databaseFile()), before)
+})
+
+test('an unknown Daemon is reported even without a database', async (t) => {
+  testFolder(t)
+  const terminal = terminalDirectory()
+  t.after(() => fs.rmSync(terminal, { recursive: true, force: true }))
+  const lock = path.join(terminal, 'owner')
+  fs.mkdirSync(lock, { mode: 0o700 })
+  fs.writeFileSync(path.join(lock, 'unknown'), '')
+  assert.match(upgradeLines(await workspaceUpgrade()).join('\n'), /Incompatible or unknown Terminal Daemon/)
+  assert.equal(fs.existsSync(databaseFile()), false)
+})
+
+test('blank TUI stays quiet until saved work exists, then doctor opens the same read-only report', {
+  skip: !typesKeys,
+}, async (t) => {
+  const r = testFolder(t)
+  const start = () => {
+    const screen = openScreen('node "' + cli + '"', 120, 30, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+    t.after(() => screen.child.kill())
+    return screen
+  }
+  const fresh = start()
+  assert.doesNotMatch(await fresh.see('Folder mode'), /Workspace upgrade preview/)
+  fresh.type('\x04')
+  await fresh.exited
+  conversations(workspace(r.cwd), 'owner').send({ request: 'first', body: 'hello' })
+  const next = start()
+  const frame = await next.see('Workspace upgrade preview · /doctor')
+  assert.equal(frame.match(/Workspace upgrade preview/g)?.length, 1)
+  next.type('/doctor\r')
+  await next.see('Local environment')
+  next.type('\r')
+  await next.see('Search roots')
+  next.type('\r')
+  await next.see('queued inputs')
+  next.type('\x1b')
+  await next.see('Ask Fleet anything')
+  next.type('\x04')
+  await next.exited
+  const cliReport = r.invoke('doctor', '--json')
+  assert.equal(JSON.parse(cliReport.stdout).workspaceUpgrade.roots[0].inputs, 1)
+  assert.match(r.invoke('doctor').stdout, /Workspace upgrade preview[\s\S]*Ready to verify/)
+})
+
+test('preview counts retained handoff checkouts and stale PRs but not human-facing mail as queued agent input', async (t) => {
+  const r = repo(t)
+  const ws = workspace(r.cwd)
+  const old = path.join(fs.realpathSync(r.tmp), 'handoff')
+  r.git(ws.root, 'worktree', 'add', '-b', 'fleet/demo/old', old)
+  fs.mkdirSync(ws.home, { recursive: true })
+  const dir = path.join(ws.home, 'demo')
+  const run = { ...emptyRun(ws.root, 'demo'), ref: 'refs/heads/integration', pr: pullRequest({ head: r.base }) }
+  post(run, 'leader', 'user', 'Progress')
+  post(run, 'user', 'leader', 'Inbound')
+  save(dir, run)
+  transaction((db) =>
+    db
+      .prepare("INSERT INTO tasks(id,run_id,name,position,status,data) SELECT 't',id,'api',0,'pending',? FROM runs")
+      .run(JSON.stringify({ retained: [old] })),
+  )
+  const [current] = (await workspaceUpgrade()).roots
+  assert.equal(current.inputs, 1)
+  assert.equal(current.checkouts, 1)
+  assert.equal(current.branches, 2)
+  assert.equal(current.unpublished, 0)
+  r.git(ws.root, 'commit', '--allow-empty', '-qm', 'unpublished')
+  assert.equal((await workspaceUpgrade()).roots[0].unpublished, 1)
+})

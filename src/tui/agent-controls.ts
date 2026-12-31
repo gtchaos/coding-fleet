@@ -1,3 +1,4 @@
+import { upgradeMenu, upgradeTitle } from './workspace-upgrade.ts'
 import type { Adapter, Fields, Route, Tool } from '../types.ts'
 import { adapters } from '../agents/adapters.ts'
 import { discover, type capabilities } from '../agents/agents.ts'
@@ -225,7 +226,7 @@ export function modelPicker(
   })
 }
 
-export async function diagnostics(repo: string): Promise<Choice> {
+export async function diagnostics(repo: string, show: Show): Promise<Choice> {
   const report = await doctor(repo)
   const installed = report.agents.filter((c) => c.installed)
   const items = installed.map((c) => ({ value: c.tool, label: c.tool, description: 'Installed · ' + agentStatus(c) }))
@@ -236,7 +237,19 @@ export async function diagnostics(repo: string): Promise<Choice> {
     title: 'Local environment',
     search: 'Search checks',
     hint,
-    items: [...items, ...checks(report).map(([label, description]) => ({ label, description, value: label }))],
-    pick: () => {},
+    items: [
+      {
+        label: upgradeTitle,
+        value: 'workspace-upgrade',
+        description: report.workspaceUpgrade.unavailable
+          ? 'Unavailable'
+          : report.workspaceUpgrade.roots.length + ' roots',
+      },
+      ...items,
+      ...checks(report).map(([label, description]) => ({ label, description, value: label })),
+    ],
+    pick(value) {
+      if (value === 'workspace-upgrade') show(upgradeMenu(report.workspaceUpgrade, show))
+    },
   }
 }

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { insertTaskFolder } from './sources.ts'
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
@@ -95,8 +97,12 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
 }
 
 export function writeRun(dir: string, state: NewRun & { updated: string }, previous?: ReturnType<typeof loadRun>) {
-  const { name, tasks, mail, updated, startRequest, ...rest } = state
+  const { name, tasks, mail, updated, startRequest, project, ...rest } = state
   need(name === path.basename(dir), 'Run identity changed')
+  if (previous)
+    need(previous.state.root === state.root && isDeepStrictEqual(previous.state.project, project), 'Run source changed')
+  // The stored root is the origin. The execution path belongs to the task folder.
+  if (project) rest.root = project.parent
   const changes = messageChanges(mail ?? [], previous?.state.mail ?? [])
   const { metadata, historyCount, saveHistory } = prepareRun(rest, previous?.state.leader?.attempts)
   const run = previous?.id ?? generateId('run')
@@ -131,8 +137,8 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
         .run(metadata, historyCount, updated, run, previous.revision, binding)
       need(result.changes === 1, 'Run changed during update. Refresh first.')
     } else {
-      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request,task_folder)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
         run,
         homeKey(db, path.dirname(dir)),
         name,
@@ -142,7 +148,9 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
         updated,
         startRequest?.key ?? null,
         startRequest?.request ?? null,
+        project ? run : null,
       )
+      if (project) insertTaskFolder(db, run, state.root, project)
       if (startRequest?.origin) linkWork(db, startRequest.origin, run, state)
     }
     saveHistory(db, run)

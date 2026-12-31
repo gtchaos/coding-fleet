@@ -883,7 +883,9 @@ test('CLI commands work with local SQLite access disabled in the client process'
   assert.equal(r.call('status', 'api').tasks[0].state, 'claimed')
   assert.equal(r.call('list')[0].run, 'demo')
   r.stub('claude', 'process.exit(0)')
-  assert.equal(r.call('doctor', '--agent', 'claude').local, 'ok')
+  const report = r.call('doctor', '--agent', 'claude')
+  assert.equal(report.local, 'ok')
+  assert.equal(report.workspaceUpgrade.roots[0].root, fs.realpathSync(r.cwd))
   assert.match(r.fail('gate').message, /Integrate every task/)
 })
 

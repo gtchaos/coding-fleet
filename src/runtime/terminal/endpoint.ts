@@ -5,7 +5,7 @@ import { runtimeDirectory } from '../profile.ts'
 import { acquire } from '../../store/lock.ts'
 import { setTimeout as wait } from 'node:timers/promises'
 
-export const terminalDirectory = () => runtimeDirectory(['terminal'])
+export const terminalDirectory = (create = true) => runtimeDirectory(['terminal'], create)
 export function discover(dir: string) {
   const lock = path.join(dir, 'owner')
   const stat = fs.lstatSync(lock, { throwIfNoEntry: false })

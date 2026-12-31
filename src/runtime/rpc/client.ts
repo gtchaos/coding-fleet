@@ -286,3 +286,5 @@ export type NotificationView = ReturnType<
   typeof import('../orchestration/notification-settings.ts').notificationDetails
 >
 export const dashboardClient = () => import('./dashboard.ts')
+
+export type WorkspaceUpgrade = Awaited<ReturnType<typeof import('../workspaces/preview.ts').workspaceUpgrade>>

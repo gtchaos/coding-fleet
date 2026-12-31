@@ -1,3 +1,4 @@
+import { verifySources } from './runs/sources.ts'
 import { creationTables } from './schema/017-creations.ts'
 import { catalogTables } from './schema/016-workspaces.ts'
 import * as optional from './schema/optional.ts'
@@ -61,6 +62,7 @@ function verify(db: DatabaseSync) {
   db.exec('PRAGMA trusted_schema=OFF')
   checkVersion(db)
   verifyCurrentLayout(db)
+  verifySources(db)
   for (const name of [
     'runs',
     'leader_history',
@@ -373,6 +375,8 @@ export async function restore(id: string, signal: AbortSignal) {
         ...catalogTables,
         ...creationTables,
         'runs',
+        'run_task_folders',
+        'run_sources',
         'leader_history',
         'messages',
         'deliveries',

@@ -757,6 +757,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   const s = openScreen('node "' + cli + '"', 100, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
   t.after(() => s.child.kill())
   const blank = await s.see('Ask a question')
+  assert.match(blank, /Workspace upgrade preview · \/doctor/)
   assert.doesNotMatch(blank, /original message|answer recorded|publication enabled/)
   s.type('\x12')
   await s.see('No prompts yet in this chat')
