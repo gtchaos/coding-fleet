@@ -8,3 +8,13 @@ export function loadPty(): typeof import('@lydell/node-pty') {
     throw Error('Embedded terminal unavailable. Reinstall Fleet with native dependencies for this platform.')
   }
 }
+
+// Probe this installation without opening a terminal or starting a Daemon.
+export function ptyStatus() {
+  try {
+    loadPty()
+    return 'ok'
+  } catch (error) {
+    return (error as Error).message
+  }
+}

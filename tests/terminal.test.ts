@@ -2680,7 +2680,7 @@ test('the worker viewport scrolls, clips colors and wide text, and resizes the n
   skip: !hasTerminal,
   timeout: 10000,
 }, async (t) => {
-  const { terminalScreen } = await import('../src/terminal/screen.ts')
+  const { terminalScreen } = await import('../src/runtime/terminal/daemon/screen.ts')
   const { CURSOR_MARKER, visibleWidth } = await import('@earendil-works/pi-tui')
   const pty = (await import('@lydell/node-pty')).default
   const child = pty.spawn(
