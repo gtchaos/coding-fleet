@@ -57,9 +57,12 @@ export function serve() {
       /* Already closed */
     }
   })
+  setInterval(() => void sessions.checkDirectories(), 30_000).unref()
   // An idle daemon and a creator must agree on which process owns the profile.
   setInterval(() => {
-    if (!sessions.sweep() || !panes.sweep() || performance.now() - last < 15000) return
+    const shellsIdle = sessions.sweep()
+    const panesIdle = panes.sweep()
+    if (!shellsIdle || !panesIdle || performance.now() - last < 15000) return
     const unlock = acquire(dir, 'election', false)
     if (!unlock) return
     process.once('exit', unlock)

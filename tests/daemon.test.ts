@@ -202,6 +202,67 @@ test('terminal receipts, attachments and parser failures stay bounded and isolat
   assert.equal(call({ op: 'lookup', requestId }).status, 'unknown')
 })
 
+test('Workspace and profile loss require repeated confirmation before stopping a real shell', async (t) => {
+  const { tmp, cwd, env } = testFolder(t)
+  const { directory } = await import('../src/runtime/terminal/directory.ts')
+  const { absenceMs } = await import('../src/runtime/terminal/daemon/lifetime.ts')
+  const { inventory } = await import('../src/runtime/terminal/daemon/inventory.ts')
+  const { until } = await import('./helpers.ts')
+  let clock = 0
+  const state = inventory(randomUUID(), () => clock)
+  const profile = path.join(tmp, '.coding-fleet')
+  const sibling = path.join(tmp, 'second')
+  fs.mkdirSync(sibling)
+  const create = (root: string) => {
+    const launch = {
+      cwd: fs.realpathSync(root),
+      directory: directory(root),
+      shell: '/bin/sh',
+      env: { HOME: tmp, PATH: env.PATH! },
+    }
+    const result = state.execute({ owner: root, launch, call: { op: 'create', requestId: randomUUID() } })
+    assert.equal(result.status, 'ready')
+    const { terminalId, daemonEpoch } = result
+    const call = (op: 'stop' | 'attach') => state.execute({ owner: root, call: { op, terminalId, daemonEpoch } })
+    t.after(() => {
+      const result = state.execute({ owner: root, call: { op: 'list' } })
+      if (result.status === 'list' && result.items.some((s) => s.terminalId === terminalId)) call('stop')
+    })
+    return call
+  }
+  const a = create(cwd)
+  clock += 2 * absenceMs
+  await state.checkDirectories()
+  assert.equal(a('attach').status, 'attached')
+  fs.mkdirSync(profile)
+  const b = create(sibling)
+  await state.checkDirectories()
+  fs.renameSync(cwd, cwd + '.saved')
+  await state.checkDirectories()
+  clock += absenceMs - 1
+  await state.checkDirectories()
+  assert.equal(a('attach').status, 'attached')
+  fs.renameSync(cwd + '.saved', cwd)
+  await state.checkDirectories()
+  fs.renameSync(cwd, cwd + '.saved')
+  fs.symlinkSync(cwd, cwd)
+  clock += absenceMs
+  await state.checkDirectories() // ELOOP provides no evidence of deletion.
+  fs.unlinkSync(cwd)
+  fs.mkdirSync(cwd)
+  await state.checkDirectories()
+  assert.equal(a('attach').status, 'attached')
+  clock += absenceMs
+  await state.checkDirectories()
+  await until(() => a('attach').status === 'exited', 'original directory shell exit')
+  assert.equal(b('attach').status, 'attached')
+  fs.rmdirSync(profile)
+  await state.checkDirectories()
+  clock += absenceMs
+  await state.checkDirectories()
+  await until(() => b('attach').status === 'exited', 'removed profile shell exit')
+})
+
 test('an incompatible endpoint cannot receive a launch or trigger a replacement', async (t) => {
   const { dir, call } = setup(t)
   const { acquire } = await import('../src/store/lock.ts')

@@ -11,6 +11,7 @@ import {
   maxShells,
   leaseMs,
 } from '../protocol.ts'
+import { shellLifetime } from './lifetime.ts'
 import { launchShell, viewport } from './pty.ts'
 
 type Shell = {
@@ -19,6 +20,7 @@ type Shell = {
   generation: number
   writer?: Controller & { until: number; next: number; device?: Request['device'] }
   screen: ReturnType<typeof viewport> | undefined
+  abandoned: ReturnType<typeof shellLifetime>
   stop(): void
   expires?: number
 }
@@ -59,7 +61,9 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     const receipt: Create = { fingerprint }
     creates.set(key, receipt)
     let child: IPty
+    let abandoned: ReturnType<typeof shellLifetime>
     try {
+      abandoned = shellLifetime(launch.cwd, launch.directory)
       child = spawn(launch)
     } catch {
       receipt.expires = now() + receiptMs
@@ -69,6 +73,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     const info: TerminalInfo = { daemonEpoch, terminalId: randomUUID(), pid: child.pid, state: 'running' }
     const shell: Shell = {
       owner: request.owner,
+      abandoned,
       info,
       generation: 0,
       screen: undefined,
@@ -206,5 +211,20 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     writer.until = now() + leaseMs
     return { status: 'screen', ...screen.snapshot(), next: writer.next }
   }
-  return { execute, sweep }
+  let checking = false
+  async function checkDirectories() {
+    if (checking) return
+    checking = true
+    try {
+      const live = [...shells.values()].filter((s) => s.info.state === 'running')
+      await Promise.all(
+        live.map(async (shell) => {
+          if (await shell.abandoned(now())) shell.stop()
+        }),
+      )
+    } finally {
+      checking = false
+    }
+  }
+  return { execute, sweep, checkDirectories }
 }
