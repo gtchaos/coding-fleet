@@ -22,10 +22,15 @@ function checkParents(cwd: string, root?: string) {
   }
 }
 
-function gitPaths(cwd: string) {
+function discoveryEnvironment() {
   // An agent or Git hook may have inherited another checkout's environment.
   const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' }
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]
+  return env
+}
+
+function gitPaths(cwd: string) {
+  const env = discoveryEnvironment()
   const flags = ['--show-toplevel', '--absolute-git-dir', '--git-common-dir']
   const probe = (...fields: string[]) => gitResult(cwd, ['rev-parse', '--path-format=absolute', ...fields], env)
   const result = probe(...flags)
@@ -65,4 +70,26 @@ export function discoverWorkspace(selected: string, runCheckouts: ReadonlySet<st
   if (!paths) return { kind: 'folder', root, excluded } as const
   checkParents(opened.path, root.path)
   return { kind: 'git', root, excluded, gitDir: evidence(paths[1]), commonDir: evidence(paths[2]) } as const
+}
+
+// Git lists the main checkout first. A bare repository may have only linked checkouts.
+export function mainCheckout(
+  location: Extract<ReturnType<typeof discoverWorkspace>, { kind: 'git' }>,
+  runCheckouts: ReadonlySet<string>,
+) {
+  if (location.gitDir.path === location.commonDir.path) return location
+  const list = gitResult(location.root.path, ['worktree', 'list', '--porcelain', '-z'], discoveryEnvironment())
+  need(list.status === 0, 'Cannot locate main checkout')
+  const [first, attribute] = new TextDecoder('utf8', { fatal: true }).decode(list.stdout).split('\0', 2)
+  if (attribute === 'bare') return
+  need(first.startsWith('worktree '), 'Invalid main checkout')
+  const main = discoverWorkspace(first.slice(9), runCheckouts)
+  need(
+    main.kind === 'git' &&
+      !main.excluded &&
+      main.gitDir.path === location.commonDir.path &&
+      main.gitDir.identity === location.commonDir.identity,
+    'Main checkout changed',
+  )
+  return main
 }

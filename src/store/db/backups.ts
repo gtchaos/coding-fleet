@@ -1,3 +1,4 @@
+import { catalogTables } from './schema/016-workspaces.ts'
 import * as optional from './schema/optional.ts'
 import { verifyCurrentLayout } from './schema/upgrade.ts'
 import { activityTables } from './schema/create-activity-tables-sql.ts'
@@ -365,6 +366,7 @@ export async function restore(id: string, signal: AbortSignal) {
       // The whole profile returns to the snapshot: a Run and the conversation
       // that started it come from the same moment, so nothing is merged.
       const names = [
+        ...catalogTables,
         'runs',
         'leader_history',
         'messages',
@@ -400,7 +402,13 @@ export async function restore(id: string, signal: AbortSignal) {
         'retired_chat_requests',
       ]
       // What was removed stays removed, and a used request key stays used.
-      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions', 'retired_chat_requests'])
+      const merge = new Set([
+        'catalog_requests',
+        'deleted_launches',
+        'discarded_requests',
+        'retired_revisions',
+        'retired_chat_requests',
+      ])
       for (const schema of ['main', 'saved']) {
         for (const row of db
           .prepare('SELECT name FROM ' + schema + ".sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -427,6 +435,7 @@ export async function restore(id: string, signal: AbortSignal) {
           (merge.has(name) ? 'INSERT OR IGNORE' : 'INSERT') + ' INTO main.' + name + ' SELECT * FROM saved.' + name,
         )
       }
+      db.prepare('UPDATE catalog_state SET generation=? WHERE singleton=1').run(randomUUID())
       // Keep the original route for receipt matching, never its native session:
       // it may hold later turns than the snapshot. The owner resumes each one.
       db.exec('UPDATE conversations SET paused=1,session=NULL')
