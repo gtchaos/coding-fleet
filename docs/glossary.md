@@ -33,6 +33,17 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/runtime/orchestration/workers.ts) |
 | Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
+## Proposed terms in [RFC 0005](rfcs/0005-workspaces.md)
+
+| Word | Proposed meaning |
+| --- | --- |
+| Project | A named group of related repositories and folders in one profile. Its ID stays the same as its members change. |
+| Project member | One repository or folder in the Project. A repository can have several user workspaces. A Run keeps its own selection of repositories. |
+| Workspace identity | A durable ID for one place to work on a member on one Host. The Workspace definition above describes directory discovery today. |
+| Workspace binding | One recorded association between a workspace identity and a verified folder or Git checkout. A move can preserve the identity while replacing the binding. |
+| Agent | A configured native tool and route. Several Sessions can use the same Agent concurrently. |
+| Run origin | The workspace binding where the Run started. The proposed short name is local to this binding. A Run may use other checkouts without changing its origin. |
+
 ## States
 
 A task, an attempt and the leader each have their own states. Fleet's checks decide `done`, never an agent's reply.
