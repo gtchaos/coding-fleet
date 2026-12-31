@@ -28,14 +28,14 @@ This RFC defines the target model. It proposes the workspace ownership and selec
 | Concept | Identity and responsibility |
 | --- | --- |
 | Project | A named collection with its own ID. Can start empty. Groups repositories and folders for a goal such as Storefront. |
-| Project source | A Git repository or plain folder in a Project, such as Web, API or Design notes. One Git repository can have several checkouts. |
+| Project source | A Git repository or plain folder such as Web, API or Design notes. Each source belongs to at most one Project. One Git repository can have several checkouts. |
 | Workspace | A named, durable place to work with a repository or folder on a Host. Owns Conversations, Runs and access to its terminals. |
 | Workspace binding | One immutable association between the workspace and a verified directory. Replacing the association changes its ID. |
 | Agent | A configured native tool and route available for an assignment. A tool may serve many workspaces concurrently. |
 | Session | Native context for a specific conversation or assignment. Its exclusive writer remains keyed by tool, native storage scope and session ID across the profile. |
 
 ```text
-Project ── 0..* sources ── 0..* workspaces
+Project (optional) ── sources ── workspaces
                                   ├── one current binding, previous bindings
                                   ├── conversations ── turns and automation rules
                                   ├── runs ── leader, tasks, attempts and reviews
@@ -54,16 +54,16 @@ Orca separates [Project and Host setup](https://github.com/stablyai/orca/blob/14
 
 1. Canonicalize the selected directory. Inside Git use the checkout root, its per-worktree Git directory and the Git common directory. Outside Git use the opened folder. Resolve symlinks. Distinguish an inaccessible location from a confirmed plain folder. Opening a blank chat or running diagnostics creates no catalog entries.
 2. Match the verified root to its current binding. For a new checkout, identify the repository by its physical Git common directory. Sibling worktrees share that repository. Another clone of the same URL is a separate source. Changing branches keeps the workspace. Generated task, integration and fork checkouts stay under their Run and never populate the picker automatically.
-3. At the first saved message, Run or explicit **Keep workspace**, create the missing Project, source, workspace and binding in the action's transaction. Automatic creation starts the Project with just that repository or folder. Default names come from directories and may be edited or duplicated.
+3. At the first saved message, Run or explicit **Keep workspace**, create the missing source, workspace and binding in the action's transaction. A new source appears under **No project** unless the user chose a Project. This is a filter with no stored Project row. Sibling worktrees share their source's grouping. Default names come from directories and may be edited or duplicated.
 
 A shell can exist before the first save. [RFC 0004](0004-fleet-server.md#in-place-store-upgrades) keeps shell-only activity independent of SQLite. Runtime uses the verified physical root to list Daemon inventory. Saving the workspace associates that same live inventory with the picker. Match the original root and directory identity, including the checkout evidence for Git, before offering a terminal. A listing from a previously selected location cannot be reused. No PTY restart, extra process or copy of the screen is needed. An unsaved place remains reachable through its folder or paired endpoint.
 
 ### Organization
 
 - Label the Project settings section **Repositories and folders**. In code, use `ProjectSource` for either kind. In navigation, show the actual names and omit the source level when it would repeat the Project name.
-- **New project** creates an empty collection. **Move repository** or **Move folder** previews the affected workspaces, then moves them with their source. Use one Project per source in a profile. Empty Projects remain available for reuse.
-- Recheck the expected source Project and affected workspace set in the committing transaction. A concurrent transfer or newly added checkout makes a stale preview refresh. Group changes leave workspace and binding IDs, grants, submitted actions and pinned Run sources intact.
-- **Rename**, **Pin** and **Hide** affect the catalog only. Hidden workspaces are reachable by path or **Show hidden**. Pending decisions remain discoverable. Schedules and shells continue. Defer bulk sleep and deletion until they have explicit semantics for active jobs and pending work.
+- **New project** creates an empty collection. **Add repository or folder** verifies an existing location through discovery. If it belongs to another Project, offer **Move**. Preview all affected workspaces before moving a source or removing it from a Project. **Remove project** ungroups its sources and leaves every directory, workspace and session intact.
+- Recheck the expected grouping, source set and affected workspace set in the committing transaction. A concurrent transfer or newly added checkout makes a stale preview refresh. Group changes leave workspace and binding IDs, grants, submitted actions and pinned Run sources intact.
+- **Rename** and **Hide** affect the catalog only. **Pin** also protects temporary checkouts from cleanup. Hidden workspaces are reachable by path or **Show hidden**. Pending decisions remain discoverable. Schedules and shells continue. [Cleanup](#8-workspace-cleanup) handles temporary checkouts separately. Hiding or ungrouping work never schedules its removal.
 
 ## 4. Identity and location
 
@@ -117,7 +117,7 @@ A Device paired to Web / Checkout receives only that workspace's permitted resou
 
 ### TUI and Web
 
-- Open a blank chat on bare `fleet`. Use `/workspace` for the searchable local picker, `/agents` for participants, `/resume` for saved work and `/ps` for terminals. Keep the current unsaved place visible. Show pending decisions before activity. Previewing or cancelling changes no selection or read marker.
+- Open a blank chat on bare `fleet`. Use `/workspace` for the searchable local picker, `/agents` for participants, `/resume` for saved work and `/ps` for terminals. In `/resume`, start with **This workspace** and offer **This project** when grouped, plus **All** for the local profile. Show the source and workspace beside ambiguous names. Keep the current unsaved place visible. Show pending decisions before activity. Previewing or cancelling changes no selection or read marker.
 - Validate and subscribe to the new target before leaving the current view. On failure retain the old view, draft and input owner. On success release the old viewer. Never change the process-wide working directory.
 - Keep drafts, scroll and focus local to the workspace, binding and thread, including the blank composer. Promote a provisional draft only on the matching save receipt. Tag subscriptions with a per-view generation. A late frame from the first visit to A cannot update the second visit after A → B → A.
 - Web presents the independently paired target on its own origin. A future native client can group independently authorized targets locally using Host-qualified IDs. The Host never proxies another Host's credentials.
@@ -141,7 +141,7 @@ Use one [action table](../../src/shared/protocol/actions.ts) for method, fields 
 
 | Resource | Remote rule |
 | --- | --- |
-| Projects, repositories and folders | Catalog edits, grouping and relocation are local owner actions. The `projects` capability covers supported worktree actions and previews on the paired target. A new worktree requires its own pairing. |
+| Projects, repositories and folders | Catalog edits, grouping, relocation and the cleanup controls in §8 are local owner actions. The `projects` capability covers supported worktree actions and previews on the paired target. A new worktree requires its own pairing. |
 | File access | Accept an authorized resource and a relative path where the method supports one. `read` covers history. `code` covers supported repository views. Neither grants arbitrary folder browsing or writes. |
 | Workspace | Pairing starts with status. Apply each granted capability to the verified target. `--allow-all` includes all pairing capabilities and the Agent policy for that target. Warn before issuing full-account access. |
 | Conversation and Run | Apply [grant dependencies](../../src/devices/registry.ts) and [execution policy](../../src/runtime/conversations/access.ts). Check chat, creation, decisions, tool approval, interruption and publication independently. Bind an answer to its pending request and attempt. |
@@ -176,7 +176,7 @@ Use relational tables in the profile's `orchestration.db`. Each row has an opaqu
 | Table | Required relationships and invariants |
 | --- | --- |
 | `projects` | Display name. The Project ID stays fixed as sources change. |
-| `project_sources` | Project foreign key, name, kind and physical source identity. Unique on kind and source identity per profile. Git uses the common directory identity. A folder uses its directory identity. |
+| `project_sources` | Nullable Project foreign key, name, kind and physical source identity. Removing a Project clears only that reference. Unique on kind and source identity per profile. Git uses the common directory identity. A folder uses its directory identity. |
 | `workspaces` | `source_id` referencing `project_sources`, name, pinned and hidden flags. No directory in the primary key. |
 | `workspace_bindings` | Workspace foreign key, canonical root, directory identity, kind and retirement time. Git also requires the paths and identities of its Git directory and common directory. Plain folders omit all Git fields. |
 | `conversations`, `runs` | Non-null, indexed origin binding foreign key. Unique Run short name per binding. Child records inherit ownership through their parent. |
@@ -191,7 +191,57 @@ Commit the initial binding and first durable action together. Insert parent rows
 
 **Delivery boundary.** This is a target schema. The implementation PRs must supply a lossless transition plan and follow the [numbered, transactional Store upgrade rules](0004-fleet-server.md#in-place-store-upgrades). Do not guess ownership from shared directories, silently discard saved work or introduce permanent fallback lookups. Resolve any unprovable mapping before cutover. This draft authorizes no data reset.
 
-## 8. Delivery and acceptance
+## 8. Workspace cleanup
+
+Open **Cleanup** in `/workspace` to see what Fleet can reclaim and why it keeps other checkouts.
+
+```text
+Web / Checkout                          Preview only        Last scan 10:00
+  Workspace     checkout                Keep                User checkout
+  Worker        fix-login / attempt 2   Ready               Integrated · idle 2h
+  Bot           update-deps             Keep                Shell still running
+```
+
+**Preview** is read-only. Show the exact path, owner, last activity, applicable rule and all blockers in details. **Remove selected** takes a fresh decision on each selected target. Report removed, kept and unresolved outcomes separately. Never turn a preview into a saved list of paths to delete.
+
+### Ownership and defaults
+
+A temporary checkout is a linked Git worktree Fleet allocated for one assignment. Record its ID, creator kind (worker, automation or Bot), owning assignment and attempt, source binding, physical checkout evidence, base and creation time at allocation. Record the final expected tip at completion. Saving a checkout as a workspace permanently excludes it from cleanup. Reuse the Run's assignment records where they already own these facts. An automation or Bot working in an existing directory gains no cleanup rights over it.
+
+| Target | Default treatment |
+| --- | --- |
+| User workspace, imported directory, main checkout or plain folder | Keep. Offer **Hide** for navigation. Never remove its files through this feature. |
+| Completed worker or automation checkout | Eligible after integration and one quiet hour, subject to every check below. |
+| Bot checkout | Apply the same checks after integration. Surface seven days of inactivity for review even if integration is unknown. |
+| Retained attempt, fork, integration checkout, shared checkout or incomplete ownership record | Keep. Explain the owner or missing evidence. |
+
+Start with **Preview only**. The local owner can enable **Automatic cleanup** per profile and choose eligible creator kinds. Projects may inherit, disable or narrow the profile rule. Pinning the Run origin or the checkout's source workspace protects that checkout. Record the effective policy revision and source grouping revision at allocation. A change to either invalidates automatic removal for those existing checkouts. This prevents a move from a protected Project to **No project** from enabling deletion. The owner can still remove ready checkouts manually. Manual selection bypasses only scheduling and automatic opt-in.
+
+Measure quiet time from the latest of allocation, completed integration and meaningful use, including the last session release. Record lifecycle events, never output bytes, polling or previews. Unknown timing or a clock reversal defers removal. An optional **Inactive for 30 days** view helps find work to revisit. Age alone never authorizes deletion.
+
+### One decision for preview and execution
+
+Follow the pattern of Orca's [shared evaluator](https://github.com/stablyai/orca/blob/143a9b28/src/shared/workspace-cleanup/workspace-cleanup-evaluation.ts#L182-L232) and [final rechecks](https://github.com/stablyai/orca/blob/143a9b28/src/main/workspaces/cleanup/workspace-cleanup-checked-deletion.ts#L180-L229) as references. Put evidence collection, a pure decision function and single-target removal in `src/runtime/workspaces/cleanup`. Share the integration and cleanliness checks with [task cleanup](../../src/runtime/orchestration/workers.ts). Extract the single-checkout operation before reuse. Calling the whole task command can also remove retained worktrees.
+
+1. Verify the exact checkout, Git identities, assignment and tip. Require a finished assignment. Check that the recorded tip is reachable from the accepted integration ref for that source. For squash or rebase require delivery evidence linking that exact tip to a landed commit reachable there. A branch name, closed PR or agent report is insufficient.
+2. Keep dirty, untracked or ignored files, including `.env`. Keep locked worktrees and targets with commits outside the integration proof, nested workspaces, pending reviews, unsaved edits or required removal hooks. Never skip a required hook or run repository scripts unattended. Missing or contradictory evidence means **Keep**.
+3. Check outstanding claims, launches, queued work, active Jobs, automation targets, pending decisions and Daemon inventory for that physical target. Orca can classify an [idle shell at a prompt](https://github.com/stablyai/orca/blob/143a9b28/src/main/workspaces/cleanup/workspace-cleanup-terminal-activity.ts#L47-L62) as inactive. Fleet keeps **every live PTY**, even after detach, revocation or screen eviction. An unreachable owner blocks removal. Cleanup never stops a child to make a target eligible.
+
+### Execution and recovery
+
+Acquire exclusive admission for the exact target across Runtime instances. First saves, relocation, task cleanup, assignment launches and terminal creation must participate, including pending Daemon launches on the database-free shell path. Use a Host-local lock keyed by physical identity for that path. If any caller cannot participate, keep the checkout. Serialize restore, policy changes and regrouping with removal. Recheck identity, policy, catalog generation and all blockers under exclusion immediately before removal. A changed preview expires. Keep Git and Daemon calls outside SQLite write transactions.
+
+Record a unique action ID, target evidence and pending outcome before the external effect. A pending receipt blocks competing actions until reconciliation. Use only non-forced `git worktree remove` on that verified checkout. Never pass `--retained`, recursively delete a directory or delete a branch.
+
+Fleet admission cannot exclude outside editors. Limit automatic cleanup to private Fleet-managed locations. Recheck ignored files explicitly because Git can remove them even without force. Defer removal on evidence of outside use or weak path identity. Document the remaining race with uncoordinated writes in the local opt-in. Preserve the originating workspace, history, audit and delivery evidence. Record the result and mark just that checkout removed.
+
+After interruption, reconcile the pending receipt against Git registration and physical identity. A reused path or uncertain outcome needs local inspection. Never replay a removal by path. Restore invalidates pending actions and automatic cleanup authority. Require a fresh local opt-in and new evidence. Keep restored checkout records available for inspection only.
+
+### Scheduling
+
+Use the existing [Jobs scheduler](../../src/runtime/jobs/scheduler.ts) for [paced scans](https://github.com/stablyai/orca/blob/143a9b28/src/main/workspaces/cleanup/workspace-cleanup-run-schedule.ts#L6-L34). While enabled, delay the first scheduled scan after startup, scan at most hourly in bounded batches and continue from a saved cursor. **Run now** uses the same policy and single active scan. Show last result and next scheduled scan. Never start a separate service, keep a Host awake or replay missed intervals. Store policy, checkout evidence and receipts in relational tables under §7. Keep reports free of terminal content and secrets.
+
+## 9. Delivery and acceptance
 
 One step per PR. Split a mechanical move from behavior. Report the checks and omitted environments. Document the user-facing command transition before changing a shipped command.
 
@@ -200,12 +250,15 @@ One step per PR. Split a mechanical move from behavior. Report the checks and om
 | Step | Deliverable | Exit criteria |
 | --- | --- | --- |
 | P0 | Physical discovery | Exercise a folder, a symlink, a subdirectory, missing Git, unborn HEAD, sibling worktrees, another clone and a generated worker checkout. No discovery writes. |
-| P1 | Catalog and recovery | Prove fresh creation, concurrent saves, complete rollback, matching snapshot restore, rejection of stale pre-restore edits and no loss of saved work. Create a checkout while moving its repository between Projects. |
+| P1 | Catalog and recovery | Prove fresh creation, concurrent saves, complete rollback, matching snapshot restore, rejection of stale pre-restore edits and no loss of saved work. Save without a Project. Create a checkout while moving its repository between Projects. Ungroup it and remove the Project without changing any binding, file or grant. |
 | P2 | Resource ownership | Create direct, linked, scheduled and multi-repository work. Verify the original target survives task setup, branch switch and regrouping. Test sibling denial through each transport before rollout. Test duplicate submissions, scoped short names, cross-source denial and per-repository evidence. |
-| P3 | Local navigation | In a real PTY switch A → B → A with drafts, delayed frames, a pending decision and two instances of the same tool. Check focus, exact session, cancellation, failed selection and terminal release. |
+| P3 | Local navigation | In a real PTY switch A → B → A with drafts, delayed frames, a pending decision and two instances of the same tool. Check `/resume` filters, focus, exact session, cancellation, failed selection and terminal release. |
 | P3.1 | File and session admission | Exercise a sibling with a common path prefix, nested workspace, link outside the root, missing descendant, swapped parent and mixed-target rename. Test a launch with permission to chat but no permission to create a workspace, an incompatible resume, a stale approval and uninterrupted automatic work. |
 | P4 | Server and Web | Test grants and denial on list, direct ID, count, stream, receipt and mutation across sibling checkouts. Include rotation and revocation while a writer waits. Start with a shell and no database. Save locally and verify the same PID and epoch after reconnect. |
 | P5 | Verified relocation | Exercise rename, copy, root replacement, competing save, active job, pending wake, live PTY, grant change and lost response. A failed transition leaves the original binding intact. No stale action executes at the destination. |
+| P6 | Cleanup preview | Use real worktrees and a controlled clock. Cover every target class, pins, ignored secrets, squash with and without proof, idle thresholds and unavailable owners. Prove preview makes no changes. |
+| P7 | Single-checkout removal | Race preview with an edit, path reuse, new claim, restore and shell launch before first save. Reattach a detached idle shell from another Device. Interrupt removal on both sides of the Git call. Verify sibling checkouts, branches, history and evidence survive. |
+| P8 | Scheduled cleanup | Verify opt-in, project restrictions, regrouping, disable during a scan, concurrent Jobs, bounded restart, manual run and restored snapshots. Show a clean eligible checkout is actually reclaimed. Prove stale or missing authority cannot remove anything. |
 
 Run typecheck, lint and focused offline tests for implementation changes. Include [Store](../../tests/upgrades.test.ts), [Device](../../tests/grants.test.ts), [remote](../../tests/remote.test.ts), [Daemon](../../tests/daemon.test.ts), [Conversation](../../tests/conversations.test.ts), automation, audit and publication checks for the affected paths. Run the full offline suite after the Store and Runtime cutovers.
 

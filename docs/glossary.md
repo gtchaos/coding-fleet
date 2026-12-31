@@ -38,9 +38,10 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | Word | Proposed meaning |
 | --- | --- |
 | Project | A named group of related repositories and folders in one profile. Adding or removing a repository or folder preserves the Project ID. |
-| Project source | A Git repository or plain folder in the Project. Use `ProjectSource` in code and **Repositories and folders** in the interface. A repository can have several user workspaces. A Run keeps its own selection of repositories. |
+| Project source | A Git repository or plain folder that can belong to one Project or stay ungrouped. Use `ProjectSource` in code and **Repositories and folders** in the interface. A repository can have several user workspaces. A Run keeps its own selection of repositories. |
 | Workspace identity | A durable ID for one place to work with a repository or folder on a Host. The Workspace definition above describes directory discovery today. |
 | Workspace binding | One recorded association between a workspace identity and a verified folder or Git checkout. A move can preserve the identity while replacing the binding. |
+| Temporary checkout | A linked Git worktree Fleet creates for one assignment. Cleanup targets the recorded checkout and preserves the workspace where work began. |
 | Agent | A configured native tool and route. Several Sessions can use the same Agent concurrently. |
 | Run origin | The workspace binding where the Run started. The proposed short name is local to this binding. A Run may use other checkouts without changing its origin. |
 
