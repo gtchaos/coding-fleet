@@ -39,7 +39,10 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     for (const [key, create] of creates) if ((create.expires ?? Infinity) <= at) creates.delete(key)
     for (const [key, shell] of shells) {
       if ((shell.expires ?? Infinity) <= at) shells.delete(key)
-      else if (shell.writer && shell.writer.until <= at) shell.writer = undefined
+      else {
+        if (shell.writer && shell.writer.until <= at) shell.writer = undefined
+        if (!shell.writer && shell.info.state === 'running') shell.screen?.compact()
+      }
     }
     return !creates.size && !writes.size && !shells.size
   }
@@ -103,7 +106,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     })
     try {
       need(child.pid > 0 && child.cols === 80 && child.rows === 26, 'Terminal unavailable')
-      shell.screen = viewport(child, shell.stop)
+      shell.screen = viewport(child, shell.stop, now)
       shell.screen.snapshot()
     } catch {
       shell.stop()

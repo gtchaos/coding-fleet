@@ -202,6 +202,75 @@ test('terminal receipts, attachments and parser failures stay bounded and isolat
   assert.equal(call({ op: 'lookup', requestId }).status, 'unknown')
 })
 
+test('Idle shell screens release cells without losing state, answering twice or replaying input', async () => {
+  const { viewport } = await import('../src/runtime/terminal/daemon/pty.ts')
+  let at = 0,
+    failed = false
+  let data!: (value: string) => void, exit!: () => void, resumed!: () => void
+  const replies: string[] = []
+  const child = {
+    cols: 80,
+    rows: 26,
+    _writeStream: { _writeQueue: [] },
+    onData(cb: typeof data) {
+      data = cb
+    },
+    onExit(cb: typeof exit) {
+      exit = cb
+    },
+    write(value: string) {
+      replies.push(value)
+    },
+    resize() {},
+    pause() {},
+    resume() {
+      resumed()
+    },
+  }
+  const screen = viewport(
+    child as unknown as import('@lydell/node-pty').IPty,
+    () => {
+      failed = true
+    },
+    () => at,
+  )
+  const send = (value: string) =>
+    new Promise<void>((resolve) => {
+      resumed = resolve
+      data(value)
+    })
+  try {
+    await send('hello 世界 e\u0301\x1b[6n')
+    const visible = screen.snapshot()
+    assert.match(visible.lines[0], /hello 世界/)
+    assert.equal(replies.length, 1)
+    at = 59999
+    assert.equal(screen.compact(), 0)
+    at++
+    assert.ok(screen.compact() > 20000)
+    assert.deepEqual(screen.snapshot(), visible)
+    await send('\x1b[?1049h\x1b[2;1Halt\x1b[3;')
+    at += 60000
+    assert.ok(screen.compact() > 40000)
+    await send('1Hafter')
+    const alt = screen.snapshot()
+    assert.equal(alt.lines[1], 'alt')
+    assert.equal(alt.lines[2], 'after')
+    await send('\x1b[?1049l')
+    assert.deepEqual(screen.snapshot().lines, visible.lines)
+    at += 60000
+    assert.ok(screen.compact() > 0)
+    screen.resize(85, 27)
+    assert.equal(screen.snapshot().lines[0], visible.lines[0])
+    assert.equal(replies.length, 1)
+    assert.equal(failed, false)
+    at += 60000
+    assert.ok(screen.compact() > 0)
+  } finally {
+    exit()
+  }
+})
+
 test('Workspace and profile loss require repeated confirmation before stopping a real shell', async (t) => {
   const { tmp, cwd, env } = testFolder(t)
   const { directory } = await import('../src/runtime/terminal/directory.ts')
