@@ -10,6 +10,7 @@ For current behavior, see the [Runtime guide](../design.md), [phone access](../r
 | [0002 · Conversations, Runs and coordinator ownership](0002-conversations.md) | Accepted architecture | A Conversation holds the exchange. Each governed objective gets a Run and a fresh leader. The chat agent routes requests. |
 | [0003 · Conversation storage and recovery](0003-chat-schema.md) | B1 accepted | One SQLite database holds durable state. The live host keeps the reply in progress and the private attempt log keeps a bounded preview. |
 | [0004 · Fleet Server](0004-fleet-server.md) | Accepted · [Implementation status](0004-fleet-server.md#implementation-status) | Direct access to paired Hosts, remote Conversations, Agent autonomy and independent PTY sessions. |
+| [0005 · Fleet Mobile](0005-fleet-mobile.md) | Proposed · [Offline prototype](0005-mobile.html) | iPhone-first delivery, direct Host connections, template drafts and a separate proposal for trusted Bot creation. |
 
 ## Implementation status
 

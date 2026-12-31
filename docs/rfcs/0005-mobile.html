@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"
+    />
+    <title>Fleet Mobile · 模板与 Bots 交互演示</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #101112;
+        color: #f4f5f7;
+        font:
+          16px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          'Noto Sans CJK SC',
+          sans-serif;
+        display: grid;
+        place-items: center;
+        min-height: 100dvh;
+        color-scheme: dark;
+      }
+      main {
+        display: flex;
+        gap: clamp(45px, 8vw, 155px);
+        align-items: center;
+        padding: 22px 0;
+      }
+      aside {
+        width: 318px;
+      }
+      header,
+      .row,
+      nav,
+      .sheethead,
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header {
+        font-size: 21px;
+        letter-spacing: -0.6px;
+        font-weight: 650;
+      }
+      header svg {
+        width: 34px;
+      }
+      h1 {
+        font-size: 34px;
+        line-height: 1.35;
+        letter-spacing: -1px;
+        margin: 28px 0 14px;
+      }
+      p {
+        margin: 0;
+      }
+      aside p,
+      .muted {
+        color: #aaadb4;
+      }
+      aside p {
+        line-height: 1.85;
+        font-size: 15px;
+      }
+      aside .routes {
+        margin: 28px 0 24px;
+        display: grid;
+        gap: 9px;
+      }
+      .routes button {
+        text-align: left;
+        padding: 15px 18px;
+        border: 1px solid #37393d;
+        border-radius: 16px;
+      }
+      .routes button.sel {
+        border-color: #9bbaf8;
+        background: #202836;
+      }
+      .routes small {
+        display: block;
+        margin: 4px 0 0;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+        color: inherit;
+        outline-offset: -2px;
+      }
+      button {
+        cursor: pointer;
+        border: 0;
+        background: none;
+        min-height: 44px;
+        padding: 0;
+        text-align: inherit;
+        touch-action: manipulation;
+      }
+      button:active {
+        opacity: 0.7;
+      }
+      button:disabled {
+        color: #707175;
+        cursor: default;
+      }
+      button:hover:not(:disabled) {
+        filter: brightness(1.15);
+      }
+      small {
+        font-size: 13px;
+        color: #a4a7af;
+      }
+      #phone {
+        position: relative;
+        width: 403px;
+        height: min(862px, calc(100dvh - 44px));
+        min-height: 600px;
+        border: 6px solid #343539;
+        box-shadow: 0 22px 70px #0006;
+        border-radius: 48px;
+        overflow: hidden;
+        background: #040405;
+        display: flex;
+        flex-direction: column;
+      }
+      .top {
+        justify-content: space-between;
+        font-weight: 600;
+        font-size: 13px;
+        padding: 16px 25px 8px;
+      }
+      .top span {
+        color: #b3c6e3;
+        font-size: 12px;
+      }
+      #screen {
+        padding: 12px 18px;
+        flex: 1;
+        overflow: auto;
+      }
+      h2 {
+        font-size: 30px;
+        letter-spacing: -0.8px;
+        margin: 0;
+      }
+      h3 {
+        font-size: 17px;
+        margin: 0;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .pill {
+        border-radius: 30px;
+        background: #27282a;
+        padding: 4px 12px;
+        font-size: 14px;
+        color: #d4d5d9;
+      }
+      .focus {
+        color: #a5c7ff;
+        font-weight: 600;
+      }
+      .tag {
+        display: inline-block;
+        padding: 5px 10px;
+        background: #1d2a3e;
+        color: #bad3ff;
+        font-size: 12px;
+        border-radius: 14px;
+      }
+      .empty {
+        margin: 55px 0 0;
+        text-align: center;
+      }
+      .empty p {
+        font-size: 14px;
+        color: #aaa;
+        margin: 8px auto 18px;
+        max-width: 245px;
+      }
+      .primary {
+        padding: 10px 18px;
+        border-radius: 25px;
+        font-weight: 600;
+        background: #f2f3f5;
+        color: #101112;
+        text-align: center;
+      }
+      .primary:disabled {
+        background: #393939;
+      }
+      .tabs {
+        padding: 6px 16px max(15px, env(safe-area-inset-bottom));
+        display: flex;
+        justify-content: space-around;
+        border-top: 1px solid #202025;
+        background: #121213;
+      }
+      .tabs button {
+        text-align: center;
+        min-width: 60px;
+        color: #96979c;
+        font-size: 12px;
+      }
+      .tabs b {
+        display: block;
+        font-size: 20px;
+      }
+      .tabs .on {
+        color: #fff;
+      }
+      #overlay:empty {
+        display: none;
+      }
+      #overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: flex-end;
+        background: #0009;
+        z-index: 2;
+      }
+      .sheet {
+        width: 100%;
+        max-height: 93%;
+        background: #19191a;
+        border-radius: 27px 27px 0 0;
+        display: flex;
+        flex-direction: column;
+        padding: 9px 16px max(26px, env(safe-area-inset-bottom));
+        animation: rise 0.15s ease-out;
+      }
+      .full {
+        height: 92%;
+      }
+      @keyframes rise {
+        from {
+          transform: translateY(12px);
+          opacity: 0.7;
+        }
+      }
+      .grip {
+        height: 5px;
+        flex: none;
+        background: #565656;
+        width: 38px;
+        border-radius: 10px;
+        margin: 0 auto 13px;
+      }
+      .sheethead {
+        justify-content: space-between;
+        text-align: center;
+        gap: 4px;
+        margin-bottom: 8px;
+      }
+      .sheethead button,
+      .sheethead i {
+        min-width: 46px;
+        text-align: center;
+        font-size: 16px;
+      }
+      .sheethead h3 {
+        font-size: 18px;
+        overflow-wrap: anywhere;
+        max-height: 80px;
+        overflow: auto;
+      }
+      .sheethead small {
+        display: block;
+        font-weight: 400;
+        font-size: 13px;
+      }
+      .scroll {
+        overflow: auto;
+        min-height: 0;
+        scrollbar-width: none;
+      }
+      .scroll::-webkit-scrollbar,
+      nav::-webkit-scrollbar {
+        display: none;
+      }
+      .card {
+        background: #272728;
+        border-radius: 18px;
+        margin: 12px 0 18px;
+        overflow: hidden;
+      }
+      .card > .row,
+      .card > button,
+      .field {
+        width: 100%;
+        padding: 13px 15px;
+        text-align: left;
+        min-height: 51px;
+        border-bottom: 1px solid #373739;
+      }
+      .card > :last-child {
+        border-bottom: none;
+      }
+      .card b {
+        font-weight: 550;
+      }
+      .card .row span b,
+      .card .row span small {
+        display: block;
+        overflow-wrap: anywhere;
+      }
+      .card .row small {
+        color: #b1b1b4;
+        font-size: 14px;
+        line-height: 1.4;
+        margin-top: 3px;
+      }
+      .chev {
+        color: #929296;
+        font-size: 23px;
+      }
+      .avatar {
+        position: relative;
+        width: 76px;
+        margin: 12px auto 21px;
+        display: block;
+      }
+      .avatar svg,
+      .ico svg {
+        display: block;
+        width: 100%;
+        border-radius: 23%;
+      }
+      .avatar em {
+        position: absolute;
+        right: -5px;
+        bottom: -5px;
+        background: #39393b;
+        border-radius: 24px;
+        font-size: 18px;
+        width: 27px;
+        height: 27px;
+        text-align: center;
+        color: #eee;
+        font-style: normal;
+      }
+      .ico {
+        width: 37px;
+        flex: none;
+      }
+      .field,
+      textarea,
+      input,
+      select {
+        display: block;
+        background: transparent;
+        border: none;
+        width: 100%;
+        border-radius: 0;
+      }
+      .field {
+        border-bottom: 1px solid #38383a;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 95px;
+      }
+      select {
+        width: auto;
+        max-width: 65%;
+        text-align: right;
+        color: #c5c6cb;
+      }
+      input::placeholder,
+      textarea::placeholder {
+        color: #99999d;
+      }
+      .search {
+        background: #39393c;
+        border-radius: 13px;
+        padding: 10px 12px;
+        display: flex;
+        gap: 8px;
+        color: #b7b7ba;
+        align-items: center;
+        margin: 6px 0 10px;
+      }
+      nav {
+        overflow: auto;
+        gap: 8px;
+        scrollbar-width: none;
+        flex: none;
+      }
+      nav button {
+        white-space: nowrap;
+        background: #29292a;
+        color: #bbb;
+        padding: 5px 12px;
+        border-radius: 28px;
+        min-height: 36px;
+        border: 1px solid transparent;
+        font-size: 15px;
+      }
+      nav button.on {
+        border-color: #bbb;
+        color: white;
+      }
+      h4 {
+        margin: 15px 0 0 12px;
+        color: #aaa;
+        font-weight: 500;
+        font-size: 14px;
+      }
+      .info {
+        font-size: 14px;
+        line-height: 1.7;
+        color: #b6b7bc;
+      }
+      .fullbtn {
+        width: 100%;
+        margin-top: 14px;
+      }
+      .chat {
+        border-radius: 17px;
+        background: #252628;
+        padding: 14px;
+        margin: 22px 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .msg {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        line-height: 1.65;
+        font-size: 15px;
+      }
+      .bar {
+        height: 1px;
+        background: #333;
+        margin: 20px 0;
+      }
+      .tip {
+        padding: 12px;
+        border: 1px solid #38383c;
+        border-radius: 14px;
+        margin-top: 15px;
+        font-size: 14px;
+        color: #b8bec8;
+      }
+      .note {
+        margin: 22px 0 10px;
+      }
+      .avatar.large {
+        width: 88px;
+      }
+      .close {
+        font-size: 25px !important;
+      }
+      .linky {
+        color: #9ebff5;
+      }
+      #msg {
+        min-height: 144px;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      @media (max-width: 800px) {
+        aside {
+          display: none;
+        }
+        main {
+          padding: 0;
+          width: 100%;
+          justify-content: center;
+        }
+        #phone {
+          width: min(100%, 490px);
+          height: 100vh;
+          height: 100dvh;
+          min-height: 0;
+          border: none;
+          border-radius: 0;
+        }
+        .top {
+          padding-top: max(12px, env(safe-area-inset-top));
+        }
+        .sheethead small {
+          font-size: 12px;
+        }
+        .sheethead {
+          gap: 0;
+        }
+        .sheethead i {
+          min-width: 36px;
+        }
+        .sheethead button {
+          min-width: 39px;
+        }
+        .top button {
+          padding: 3px 8px;
+        }
+        .sheet {
+          max-height: 95%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .sheet {
+          animation: none;
+        }
+      }
+      .detailSummary {
+        text-align: center;
+        color: #d1d1d4;
+      }
+      .inset {
+        margin: 6px 12px 17px;
+        line-height: 1.55;
+      }
+      .sheethead {
+        flex: none;
+      }
+      .sheethead button {
+        min-width: 44px;
+      }
+      h3 {
+        overflow-wrap: anywhere;
+      }
+      .chat {
+        overflow-wrap: anywhere;
+      }
+      nav button {
+        min-height: 40px;
+      }
+      nav {
+        padding-bottom: 3px;
+      }
+      @media (max-width: 800px) {
+        .sheet {
+          padding-bottom: max(22px, env(safe-area-inset-bottom));
+        }
+      }
+      .sheet:focus {
+        outline: none;
+      }
+      #screen[inert] .empty,
+      #screen[inert] .card {
+        visibility: hidden;
+      }
+      #screen[inert] .pill,
+      #screen[inert] > small {
+        visibility: hidden;
+      }
+      .avatar svg {
+        aspect-ratio: 1;
+      }
+      textarea.field {
+        resize: none;
+      }
+      .sheethead .grow {
+        overflow-wrap: anywhere;
+      }
+      .sheethead small:empty {
+        display: none;
+      }
+      .scroll {
+        overscroll-behavior: contain;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <aside>
+        <header>
+          <svg viewBox="0 0 32 32" fill="none" stroke="#b6cffa" stroke-width="3.5" stroke-linecap="round">
+            <path d="M4 22 16 6l12 16M9 26l7-10 7 10" /></svg
+          >Fleet Mobile
+        </header>
+        <h1>同一个模板，<br />两种用法。</h1>
+        <p>想看一个 PR，直接发起对话。想让同一个角色持续跟进，先把它存成 Bot，再交给它第一件事。</p>
+        <div class="routes">
+          <button id="once" onclick="switchScenario(false)">
+            01　用模板聊一次<small>首版建议 · 发送时才建立对话</small></button
+          ><button id="keep" onclick="switchScenario(true)">
+            02　保存为 Bot<small>后续提案 · 创建时不启动模型</small>
+          </button>
+        </div>
+        <p id="hint"></p>
+        <div class="bar"></div>
+        <small>离线交互样例 · 不连接主机或调用模型。<br />使用虚构数据，刷新即清空。</small>
+      </aside>
+      <section id="phone">
+        <div class="top">
+          09:04<span>Fleet　·　离线演示</span
+          ><button style="min-height: 24px" onclick="go('home')">首页</button>
+        </div>
+        <div id="screen"></div>
+        <div id="tabs" class="tabs"></div>
+        <div id="overlay"></div>
+      </section>
+    </main>
+    <script>
+      const $ = (s) => document.getElementById(s),
+        esc = (s) =>
+          String(s)
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;')
+            .replaceAll('"', '&quot;')
+      const data = [
+        [
+          '编程',
+          'PR 评审',
+          '按影响列出高风险改动和验证建议。',
+          '先核对仓库和当前 head，按影响排序列出风险、证据位置和验证建议。请把结论发在这里。',
+          'PR 链接或编号',
+        ],
+        [
+          '编程',
+          'Bug 调查',
+          '从复现步骤追到第一处异常。',
+          '给出最小复现、根因证据和建议修复，标明尚未证实的假设。',
+          '现象与复现步骤',
+        ],
+        [
+          '编程',
+          '依赖更新',
+          '找出可升级项和潜在兼容问题。',
+          '检查依赖清单和锁文件，说明升级影响和回归测试计划。',
+          '依赖范围',
+        ],
+        [
+          '发布与 CI',
+          '发布就绪',
+          '核对版本变更、检查状态与缺项。',
+          '逐项列出已验证的发布条件和缺少的证据，暂不发布。',
+          '版本或分支',
+        ],
+        [
+          '支持与分诊',
+          '失败检查归因',
+          '定位第一条有效错误，说明影响。',
+          '从失败检查中找出首个有效错误，列出影响与下一步。',
+          '脱敏日志或链接',
+        ],
+        [
+          '工程治理',
+          '待复核成果',
+          '整理已完成但缺少评审证据的工作。',
+          '只检查给出的 Run，分别列出已复核、待确认和缺少证据的成果。',
+          'Run 列表',
+        ],
+      ]
+      function icon(n) {
+        let [a, b] = [
+          ['#bde7fe', '#287b86'],
+          ['#b8ccf0', '#5365a6'],
+          ['#edbbd1', '#a44980'],
+          ['#f6d99f', '#ac582a'],
+          ['#b6decf', '#417d61'],
+          ['#dcc8f7', '#7956a5'],
+        ][n % 6]
+        return (
+          '<svg aria-hidden="true" viewBox="0 0 64 64"><rect width="64" height="64" fill="' +
+          a +
+          '"/><path fill="' +
+          b +
+          '" d="M4 59Q0 38 12 28L13 14Q15 9 27 19Q32 17 38 19Q51 8 52 15L53 29Q65 40 60 64H4Z"/><path fill="' +
+          a +
+          '" d="M13 41Q12 26 32 31Q51 26 51 41Q53 56 32 55Q12 56 13 41"/><g fill="#202434"><circle cx="23" cy="40" r="2.6"/><circle cx="41" cy="40" r="2.6"/></g><path d="M29 44q3 4 6 0" stroke="#202434" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'
+        )
+      }
+      let host = 0,
+        route = 'home',
+        draft,
+        cat = '全部',
+        q = '',
+        bots = [],
+        chats = [],
+        active,
+        mode = false
+      let listTop = 0,
+        chipLeft = 0
+      const examples = [
+        [
+          '风险较高 · 离线重试可能重复创建任务。建议覆盖响应丢失后的回执查询。',
+          '先确认目标仓库和 PR 当前版本。',
+          '提供 PR 编号以及可读的代码差异。',
+        ],
+        [
+          '复现条件 · 弱网恢复后连续打开两次会话，列表里会出现两条相同记录。',
+          '先缩小复现范围，再比对日志和最近改动。',
+          '描述现象和预期行为，移除日志里的敏感内容。',
+        ],
+        [
+          '建议先更新补丁版本。主版本升级需要检查配置兼容性。',
+          '先盘点直接依赖和锁定版本。',
+          '需要能读取依赖清单和锁文件。',
+        ],
+        [
+          '暂缓发布 · 还缺 Android 冷启动测试结果。',
+          '先确认版本和最近一次构建结果。',
+          '提供目标版本和可读的检查报告。',
+        ],
+        [
+          '首先失败的是依赖安装，后续编译步骤并未运行。',
+          '先定位首条有效错误。',
+          '提供可读的检查记录或脱敏日志。',
+        ],
+        [
+          '两项已交付，一项尚未找到独立评审记录。',
+          '先核对指定的 Run 与评审证据。',
+          '提供需要核对的 Run 列表。',
+        ],
+      ]
+      const target = () => ['dev-mac', 'aws-dev'][host] + ' · coding-fleet'
+      function row(i, title, desc, fn) {
+        return (
+          '<button class="row" onclick="' +
+          fn +
+          '"><span class="ico">' +
+          icon(i) +
+          '</span><span class="grow"><b>' +
+          esc(title) +
+          '</b><small>' +
+          esc(desc) +
+          '</small></span><span class="chev">›</span></button>'
+        )
+      }
+      function sheet(title, sub, body, back = 'closeSheet()', right = '', full = false) {
+        for (const part of document.querySelectorAll('#screen,#tabs,.top')) part.inert = true
+        $('overlay').innerHTML =
+          '<section role="dialog" aria-label="' +
+          title +
+          '" class="sheet ' +
+          (full ? 'full' : '') +
+          '"><div class="grip"></div><div class="sheethead">' +
+          (right ? '<button onclick="' + back + '">取消</button>' : '<i></i>') +
+          '<div class="grow"><h3>' +
+          title +
+          '</h3><small>' +
+          sub +
+          '</small></div>' +
+          (right || '<button class="close" aria-label="返回" onclick="' + back + '">×</button>') +
+          '</div>' +
+          body +
+          '</section>'
+        const dialog = $('overlay').firstElementChild
+        dialog.tabIndex = -1
+        dialog.focus({ preventScroll: true })
+      }
+      function closeSheet() {
+        for (const part of document.querySelectorAll('#screen,#tabs,.top')) part.inert = false
+        $('overlay').innerHTML = ''
+      }
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.isComposing)
+          document.querySelector('#overlay .sheethead button')?.click()
+      })
+      function go(r) {
+        route = r
+        closeSheet()
+        draw()
+      }
+      function draw() {
+        let home = route === 'home',
+          b = route === 'bots',
+          c = route === 'chat',
+          a = route === 'activity',
+          list = b ? bots : chats
+        $('screen').innerHTML =
+          '<div class="row"><h2 class="grow">' +
+          (home ? '对话' : b ? 'Bots' : a ? '动态' : c ? '对话' : '更多') +
+          '</h2><button class="pill" onclick="hosts()">' +
+          target().split(' ·')[0] +
+          ' ⌄</button></div><small>coding-fleet　/　模拟工作区</small>'
+        let h = ''
+        if (home || b) {
+          h +=
+            '<div class="card">' +
+            (b
+              ? row(3, '新建 Bot', '保存一个有固定职责的角色', 'start(true)')
+              : row(0, '使用模板', '新建一次普通对话', 'start(false)') +
+                row(3, 'Bots', '查看或新建常用角色 · 提案', 'go(&quot;bots&quot;)')) +
+            '</div>'
+          let items = list
+            .map((v, i) =>
+              v.host !== host
+                ? ''
+                : row(
+                    v.pic,
+                    v.name,
+                    b ? v.role : v.text.slice(0, 46),
+                    b ? 'openBot(' + i + ')' : 'openChat(' + i + ')',
+                  ),
+            )
+            .reverse()
+            .join('')
+          h += items
+            ? '<h4>' + (b ? '已保存' : '最近对话') + '</h4><div class="card">' + items + '</div>'
+            : '<div class="empty"><div class="avatar">' +
+              icon(b ? 2 : 0) +
+              '</div><h3>' +
+              (b ? '这里还没有 Bot' : '从一个具体问题开始') +
+              '</h3><p>' +
+              (b ? '角色保存在选中的工作区。' : '选择模板，填写问题，发送前还可以改。') +
+              '</p></div>'
+        } else if (c) {
+          let z = chats[active]
+          h =
+            '<div class="bar"></div><h3>' +
+            esc(z.name) +
+            '</h3><div class="chat">' +
+            esc(z.text) +
+            '</div><div class="row"><span class="ico">' +
+            icon(z.pic) +
+            '</span><b>' +
+            esc(z.agent) +
+            '</b><span class="tag">模拟回执</span></div><p class="msg note">已接收一条消息。实际执行进度与结果由 Host 返回。</p><div class="tip">模拟编号 C-' +
+            (active + 1) +
+            ' · 此演示未运行 Agent。</div><button class="linky" onclick="recover()">模拟断网后恢复</button>'
+        } else if (a) {
+          h =
+            '<div class="card">' +
+            chats
+              .map((v, i) =>
+                v.host === host
+                  ? row(v.pic, v.name, '已接收 · C-' + (i + 1) + ' · 模拟', 'openChat(' + i + ')')
+                  : '',
+              )
+              .reverse()
+              .join('') +
+            '</div>' +
+            (chats.some((v) => v.host === host) ? '' : '<p class="info">当前目标暂无活动。</p>')
+        } else
+          h =
+            '<div class="card">' +
+            row(3, 'Bots', '管理常用角色 · 后续提案', 'go(&quot;bots&quot;)') +
+            row(1, 'Hosts', '切换两台模拟开发机', 'hosts()') +
+            '</div><p class="info">此演示仅在当前页面内保存样例数据。不输入真实凭据或敏感内容。刷新即可清空。</p>'
+        $('screen').innerHTML += h
+        $('screen').scrollTop = 0
+        $('tabs').innerHTML = [
+          ['home', '◫', '对话'],
+          ['activity', '◎', '动态'],
+          ['more', '•••', '更多'],
+        ]
+          .map(
+            ([i, s, t]) =>
+              '<button class="' +
+              ((c ? 'home' : b ? 'more' : route) === i ? 'on' : '') +
+              '" onclick="go(&quot;' +
+              i +
+              '&quot;)"><b>' +
+              s +
+              '</b>' +
+              t +
+              '</button>',
+          )
+          .join('')
+      }
+      function hosts() {
+        sheet(
+          '选择 Host',
+          '两个独立的模拟目标',
+          '<div class="card">' +
+            ['dev-mac', 'aws-dev']
+              .map((v, i) =>
+                row(
+                  i,
+                  v,
+                  'coding-fleet' + (i === host ? ' · 当前' : ''),
+                  'host=' + i + ';go(&quot;home&quot;)',
+                ),
+              )
+              .join('') +
+            '</div>',
+        )
+      }
+      function openChat(i) {
+        active = i
+        go('chat')
+      }
+      function recover() {
+        const ticket = active
+        sheet(
+          '正在确认投递',
+          target(),
+          '<div class="tip">模拟网络中断。保留原始请求，只查询回执，不重复提交。</div><button class="primary fullbtn" onclick="checkReceipt(' +
+            ticket +
+            ')">查询原回执</button>',
+        )
+      }
+      function checkReceipt(ticket) {
+        if (ticket !== active || chats[ticket].host !== host) return
+        sheet(
+          '已恢复原对话',
+          target(),
+          '<div class="tip">已查询模拟回执 C-' +
+            (active + 1) +
+            '，没有重新发送。当前主机共有 ' +
+            chats.filter((v) => v.host === host).length +
+            ' 条样例消息。</div><button class="primary fullbtn" onclick="closeSheet()">继续阅读</button>',
+        )
+      }
+      function switchScenario(isBot) {
+        const editing = $('overlay').childElementCount && draft && !['chat', 'activity'].includes(route)
+        const dirty = draft.text.trim() || (mode && draft.bot === undefined && (draft.name || draft.role))
+        if (editing && dirty && !window.confirm('切换演示将放弃当前草稿。继续吗？')) return
+        start(isBot)
+      }
+      function start(isBot) {
+        mode = isBot
+        go(isBot ? 'bots' : 'home')
+        draft = { name: '', role: '', pic: 0, agent: 'Codex', text: '', i: -1 }
+        q = ''
+        cat = '全部'
+        listTop = 0
+        chipLeft = 0
+        $('once').className = mode ? '' : 'sel'
+        $('keep').className = mode ? 'sel' : ''
+        $('hint').textContent = mode
+          ? '试试「使用模板 → PR 评审」。创建后先进入空 Home，你可以稍后再发第一条消息。'
+          : '选一个模板，添加 PR 编号。发送后可以模拟断网恢复，查看回执编号。'
+        if (mode) botForm()
+        else templates()
+      }
+      function agents() {
+        return (
+          '<label class="row"><span class="grow">智能体</span><select aria-label="智能体" onchange="draft.agent=this.value">' +
+          (host ? ['Codex', 'Gemini'] : ['Codex', 'Claude'])
+            .map((v) => '<option ' + (v === draft.agent ? 'selected' : '') + '>' + v + '</option>')
+            .join('') +
+          '</select></label>'
+        )
+      }
+      function botForm() {
+        sheet(
+          '新建 Bot',
+          '在 ' + target() + ' 上运行',
+          '<div class="scroll"><button class="avatar" aria-label="换头像" onclick="draft.pic=(draft.pic+1)%6;this.firstElementChild.outerHTML=icon(draft.pic)">' +
+            icon(draft.pic) +
+            '<em>↻</em></button><div class="card"><input class="field" aria-label="名称" maxlength="40" value="' +
+            esc(draft.name) +
+            '" oninput="draft.name=this.value;valid()" placeholder="为你的 Bot 命名"><textarea class="field" aria-label="职责" oninput="draft.role=this.value;valid()" placeholder="它是谁，负责做什么">' +
+            esc(draft.role) +
+            '</textarea>' +
+            agents() +
+            '</div><div class="card"><button class="row" onclick="templates()"><span class="grow">⊞　使用模板</span><span class="chev">›</span></button></div><p class="info" id="explain"></p></div>',
+          'cancelForm()',
+          '<button id="create" class="focus" onclick="createBot()">创建</button>',
+        )
+        valid()
+      }
+      function cancelForm() {
+        if (!draft.name && !draft.role) return closeSheet()
+        sheet(
+          '放弃当前草稿？',
+          '已保存的 Bot 不受影响。',
+          '<button class="primary fullbtn" onclick="botForm()">继续编辑</button><button class="fullbtn" style="text-align:center" onclick="closeSheet()">放弃草稿</button>',
+          'botForm()',
+        )
+      }
+      function valid() {
+        let dup = bots.some((b) => b.host === host && b.name === draft.name.trim())
+        $('create').disabled = dup || !draft.name.trim() || !draft.role.trim()
+        $('explain').textContent = dup
+          ? '该工作区已有同名角色，请换个名称。'
+          : '创建只保存角色。发第一条消息后才开始工作。'
+      }
+      function createBot() {
+        if ($('create').disabled) return
+        bots.push({ ...draft, name: draft.name.trim(), host })
+        go('bots')
+        openBot(bots.length - 1)
+      }
+      function openBot(i) {
+        draft = { ...bots[i], text: '', bot: i }
+        let existing = chats.findIndex((x) => x.bot === i)
+        if (existing !== -1) return openChat(existing)
+        sheet(
+          'Bot Home',
+          target(),
+          '<div class="scroll"><div class="avatar">' +
+            icon(draft.pic) +
+            '</div><h3 style="text-align:center;overflow-wrap:anywhere">' +
+            esc(draft.name) +
+            '</h3><p class="info note" style="overflow-wrap:anywhere">' +
+            esc(draft.role) +
+            '</p><div class="tip">' +
+            draft.agent +
+            ' · 已保存，尚未发送任何消息。</div><button class="primary fullbtn" onclick="compose(true)">发第一条消息</button></div>',
+        )
+      }
+      function templates() {
+        sheet(
+          mode ? 'Bot 模板' : '对话模板',
+          '',
+          '<label class="search">⌕<input aria-label="搜索模板" type="search" placeholder="搜索模板" value="' +
+            esc(q) +
+            '" oninput="q=this.value;results()"></label><nav>' +
+            ['全部', ...new Set(data.map((e) => e[0]))]
+              .map(
+                (t) =>
+                  '<button class="' +
+                  (cat === t ? 'on' : '') +
+                  '" onclick="cat=this.textContent;this.parentElement.querySelectorAll(&quot;button&quot;).forEach(b=>b.classList.toggle(&quot;on&quot;,b===this));results()">' +
+                  t +
+                  '</button>',
+              )
+              .join('') +
+            '</nav><div class="scroll grow" id="results"></div>',
+          mode ? 'botForm()' : 'closeSheet()',
+          '',
+          true,
+        )
+        results()
+        $('results').scrollTop = listTop
+        document.querySelector('nav').scrollLeft = chipLeft
+      }
+      function results() {
+        let html = ''
+        for (let k of new Set(data.map((v) => v[0]))) {
+          if (cat !== '全部' && cat !== k) continue
+          let cards = data
+            .map((v, i) =>
+              v[0] === k && v.slice(0, 3).join(' ').toLowerCase().includes(q.trim().toLowerCase())
+                ? row(i, v[1], v[2], 'detail(' + i + ')')
+                : '',
+            )
+            .join('')
+          if (cards) html += '<h4>' + k + '</h4><div class="card">' + cards + '</div>'
+        }
+        $('results').innerHTML =
+          html || '<div class="empty">没有匹配的模板<p>试试其他关键词或分类。</p></div>'
+        $('results').scrollTop = 0
+      }
+      function detail(i) {
+        listTop = $('results').scrollTop
+        chipLeft = document.querySelector('nav').scrollLeft
+        const [category, name, summary] = data[i]
+        const [reply, first, setup] = examples[i]
+        document.activeElement.blur()
+        const replace = mode && (draft.name || draft.role)
+        sheet(
+          name,
+          category + ' · ' + target(),
+          `
+ <div class="scroll">
+ <div class="avatar large">${icon(i)}</div>
+ <p class="detailSummary">${summary}</p>
+ <button class="primary fullbtn" onclick="apply(${i})">${replace ? '替换名称和职责' : '使用模板'}</button>
+ <h4>示例回复</h4>
+ <div class="card"><p class="field">${reply}</p></div>
+ <h4>第一步</h4><p class="inset">${first}</p>
+ <h4>需要准备</h4><p class="inset">${setup}</p>
+ <p class="info inset">${mode ? '只填入角色资料。创建后可单独发送第一条消息。' : '使用后可修改对话草稿。发送前不会执行。'}</p>
+ <button class="fullbtn" style="text-align:center" onclick="templates()">返回模板</button>
+ </div>`,
+          'templates()',
+          '',
+          true,
+        )
+      }
+      function apply(i) {
+        draft.i = i
+        draft.pic = i
+        const name = data[i][1]
+        draft.name = name
+        draft.role = data[i][3]
+        if (mode) {
+          let suffix = 2
+          while (bots.some((b) => b.host === host && b.name === draft.name))
+            draft.name = name + ' ' + suffix++
+          botForm()
+        } else {
+          draft.text = draft.role + '\n'
+          compose(false)
+        }
+      }
+      function leaveMessage() {
+        const back = draft.bot === undefined ? 'templates()' : 'openBot(' + draft.bot + ')'
+        if (!draft.text.trim() || (draft.bot === undefined && draft.text.trim() === draft.role.trim())) {
+          if (draft.bot === undefined) templates()
+          else openBot(draft.bot)
+          return
+        }
+        sheet(
+          '放弃这条消息？',
+          '消息尚未发送。',
+          '<button class="primary fullbtn" onclick="compose(' +
+            (draft.bot !== undefined) +
+            ')">继续编辑</button><button class="fullbtn" style="text-align:center" onclick="' +
+            back +
+            '">放弃草稿</button>',
+          'compose(' + (draft.bot !== undefined) + ')',
+        )
+      }
+      function compose(bot) {
+        let v = data[draft.i],
+          place = v ? v[4] : '你的第一条消息'
+        sheet(
+          bot ? '发给 ' + esc(draft.name) : '新对话',
+          target(),
+          '<div class="scroll"><div class="card">' +
+            (bot ? '<div class="row">' + draft.agent + '</div>' : agents()) +
+            '<textarea id="msg" aria-label="消息" class="field" placeholder="' +
+            place +
+            '" oninput="draft.text=this.value;checkSend()">' +
+            esc(draft.text) +
+            '</textarea></div><p class="info">请补充' +
+            place +
+            '。仅模拟发送，示例内容不会离开本页。</p><button class="primary fullbtn" id="send" onclick="send()">发送</button></div>',
+          'leaveMessage()',
+        )
+        checkSend()
+      }
+      function checkSend() {
+        $('send').disabled =
+          !draft.text.trim() || (draft.bot === undefined && draft.text.trim() === draft.role.trim())
+      }
+      function send() {
+        if ($('send').disabled) return
+        chats.push({ ...draft, host })
+        openChat(chats.length - 1)
+      }
+      start(true)
+    </script>
+  </body>
+</html>
