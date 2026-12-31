@@ -360,6 +360,8 @@ test('agent commands are host-defined, single use and never expose raw account o
   const current = await manager.list(ws, access)
   grants.revoke(id)
   await assert.rejects(manager.list(ws, access), /Access revoked/)
+  const status = await callRuntime({ method: 'runtimeStatus', workspace: ws, args: {} })
+  assert.equal((status.value as Fields).busy, false)
   await assert.rejects(
     manager.start(ws, { ...a, revision: current.revision }, () => true, access),
     /unavailable/,
