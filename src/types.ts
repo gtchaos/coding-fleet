@@ -208,7 +208,18 @@ export interface Task {
   separateStartFailures?: boolean
   attemptLimit?: number
   /** A terminal a person has open on its session. */
-  attachment?: { version: 1; kind: 'process'; id: string; pid: number; startedAt: string }
+  attachment?:
+    | { version: 1; kind: 'process'; id: string; pid: number; startedAt: string }
+    | {
+        version: 1
+        kind: 'pane'
+        id: string
+        binding: import('./runtime/terminal/native.ts').TerminalBinding
+        attempt: string
+        writer: string
+        child?: import('./runtime/terminal/native.ts').ChildEvidence
+        pid?: never
+      }
   // What it waits for.
   gate?: string
   rejected?: string

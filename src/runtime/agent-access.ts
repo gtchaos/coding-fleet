@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
+import { paneOwners } from './agent-session/owners.ts'
 import { runtimeDirectory } from './profile.ts'
 
 // Use SQLite's shared and exclusive file locks across installations. This
@@ -11,6 +12,7 @@ export function acquireAgentAccess(mode: 'shared' | 'exclusive') {
   const exclusive = mode === 'exclusive'
   try {
     db.exec(exclusive ? 'BEGIN EXCLUSIVE' : 'BEGIN; SELECT 1 FROM sqlite_schema')
+    if (exclusive && paneOwners().length) throw Error('Resolve native reservations before agent maintenance')
     return () => db.close()
   } catch (error) {
     db.close()

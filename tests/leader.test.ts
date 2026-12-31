@@ -1697,3 +1697,79 @@ test('losing the attach client preserves the lease through the terminal child’
   assert.equal(fs.readFileSync(path.join(cwd, 'api'), 'utf8'), 'late edit')
   assert.equal(worker().state, 'inspection_required')
 })
+
+test('A pending worker pane survives a lost launch response and releases only on its exact exit', async (t) => {
+  const r = repo(t)
+  const { reservePane, reconcilePane, openPane } = await import('../src/runtime/orchestration/panes.ts')
+  const { paneOwners } = await import('../src/runtime/agent-session/owners.ts')
+  const { claimSession } = await import('../src/runtime/agent-session/session.ts')
+  const { nativeEpoch, callNative } = await import('../src/runtime/terminal/client.ts')
+  const { read } = await import('../src/store/store.ts')
+  r.stub(
+    'codex',
+    "if(process.argv[2]==='resume'){require('fs').writeFileSync('manual','edit');process.stdin.resume()}else{require('fs').writeFileSync('api','managed');" +
+      completed +
+      '}',
+  )
+  r.init({ tasks: [task('api', { tool: 'codex' })] })
+  r.call('dispatch', 'api', '--wait')
+  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const worker = () => read(dir).tasks[0]
+  const attempt = worker().attempts.at(-1)!
+  const target = { name: 'api', attempt: attempt.id, cwd: dir }
+  const handle = {
+    terminalId: crypto.randomUUID(),
+    daemonEpoch: await nativeEpoch(),
+    reservationId: crypto.randomUUID(),
+  }
+  const { owner, argv } = reservePane(target, r.env, handle)
+  assert.equal(worker().attachment?.kind, 'pane')
+  const { pane } = owner
+  const conflict = () => claimSession(dir, 'api', worker().agent, attempt.session, { env: r.env })
+  assert.throws(conflict, /already controlled/)
+  await assert.rejects(reconcilePane(owner), /Missing native exit/)
+  const launch = {
+    cwd: pane.cwd,
+    directory: pane.directory,
+    argv,
+    env: { HOME: r.tmp, PATH: r.env.PATH! },
+    size: [80, 20, true] as [number, number, boolean],
+  }
+  const result = await callNative({ ...handle, op: 'launch', launch })
+  assert.equal(result.status, 'running')
+  await until(() => fs.existsSync(path.join(pane.cwd, 'manual')))
+  const [pending] = paneOwners()
+  assert.equal(pending.pane.child, undefined)
+  const resumed = await openPane(target, r.env, [60, 12, true], handle.reservationId)
+  assert.equal(resumed.pane.child?.pid, result.pid)
+  const attachment = worker().attachment
+  assert.ok(attachment?.kind === 'pane')
+  assert.equal(attachment.child?.pid, result.pid)
+  assert.throws(conflict, /already controlled/)
+  await assert.rejects(openPane(target, r.env, [60, 12, true], crypto.randomUUID()), /changed/)
+  const writer = await callNative({ ...handle, op: 'attach' })
+  assert.equal(writer.status, 'attached')
+  await callNative({
+    ...handle,
+    op: 'command',
+    controllerId: writer.controllerId,
+    generation: writer.generation,
+    sequence: 0,
+    command: { stop: true },
+  })
+  let exit = await callNative({ ...handle, op: 'lookup' })
+  for (let i = 0; i < 100 && exit.status !== 'exited'; i++) {
+    await new Promise((r) => setTimeout(r, 20))
+    exit = await callNative({ ...handle, op: 'lookup' })
+  }
+  assert.equal(exit.status, 'exited')
+  await assert.rejects(reconcilePane(resumed, { ...exit, pid: exit.pid + 1 }), /changed/)
+  assert.equal(worker().attachment?.id, handle.reservationId)
+  await reconcilePane(resumed)
+  assert.equal(worker().attachment, undefined)
+  assert.equal(worker().state, 'inspection_required')
+  const next = conflict()
+  await reconcilePane(resumed, exit)
+  assert.throws(conflict, /already controlled/)
+  next?.release()
+})
