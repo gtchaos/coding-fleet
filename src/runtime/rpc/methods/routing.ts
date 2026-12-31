@@ -42,7 +42,7 @@ export async function dispatch(
   if (isRemote(req)) {
     const { remoteRequest } = await import('./runs/remote.ts')
     shutdown.throwIfAborted()
-    const result = await remoteRequest(req, signal)
+    const result = await remoteRequest(req, signal, wakeEnv)
     const id = result.runId ?? req.runId
     if (result.wake && id && wakeEnv) ensureWake(result.wake, id, wakeEnv, result.liveWake)
     return { value: result.value }

@@ -237,13 +237,13 @@ export function parseCatalog(tool: Tool, output: string) {
 }
 
 // Native catalog only. Never send a prompt to detect capabilities.
-export function nativeModels(root: string, tool: Tool, binary: string) {
+export function nativeModels(root: string, tool: Tool, binary: string, timeout = 5000) {
   const args = adapters[tool].catalog
   if (!args) return []
   const result = spawnSync(binary, args, {
     cwd: root,
     encoding: 'utf8',
-    timeout: 5000,
+    timeout,
     killSignal: 'SIGKILL',
     maxBuffer: 512 * 1024,
     env: { ...process.env, NO_COLOR: '1' },

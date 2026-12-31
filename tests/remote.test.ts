@@ -514,6 +514,22 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   assert.equal((await exit)[0], 0)
 })
 
+test('Run creation selects the first native Gemini model only for an authorized vendor', async (t) => {
+  const r = repo(t)
+  const { resolveRunAgent } = await import('../src/runtime/rpc/methods/worker/dispatch.ts')
+  r.stub(
+    'agy',
+    "require('fs').writeFileSync('model-check', process.argv[2]);console.log('Gemini Flash');console.log('Gemini Pro')",
+  )
+  const file = r.cwd + '/model-check'
+  assert.equal(await resolveRunAgent(r.cwd, 'agy', ['openai'], r.env), undefined)
+  assert.equal(fs.existsSync(file), false)
+  const selected = await resolveRunAgent(r.cwd, 'agy', ['google'], r.env)
+  assert.equal(selected?.model, 'Gemini Flash')
+  assert.equal(selected?.binary, r.bin + '/agy')
+  assert.equal(fs.readFileSync(file, 'utf8'), 'models')
+})
+
 test('mobile creation requires an explicit grant and atomically starts one ask-mode conversation', async (t) => {
   const r = repo(t)
   r.stub(
@@ -587,6 +603,24 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   assert.equal((await post(original, 'pushKey', {})).status, 401)
   assert.equal(devices.list().length, 1)
   assert.deepEqual(await (await post(token, 'created', { requestId })).json(), { status: 'unknown' })
+  // A passive view lists installed tools without starting their CLIs. On
+  // explicit creation only Runtime may query the native catalog.
+  r.stub('agy', "require('fs').writeFileSync('catalog-probe',JSON.stringify([process.ppid, ...process.argv.slice(2)]))")
+  const probeFile = r.cwd + '/catalog-probe'
+  const stream = await fetch(origin.origin + '/events', { headers: { authorization: 'Bearer ' + token } })
+  const reader = stream.body!.getReader()
+  const { value } = await reader.read()
+  await reader.cancel()
+  const frame = JSON.parse(new TextDecoder().decode(value).slice(6))
+  assert.ok(frame.agents.includes('agy'))
+  assert.equal(frame.snapshot.agents, undefined)
+  const agy = { ...input, agent: 'agy', requestId: randomUUID() }
+  assert.equal((await post(grant('chat', 'create'), 'create', agy)).status, 403)
+  assert.equal(fs.existsSync(probeFile), false)
+  assert.equal((await post(token, 'create', agy)).status, 422)
+  const [parent, ...args] = JSON.parse(fs.readFileSync(probeFile, 'utf8'))
+  assert.notEqual(parent, process.pid)
+  assert.deepEqual(args, ['models'])
   assert.equal((await post(grant('chat'), 'create', input)).status, 403)
   assert.equal((await post(grant('chat', 'create'), 'create', input)).status, 403)
   assert.equal((await post(token, 'create', { ...input, permissions: 'auto' })).status, 400)
@@ -621,8 +655,9 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
     30000,
   )
   assert.equal(leader.state, 'idle', leader.error)
-  r.stub('codex', '', 'process.exit(1)')
+  r.stub('codex', '', "require('fs').writeFileSync('sandbox-probe','called');process.exit(1)")
   assert.equal((await (await post(token, 'create', input)).json()).runId, first.runId)
+  assert.equal(fs.existsSync(r.cwd + '/sandbox-probe'), false)
   assert.equal((await post(token, 'create', { ...input, requestId: randomUUID() })).status, 422)
   assert.equal(fs.readFileSync(r.cwd + '/invocations', 'utf8'), 'start\n')
   assert.equal((await post(token, 'create', { ...input, attachments: undefined })).status, 409)

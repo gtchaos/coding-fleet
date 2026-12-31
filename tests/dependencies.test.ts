@@ -9,7 +9,9 @@ function forbidden(file: string, target: string) {
   if (file.startsWith('src/web/')) return !/^src\/(web|shared)\//.test(target)
   if (!file.startsWith('src/runtime/') && target.startsWith('src/runtime/'))
     return target !== 'src/runtime/rpc/client.ts' || file.startsWith('src/store/') || file.startsWith('src/governance/')
-  if (file.startsWith('src/server/')) return /^src\/store\/(db\/|store\.ts)/.test(target)
+  if (file === 'src/server/server.ts' && (target === 'node:child_process' || target === 'src/governance/git.ts'))
+    return true
+  if (file.startsWith('src/server/')) return /^src\/(store\/(db\/|store\.ts)|agents\/)/.test(target)
   if (
     file.startsWith('src/runtime/terminal/daemon/') &&
     /^src\/(store\/(db|store)|runtime\/(rpc|orchestration|conversations|jobs))/.test(target)

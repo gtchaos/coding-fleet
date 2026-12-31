@@ -117,6 +117,7 @@ export async function inspect(
       permissions.includes('approval'),
       permissions.includes('code'),
       permissions.includes('projects'),
+      { checkHead: a.checkHead, toolPath: permissions.includes('create') ? a.toolPath : undefined },
     )
   }
   if (a.op === 'list') {

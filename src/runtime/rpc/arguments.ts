@@ -57,7 +57,7 @@ export type Inspection =
       stderr?: boolean
       raw?: boolean
     }
-  | { op: 'observe'; selected?: string; approval?: Device; passive?: true }
+  | { op: 'observe'; selected?: string; toolPath?: string; checkHead?: boolean; approval?: Device; passive?: true }
   | { op: 'chatHistory'; selected: string; mode: 'before' | 'message'; cursor: string }
 
 export type RunArgs = {
@@ -97,7 +97,7 @@ export type RuntimeArgs = MailboxArgs &
     shell: import('../terminal/protocol.ts').TerminalCall
     runtimeStatus: { instance?: undefined; inventory?: true }
     restartIdle: { instance: string }
-  } & Record<RemoteMethod, Device & { input: Record<string, unknown>; agent?: Route }>
+  } & Record<RemoteMethod, Device & { input: Record<string, unknown> }>
 
 type Target = { attempt?: string; session?: string }
 type AgentOptions = Partial<Pick<Route, 'provider' | 'model' | 'effort' | 'transport'>> & { agent?: string }

@@ -269,6 +269,7 @@ export { connectTerminal, listPanes } from './pane.ts'
 
 // Local CLI and TUI operations. Keep the dashboard's snapshot readers and
 // provider discovery out of Server startup and noninteractive commands.
+export { cleanEnv } from '../../agents/stream.ts'
 export { operate }
 export { background, runJob, startWorker } from '../jobs/client.ts'
 export { callHost, notifyUser } from '../jobs/actions.ts'
