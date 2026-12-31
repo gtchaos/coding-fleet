@@ -1,3 +1,4 @@
+import { creationTables } from './schema/017-creations.ts'
 import { catalogTables } from './schema/016-workspaces.ts'
 import * as optional from './schema/optional.ts'
 import { verifyCurrentLayout } from './schema/upgrade.ts'
@@ -351,7 +352,10 @@ export async function restore(id: string, signal: AbortSignal) {
   // Open a matching profile or initialize a fresh one before the safety snapshot.
   transaction(() => {})
   const db = maintenance()
+  let release
   try {
+    release = acquire(path.dirname(databaseFile()), 'provisioning', false)
+    need(release, 'Workspace creation in progress. Retry restore when idle.')
     const version = () => db.prepare('PRAGMA data_version').get()!.data_version
     const before = version()
     const safety = await snapshot('safety')
@@ -367,6 +371,7 @@ export async function restore(id: string, signal: AbortSignal) {
       // that started it come from the same moment, so nothing is merged.
       const names = [
         ...catalogTables,
+        ...creationTables,
         'runs',
         'leader_history',
         'messages',
@@ -436,6 +441,10 @@ export async function restore(id: string, signal: AbortSignal) {
         )
       }
       db.prepare('UPDATE catalog_state SET generation=? WHERE singleton=1').run(randomUUID())
+      // No restored request can resume. Keep ambiguous allocations for inspection, but
+      // an unused reservation has no checkout to protect.
+      db.exec(`UPDATE workspace_allocations SET phase='released' WHERE phase='planned';
+        UPDATE workspace_creations SET state='retained' WHERE state='pending'`)
       // Keep the original route for receipt matching, never its native session:
       // it may hold later turns than the snapshot. The owner resumes each one.
       db.exec('UPDATE conversations SET paused=1,session=NULL')
@@ -470,6 +479,7 @@ export async function restore(id: string, signal: AbortSignal) {
       return { restored: id, safety: safety?.id }
     })
   } finally {
+    release?.()
     db.close()
   }
 }

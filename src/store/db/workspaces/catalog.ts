@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
@@ -26,7 +27,7 @@ export function checkGeneration(db: DatabaseSync, expected: string) {
 }
 
 // Request equality ignores object key order but preserves array order.
-function encoded(value: unknown) {
+export function encoded(value: unknown) {
   return JSON.stringify(value, (_, item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item
     return Object.fromEntries(
@@ -91,7 +92,22 @@ export function findRoot(db: DatabaseSync, location: Location) {
 
 type Source = { location: Location; main?: Checkout; sourceName: string; project: string | null }
 
+export function checkAvailable(db: DatabaseSync, target: string) {
+  const reservations = db
+    .prepare(`SELECT destination FROM workspace_allocations a JOIN workspace_creations c USING(request_id)
+    WHERE c.state IN ('pending','retained') AND a.phase!='released'`)
+    .all()
+  for (const row of reservations) need(!overlap(target, String(row.destination)), 'Reserved workspace destination')
+}
+
+export function overlap(left: string, right: string) {
+  const a = left.normalize().toLowerCase(),
+    b = right.normalize().toLowerCase()
+  return a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep) || a === path.sep || b === path.sep
+}
+
 function ensureSource(db: DatabaseSync, { location, main, sourceName, project }: Source) {
+  checkAvailable(db, location.root.path)
   const source = location.kind === 'git' ? location.commonDir : location.root
   const existing = db
     .prepare('SELECT id FROM project_sources WHERE kind=? AND path=? AND identity=?')
@@ -133,34 +149,49 @@ export function keepWorkspace(request: CatalogRequest, save: Source & { name: st
   return change(request, ['keep', location, name, project], (db) => {
     const found = findRoot(db, location)
     if (found) return String(found.workspace_id)
-    const git = location.kind === 'git' ? location : undefined
-    const { source, sourceId } = ensureSource(db, save)
-    const workspace = generateId('workspace')
-    const root = generateId('root')
-    db.prepare('INSERT INTO workspaces(id,project_id,name,primary_root) VALUES(?,?,?,?)').run(
-      workspace,
-      project,
-      name,
-      root,
-    )
-    db.prepare(`INSERT INTO workspace_roots(id,workspace_id,source_id,kind,path,identity,git_path,git_identity,
-      common_path,common_identity,source_path,source_identity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-      root,
-      workspace,
-      sourceId,
-      location.kind,
-      location.root.path,
-      location.root.identity,
-      git?.gitDir.path ?? null,
-      git?.gitDir.identity ?? null,
-      git?.commonDir.path ?? null,
-      git?.commonDir.identity ?? null,
-      source.path,
-      source.identity,
-    )
-    if (project) db.prepare('UPDATE projects SET revision=revision+1 WHERE id=?').run(project)
-    return workspace
+    const { sourceId } = ensureSource(db, save)
+    return singleWorkspace(db, sourceId, location, name, project)
   })
+}
+
+export function singleWorkspace(
+  db: DatabaseSync,
+  sourceId: string,
+  location: Location,
+  name: string,
+  project: string | null,
+) {
+  const workspace = generateId('workspace')
+  const root = generateId('root')
+  db.prepare('INSERT INTO workspaces(id,project_id,name,primary_root) VALUES(?,?,?,?)').run(
+    workspace,
+    project,
+    name,
+    root,
+  )
+  insertRoot(db, workspace, root, sourceId, location)
+  if (project) db.prepare('UPDATE projects SET revision=revision+1 WHERE id=?').run(project)
+  return workspace
+}
+
+export function insertRoot(db: DatabaseSync, workspace: string, root: string, sourceId: string, location: Location) {
+  const git = location.kind === 'git' ? location : undefined
+  const source = git?.commonDir ?? location.root
+  db.prepare(`INSERT INTO workspace_roots(id,workspace_id,source_id,kind,path,identity,git_path,git_identity,
+      common_path,common_identity,source_path,source_identity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    root,
+    workspace,
+    sourceId,
+    location.kind,
+    location.root.path,
+    location.root.identity,
+    git?.gitDir.path ?? null,
+    git?.gitDir.identity ?? null,
+    git?.commonDir.path ?? null,
+    git?.commonDir.identity ?? null,
+    source.path,
+    source.identity,
+  )
 }
 
 type Grouping = { action: 'move'; source: string; to: string | null } | { action: 'remove'; project: string }

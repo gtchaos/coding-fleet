@@ -22,7 +22,7 @@ function checkParents(cwd: string, root?: string) {
   }
 }
 
-function discoveryEnvironment() {
+export function discoveryEnvironment() {
   // An agent or Git hook may have inherited another checkout's environment.
   const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' }
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]

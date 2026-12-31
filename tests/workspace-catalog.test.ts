@@ -18,7 +18,7 @@ import {
   updateSource,
   updateWorkspace,
 } from '../src/store/db/workspaces/catalog.ts'
-import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
+import { databaseFile, transaction, query, schemaVersion } from '../src/store/db/orchestration-connection.ts'
 import { application } from '../src/store/db/schema/upgrade.ts'
 import { version16 } from '../src/store/db/schema/016-workspaces.ts'
 import { snapshot, restore } from '../src/store/db/backups.ts'
@@ -166,7 +166,7 @@ test('opening v15 adds an empty catalog without adopting existing work', (t) => 
   )
   assert.equal(
     query((db) => db.prepare('PRAGMA user_version').get()?.user_version),
-    16,
+    schemaVersion,
   )
 })
 
