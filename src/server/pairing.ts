@@ -55,7 +55,7 @@ const labels: Record<Capability, string> = {
   maintain: 'Restart and update Fleet',
   code: 'Repository contents',
   publish: 'Publish and merge',
-  terminal: 'Full host shell',
+  terminal: 'All workspace shells, including existing sessions',
   agents: 'Agent accounts and updates',
   projects: 'Project list, previews and worktrees',
   chat: 'Chat',

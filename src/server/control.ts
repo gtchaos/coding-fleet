@@ -34,7 +34,9 @@ function administer(action: 'devices' | 'revoke', id?: string) {
   if (action === 'revoke') {
     need(id, 'Missing device ID')
     const device = repo.revoke(id)
-    return device.allow.includes('terminal') ? 'Device revoked. Shell cleanup pending verification.' : 'Device revoked.'
+    return device.allow.includes('terminal')
+      ? 'Device revoked. Shells keep running. Use /ps in Fleet on this Host to view or stop them.'
+      : 'Device revoked.'
   }
   const list = repo.list({ allowMissing: true })
   return (

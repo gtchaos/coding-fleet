@@ -206,6 +206,8 @@ An existing teammate takes priority over a tool with the same name.
 
 ### Return to a native terminal
 
+Open Fleet in the same workspace and type `/ps` to find a shell started in Fleet Web. Select **Shell** by PID and press **Enter** to attach. If a phone lost its connection, wait up to 15 seconds for its writer lease to expire. Press **Ctrl+X F** to detach. To end the shell, select it in `/ps`, press **s** and confirm. Other Devices with terminal access can reconnect to the same shell.
+
 A standalone CLI like `@claude` keeps running when you quit Fleet. Reopen Fleet in the same checkout on the same machine, then type `@claude` again or select it with **←** or `/ps`. Only one Fleet window can control it at a time.
 
 Use `fleet attach backend --run NAME` in a terminal, or select the worker and press **a** in Command Center. Fleet reconnects to its existing terminal, shows progress for a running task, or resumes a confirmed idle session. In chat, use `/attach` for the current agent.

@@ -1047,7 +1047,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.match(listing, /Fleet Server offline/)
   assert.doesNotMatch(listing, /PID/)
   assert.ok(listing.includes(grant.id))
-  assert.match(pair('revoke', grant.id), /revoked.*cleanup pending/)
+  assert.match(pair('revoke', grant.id), /revoked.*Shells keep running.*\/ps/)
   assert.ok(!pair('devices').includes(grant.id))
 })
 

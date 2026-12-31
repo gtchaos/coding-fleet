@@ -14,7 +14,7 @@ function forbidden(file: string, target: string) {
   if (file.startsWith('src/server/')) return /^src\/(store\/(db\/|store\.ts)|agents\/)/.test(target)
   if (
     file.startsWith('src/runtime/terminal/daemon/') &&
-    /^src\/(store\/(db|store)|runtime\/(rpc|orchestration|conversations|jobs))/.test(target)
+    /^src\/(devices\/|store\/(db|store)|runtime\/(rpc|orchestration|conversations|jobs))/.test(target)
   )
     return true
   if (/^src\/(remote|server|web)\//.test(target))

@@ -379,7 +379,11 @@ function terminalView(parent) {
     if (version !== fleetTarget.generation) throw Error('Pairing changed')
     return fleetResource(url, body, undefined, device)
   }
-  const info = add(parent, 'p', 'Full OS account access · shells continue until stopped.')
+  const info = add(
+    parent,
+    'p',
+    'Full OS account access · shared workspace shells stay open after disconnect or revocation.',
+  )
   const list = add(parent, 'div', '', 'device')
   const screen = add(parent, 'pre', '', 'source console')
   const input = add(parent, 'input', '', 'picker')
