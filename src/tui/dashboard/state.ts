@@ -1,7 +1,7 @@
+import { views } from '../runtime.ts'
 import type { conversationScreen } from './conversations.ts'
 import type { Input } from '@earendil-works/pi-tui'
 import type { TokenUsage } from '../../agents/usage.ts'
-import { chatReadOnly } from '../../runtime/orchestration/leader.ts'
 import type { Fields, Run, Route } from '../../types.ts'
 import type { View } from '../board.ts'
 import type { Block, Choice, Conversation } from '../chat.ts'
@@ -145,7 +145,7 @@ export class DashboardState {
   }
   /** The open conversation cannot take a message. */
   locked() {
-    return this.changed() || (!!this.dir && chatReadOnly(this.row) && !this.needsLogin())
+    return this.changed() || (!!this.dir && views.chatReadOnly(this.row) && !this.needsLogin())
   }
   currentWorker() {
     if (!this.dir || this.changed()) return

@@ -10,7 +10,7 @@ import { pullRequest, followPR, cli, openScreen, repo, testFolder, task, typesKe
 import { edit, read } from '../src/store/store.ts'
 import { leave, watch, watched } from '../src/store/presence.ts'
 import http from 'node:http'
-import { channels } from '../src/runtime/orchestration/channels.ts'
+import { channels } from '../src/integrations/channels.ts'
 import { events, listen, news } from '../src/runtime/orchestration/notify.ts'
 import { post, noteStalled } from '../src/runtime/orchestration/protocol.ts'
 import { away } from '../src/tui/thread.ts'
@@ -314,7 +314,7 @@ test('each chat service gets the message in the shape its webhook expects', (t) 
     notice = { title: 'Fleet · demo: api finished', body: 'passed' },
     text = 'Fleet · demo: api finished\npassed'
   const sent = (name: string) => {
-    const delivery = channels[name].deliver(notice, 'https://example.invalid/hook?key=secret')!
+    const delivery = channels[name].deliver(notice, 'https://example.invalid/hook?key=secret', 'webhook')!
     assert.equal(delivery.env!.FLEET_WEBHOOK_URL, 'https://example.invalid/hook?key=secret')
     // The address is a secret. It must not appear in the argument list, which other users can read.
     assert.ok(delivery.args.every((arg) => !arg.includes('secret')))
@@ -327,10 +327,13 @@ test('each chat service gets the message in the shape its webhook expects', (t) 
   assert.deepEqual(sent('slack'), { text })
   // Telegram wants the chat in the body. It comes from the address, which must name one.
   const bot = 'https://api.telegram.org/bot123:secret/sendMessage'
-  assert.deepEqual(JSON.parse(channels.telegram.deliver(notice, bot + '?chat_id=-1001234')!.env!.FLEET_WEBHOOK_BODY), {
-    chat_id: '-1001234',
-    text,
-  })
+  assert.deepEqual(
+    JSON.parse(channels.telegram.deliver(notice, bot + '?chat_id=-1001234', 'webhook')!.env!.FLEET_WEBHOOK_BODY),
+    {
+      chat_id: '-1001234',
+      text,
+    },
+  )
   assert.deepEqual(
     [bot + '?chat_id=42', bot, 'chat 42'].map((target) => channels.telegram.accepts!(target)),
     [true, false, false],

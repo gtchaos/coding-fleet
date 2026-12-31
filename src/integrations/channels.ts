@@ -1,5 +1,3 @@
-import { entryPoint } from '../../paths.ts'
-
 // The ways a notification can reach a person. Keep dependencies light so help and the
 // dashboard can list the channels without loading the rest. A new channel is one entry in the table.
 export interface Notice {
@@ -18,7 +16,7 @@ interface Channel {
   accepts?: (target: string) => boolean
   payload?: (text: string, url: URL, ids?: string[]) => unknown
   /** The program to run. The text travels as arguments or variables and is never part of a command line. */
-  deliver: (notice: Notice, target: string) => Delivery | undefined
+  deliver: (notice: Notice, target: string, webhookProgram: string) => Delivery | undefined
 }
 export const address = (target: string) => /^https?:\/\/\S+$/.test(target) && URL.canParse(target)
 /** A chat service's bot address: the notice becomes the JSON body that service expects. The body can use what
@@ -28,9 +26,9 @@ const webhook = (summary: string, body: NonNullable<Channel['payload']>, accepts
   needs: 'URL',
   accepts,
   payload: body,
-  deliver: (notice, target) => ({
+  deliver: (notice, target, webhookProgram) => ({
     command: process.execPath,
-    args: [entryPoint('./runtime/orchestration/webhook')],
+    args: [webhookProgram],
     // Node reaches a service through HTTPS_PROXY only when asked to. Some of these services need one.
     env: {
       FLEET_WEBHOOK_URL: target,

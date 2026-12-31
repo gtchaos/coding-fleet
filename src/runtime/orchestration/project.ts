@@ -4,10 +4,7 @@ import path from 'node:path'
 import { directory } from '../../store/db/runs/home.ts'
 import { commit, git, gitOutput, need } from '../../governance/git.ts'
 import { requireProject, workspace } from '../../store/workspace.ts'
-import type { Run } from '../../types.ts'
-
-type Member = { name: string; base: string; source: string; checkout: string; identity: string }
-export type ProjectTask = { parent: string; branch: string; members: Member[]; identity: string }
+import type { ProjectTask, Run } from '../../types.ts'
 
 const validName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(name)
 function identity(root: string) {
@@ -59,7 +56,7 @@ function checkout(root: string, source: string) {
   return fs.realpathSync(git(root, 'rev-parse', '--absolute-git-dir').trim())
 }
 
-function checkedMember(root: string, task: ProjectTask, member: Member) {
+function checkedMember(root: string, task: ProjectTask, member: ProjectTask['members'][number]) {
   const dir = path.join(root, member.name)
   need(
     identity(dir) === member.identity &&

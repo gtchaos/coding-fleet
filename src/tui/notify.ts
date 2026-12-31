@@ -1,6 +1,6 @@
-import type { notificationDetails } from '../runtime/orchestration/notification-settings.ts'
-import { channels } from '../runtime/orchestration/channels.ts'
-import { events } from '../runtime/orchestration/notify.ts'
+import { views } from './runtime.ts'
+import type { NotificationView } from '../runtime/rpc/client.ts'
+import { channels } from '../integrations/channels.ts'
 import { confirmAction } from './agent-controls.ts'
 import type { Choice } from './chat.ts'
 import { clean } from './format.ts'
@@ -19,7 +19,7 @@ const eventLabels: Record<string, string> = {
 
 function chooseEvents(show: Show, run: Run, selected: string[]) {
   const enabled = new Set(selected)
-  const names = Object.keys(events)
+  const names = views.notificationEvents
   function draw(current?: string) {
     const chosen = names.filter((name) => enabled.has(name))
     show({
@@ -45,7 +45,7 @@ function chooseEvents(show: Show, run: Run, selected: string[]) {
   draw()
 }
 
-export type NotificationView = ReturnType<typeof notificationDetails>
+export type { NotificationView }
 type Channel = NotificationView['destinations'][number]
 
 function channelStatus(d: Channel) {
@@ -67,7 +67,9 @@ export function notificationPicker(show: Show, run: Run, active: NotificationVie
       .map((d) => d.channel)
       .join(', ') || 'off'
   const override = active.override
-  const detail = [active.events.length + ' of ' + Object.keys(events).length + ' events enabled · All repositories']
+  const detail = [
+    active.events.length + ' of ' + views.notificationEvents.length + ' events enabled · All repositories',
+  ]
   if (override) detail.push('FLEET_NOTIFY overrides saved alerts (' + saved + ') for this session.')
   show({
     id: 'notify',

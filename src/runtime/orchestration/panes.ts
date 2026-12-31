@@ -10,7 +10,8 @@ import { claiming, reserveIndependent, sessionStorage } from '../agent-session/s
 import { paneOwners, updatePane, type PaneOwner, type PaneIdentity } from '../agent-session/owners.ts'
 import { callNative, nativeEpoch } from '../terminal/client.ts'
 import { directory } from '../terminal/directory.ts'
-import type { ChildEvidence, NativeReply, PaneSize, TerminalBinding } from '../terminal/native.ts'
+import type { ChildEvidence, TerminalBinding } from '../../types.ts'
+import type { NativeReply, PaneSize } from '../terminal/native.ts'
 import { attachSession, inspectInteractive, prepareFork, forkName } from './attach.ts'
 
 export interface PaneTarget {

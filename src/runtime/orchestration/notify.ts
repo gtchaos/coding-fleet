@@ -1,3 +1,4 @@
+import { entryPoint } from '../../paths.ts'
 import { spawn } from 'node:child_process'
 import type { Run, Message } from '../../types.ts'
 import { need } from '../../governance/git.ts'
@@ -7,7 +8,7 @@ import { watched } from '../../store/presence.ts'
 import { beginDelivery, finishDelivery, savedChannel, enabledChannels } from '../../store/notifications.ts'
 import { settings } from '../../store/settings.ts'
 import { cleanEnv } from '../../agents/agents.ts'
-import { channels, type Notice } from './channels.ts'
+import { channels, type Notice } from '../../integrations/channels.ts'
 
 // Tells a person who is not looking at a Run what happened to it. Two tables, each open to new entries:
 // events here say what is worth telling, channels.ts says how it is delivered. The user's settings pick from both.
@@ -93,7 +94,7 @@ function start(notice: Notice, run: string, repo: string, wait: boolean, destina
   const { channel, target } = destination,
     tidy = { title: line('Fleet · ' + notice.title, 80), body: line(notice.body, 400) }
   if (channels[channel]?.needs && !target) throw Error('Notification credential unavailable · reopen /notify')
-  const delivery = channels[channel]?.deliver(tidy, target)
+  const delivery = channels[channel]?.deliver(tidy, target, entryPoint('./runtime/orchestration/webhook'))
   if (!delivery) return
   const env = {
     ...cleanEnv(),

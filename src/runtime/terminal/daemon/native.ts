@@ -1,3 +1,4 @@
+import type { ChildEvidence } from '../../../types.ts'
 import fs from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { loadPty } from '../../../terminal/pty.ts'
@@ -6,15 +7,7 @@ import { need } from '../../../governance/git.ts'
 import { acquireAgentAccess } from '../../agent-access.ts'
 import { directory } from '../directory.ts'
 import { leaseMs, maxFrame, receiptMs } from '../protocol.ts'
-import type {
-  NativeRequest,
-  NativeReply,
-  NativeLaunch,
-  PaneSize,
-  ChildEvidence,
-  NativeExit,
-  PaneFrame,
-} from '../native.ts'
+import type { NativeRequest, NativeReply, NativeLaunch, PaneSize, NativeExit, PaneFrame } from '../native.ts'
 import { canWrite } from './pty.ts'
 
 interface Controller {

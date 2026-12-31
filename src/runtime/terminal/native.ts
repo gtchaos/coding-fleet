@@ -1,9 +1,6 @@
-import type { Controller, Handle } from './protocol.ts'
+import type { Controller } from './protocol.ts'
+import type { ChildEvidence, TerminalBinding } from '../../types.ts'
 
-// The reservation owns the child. A controller owns only one viewer lease.
-export interface TerminalBinding extends Handle {
-  reservationId: string
-}
 export type PaneSize = [number, number, boolean]
 export type PaneCommand = { size: PaneSize } | { input: string } | { scroll: number } | { stop: true }
 export interface NativeLaunch {
@@ -19,10 +16,6 @@ export type NativeRequest = TerminalBinding &
     | { op: 'lookup' | 'attach' | 'settled' }
     | (Controller & ({ op: 'detach' | 'read' } | { op: 'command'; command: PaneCommand; sequence: number }))
   )
-export interface ChildEvidence {
-  pid: number
-  startedAt: string
-}
 export type NativeExit = ChildEvidence & { exitCode: number; signal?: number }
 export type NativeReply =
   | { status: 'unknown' | 'failed' | 'detached' | 'accepted' | 'stopping' | 'busy' }

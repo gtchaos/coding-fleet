@@ -1,7 +1,7 @@
+import type { views } from '../runtime.ts'
 import type { WorkPublication } from '../../types.ts'
 import type { Schedule, ScheduledRule } from '../../store/db/automation-schedules.ts'
 import type { Automation, AutomationDestination } from '../../store/db/conversations.ts'
-import type { conversationClient } from '../../runtime/rpc/conversation.ts'
 import { clean } from '../format.ts'
 import type { Host } from './host.ts'
 
@@ -41,7 +41,7 @@ function timerDetails(timer: ScheduledRule) {
 }
 
 export async function automationMenu(
-  client: ReturnType<typeof conversationClient>,
+  client: ReturnType<typeof views.conversationClient>,
   conversation: string,
   title: string,
   instruction: string,

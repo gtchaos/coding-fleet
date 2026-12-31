@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { locked } from '../../store/lock.ts'
 import { need } from '../../governance/git.ts'
-import type { TerminalBinding, ChildEvidence } from '../terminal/native.ts'
+import type { TerminalBinding, ChildEvidence } from '../../types.ts'
 export interface PaneIdentity {
   binding: TerminalBinding
   cwd: string

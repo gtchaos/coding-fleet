@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import { parseArgs } from 'node:util'
 import { need } from '../governance/git.ts'
 import type { Fields } from '../types.ts'
-import { channels, channelName } from '../runtime/orchestration/channels.ts'
+import { channels, channelName } from '../integrations/channels.ts'
 
 // Like Orca's CommandSpec, one path owns both flag validation and help.
 type CommandSpec = { summary: string; arg: string; flags: string[]; children?: Record<string, CommandSpec> }

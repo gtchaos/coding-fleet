@@ -1,3 +1,4 @@
+import { views } from './runtime.ts'
 import {
   getKeybindings,
   HStack,
@@ -9,7 +10,6 @@ import {
   type Component,
 } from '@earendil-works/pi-tui'
 import type { Fields, Run } from '../types.ts'
-import { rowDetail } from '../runtime/rpc/run.ts'
 import { panel, tint } from './chat.ts'
 import { commandHelp } from './commands.ts'
 import { teamHelp as teamKeys } from './keyboard.ts'
@@ -151,7 +151,7 @@ export function teamBoard(
       const result = outcome(snapshot, row.task, data.head, true)
       const info = row.vendor + '  ' + row.model + ' / ' + row.effort
       const summary = hint || result.join(' · ') || row.note || (last && describe(last)) || row.goal
-      const activity = split ? (rowDetail(row)?.lines ?? []).slice(row.state === 'running' ? -6 : -3) : []
+      const activity = split ? (views.rowDetail(row)?.lines ?? []).slice(row.state === 'running' ? -6 : -3) : []
       const detail = [row.task + ' · ' + row.state, ...(hint ? [hint] : []), ...result, row.goal, ...activity]
       if (row.commit) detail.push('Commit · ' + row.commit)
       const preview = split ? detail.flatMap((line) => wrapTextWithAnsi(clean(line), w - left - 3)) : []
@@ -315,7 +315,11 @@ export function teamBoard(
       const { data, index } = state()
       const now = Date.now()
       const overview = usageView(
-        data.tasks.map((row) => ({ row, ...rowDetail(row)?.usage, limits: rowDetail(row)?.usage.limits ?? [] })),
+        data.tasks.map((row) => ({
+          row,
+          ...views.rowDetail(row)?.usage,
+          limits: views.rowDetail(row)?.usage.limits ?? [],
+        })),
         now,
       )
       usage = usageHistory(load, now, redraw)

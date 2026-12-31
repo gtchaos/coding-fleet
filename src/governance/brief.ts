@@ -3,10 +3,29 @@ import { needsDesign } from '../store/rules.ts'
 import { originalHost } from '../agents/agents.ts'
 import { cli, references } from '../paths.ts'
 import type { Task, Run } from '../types.ts'
-import { guidance } from '../runtime/orchestration/protocol.ts'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { planRef, commit, need } from './git.ts'
+
+export function guidance(s: Run, t: Task) {
+  const decisions = (s.mail ?? [])
+    .filter((m) => m.to === t.id && m.kind === 'decision_resolved' && !m.permission)
+    .map((m) => ({ question: m.question, answer: m.body }))
+  const from = t.transfer?.from,
+    prior = t.transfer && t.attempts.find((r) => r.id === from)
+  const previous = prior && { vendor: prior.agent?.vendor, failure: prior.failure, changed: prior.changed }
+  // The developer prepares its checkout and tests its own work with the commands delivery will run on the final commit.
+  const commands = { setup: s.setup && Object.keys(s.setup).length ? s.setup : undefined, checks: s.checks }
+  return {
+    type: t.type,
+    design: s.design,
+    ...commands,
+    suggestedSkills: t.skills?.length ? t.skills : undefined,
+    previous,
+    findings: t.findings,
+    decisions: decisions.length ? decisions : undefined,
+  }
+}
 
 // Resolve relative to the installed CLI, never the candidate worktree.
 export function instructions(role: string) {

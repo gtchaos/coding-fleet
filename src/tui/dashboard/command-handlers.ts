@@ -1,16 +1,12 @@
+import { views } from '../runtime.ts'
+import { type ForkTarget, operate } from '../../runtime/rpc/client.ts'
 import { linkedCommands } from './linked.ts'
-import { savedRoute } from '../../runtime/conversations/conversation.ts'
-import { projectMembers, selectMembers } from '../../runtime/orchestration/project.ts'
-import { sessionActions, type newFork } from '../../runtime/orchestration/attach.ts'
 import { type CommandName, slashCommands, type CommandHandlers, runCommand } from '../commands.ts'
-import { canDiff } from '../../runtime/orchestration/workers.ts'
 import { clean } from '../format.ts'
 import { channel } from '../thread.ts'
 import { truncateToWidth } from '@earendil-works/pi-tui'
 import { confirmAction, modelPicker, agentPicker, authPicker, diagnostics } from '../agent-controls.ts'
 import type { Tool } from '../../types.ts'
-import { choose } from '../../runtime/orchestration/leader.ts'
-import { operate } from '../../runtime/jobs/client.ts'
 import { type NotificationView, notificationPicker } from '../notify.ts'
 import { nextLabel } from '../words.ts'
 import type { chatThreads } from './chats.ts'
@@ -71,10 +67,10 @@ export function commandHandlers(
       return false
     }
   }
-  const hasMembers = folder && canSuggest(() => projectMembers(ui.repo).length > 0)
+  const hasMembers = folder && canSuggest(() => views.projectMembers(ui.repo).length > 0)
   function available() {
     const row = ui.row
-    const session = ui.dir && !ui.changed() ? sessionActions(ui.snapshot, row.task) : undefined
+    const session = ui.dir && !ui.changed() ? views.sessionActions(ui.snapshot, row.task) : undefined
     const jobs =
       chats.runningShells().length > 0 ||
       panes.size > 0 ||
@@ -92,7 +88,7 @@ export function commandHandlers(
       rename: !ui.blank,
       attach: !!session?.attach,
       fork: !!session?.fork,
-      diff: !!ui.snapshot.project || canDiff(ui.currentWorker()),
+      diff: !!ui.snapshot.project || views.canDiff(ui.currentWorker()),
       decide: decisions.list().length > 0,
       resume,
       ps: jobs,
@@ -162,7 +158,7 @@ export function commandHandlers(
   }
   function selectAgentTool(tool: Tool | 'auto', pickModel: boolean) {
     function apply(provider?: string, model?: string, effort?: string) {
-      const agent = choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: tool, provider, model, effort })
+      const agent = views.choose(ui.repo, { ...ui.options, catalog: ui.catalog, agent: tool, provider, model, effort })
       if (tools.allowed.length && !tools.allowed.includes(agent.vendor))
         throw Error('Provider outside authorized vendors')
       if (ui.blank) return session.setDraftAgent(agent)
@@ -187,7 +183,7 @@ export function commandHandlers(
       !ui.dir &&
       canSuggest(
         () =>
-          !!choose(
+          !!views.choose(
             ui.repo,
             { catalog: ui.catalog, vendors: ui.options.vendors, transport: ui.options.transport },
             true,
@@ -235,7 +231,7 @@ export function commandHandlers(
       }
       if (arg !== 'self' && arg !== 'workers') throw Error('Use /mode self or /mode workers')
       const agent =
-        arg === 'workers' ? (ui.draftAgent ?? choose(ui.repo, { ...ui.options, catalog: ui.catalog })) : undefined
+        arg === 'workers' ? (ui.draftAgent ?? views.choose(ui.repo, { ...ui.options, catalog: ui.catalog })) : undefined
       work.queue(async () => {
         await session.client.mode(arg, agent)
         ui.catalog.workMode = arg
@@ -255,9 +251,9 @@ export function commandHandlers(
       }
       if (ui.opening !== undefined) throw Error('Wait for the first message')
       if (arg === '-') delete ui.options.members
-      else if (arg) ui.options.members = selectMembers(ui.repo, arg).join(',')
+      else if (arg) ui.options.members = views.selectMembers(ui.repo, arg).join(',')
       else {
-        const names = projectMembers(ui.repo)
+        const names = views.projectMembers(ui.repo)
         if (!names.length) throw Error('Open a non-Git parent folder containing Git repositories')
         const chosen = new Set<string>(ui.options.members?.split(',') ?? [])
         let revision = 0
@@ -391,7 +387,7 @@ export function commandHandlers(
       const origin = ui.dir,
         ticket = ui.navigation
       work.queue(async () => {
-        const fork = await operate<ReturnType<typeof newFork>>(
+        const fork = await operate<ForkTarget>(
           { op: 'fork', dir: origin, args: { attempt }, name: target },
           runtime.runId(origin),
         )
@@ -399,7 +395,7 @@ export function commandHandlers(
       })
     },
     new(arg) {
-      if (arg) compose.startNewRun(arg, choose(ui.repo, { ...ui.options, catalog: ui.catalog }), true)
+      if (arg) compose.startNewRun(arg, views.choose(ui.repo, { ...ui.options, catalog: ui.catalog }), true)
       else session.resetComposer()
     },
     notify(arg) {
@@ -443,7 +439,7 @@ export function commandHandlers(
         return
       }
       if (arg && !task?.members.some((m) => m.name === arg)) throw Error('Choose a repository in this task')
-      if (!task && !canDiff(ui.currentWorker()))
+      if (!task && !views.canDiff(ui.currentWorker()))
         throw Error('Open a worker with an active worktree to view its changes')
       board.output(true, ui.index, arg || undefined)
       ui.chat = ''
@@ -494,7 +490,7 @@ export function commandHandlers(
             work.queue(async () => {
               const thread = threads.find((item) => 'conversation:' + item.conversation === name)
               if (!thread) return session.openRun(available.find((r) => r.run === name)!.dir)
-              if (tools.allowed.length && !tools.allowed.includes(savedRoute(thread.route!).vendor))
+              if (tools.allowed.length && !tools.allowed.includes(views.savedRoute(thread.route!).vendor))
                 throw Error('Provider outside authorized vendors')
               if (thread.conversation === ui.thread?.id) return ui.thread.watch()
               chats.requireNoDrafts()

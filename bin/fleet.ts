@@ -4,7 +4,7 @@ import { need } from '../src/governance/git.ts'
 import { parseCommand } from '../src/cli/help.ts'
 import { version } from '../src/paths.ts'
 import { clean } from '../src/tui/format.ts'
-import { isMailboxMethod } from '../src/runtime/rpc/protocol.ts'
+import { isMailboxMethod } from '../src/runtime/rpc/client.ts'
 
 async function main() {
   const tty = !!(stdin.isTTY && stdout.isTTY && process.env.TERM !== 'dumb')

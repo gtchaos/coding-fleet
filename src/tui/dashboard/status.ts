@@ -1,10 +1,9 @@
+import { views } from '../runtime.ts'
 import type { Conversation } from '../chat.ts'
 import { sidebarStatus } from '../sidebar.ts'
 import { jobLabel, footerLines } from '../footer.ts'
 import { clean } from '../format.ts'
 import type { Fields } from '../../types.ts'
-import { startsOnMessage } from '../../runtime/orchestration/dispatch.ts'
-import { chatReadOnly as readOnly, leaderBlockReason } from '../../runtime/orchestration/leader.ts'
 import type { Sidebar } from '../sidebar.ts'
 import type { chatThreads } from './chats.ts'
 import type { decisionPrompts } from './decisions.ts'
@@ -86,7 +85,7 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
   // What a message to this worker will do, by the same rule that delivers it.
   function inboxNote(row: Fields) {
     const worker = ui.snapshot.tasks.find((t) => t.id === row.task)
-    return worker && startsOnMessage(worker)
+    return worker && views.startsOnMessage(worker)
       ? 'Ready · a message starts it'
       : row.state === 'running'
         ? 'Working · messages wait for its next checkpoint'
@@ -110,8 +109,8 @@ export function statusLine(ui: DashboardState, { side, panes, run, chats, decisi
               ? 'Interactive in another terminal'
               : ui.needsLogin()
                 ? '/login ' + row.tool + ' to sign in' + (row.resumable ? ' · Ctrl+X A then r to resume' : '')
-                : readOnly(row)
-                  ? (row.task === 'leader' && leaderBlockReason(row)) || 'Read only'
+                : views.chatReadOnly(row)
+                  ? (row.task === 'leader' && views.leaderBlockReason(row)) || 'Read only'
                   : row.type
                     ? inboxNote(row)
                     : row.task !== 'leader'

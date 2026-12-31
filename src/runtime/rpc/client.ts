@@ -1,3 +1,4 @@
+import { operate } from '../jobs/client.ts'
 import { acquire, lockHeld } from '../../store/lock.ts'
 import { createConnection, type Socket } from 'node:net'
 import { spawn } from 'node:child_process'
@@ -254,7 +255,6 @@ export async function deviceOperation(
     { op: 'remoteProjects' | 'remoteCode' | 'remoteAgents' }
   >,
 ) {
-  const { operate } = await import('../jobs/client.ts')
   return operate({ dir: '', ...operation })
 }
 
@@ -266,3 +266,21 @@ export { protocolVersion as terminalProtocol } from '../terminal/protocol.ts'
 export { agentManager, type AgentCommand } from './agent-manager.ts'
 
 export { connectTerminal, listPanes } from './pane.ts'
+
+// Local CLI and TUI operations. Keep the dashboard's snapshot readers and
+// provider discovery out of Server startup and noninteractive commands.
+export { operate }
+export { background, runJob, startWorker } from '../jobs/client.ts'
+export { callHost, notifyUser } from '../jobs/actions.ts'
+export { isMailboxMethod, type Payload, type MailboxMethod, type OperationPayload } from './protocol.ts'
+export { inspector } from './inspect.ts'
+export { attach } from './session.ts'
+export { manageStorage } from './storage.ts'
+export type { LiveStreamState } from '../agent-session/live-stream.ts'
+export type ForkTarget = ReturnType<typeof import('../orchestration/attach.ts').newFork>
+export type AttachMode = ReturnType<typeof import('../orchestration/attach.ts').attachMode>
+export type ParticipantUsage = ReturnType<typeof import('../orchestration/logs.ts').participantUsage>
+export type NotificationView = ReturnType<
+  typeof import('../orchestration/notification-settings.ts').notificationDetails
+>
+export const dashboardClient = () => import('./dashboard.ts')
