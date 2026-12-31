@@ -46,7 +46,7 @@ function confirmed(owner: ReturnType<typeof participant>, target: string, s: Run
   return { attempt, cwd, session: attempt.session }
 }
 
-function attachSession(s: Run, target: string, expected?: string | null) {
+export function attachSession(s: Run, target: string, expected?: string | null, env = process.env) {
   const owner = participant(s, target)
   need(!attached(owner), 'Session already attached')
   need(
@@ -54,7 +54,7 @@ function attachSession(s: Run, target: string, expected?: string | null) {
     'Wait for the active turn to finish or recover it first',
   )
   const { session, cwd } = confirmed(owner, target, s, expected)
-  const spec = { task: target, tool: owner.agent.tool, cwd, argv: attachArgs(owner.agent, session) }
+  const spec = { task: target, tool: owner.agent.tool, cwd, argv: attachArgs(owner.agent, session, env) }
   return { owner, session, spec }
 }
 
@@ -85,22 +85,26 @@ export function reserve(dir: string, name: string, expected?: string | null, emb
         if (owner?.attachment?.id !== id) return
         delete owner.attachment
         if (!worker) return owner.state === 'idle' && waiting(s, Infinity).length > 0
-        // Interactive edits are not evidence from a managed turn.
-        if (worker.state === 'done') return
-        const attempt = worker.attempts.at(-1)
-        need(attempt, 'No confirmed session')
-        try {
-          const { tree, head } = snapshot(worker)
-          if (tree === attempt.tree && head === attempt.head) return
-        } catch {
-          /* A missing or conflicted checkout also needs inspection. */
-        }
-        worker.state = 'inspection_required'
-        attempt.error = 'Checkout changed during attach. Inspect the diff before handoff.'
+        inspectInteractive(worker)
       })
       if (wake) background(dir, 'wake')
     },
   }
+}
+
+export function inspectInteractive(worker: Run['tasks'][number]) {
+  // Interactive edits are not evidence from a managed turn.
+  if (worker.state === 'done') return
+  const attempt = worker.attempts.at(-1)
+  need(attempt, 'No confirmed session')
+  try {
+    const { tree, head } = snapshot(worker)
+    if (tree === attempt.tree && head === attempt.head) return
+  } catch {
+    /* A missing or conflicted checkout also needs inspection. */
+  }
+  worker.state = 'inspection_required'
+  attempt.error = 'Checkout changed during attach. Inspect the diff before handoff.'
 }
 
 type Closed = (message: string) => void
@@ -166,16 +170,16 @@ export function workerTerminal(dir: string, name: string, attempt: string, cols:
 }
 
 // A fork reads the original history once. It never reserves or resumes the original writer.
-function forkSource(s: Run, target: string, expected?: string) {
+function forkSource(s: Run, target: string, expected?: string, env = process.env) {
   requireGitRun(s)
-  return forkSession(s, target, expected)
+  return forkSession(s, target, expected, env)
 }
 
-function forkSession(s: Run, target: string, expected?: string) {
+function forkSession(s: Run, target: string, expected?: string, env = process.env) {
   const owner = participant(s, target)
   need(!('dispatch' in owner && owner.dispatch), 'Wait for a confirmed session')
   const { attempt, cwd, session } = confirmed(owner, target, s, expected)
-  return { ...forkArgs(owner.agent, session), attempt: attempt.id, cwd }
+  return { ...forkArgs(owner.agent, session, env), tool: owner.agent.tool, attempt: attempt.id, cwd }
 }
 
 // Menu availability is a snapshot. Attach and fork repeat these checks on the current assignment.
@@ -204,12 +208,12 @@ export function newFork(s: Run, target: string, expected?: string) {
   return { name: 'fork:' + target + '-' + randomUUID().slice(0, 8), attempt }
 }
 
-export function forkTerminal(dir: string, name: string, attempt: string, cols: number, rows: number, closed: Closed) {
+export function prepareFork(dir: string, name: string, attempt: string, env = process.env) {
   const target = forkName.exec(name)?.[1]
   need(target && attempt, 'Select a confirmed session to fork')
   const s = read(dir)
-  const { nativeWorktree, argv, cwd } = forkSource(s, target, attempt)
-  if (nativeWorktree) return spawnTerminal(name, cwd, argv, cols, rows, closed)
+  const { nativeWorktree, argv, cwd, tool } = forkSource(s, target, attempt, env)
+  if (nativeWorktree) return { cwd, argv, tool, retained: undefined }
 
   // Keep Fleet-created worktrees outside the source checkout.
   const key = name.slice(5),
@@ -219,10 +223,12 @@ export function forkTerminal(dir: string, name: string, attempt: string, cols: n
   const dest = path.join(workspace, key)
   need(!lstatSync(dest, { throwIfNoEntry: false }), 'Fork checkout already exists')
   git(s.root, 'worktree', 'add', '-b', 'fleet-fork/' + s.name + '/' + key, dest, head)
-  const retained = ' · worktree ' + dest
-  try {
-    return spawnTerminal(name, dest, argv, cols, rows, (message) => closed(message + retained))
-  } catch (e) {
-    throw Error(String(e) + retained)
-  }
+
+  return { cwd: dest, argv, tool, retained: dest }
+}
+export function forkTerminal(dir: string, name: string, attempt: string, cols: number, rows: number, closed: Closed) {
+  const { cwd, argv, retained } = prepareFork(dir, name, attempt)
+  return spawnTerminal(name, cwd, argv, cols, rows, (message) =>
+    closed(message + (retained ? ' · worktree ' + retained : '')),
+  )
 }

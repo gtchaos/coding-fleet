@@ -8,6 +8,7 @@ import { adapters } from '../../agents/adapters.ts'
 import type { Run, Route, Tool } from '../../types.ts'
 import { alive, discover, nativeSession } from '../../agents/agents.ts'
 import { need } from '../../governance/git.ts'
+import { writers, loadWriter, saveWriter, type PaneIdentity } from './owners.ts'
 import { edit, locked, receipt } from '../../store/store.ts'
 
 export class SessionBusy extends Error {
@@ -79,28 +80,21 @@ function checkExternal(agent: Route, root: string, id: string) {
   }
 }
 
-export function claimSession(
-  dir: string,
-  name: string,
-  agent: Route,
-  id?: string | null,
-  { live = false, fresh = false } = {},
-) {
-  if (!id) return
-  const root = sessionStorage(agent.tool)
-  const home = path.join(os.homedir(), '.coding-fleet', 'writers')
+export function reserveIndependent(dir: string, name: string, pane: PaneIdentity) {
+  const { owner } = claimWriter(dir, name, JSON.stringify(['pane', dir, name, pane.attempt ?? null]), false, pane)
+  need(owner, 'Missing native writer')
+  return owner
+}
+function claimWriter(dir: string, name: string, key: string, live: boolean, pane?: PaneIdentity) {
+  const home = writers()
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  const file = receipt(home, JSON.stringify([agent.tool, root, id]))
-  const owner = { token: randomUUID(), pid: process.pid, startedAt: new Date().toISOString(), dir, name, live }
-  const read = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined)
-  const save = (record: typeof owner & { child?: number }) => {
-    const tmp = file + '.' + owner.token
-    fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
-    fs.renameSync(tmp, file)
-  }
+  const file = receipt(home, key)
+  const owner = { token: randomUUID(), pid: process.pid, startedAt: new Date().toISOString(), dir, name, live, pane }
+  const read = () => loadWriter(file)
+  const save = (record: typeof owner & { child?: number }) => saveWriter(file, record)
   locked(home, () => {
     const prev = read()
-    if (prev && alive(prev.pid, prev.startedAt))
+    if (prev && (prev.pane || alive(prev.pid, prev.startedAt)))
       throw new SessionBusy(prev.live && prev.dir === dir && prev.name === name)
     need(!prev?.child || !alive(prev.child, prev.startedAt), 'Previous native session process still running')
     save(owner)
@@ -119,21 +113,34 @@ export function claimSession(
       if (current.child && alive(current.child, owner.startedAt)) save({ ...owner, pid: current.child, live: false })
       else fs.unlinkSync(file)
     })
-  try {
-    if (!fresh) checkExternal(agent, root, id)
-    return { track, release }
-  } catch (e) {
-    release()
-    throw e
-  }
-}
 
-type Claim = (
+  return { track, release, owner: pane ? { ...owner, pane, file } : undefined }
+}
+interface ClaimOptions {
+  live?: boolean
+  fresh?: boolean
+  pane?: PaneIdentity
+  env?: NodeJS.ProcessEnv
+}
+export function claimSession(
+  dir: string,
   name: string,
   agent: Route,
   id?: string | null,
-  options?: { live?: boolean; fresh?: boolean },
-) => ReturnType<typeof claimSession>
+  { live = false, fresh = false, pane, env }: ClaimOptions = {},
+) {
+  if (!id) return
+  const root = sessionStorage(agent.tool, env)
+  const writer = claimWriter(dir, name, JSON.stringify([agent.tool, root, id]), live, pane)
+  try {
+    if (!fresh) checkExternal(agent, root, id)
+    return writer
+  } catch (e) {
+    writer.release()
+    throw e
+  }
+}
+type Claim = (name: string, agent: Route, id?: string | null, options?: ClaimOptions) => ReturnType<typeof claimSession>
 /** Change a Run's state together with the sessions that change takes. A session claimed for a change
  *  that was never saved is released, so the next try finds it free. */
 export function claiming<T>(dir: string, change: (s: Run, claim: Claim) => T) {

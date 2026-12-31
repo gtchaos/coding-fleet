@@ -247,7 +247,7 @@ export function invocation(agent: Route, previous?: Partial<Attempt>, review = f
 
 export function attached(owner: Fields) {
   const a = owner.attachment
-  return !!a && alive(a.pid, a.startedAt)
+  return !!a && (a.kind !== 'process' || a.version !== 1 || alive(a.pid, a.startedAt))
 }
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -255,24 +255,24 @@ export function nativeSession(tool: string, transport?: string) {
   return transport === 'acp' ? undefined : adapters[tool as Tool]?.session
 }
 
-function interactive(agent: Route) {
+function interactive(agent: Route, env: NodeJS.ProcessEnv) {
   const { tool } = agent,
     session = nativeSession(tool, agent.transport)
   need(session, 'No native interactive session for ' + tool + ' via ' + (agent.transport ?? 'CLI'))
-  const binary = discover()[tool]
+  const binary = discover(env)[tool]
   need(binary && (!agent.binary || binary === agent.binary), 'CLI unavailable or changed')
   return { binary, session }
 }
 
-export function forkArgs(agent: Route, id: string) {
-  const { binary, session } = interactive(agent)
+export function forkArgs(agent: Route, id: string, env = process.env) {
+  const { binary, session } = interactive(agent, env)
   need(session.fork, 'Native fork unavailable for ' + agent.tool + '. Use /new for a fresh conversation.')
   need((session.idPattern ?? uuid).test(id), 'Invalid native session ID')
   return { argv: [binary, ...session.fork(id)], nativeWorktree: session.nativeWorktree }
 }
 
-export function attachArgs(agent: Route, id: string) {
-  const { binary, session } = interactive(agent)
+export function attachArgs(agent: Route, id: string, env = process.env) {
+  const { binary, session } = interactive(agent, env)
   return [binary, session.attach, id]
 }
 

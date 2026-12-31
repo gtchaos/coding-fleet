@@ -438,3 +438,20 @@ test('A native lease can expire independently of an unreconciled exit receipt', 
   assert.equal(panes.execute(target).status, 'unknown')
   assert.equal(panes.count(), 0)
 })
+
+test('A standalone reservation without Daemon evidence blocks relaunch and maintenance without a provider Session', async (t) => {
+  const { stub, cwd, env, tmp } = testFolder(t)
+  stub('codex', "throw Error('must never spawn')")
+  const { reservePane, openPane, reconcilePanes, paneList } = await import('../src/runtime/orchestration/panes.ts')
+  const { acquireAgentAccess } = await import('../src/runtime/agent-access.ts')
+  const target = { cwd, name: 'codex' }
+  const handle = { daemonEpoch: randomUUID(), terminalId: randomUUID(), reservationId: randomUUID() }
+  const { owner } = reservePane(target, env, handle)
+  assert.equal(owner.pane.session, undefined)
+  await reconcilePanes()
+  await assert.rejects(openPane(target, env, [80, 24, true]), /owner unavailable/)
+  assert.throws(() => acquireAgentAccess('exclusive'), /Resolve native reservations/)
+  assert.equal(paneList(cwd)[0]?.id, handle.reservationId)
+  assert.equal(discover(terminalDirectory()), undefined)
+  assert.equal(fs.existsSync(path.join(tmp, '.coding-fleet', 'orchestration.db')), false)
+})
