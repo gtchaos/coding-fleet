@@ -1,5 +1,5 @@
-import { grantRepository, type GrantRef } from '../../store/grants/repository.ts'
-import { scope } from '../../store/grants/devices.ts'
+import { deviceRegistry, type GrantRef } from '../../devices/registry.ts'
+import { scope } from '../../devices/scope.ts'
 import { workspace } from '../../store/workspace.ts'
 import os from 'node:os'
 import path from 'node:path'
@@ -50,7 +50,7 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
   const identity = directory(cwd)
   const owner = JSON.stringify(['local', cwd, identity])
   if (grant !== undefined) {
-    const evidence = grantRepository().evidence(grant)
+    const evidence = deviceRegistry().evidence(grant)
     need(
       evidence.state === 'allowed' &&
         evidence.grant.allow.includes('terminal') &&

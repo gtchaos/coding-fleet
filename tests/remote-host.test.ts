@@ -285,11 +285,11 @@ test('mobile worktrees are generated on the host', async (t) => {
   const r = repo(t)
   const { workspace } = await import('../src/store/workspace.ts')
   const { deviceOperation } = await import('../src/runtime/rpc/client.ts')
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
   const ws = workspace(r.cwd)
   const origin = 'https://example.test'
-  const repoGrants = grantRepository()
+  const repoGrants = deviceRegistry()
   const target = { host: repoGrants.initialize(), workspace: scope(ws, origin), origin, page: origin }
   const grant = repoGrants.issue(target, ['projects']).grant
   const list = (branch: string, device = grant.id) =>
@@ -311,8 +311,8 @@ test('agent commands are host-defined, single use and never expose raw account o
   const r = repo(t)
   const { previewOrigins } = await import('../src/server/agents.ts')
   const { agentManager } = await import('../src/runtime/rpc/client.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const ws = workspace(r.cwd)
   const original = process.env.PATH
@@ -326,7 +326,7 @@ test('agent commands are host-defined, single use and never expose raw account o
     '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.2.3; else echo "Logged in PRIVATE"; fi\n',
     { mode: 0o700 },
   )
-  const grants = grantRepository()
+  const grants = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, workspace: scope(ws, origin), host: grants.initialize() }
   const { id, revision } = grants.issue(target, ['agents']).grant

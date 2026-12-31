@@ -1,5 +1,5 @@
 import { acquire } from '../../store/lock.ts'
-import { grantVersion } from '../../store/grants/repository.ts'
+import { grantVersion } from '../../devices/registry.ts'
 import { createConnection } from 'node:net'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'

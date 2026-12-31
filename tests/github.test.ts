@@ -1074,15 +1074,15 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const r = fixture(t)
   r.audit()
   r.call('pr', 'create')
-  const { deviceDirectory, scope } = await import('../src/store/grants/devices.ts')
+  const { remoteDirectory, scope } = await import('../src/devices/scope.ts')
   const { registry } = await import('../src/server/devices.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { runId } = await import('../src/store/db/runs/run-store.ts')
   const ws = workspace(r.cwd)
   const id = runId(path.join(ws.home, 'demo'))
   const origin = 'https://phone.example'
-  fs.mkdirSync(deviceDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(deviceDirectory(), scope(ws, origin), origin)
+  fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
+  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
   devices.exchange(devices.invite(['code', 'publish']))
   const device = devices.list()[0].id
   const mod = new URL('../src/runtime/orchestration/remote-code.ts', import.meta.url).href

@@ -1,4 +1,4 @@
-import { validScope } from '../store/grants/repository.ts'
+import { validScope } from '../devices/registry.ts'
 import { need, text } from '../governance/git.ts'
 
 import { capabilities, type Capability, isAction, methods, exactFields } from '../shared/protocol/actions.ts'

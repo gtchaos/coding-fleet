@@ -9,7 +9,7 @@ import { cliVersion } from '../../agents/doctor.ts'
 import type { Tool } from '../../types.ts'
 import { need } from '../../governance/git.ts'
 import { workspace } from '../../store/workspace.ts'
-import { devicePermissions } from '../../store/grants/devices.ts'
+import { devicePermissions } from '../../devices/scope.ts'
 import { acquireAgentAccess } from '../agent-access.ts'
 import type { AgentCommand } from '../rpc/agent-manager.ts'
 

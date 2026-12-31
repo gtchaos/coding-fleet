@@ -1186,11 +1186,11 @@ test('maintenance blocks daemon election and retirement drains an admitted shell
 test('passive Device previews never start Runtime, acquire agent access or postpone retirement', async (t) => {
   const r = repo(t)
   const { previewConversation, previewRuns } = await import('../src/runtime/rpc/client.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { conversations } = await import('../src/store/db/conversations.ts')
   const ws = workspace(r.cwd)
-  const repoGrants = grantRepository()
+  const repoGrants = deviceRegistry()
   const origin = 'https://example.test'
   const { grant } = repoGrants.issue(
     { origin, page: origin, host: repoGrants.initialize(), workspace: scope(ws, origin) },

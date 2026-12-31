@@ -1,6 +1,6 @@
 import { hold } from '../../jobs/hold.ts'
 import { deviceAction } from '../../conversations/device.ts'
-import type { GrantRef } from '../../../store/grants/repository.ts'
+import type { GrantRef } from '../../../devices/registry.ts'
 import type { PermissionAnswer } from '../../agent-session/live-stream.ts'
 import type { ChildProcess } from 'node:child_process'
 import fs from 'node:fs'

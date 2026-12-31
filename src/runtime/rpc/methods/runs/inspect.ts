@@ -104,7 +104,7 @@ export async function inspect(
   }
   if (a.op === 'observe') {
     need(!role, 'Only a user can observe Runs')
-    const { devicePermissions } = await import('../../../../store/grants/devices.ts')
+    const { devicePermissions } = await import('../../../../devices/scope.ts')
     const { observe } = await import('./observe.ts')
     const observer = a.approval
     const permissions = observer

@@ -1635,9 +1635,9 @@ test('git init keeps folder messages accessible without granting any Run authori
 
 test('remote input and receipt share one grant across rotations and never acquire local authority', async (t) => {
   const { ws, chat } = setup(t)
-  const { requestKey, sourceOf, checkSource } = await import('../src/store/grants/source.ts')
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const repo = grantRepository()
+  const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const repo = deviceRegistry()
   const origin = 'https://test.example'
   const target = { host: repo.initialize(), workspace: 'a'.repeat(64), origin, page: origin }
   const { grant, token } = repo.issue(target, ['chat', 'create'])

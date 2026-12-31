@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { grantVersion, grantRepository, type GrantRef } from '../../../store/grants/repository.ts'
+import { grantVersion, deviceRegistry, type GrantRef } from '../../../devices/registry.ts'
 import type { IPty } from '@lydell/node-pty'
 import { need } from '../../../governance/git.ts'
 import {
@@ -31,7 +31,7 @@ type Receipt = { digest: string; status: 'accepted' | 'refused' | 'unknown'; exp
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 
 export function inventory(daemonEpoch: string, now = () => performance.now(), spawn = launchShell) {
-  const grants = grantRepository()
+  const grants = deviceRegistry()
   function inspect(shell: Shell) {
     if (!shell.grant || shell.info.state !== 'running') return
     const evidence = grants.evidence(shell.grant)

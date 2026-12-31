@@ -1,15 +1,15 @@
 import { route } from '../../agents/agents.ts'
 import { need } from '../../governance/git.ts'
-import { scope } from '../../store/grants/devices.ts'
-import { grantRepository, permits, type GrantRef, type Access } from '../../store/grants/repository.ts'
-import { checkSource, type RemoteSource } from '../../store/grants/source.ts'
+import { scope } from '../../devices/scope.ts'
+import { deviceRegistry, permits, type GrantRef, type Access } from '../../devices/registry.ts'
+import { checkSource, type RemoteSource } from '../../devices/source.ts'
 import type { Settings, WorkMode } from '../../store/settings.ts'
 import type { workspace } from '../../store/workspace.ts'
 import type { Route } from '../../types.ts'
 
 type Workspace = ReturnType<typeof workspace>
 export function authorizeDevice(ws: Workspace, ref: GrantRef, access: Access) {
-  const evidence = grantRepository().evidence(ref)
+  const evidence = deviceRegistry().evidence(ref)
   need(
     evidence.state === 'allowed' &&
       evidence.grant.revision === ref.revision &&
@@ -39,7 +39,7 @@ export function canSend(source: RemoteSource, agent: Route, { mode, auto, settin
 }
 
 export function admission(ws: Workspace, agent: Route, remoteOnly: () => boolean) {
-  const repository = grantRepository()
+  const repository = deviceRegistry()
   return {
     get remoteOnly() {
       return remoteOnly()

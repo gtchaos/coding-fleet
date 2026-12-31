@@ -1,5 +1,12 @@
-import { grantRepository } from '../grants/repository.ts'
-import { proposalKey, checkSource, type RemoteSource, readSource, encodedSource, sameGrant } from '../grants/source.ts'
+import { deviceRegistry } from '../../devices/registry.ts'
+import {
+  proposalKey,
+  checkSource,
+  type RemoteSource,
+  readSource,
+  encodedSource,
+  sameGrant,
+} from '../../devices/source.ts'
 import { type WorkMode, readSettings, updateSettings } from '../settings.ts'
 import { checkResultTarget, deliverReports, recordReport, reportAllowed } from './automation-reports.ts'
 import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule } from './automation-schedules.ts'
@@ -299,7 +306,7 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, stat
         !state.autoPublish &&
         (state.vendors ?? []).join(',') === proposed.remote.policy?.vendors.join(',') &&
         encodedSource(request, origin.remote) === encodedSource(request, proposed.remote) &&
-        checkSource(grantRepository(), proposed.remote) === 'allowed',
+        checkSource(deviceRegistry(), proposed.remote) === 'allowed',
       'Work proposal changed',
     )
   }
@@ -630,7 +637,7 @@ export function conversations(
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
-      if (remote) need(checkSource(grantRepository(), remote, true) === 'allowed', 'Device access denied')
+      if (remote) need(checkSource(deviceRegistry(), remote, true) === 'allowed', 'Device access denied')
       const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)

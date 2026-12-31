@@ -5,7 +5,7 @@ import push from 'web-push'
 import { need } from '../governance/git.ts'
 import { previewRuns, type RunObservation } from '../runtime/rpc/client.ts'
 import type { workspace } from '../store/workspace.ts'
-import { deviceDirectory } from '../store/grants/devices.ts'
+import { remoteDirectory } from '../devices/scope.ts'
 
 type List = RunObservation['runs']
 type Subscription = push.PushSubscription
@@ -35,7 +35,7 @@ export function notifications(
   active: (id: string) => boolean,
   switching = () => false,
 ) {
-  const file = path.join(deviceDirectory(), scope + '.push.json')
+  const file = path.join(remoteDirectory(), scope + '.push.json')
   let keys: push.VapidKeys | undefined
   let subscriptions = new Map<string, Subscription>()
   if (fs.existsSync(file)) {

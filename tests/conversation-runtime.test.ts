@@ -1982,12 +1982,12 @@ test('the dashboard confirms a linked goal and stays on the original chat', {
 
 test('the host rechecks the pinned scope and device at claim without starting a local turn', async (t) => {
   const { ws, agent, prompts, finish, saved } = setup(t)
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
-  const { sourceOf, requestKey } = await import('../src/store/grants/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { sourceOf, requestKey } = await import('../src/devices/source.ts')
   const { canSend, authorizeDevice } = await import('../src/runtime/conversations/access.ts')
   const { update } = await import('../src/store/settings.ts')
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: [agent.vendor] }
@@ -2033,8 +2033,8 @@ test('the host rechecks the pinned scope and device at claim without starting a 
 
 test('Device RPC persists the first reply without a viewer, shares one approval and rejects stale revisions', async (t) => {
   const { r, ws, saved } = setup(t)
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
   const file = path.join(r.tmp, 'requests')
   r.stub(
     'claude',
@@ -2050,7 +2050,7 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
  send({type:'control_request',request_id:'tool',request:{subtype:'can_use_tool',tool_name:'Bash',input:{command:'pwd'}}})
  })`,
   )
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const all = repo.issue(target, ['read', 'chat', 'create', 'decision', 'stop'])
@@ -2113,14 +2113,14 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
 
 test('an authorized Workers reply starts exactly one linked Auto Run without a viewer', async (t) => {
   const { ws, saved, flags } = await workersRuntime(t)
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
   const { update } = await import('../src/store/settings.ts')
   const { delegateProposal } = await import('../src/runtime/jobs/delegation.ts')
   update((profile) => {
     profile.chatPermissions = 'auto'
   })
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const trusted = repo.issue(target, ['chat', 'create'], {
@@ -2174,11 +2174,11 @@ test('an authorized Workers reply starts exactly one linked Auto Run without a v
 
 test('Jobs recovers remote queue heads without a viewer and stops at local or revoked input', async (t) => {
   const { ws, agent, prompts, finish, saved } = setup(t)
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
-  const { sourceOf, requestKey } = await import('../src/store/grants/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { sourceOf, requestKey } = await import('../src/devices/source.ts')
   const { update } = await import('../src/store/settings.ts')
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const issue = () =>
@@ -2228,15 +2228,15 @@ test('Jobs recovers remote queue heads without a viewer and stops at local or re
 
 test('Server coalesces admitted writes after Runtime loss and stops tracking once the queue drains', async (t) => {
   const { r, ws, agent, saved, finish, prompts, leaves } = setup(t)
-  const { grantRepository } = await import('../src/store/grants/repository.ts')
-  const { scope } = await import('../src/store/grants/devices.ts')
-  const { requestKey, sourceOf } = await import('../src/store/grants/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { requestKey, sourceOf } = await import('../src/devices/source.ts')
   const { monitorRecovery } = await import('../src/server/recovery.ts')
   const { update } = await import('../src/store/settings.ts')
   update((p) => {
     p.chatPermissions = 'auto'
   })
-  const repo = grantRepository()
+  const repo = deviceRegistry()
   const origin = 'https://example.test'
   const { grant } = repo.issue(
     { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin },
