@@ -19,7 +19,7 @@ Workspaces                                        Search…
 
 Switch from Web / Main to Checkout. Resolve the decision, detach a shell and go back. The draft on Main is still there. Claude continued working. On a phone paired to Checkout, reconnect to the same shell without seeing the other workspaces.
 
-**Design rule.** Project membership organizes work. Workspace identity owns work. The current binding tells Runtime where it may execute. A Device grant determines what a remote caller may do. Changing a name or rearranging the picker cannot transfer any of these rights.
+**Design rule.** A Project groups related repositories and folders. Workspace identity owns work. The current binding tells Runtime where it may execute. A Device grant determines what a remote caller may do. Changing a name or rearranging the picker cannot transfer any of these rights.
 
 This RFC defines the target model. It proposes the workspace ownership and selection rules below for [Conversations and Runs](0002-conversations.md#five-lifetimes-in-fleet) and [Fleet Server](0004-fleet-server.md). It makes no change to a running installation.
 
@@ -28,14 +28,14 @@ This RFC defines the target model. It proposes the workspace ownership and selec
 | Concept | Identity and responsibility |
 | --- | --- |
 | Project | A named collection with its own ID. Can start empty. Groups repositories and folders for a goal such as Storefront. |
-| Project member | A source belonging to a Project, such as Web, API or Design notes. One Git repository can have several checkouts. |
-| Workspace | A named, durable place to work on one member on one Host. Owns Conversations, Runs and access to its terminals. |
+| Project source | A Git repository or plain folder in a Project, such as Web, API or Design notes. One Git repository can have several checkouts. |
+| Workspace | A named, durable place to work with a repository or folder on a Host. Owns Conversations, Runs and access to its terminals. |
 | Workspace binding | One immutable association between the workspace and a verified directory. Replacing the association changes its ID. |
 | Agent | A configured native tool and route available for an assignment. A tool may serve many workspaces concurrently. |
 | Session | Native context for a specific conversation or assignment. Its exclusive writer remains keyed by tool, native storage scope and session ID across the profile. |
 
 ```text
-Project ── 0..* members ── 0..* workspaces
+Project ── 0..* sources ── 0..* workspaces
                                   ├── one current binding, previous bindings
                                   ├── conversations ── turns and automation rules
                                   ├── runs ── leader, tasks, attempts and reviews
@@ -44,23 +44,24 @@ Project ── 0..* members ── 0..* workspaces
 
 The workspace picker's **Agents** view groups live and resumable work by tool. Two Claude sessions in one workspace appear separately with their thread or task and state. Select one by its exact owner and session or reservation. A busy protocol turn opens for observation. A failed attach never starts a replacement agent. Persistent teammates have their own [Bot identity](0001-fleet-bots.md).
 
-**A Project can span repositories. A Run has one origin.** For a change across Web and API, start in Web / Checkout and explicitly select the two sources for that Run. Pin each selected source, verified checkout and base commit before creating isolated task checkouts. Each repository retains its own checks, audit and publication decision. A plain folder can participate in a Project without gaining a Git base. Adding a member never adds it to an assignment or grants access to a sibling.
+**A Project can span repositories. A Run has one origin.** For a change across Web and API, start in Web / Checkout and explicitly select the two sources for that Run. Pin each selected source, verified checkout and base commit before creating isolated task checkouts. Each repository retains its own checks, audit and publication decision. A plain folder can participate in a Project without gaining a Git base. Adding a repository or folder to a Project leaves assignments and access rights unchanged.
 
-Orca separates [Project and Host setup](https://github.com/stablyai/orca/blob/143a9b28/src/shared/project/project-types.ts#L30-L116), [source members](https://github.com/stablyai/orca/blob/143a9b28/src/shared/project/project-config-types.ts#L5-L26) and [checkout identity](https://github.com/stablyai/orca/blob/143a9b28/src/shared/worktree/identity.ts#L3-L32). Fleet adopts that distinction within a Host profile. Keep Host catalogs independent. Cross-Host project sync, portable Agent defaults and project-wide secrets are outside this proposal.
+Orca separates [Project and Host setup](https://github.com/stablyai/orca/blob/143a9b28/src/shared/project/project-types.ts#L30-L116), [repositories and folders](https://github.com/stablyai/orca/blob/143a9b28/src/shared/project/project-config-types.ts#L5-L26) and [checkout identity](https://github.com/stablyai/orca/blob/143a9b28/src/shared/worktree/identity.ts#L3-L32). Fleet adopts that distinction within a Host profile. Keep Host catalogs independent. Cross-Host project sync, portable Agent defaults and project-wide secrets are outside this proposal.
 
 ## 3. Enter and organize
 
 ### Discovery
 
 1. Canonicalize the selected directory. Inside Git use the checkout root, its per-worktree Git directory and the Git common directory. Outside Git use the opened folder. Resolve symlinks. Distinguish an inaccessible location from a confirmed plain folder. Opening a blank chat or running diagnostics creates no catalog entries.
-2. Match the verified root to its current binding. For a new checkout, look up the member by the physical Git common directory. Sibling worktrees share that member. Another clone of the same URL gets a separate member. Changing branches keeps the workspace. Generated task, integration and fork checkouts stay under their Run and never populate the picker automatically.
-3. At the first saved message, Run or explicit **Keep workspace**, create the missing Project, member, workspace and binding in the action's transaction. Give a standalone folder the same simple one-member default as a repository. Collapse redundant levels in the picker. Default names come from directories and may be edited or duplicated.
+2. Match the verified root to its current binding. For a new checkout, identify the repository by its physical Git common directory. Sibling worktrees share that repository. Another clone of the same URL is a separate source. Changing branches keeps the workspace. Generated task, integration and fork checkouts stay under their Run and never populate the picker automatically.
+3. At the first saved message, Run or explicit **Keep workspace**, create the missing Project, source, workspace and binding in the action's transaction. Automatic creation starts the Project with just that repository or folder. Default names come from directories and may be edited or duplicated.
 
 A shell can exist before the first save. [RFC 0004](0004-fleet-server.md#in-place-store-upgrades) keeps shell-only activity independent of SQLite. Runtime uses the verified physical root to list Daemon inventory. Saving the workspace associates that same live inventory with the picker. Match the original root and directory identity, including the checkout evidence for Git, before offering a terminal. A listing from a previously selected location cannot be reused. No PTY restart, extra process or copy of the screen is needed. An unsaved place remains reachable through its folder or paired endpoint.
 
 ### Organization
 
-- **New project** creates an empty collection. **Move member** previews the affected checkouts, then moves the member and its workspaces together. Use one Project per source in a profile. Empty Projects remain available for reuse.
+- Label the Project settings section **Repositories and folders**. In code, use `ProjectSource` for either kind. In navigation, show the actual names and omit the source level when it would repeat the Project name.
+- **New project** creates an empty collection. **Move repository** or **Move folder** previews the affected workspaces, then moves them with their source. Use one Project per source in a profile. Empty Projects remain available for reuse.
 - Recheck the expected source Project and affected workspace set in the committing transaction. A concurrent transfer or newly added checkout makes a stale preview refresh. Group changes leave workspace and binding IDs, grants, submitted actions and pinned Run sources intact.
 - **Rename**, **Pin** and **Hide** affect the catalog only. Hidden workspaces are reachable by path or **Show hidden**. Pending decisions remain discoverable. Schedules and shells continue. Defer bulk sleep and deletion until they have explicit semantics for active jobs and pending work.
 
@@ -103,7 +104,7 @@ Discover filesystem and Git evidence outside the SQLite write lock. Compare the 
 - Save each Conversation and its queue at one binding. A linked Run starts there with a fresh leader. Capture the origin before creating isolated worktrees. The location of a task, the current branch and the agent's working directory cannot change the owner.
 - A Run has a global ID. Resolve short names only within the selected workspace. A Project view may aggregate already authorized results locally. Selecting a result opens its exact workspace. Exclude the shared Git common directory from Run lookup. Two repositories and two worktrees within one repository can each have a Run named `fix-login`.
 - A multi-repository Run records the exact source bindings, verified bases and per-repository evidence. Admit each source separately. A one-workspace remote grant cannot create a cross-workspace Run. Keep cross-workspace Run details and controls local until there is explicit authority for every source.
-- Resolve an automation against its pinned source and destination at claim and submission. A fresh Conversation uses the authorized destination. Project membership, current selection and labels have no effect on unattended jobs.
+- Resolve an automation against its pinned source and destination at claim and submission. A fresh Conversation uses the authorized destination. Project grouping, current selection and labels have no effect on unattended jobs.
 - Keep standalone native panes and managed assignments distinct from ordinary shells. Attach using the exact reservation. A managed worker remains scoped to Run, task and attempt. Keep approval, audit, exact commit and publication checks independent of the picker.
 
 ### Remote isolation
@@ -129,7 +130,7 @@ We reviewed the following paths at Orca `143a9b28`. This is a source comparison.
 
 | Orca mechanism | Fleet decision |
 | --- | --- |
-| [Local filesystem roots](https://github.com/stablyai/orca/blob/143a9b28/src/main/filesystem/access/filesystem-allowed-roots.ts#L171-L198) include local repos, folder workspaces, local Project member paths and task folders. Locality is checked before including a member. | Resolve sources on the owning Host. Keep the broad local picker separate from a Device's one authorized workspace. A visible project supplies no file rights. |
+| [Local filesystem roots](https://github.com/stablyai/orca/blob/143a9b28/src/main/filesystem/access/filesystem-allowed-roots.ts#L171-L198) include local repos, folder workspaces, local source paths from Projects and task folders. Orca checks the owning Host before including a source path. | Resolve sources on the owning Host. Keep the broad local picker separate from a Device's one authorized workspace. A visible project supplies no file rights. |
 | [Path authorization](https://github.com/stablyai/orca/blob/143a9b28/src/main/filesystem/access/filesystem-auth.ts#L75-L181) checks the requested and canonical paths and handles missing descendants and link operations separately. A [runtime read exception](https://github.com/stablyai/orca/blob/143a9b28/src/main/runtime/files/runtime-read-authorized-path.ts#L15-L27) covers certain links in registered folders. | Check the object for the requested operation. Omit the link exception for remote Fleet access. A link in one workspace cannot expose a sibling. |
 | [Caller scopes](https://github.com/stablyai/orca/blob/143a9b28/src/main/runtime/rpc/callers/rpc-caller-scope.ts#L75-L102) distinguish phones, shared teammates and owners. [Agent launch](https://github.com/stablyai/orca/blob/143a9b28/src/main/runtime/rpc/methods/agent-launch/agent-launch-target-authorization.ts#L9-L25) separately checks permission to create the requested worktree or folder. | Check the authenticated caller and every effect of a composite action. Starting a chat cannot implicitly add a folder, create a sibling workspace or pair a device. |
 | [Repository trust](https://github.com/stablyai/orca/blob/143a9b28/src/shared/agent-launch/permissions/agent-workspace-trust-decision.ts#L1-L24) can be shared by worktrees. The [session permission descriptor](https://github.com/stablyai/orca/blob/143a9b28/src/shared/agent-session/options/permissions/structured-agent-session-permission-option.ts#L65-L99) distinguishes saved intent from the mode a child reports. [Session ownership](https://github.com/stablyai/orca/blob/143a9b28/src/main/runtime/agent-session/ownership/agent-session-owner-proof.ts#L123-L148) uses separate evidence. | Keep native trust, permission to invoke a Fleet action and ownership of a live writer independent. Never copy a Device grant or resume authority from a sibling worktree. |
@@ -140,8 +141,8 @@ Use one [action table](../../src/shared/protocol/actions.ts) for method, fields 
 
 | Resource | Remote rule |
 | --- | --- |
-| Project and member | Catalog edits, grouping and relocation are local owner actions. The `projects` capability covers supported worktree actions and previews on the paired target. A new worktree requires its own pairing. |
-| Directory and folder | Accept an authorized resource and a relative path where the method supports one. `read` covers history. `code` covers supported repository views. Neither grants arbitrary folder browsing or writes. |
+| Projects, repositories and folders | Catalog edits, grouping and relocation are local owner actions. The `projects` capability covers supported worktree actions and previews on the paired target. A new worktree requires its own pairing. |
+| File access | Accept an authorized resource and a relative path where the method supports one. `read` covers history. `code` covers supported repository views. Neither grants arbitrary folder browsing or writes. |
 | Workspace | Pairing starts with status. Apply each granted capability to the verified target. `--allow-all` includes all pairing capabilities and the Agent policy for that target. Warn before issuing full-account access. |
 | Conversation and Run | Apply [grant dependencies](../../src/devices/registry.ts) and [execution policy](../../src/runtime/conversations/access.ts). Check chat, creation, decisions, tool approval, interruption and publication independently. Bind an answer to its pending request and attempt. |
 | Session and terminal | The `agents` capability covers configured account operations. A live writer still needs its exact claim. `terminal` controls ordinary shells. A managed pane stays with its assignment. |
@@ -174,15 +175,15 @@ Use relational tables in the profile's `orchestration.db`. Each row has an opaqu
 
 | Table | Required relationships and invariants |
 | --- | --- |
-| `projects` | Display name. Identity survives a rename or membership edit. |
-| `project_members` | Project foreign key, name, kind and physical source identity. Unique on kind and source identity per profile. Git uses the common directory identity. A folder uses its directory identity. |
-| `workspaces` | Member foreign key, name, pinned and hidden flags. No directory in the primary key. |
+| `projects` | Display name. The Project ID stays fixed as sources change. |
+| `project_sources` | Project foreign key, name, kind and physical source identity. Unique on kind and source identity per profile. Git uses the common directory identity. A folder uses its directory identity. |
+| `workspaces` | `source_id` referencing `project_sources`, name, pinned and hidden flags. No directory in the primary key. |
 | `workspace_bindings` | Workspace foreign key, canonical root, directory identity, kind and retirement time. Git also requires the paths and identities of its Git directory and common directory. Plain folders omit all Git fields. |
 | `conversations`, `runs` | Non-null, indexed origin binding foreign key. Unique Run short name per binding. Child records inherit ownership through their parent. |
 | `run_sources` | Run and source binding foreign keys, pinned base and checkout evidence per selected Git source. Unique per Run and source. |
 | `catalog_state` | A single profile generation for invalidating selections across Runtime instances on restore. |
 
-Binding fields stay immutable except for a one-way retirement timestamp. A retired binding is for local history only. Use partial unique indexes on current bindings for workspace ID and physical target. A target comprises canonical root, directory identity and kind, plus both Git identities for a checkout. Use separate folder and Git indexes so NULLs cannot defeat uniqueness. Ensure a binding's kind and source match its member. Compare canonical paths and [filesystem evidence](../../src/store/db/runs/home.ts) together for ordinary opens. Device, inode and birth time help identify a directory when available. A path or inode alone cannot prove continuity after a move.
+Binding fields stay immutable except for a one-way retirement timestamp. A retired binding is for local history only. Use partial unique indexes on current bindings for workspace ID and physical target. A target comprises canonical root, directory identity and kind, plus both Git identities for a checkout. Use separate folder and Git indexes so NULLs cannot defeat uniqueness. Check the binding's kind and physical identity against the workspace's Project source. Compare canonical paths and [filesystem evidence](../../src/store/db/runs/home.ts) together for ordinary opens. Device, inode and birth time help identify a directory when available. A path or inode alone cannot prove continuity after a move.
 
 Commit the initial binding and first durable action together. Insert parent rows before children. Use uniqueness to resolve concurrent discovery and roll back all new rows on failure. Catalog mutations have request IDs and check their expected state. Keep action receipts in the same transaction. Streaming text, terminal output and picker refreshes do no catalog writes.
 
@@ -199,7 +200,7 @@ One step per PR. Split a mechanical move from behavior. Report the checks and om
 | Step | Deliverable | Exit criteria |
 | --- | --- | --- |
 | P0 | Physical discovery | Exercise a folder, a symlink, a subdirectory, missing Git, unborn HEAD, sibling worktrees, another clone and a generated worker checkout. No discovery writes. |
-| P1 | Catalog and recovery | Prove fresh creation, concurrent saves, complete rollback, matching snapshot restore, rejection of stale pre-restore edits and no loss of saved work. Race a member transfer with creation of a new checkout. |
+| P1 | Catalog and recovery | Prove fresh creation, concurrent saves, complete rollback, matching snapshot restore, rejection of stale pre-restore edits and no loss of saved work. Create a checkout while moving its repository between Projects. |
 | P2 | Resource ownership | Create direct, linked, scheduled and multi-repository work. Verify the original target survives task setup, branch switch and regrouping. Test sibling denial through each transport before rollout. Test duplicate submissions, scoped short names, cross-source denial and per-repository evidence. |
 | P3 | Local navigation | In a real PTY switch A → B → A with drafts, delayed frames, a pending decision and two instances of the same tool. Check focus, exact session, cancellation, failed selection and terminal release. |
 | P3.1 | File and session admission | Exercise a sibling with a common path prefix, nested workspace, link outside the root, missing descendant, swapped parent and mixed-target rename. Test a launch with permission to chat but no permission to create a workspace, an incompatible resume, a stale approval and uninterrupted automatic work. |
