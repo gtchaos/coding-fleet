@@ -3,7 +3,7 @@ import { need, text } from '../../../../governance/git.ts'
 import type { UsageScope, workspaceUsage } from '../../../../store/usage.ts'
 import type { summaries } from '../../../../store/view.ts'
 import type { selectRuns } from '../../../../store/store.ts'
-import { isRecord } from '../../../../types.ts'
+import { isRecord, type Route } from '../../../../types.ts'
 import type { DispatchRequest, HostRequest, RuntimeRequest, RuntimeResult } from '../../protocol.ts'
 
 type WorkerRequest = DispatchRequest | Extract<HostRequest, { method: 'finishWorker' | 'control' }>
@@ -23,16 +23,26 @@ export async function listRuns({ list, runDir }: ReturnType<typeof selectRuns>) 
 export function usageReport(ws: RuntimeRequest['workspace'], scope: UsageScope) {
   return offload<ReturnType<typeof workspaceUsage>>({ usage: { ws, scope } })
 }
-function offload<T>(data: object) {
+// Catalog and sandbox probes can block. Use the Server's launch environment
+// for this request without changing the Runtime process or its other users.
+export async function resolveRunAgent(root: string, tool: string, vendors: string[], env?: NodeJS.ProcessEnv) {
+  if (!env || env.FLEET_ROLE || env.FLEET_TURN) return
+  return offload<Route | undefined>({ agent: { root, tool, vendors } }, env)
+}
+function offload<T>(data: object, env?: NodeJS.ProcessEnv) {
   return new Promise<T>((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: data })
+    const worker = new Worker(new URL(import.meta.url), { workerData: data, env })
     worker.once('message', ({ result, error }) => (error ? reject(Error(error)) : resolve(result)))
     worker.once('error', reject)
     worker.once('exit', () => reject(Error('Worker dispatch interrupted')))
   })
 }
 
-if (parentPort && workerData?.usage) {
+if (parentPort && workerData?.agent) {
+  const { runAgent } = await import('../runs/agents.ts')
+  const { root, tool, vendors } = workerData.agent
+  parentPort.postMessage({ result: runAgent(root, tool, vendors) })
+} else if (parentPort && workerData?.usage) {
   const { nativeUsage } = await import('../../../../store/native-usage.ts')
   const { workspaceUsage } = await import('../../../../store/usage.ts')
   const { ws, scope } = workerData.usage

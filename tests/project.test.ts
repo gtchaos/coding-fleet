@@ -128,6 +128,12 @@ test('phone creation and per-repo review bind the project, device, selected memb
   const grant = (...allow: Capability[]) =>
     devices.identify(devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined))!)!
   const device = grant('projects', 'chat', 'create', 'code', 'publish')
+  r.stub(
+    'codex',
+    "console.log(JSON.stringify({type:'thread.started',thread_id:'" +
+      sid +
+      "'}));console.log(JSON.stringify({type:'turn.completed'}))",
+  )
   const input = { agent: 'codex', message: 'Update both', requestId: randomUUID(), members: 'api,web' }
   assert.ok(valid('create', input))
   assert.equal(valid('create', { ...input, path: '/' }), false)
@@ -136,7 +142,8 @@ test('phone creation and per-repo review bind the project, device, selected memb
       await callRuntime({
         method: 'remote.create',
         workspace: ws,
-        args: { input: request, device: id, origin, agent: { tool: 'codex', vendor: 'openai', provider: 'openai' } },
+        wakeEnv: r.env,
+        args: { input: request, device: id, origin },
       })
     ).value as Fields
   await assert.rejects(start(grant('chat', 'create')), /revoked/)

@@ -227,7 +227,12 @@ export async function start(
   repo: string,
   a: Fields,
   goal: string,
-  host?: { home: string; agent?: Route; authorize: () => void; uploads?: { digest: string; files: DraftAttachment[] } },
+  host?: {
+    home: string
+    agent: Route | (() => Promise<Route | undefined>)
+    authorize: () => void
+    uploads?: { digest: string; files: DraftAttachment[] }
+  },
   origin?: WorkOrigin,
 ) {
   need(!a.team || host, 'Team membership requires a remote launch')
@@ -265,7 +270,9 @@ export async function start(
   }
   const prior = locked(home, lookup, '.starting', !host)
   if (prior) return prior
-  const agent = host ? host.agent : choose(repo, a)
+  // A Device supplies a tool name. Resolve its route only on a receipt miss.
+  const selection = host ? host.agent : choose(repo, a)
+  const agent = typeof selection === 'function' ? await selection() : selection
   need(agent && (!host || agent.tool === a.agent), 'Agent unavailable')
   if (!host) checkStart(root, agent, a.permissions !== 'ask')
   const release = acquire(home, '.starting', !host)

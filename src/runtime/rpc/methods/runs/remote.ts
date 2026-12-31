@@ -1,3 +1,4 @@
+import { resolveRunAgent } from '../worker/dispatch.ts'
 import { query } from '../../../../store/db/orchestration-connection.ts'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -35,11 +36,20 @@ function uploads(input?: { name: string; bytes: string }[]) {
   return { digest: hash.digest('hex'), files }
 }
 
-export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: AbortSignal): Promise<RuntimeResult> {
+export async function remoteRequest(
+  req: RuntimeRequest<RemoteMethod>,
+  signal: AbortSignal,
+  env?: NodeJS.ProcessEnv,
+): Promise<RuntimeResult> {
   const { input, device, origin } = req.args
   const request = { action: remoteAction(req.method), input }
   need(
-    !req.role && !req.turn && !Object.hasOwn(req.args, 'action') && validRequest(request) && req.runId === input.runId,
+    !req.role &&
+      !req.turn &&
+      !Object.hasOwn(req.args, 'action') &&
+      !Object.hasOwn(req.args, 'agent') &&
+      validRequest(request) &&
+      req.runId === input.runId,
     'Invalid remote request',
   )
   const { action, input: a } = request
@@ -125,7 +135,12 @@ export async function remoteRequest(req: RuntimeRequest<RemoteMethod>, signal: A
         multiline: true,
       },
       a.message,
-      { agent: req.args.agent, home: ws.home, authorize: admit, uploads: uploads(a.attachments) },
+      {
+        agent: () => resolveRunAgent(ws.root, agent, vendors, env),
+        home: ws.home,
+        authorize: admit,
+        uploads: uploads(a.attachments),
+      },
     )
     const id = runId(dir)
     return { value: { status: 'queued', runId: id, duplicate }, runId: id, liveWake, wake: duplicate ? undefined : dir }

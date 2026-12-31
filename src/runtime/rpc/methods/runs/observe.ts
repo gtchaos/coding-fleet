@@ -1,3 +1,5 @@
+import { pollCommit } from '../../../../governance/git.ts'
+import { availableRunTools } from './agents.ts'
 import { remoteTargets } from '../../../orchestration/remote.ts'
 import { loadRun, runId } from '../../../../store/db/runs/run-store.ts'
 import type { selectRuns } from '../../../../store/store.ts'
@@ -142,7 +144,13 @@ export async function observe(
   allowTools = false,
   allowCode = false,
   allowProjects = false,
+  options: { toolPath?: string; checkHead?: boolean } = {},
 ) {
+  const noHead =
+    options.checkHead && ws.repository && (allowCode || allowProjects)
+      ? !(await pollCommit(ws.root, 'HEAD').catch(() => undefined))
+      : undefined
+  const agents = options.toolPath ? availableRunTools({ PATH: options.toolPath }) : undefined
   const runs = []
   const rooms = new Map<string, { id: string; dir: string; tool: string; expected?: string }[]>()
   let current
@@ -231,5 +239,5 @@ export async function observe(
       Object.assign(current, { peers })
     }
   }
-  return { runs: runs.sort((a, b) => b.updated.localeCompare(a.updated)), current, unavailable }
+  return { runs: runs.sort((a, b) => b.updated.localeCompare(a.updated)), current, unavailable, agents, noHead }
 }

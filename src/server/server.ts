@@ -1,14 +1,8 @@
 import { createServer, type ServerResponse } from 'node:http'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
-import { pollCommit } from '../governance/git.ts'
-import { execFile } from 'node:child_process'
-import { adapters } from '../agents/adapters.ts'
-import { checkStart, parseCatalog } from '../agents/doctor.ts'
-import { capabilities, discover, route as agentRoute } from '../agents/agents.ts'
-import { cleanEnv } from '../agents/stream.ts'
 import { monitorRecovery } from './recovery.ts'
 import { resources, passiveProbe, reference } from './resources.ts'
 import { permits } from '../store/grants/repository.ts'
@@ -17,6 +11,7 @@ import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
 import {
   callRuntime,
+  cleanEnv,
   previewRuns,
   UncertainDelivery,
   type RunObservation,
@@ -81,8 +76,9 @@ for (const name of [
   ])
 }
 
-for (const tool of Object.keys(adapters)) {
-  const path = 'brands/' + tool + '.svg'
+for (const file of readdirSync(new URL('../web/brands/', import.meta.url))) {
+  if (!/^[a-z0-9-]+\.svg$/.test(file)) continue
+  const path = 'brands/' + file
   assets.set('/' + path, [path, 'image/svg+xml'])
 }
 
@@ -121,37 +117,6 @@ export function gateway(
   }
   const push = notifications(ws, key, canRead, host?.switching)
   const actions = hostActions(ws, origin.origin, push, agents, host)
-  // Only a create-capable phone needs model discovery. Never delay the event
-  // stream or accept a model or executable from the phone.
-  let catalog: { binary: string; model?: string; expires: number } | undefined
-  function availableAgents() {
-    const tools = discover()
-    const binary = tools.agy
-    if (!agents.busy() && binary && (binary !== catalog?.binary || catalog.expires < Date.now())) {
-      const next: typeof catalog = { binary, expires: Date.now() + 60000 }
-      catalog = next
-      execFile(
-        binary,
-        adapters.agy.catalog!,
-        {
-          cwd: ws.root,
-          env: { ...process.env, NO_COLOR: '1' },
-          timeout: 20000,
-          killSignal: 'SIGKILL',
-          maxBuffer: 524288,
-        },
-        (error, stdout) => {
-          if (!error) {
-            next.model = parseCatalog('agy', stdout)[0]?.model
-            if (next.model) next.expires = Date.now() + 15 * 60 * 1000
-          }
-        },
-      ).stdin?.end()
-    }
-    return capabilities(tools)
-      .filter((c) => c.installed && (!c.requiresModel || (c.tool === 'agy' && catalog?.model)))
-      .map((c) => c.tool)
-  }
   const streams = new Map<ServerResponse, string>()
   async function stream(res: ServerResponse, id: string, revision: number, selected?: string) {
     if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
@@ -164,8 +129,7 @@ export function gateway(
     })
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
     res.flushHeaders()
-    const inspectGit = ws.repository && devices.permissions(id).some((c) => c === 'code' || c === 'projects')
-    const noHead = inspectGit && !(await pollCommit(ws.root, 'HEAD').catch(() => undefined))
+    let noHead: boolean | undefined
     let previous = ''
     let previousPreview = ''
     while (!signal.aborted) {
@@ -178,6 +142,8 @@ export function gateway(
             {
               op: 'observe',
               selected,
+              checkHead: noHead === undefined,
+              toolPath: devices.permissions(id).includes('create') ? process.env.PATH : undefined,
               approval: { device: id, origin: origin.origin, page: devices.grant(id)?.page, revision },
             },
             signal,
@@ -195,7 +161,8 @@ export function gateway(
       const { value } = result
       if (signal.aborted || streams.get(res) !== id) return
       if (!canRead(id) || devices.grant(id)?.revision !== revision) return res.end('event: expired\ndata: {}\n\n')
-      const { current, ...outline } = value as RunObservation
+      const { current, agents: tools, noHead: missingHead, ...outline } = value as RunObservation
+      noHead ??= missingHead ?? false
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
@@ -206,7 +173,7 @@ export function gateway(
         device: id,
         allow: devices.permissions(id),
         uploads: devices.permissions(id).includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
-        agents: devices.permissions(id).includes('create') ? availableAgents() : undefined,
+        agents: devices.permissions(id).includes('create') ? tools : undefined,
         snapshot: { ...outline, current: current ? detail : undefined },
       }
       const frame = JSON.stringify(snapshot)
@@ -359,7 +326,6 @@ export function gateway(
             (permission === 'observe' || permits(current, permission))
           try {
             const result = await actions.execute(action, input, device, authorized, revision, page)
-            if (action === 'agentAction') catalog = undefined
             if (!authorized()) return deny(403)
             if (result === undefined) return deny(409)
             res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
@@ -376,26 +342,16 @@ export function gateway(
             (input.members !== undefined && !devices.permissions(device).includes('projects'))
           )
             return deny(403)
-          let agent =
-            action === 'create' && !agents.busy() && availableAgents().includes(input.agent)
-              ? agentRoute({ tool: input.agent, model: input.agent === 'agy' ? catalog?.model : undefined })
-              : undefined
-          if (agent) {
-            try {
-              checkStart(ws.root, agent, false)
-            } catch {
-              // A retry may already have a receipt even if the CLI is no longer usable.
-              agent = undefined
-            }
-          }
           if (host?.switching()) return res.end()
           const { value } = await callRuntime({
             method: `remote.${action}`,
             runId: input.runId,
             workspace: ws,
-            args: { input, device, revision, agent, origin: origin.origin, page },
+            args: { input, device, revision, origin: origin.origin, page },
             wakeEnv:
-              action === 'create' || action === 'decision' || (action === 'chat' && input.name === 'leader')
+              (action === 'create' && !agents.busy()) ||
+              action === 'decision' ||
+              (action === 'chat' && input.name === 'leader')
                 ? cleanEnv()
                 : undefined,
           })
