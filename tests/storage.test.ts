@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { repo, cli, openScreen, typesKeys } from './helpers.ts'
+import { deviceRegistry } from '../src/devices/registry.ts'
 import { settings, update } from '../src/store/settings.ts'
 import { automaticBackup, backupStatus, backups, snapshot, restore } from '../src/store/db/backups.ts'
 import { databaseFile, transaction } from '../src/store/db/orchestration-connection.ts'
@@ -160,14 +161,22 @@ test('storage picker writes a backup and lists it in a terminal', { skip: !types
   await screen.see('manual-')
 })
 
-test('a missing database can be recovered from an idle local snapshot', async (t) => {
+test('recovering a missing work database keeps later Device pairings and revocations', async (t) => {
   repo(t)
+  const devices = deviceRegistry()
+  const origin = 'https://host.example'
+  const target = { host: devices.initialize(), origin, page: origin, workspace: 'a'.repeat(64) }
+  const lost = devices.issue(target, ['terminal'])
   update((profile) => {
     profile.chatPermissions = 'ask'
     profile.workMode = 'workers'
   })
   const saved = await snapshot('manual')
   assert.ok(saved)
+  devices.revoke(lost.grant.id)
+  const paired = devices.issue(target, [])
+  const before = devices.authenticate(target, paired.token)
+  assert.equal(before?.id, paired.grant.id)
   const damaged = await snapshot('manual')
   assert.ok(damaged)
   fs.writeFileSync(path.join(path.dirname(damaged.file), 'manifest.json'), '{')
@@ -182,6 +191,9 @@ test('a missing database can be recovered from an idle local snapshot', async (t
   }
   await restore(saved.id, new AbortController().signal)
   assert.deepEqual(settings(), { chatPermissions: 'ask', workMode: 'workers' })
+  assert.equal(devices.authenticate(target, lost.token), undefined)
+  assert.equal(devices.evidence(lost.grant).state, 'denied')
+  assert.deepEqual(devices.authenticate(target, paired.token), before)
 })
 test('a backup from active work is readable but cannot restore a live owner or authorize deletion', async (t) => {
   const r = repo(t)

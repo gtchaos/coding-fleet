@@ -47,7 +47,7 @@ test('remote invitations expire and credentials stay scoped to one workspace and
   const r = repo(t)
   const ws = workspace(r.cwd)
   const key = scope(ws, 'https://one')
-  const store = registry(r.tmp, key, 'https://one')
+  const store = registry(key, 'https://one')
   t.mock.timers.enable({ apis: ['Date'], now: 1 })
   const expired = store.invite()
   t.mock.timers.tick(300000)
@@ -56,10 +56,10 @@ test('remote invitations expire and credentials stay scoped to one workspace and
   const token = store.exchange(code)!
   assert.ok(token)
   assert.equal(store.exchange(code), undefined)
-  assert.ok(!fs.readFileSync(r.tmp + '/grants.json', 'utf8').includes(token))
-  assert.equal(registry(r.tmp, key, 'https://one').identify(token), store.list()[0].id)
-  assert.equal(registry(r.tmp, scope(ws, 'https://two'), 'https://two').identify(token), undefined)
-  assert.equal(registry(r.tmp, scope(workspace(r.tmp), 'https://one'), 'https://one').identify(token), undefined)
+  assert.ok(!fs.readFileSync(r.tmp + '/.coding-fleet/fleet-devices.json', 'utf8').includes(token))
+  assert.equal(registry(key, 'https://one').identify(token), store.list()[0].id)
+  assert.equal(registry(scope(ws, 'https://two'), 'https://two').identify(token), undefined)
+  assert.equal(registry(scope(workspace(r.tmp), 'https://one'), 'https://one').identify(token), undefined)
   t.mock.timers.tick(30 * 86400000)
   assert.equal(store.identify(token), undefined)
   fs.symlinkSync(r.cwd, ws.home)
@@ -222,7 +222,7 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   await once(probe, 'close')
   const origin = new URL('http://127.0.0.1:' + port)
   fs.mkdirSync(remoteDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(remoteDirectory(), scope(ws, origin.origin), origin.origin)
+  const devices = registry(scope(ws, origin.origin), origin.origin)
   const { server, revoke } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -343,7 +343,7 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   r.replaceState({ leader })
   const origin = 'https://host'
   fs.mkdirSync(remoteDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
+  const devices = registry(scope(ws, origin), origin)
   const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
@@ -388,7 +388,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const dir = String(created.value)
   const origin = 'https://host'
   fs.mkdirSync(remoteDirectory(), { mode: 0o700, recursive: true })
-  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
+  const devices = registry(scope(ws, origin), origin)
   const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
@@ -429,7 +429,7 @@ test('two private proxies share a gateway but isolate hosts, invitations and bro
   const probes = await Promise.all([reserve(), reserve()])
   const [primary, extra] = probes.map((p) => (p.address() as net.AddressInfo).port)
   await Promise.all(probes.map((p) => once(p.close(), 'close')))
-  fs.mkdirSync(r.tmp + '/.coding-fleet', { recursive: true })
+  fs.mkdirSync(r.tmp + '/.coding-fleet', { recursive: true, mode: 0o700 })
   fs.writeFileSync(
     r.tmp + '/.coding-fleet/settings.json',
     JSON.stringify({ remote: { port: 1, origin: 'https://ignored.example' } }),
@@ -550,7 +550,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   const port = (probe.address() as net.AddressInfo).port
   await once(probe.close(), 'close')
   const origin = new URL('http://127.0.0.1:' + port)
-  const devices = registry(remoteDirectory(), scope(ws, origin.origin), origin.origin)
+  const devices = registry(scope(ws, origin.origin), origin.origin)
   const { server } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -747,7 +747,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
   await once(probe.close(), 'close')
   const origin = new URL('http://127.0.0.1:' + port)
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(remoteDirectory(), scope(ws, origin.origin), origin.origin)
+  const devices = registry(scope(ws, origin.origin), origin.origin)
   const { server, revoke } = gateway(ws, origin, devices)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
@@ -1054,7 +1054,7 @@ test('offline administration waits for Server handover and never starts a listen
   const r = repo(t)
   const origin = 'https://offline.example'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(remoteDirectory(), scope(workspace(r.cwd), origin), origin)
+  const devices = registry(scope(workspace(r.cwd), origin), origin)
   const token = devices.exchange(devices.invite(['terminal']))!
   const id = devices.identify(token)!
   const release = acquire(remoteDirectory(), 'serving', false)!

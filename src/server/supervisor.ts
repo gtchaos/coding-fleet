@@ -10,7 +10,7 @@ import type { Fields } from '../types.ts'
 import { remoteDirectory } from '../devices/scope.ts'
 
 import { fenceTerminalSwitch, terminalProtocol } from '../runtime/rpc/client.ts'
-import { grantVersion } from '../devices/registry.ts'
+import { grantReaderVersion } from '../devices/registry.ts'
 const upstream = 'https://github.com/gtchaos/coding-fleet.git'
 const build = /^[a-f0-9]{40}$/
 const run = promisify(execFile)
@@ -45,7 +45,7 @@ export function compatibleTerminals(head: string, launcher?: string) {
     const file = head === 'launcher' ? launcher : path.join(slot(head), 'package.json')
     if (!file) return false
     const format = JSON.parse(fs.readFileSync(file, 'utf8')).fleetTerminal
-    return format?.protocol === terminalProtocol && format?.grants === grantVersion
+    return format?.protocol === terminalProtocol && format?.grants === grantReaderVersion
   } catch {
     return false
   }

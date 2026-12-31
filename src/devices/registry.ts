@@ -6,7 +6,7 @@ import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { capabilities, type Capability } from '../shared/protocol/actions.ts'
 import { locked } from '../store/lock.ts'
-import { hash, remoteDirectory } from './location.ts'
+import { hash, remoteDirectory, deviceFile } from './location.ts'
 
 export type Access = Capability
 export interface AgentPolicy {
@@ -32,7 +32,9 @@ export interface Grant extends GrantRef {
   revoked?: number
 }
 type Stored = Grant & { digest?: string }
-export const grantVersion = 1
+// The record format is unchanged. Older Daemons can only observe the previous path.
+export const grantReaderVersion = 2
+const grantVersion = 1
 type Registry = { version: typeof grantVersion; host: string; devices: Stored[] }
 const lifetime = 30 * 86400000
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -107,20 +109,29 @@ function revoke(record: Stored, now: number) {
   record.revision++
 }
 
-export function deviceRegistry(dir = remoteDirectory(), now = Date.now) {
-  const file = path.join(dir, 'grants.json')
-  function load(): Registry {
-    const folder = fs.lstatSync(dir)
+function checkFolder(dir: string, privateDir: boolean) {
+  const folder = fs.lstatSync(dir)
+  need(
+    folder.isDirectory() && folder.uid === process.getuid?.() && !(folder.mode & (privateDir ? 0o077 : 0o022)),
+    privateDir ? 'Unsafe Fleet grants' : 'Use a ~/.coding-fleet directory you own without group or other write access',
+  )
+}
+
+export function deviceRegistry(now = () => Date.now()) {
+  const dir = remoteDirectory()
+  const current = deviceFile()
+  const previous = path.join(dir, 'grants.json')
+  function existing() {
+    const old = fs.lstatSync(previous, { throwIfNoEntry: false })
+    if (!fs.lstatSync(current, { throwIfNoEntry: false })) return old ? previous : undefined
+    need(!old, 'Conflicting Fleet device files. Preserve both files and resolve the conflict before pairing.')
+    return current
+  }
+  function load(file = existing() ?? current): Registry {
+    checkFolder(path.dirname(current), false)
+    if (file === previous) checkFolder(dir, true)
     const info = fs.lstatSync(file)
-    need(
-      folder.isDirectory() &&
-        folder.uid === process.getuid?.() &&
-        !(folder.mode & 0o077) &&
-        info.isFile() &&
-        info.uid === folder.uid &&
-        !(info.mode & 0o077),
-      'Unsafe Fleet grants',
-    )
+    need(info.isFile() && info.uid === process.getuid?.() && !(info.mode & 0o077), 'Unsafe Fleet grants')
     const data: Registry = JSON.parse(fs.readFileSync(file, 'utf8'))
     need(
       data.version === grantVersion &&
@@ -133,7 +144,7 @@ export function deviceRegistry(dir = remoteDirectory(), now = Date.now) {
     )
     return data
   }
-  function save(data: Registry) {
+  function save(file: string, data: Registry) {
     const tmp = file + '.' + randomUUID()
     try {
       fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx', flush: true })
@@ -143,35 +154,54 @@ export function deviceRegistry(dir = remoteDirectory(), now = Date.now) {
     }
   }
   function change<T>(edit: (data: Registry) => T) {
+    checkFolder(path.dirname(current), false)
+    checkFolder(dir, true)
     return locked(
       dir,
       () => {
-        const data = load()
+        const file = existing() ?? current
+        const data = load(file)
         const value = edit(data)
-        save(data)
+        save(file, data)
         return value
       },
       'grants.lock',
     )
   }
   return {
-    initialize() {
+    initialize(fence?: () => (() => void) | undefined) {
+      fs.mkdirSync(path.dirname(current), { recursive: true, mode: 0o700 })
+      checkFolder(path.dirname(current), false)
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-      const info = fs.lstatSync(dir)
-      need(info.isDirectory() && info.uid === process.getuid?.() && !(info.mode & 0o077), 'Unsafe Fleet grants')
+      checkFolder(dir, true)
       return locked(
         dir,
         () => {
-          if (fs.lstatSync(file, { throwIfNoEntry: false })) return load().host
+          const file = existing()
+          if (file) {
+            const { host } = load(file)
+            // Keep one live file under the original lock while an old Daemon may be watching it.
+            const release = file === previous && fence?.()
+            if (release) {
+              try {
+                fs.renameSync(previous, current)
+              } finally {
+                release()
+              }
+            }
+            return host
+          }
           const host = randomUUID()
-          save({ version: grantVersion, host, devices: [] })
+          save(current, { version: grantVersion, host, devices: [] })
           return host
         },
         'grants.lock',
       )
     },
-    list() {
-      return load()
+    list({ allowMissing = false } = {}) {
+      const file = existing()
+      if (!file && allowMissing) return []
+      return load(file)
         .devices.filter((d) => active(d, now()))
         .map(exposed)
     },

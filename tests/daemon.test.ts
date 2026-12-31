@@ -205,8 +205,8 @@ test('an incompatible endpoint cannot receive a launch or trigger a replacement'
 })
 
 test('offline grant checks isolate real shells through renewal, lost evidence and revocation', async (t) => {
-  const { cwd, env } = testFolder(t)
-  const { scope, remoteDirectory } = await import('../src/devices/scope.ts')
+  const { tmp, cwd, env } = testFolder(t)
+  const { scope } = await import('../src/devices/scope.ts')
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { callDaemon } = await import('../src/runtime/terminal/client.ts')
@@ -247,7 +247,13 @@ test('offline grant checks isolate real shells through renewal, lost evidence an
     await assert.rejects(direct(first.grant), /denied/)
     assert.deepEqual(await call(create, rotated.grant), a)
     assert.equal((await call(attach, rotated.grant)).status, 'attached')
-    const file = path.join(remoteDirectory(), 'grants.json')
+    // An upgrade while the Daemon is detached must keep using its live registry.
+    const { registry } = await import('../src/server/devices.ts')
+    const current = path.join(tmp, '.coding-fleet', 'fleet-devices.json')
+    const file = path.join(tmp, '.coding-fleet', 'remote', 'grants.json')
+    fs.renameSync(current, file)
+    assert.equal(registry(target.workspace, origin).identify(rotated.token), first.grant.id)
+    assert.ok(!fs.existsSync(current))
     fs.renameSync(file, file + '.missing')
     try {
       await assert.rejects(direct(rotated.grant), /authorization unavailable/)

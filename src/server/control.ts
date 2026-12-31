@@ -30,14 +30,14 @@ function privateDir(dir: string) {
   need(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o077), 'Unsafe remote directory')
   return dir
 }
-function administer(dir: string, action: 'devices' | 'revoke', id?: string) {
-  const repo = deviceRegistry(dir)
+function administer(action: 'devices' | 'revoke', id?: string) {
+  const repo = deviceRegistry()
   if (action === 'revoke') {
     need(id, 'Missing device ID')
     const device = repo.revoke(id)
     return device.allow.includes('terminal') ? 'Device revoked. Shell cleanup pending verification.' : 'Device revoked.'
   }
-  const list = fs.existsSync(path.join(dir, 'grants.json')) ? repo.list() : []
+  const list = repo.list({ allowMissing: true })
   return (
     list
       .map((d) =>
@@ -66,7 +66,7 @@ async function devicesCommand(dir: string, socket: string, action: 'devices' | '
     if (release) {
       try {
         if (action === 'devices') console.log('Fleet Server offline')
-        console.log(administer(dir, action, id))
+        console.log(administer(action, id))
         return
       } finally {
         release()
@@ -227,12 +227,7 @@ export async function remote(action: string | undefined, id: string | undefined,
     let ready = !manager
     const accessHost = { ...host, switching: () => !ready || host.switching() }
     const listeners = endpoints.map(({ origin, port, ws }) => {
-      const devices = registry(
-        dir,
-        scope(ws, origin.origin),
-        origin.origin,
-        origin === primary.origin ? pages : undefined,
-      )
+      const devices = registry(scope(ws, origin.origin), origin.origin, origin === primary.origin ? pages : undefined)
       const projects = endpoints.map((e) => ({ origin: e.origin.origin, name: clean(path.basename(e.ws.root)) }))
       return {
         ws,
@@ -305,11 +300,11 @@ export async function remote(action: string | undefined, id: string | undefined,
                   ? 'supervisor PID ' + process.ppid
                   : 'supervisor unknown'
                 : 'PID ' + process.pid
-              result = 'Fleet Server online · ' + status + '\n' + administer(dir, action)
+              result = 'Fleet Server online · ' + status + '\n' + administer(action)
               break
             }
             case 'revoke':
-              result = administer(dir, action, id)
+              result = administer(action, id)
               for (const listener of listeners) listener.disconnect(id)
               break
             default:

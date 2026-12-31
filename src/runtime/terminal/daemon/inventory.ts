@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { grantVersion, deviceRegistry, type GrantRef } from '../../../devices/registry.ts'
+import { grantReaderVersion, deviceRegistry, type GrantRef } from '../../../devices/registry.ts'
 import type { IPty } from '@lydell/node-pty'
 import { need } from '../../../governance/git.ts'
 import {
@@ -150,7 +150,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
       need(owner === '' && !grant && a.op === 'list', 'Invalid terminal inventory request')
       return {
         status: 'inventory',
-        grants: grantVersion,
+        grants: grantReaderVersion,
         active: [...shells.values()].filter((s) => s.info.state !== 'exited').length,
       }
     }
