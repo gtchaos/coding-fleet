@@ -7,17 +7,22 @@ import {
   type AgentPolicy,
   type GrantRef,
 } from '../devices/registry.ts'
+import { fenceTerminalSwitch } from '../runtime/rpc/client.ts'
 import { need } from '../governance/git.ts'
 
+function fenceRegistryMove() {
+  try {
+    return fenceTerminalSwitch()
+  } catch {
+    // Retry the move on a later Server start. Offline revocation keeps working in place.
+    return undefined
+  }
+}
+
 // A restart cancels invitations. The Device registry keeps grants and revocation evidence across restarts.
-export function registry(
-  dir: string,
-  workspace: string,
-  origin: string,
-  pages: ReadonlySet<string> = new Set([origin]),
-) {
-  const store = deviceRegistry(dir, () => Date.now())
-  const target = { origin, page: origin, workspace, host: store.initialize() }
+export function registry(workspace: string, origin: string, pages: ReadonlySet<string> = new Set([origin])) {
+  const store = deviceRegistry()
+  const target = { origin, page: origin, workspace, host: store.initialize(fenceRegistryMove) }
   // Removing a page disables its transport. Retain the grant for recovery and revocation.
   const list = () => store.list().filter((d) => sameTarget(d, { ...target, page: d.page }))
   const grant = (id: string) => list().find((d) => d.id === id)

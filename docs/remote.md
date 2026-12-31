@@ -159,7 +159,9 @@ fleet pair revoke DEVICE_ID
 # Stop the foreground Server with Ctrl+C or stop its service.
 ```
 
-Revocation closes live streams. Stopping the gateway invalidates outstanding codes and preserves paired devices. Restart with the same workspace and origin to manage those grants again. Credentials expire after 30 days. The host keeps digests under `~/.coding-fleet/remote`. The browser stores a bearer credential in origin-local storage. Reserve the origin for Fleet, including the loopback port. Other scripts served from that origin could read the credential. Revoke access before reusing the origin.
+Revocation closes live streams. Stopping the gateway invalidates outstanding codes and preserves paired devices. Restart with the same workspace and origin to manage those grants again. Credentials expire after 30 days. The Host keeps Device records and credential digests in `~/.coding-fleet/fleet-devices.json`. The browser stores a bearer credential in origin-local storage. Reserve the origin for Fleet, including the loopback port. Other scripts served from that origin could read the credential. Revoke access before reusing the origin.
+
+On startup, Server moves an existing `~/.coding-fleet/remote/grants.json` into place without changing pairings. If the Terminal Daemon is still running, revocations continue to use the original file until a later Server start can move it safely. A work snapshot leaves Device access unchanged. Keep the registry file private. Its parent directory must be owned by your account and must not allow other users or groups to write.
 
 ## Grant control to a trusted browser
 

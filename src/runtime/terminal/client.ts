@@ -1,5 +1,5 @@
 import { acquire } from '../../store/lock.ts'
-import { grantVersion } from '../../devices/registry.ts'
+import { grantReaderVersion } from '../../devices/registry.ts'
 import { createConnection } from 'node:net'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -95,7 +95,7 @@ export async function terminalInventory() {
   const reply = await exchange(owner, { owner: '', inventory: true, call: { op: 'list' } })
   need(
     reply.status === 'inventory' &&
-      reply.grants === grantVersion &&
+      reply.grants === grantReaderVersion &&
       Number.isSafeInteger(reply.active) &&
       reply.active >= 0,
     'Terminal inventory unavailable',

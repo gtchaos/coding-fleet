@@ -74,7 +74,7 @@ test('one native conversation edits two isolated repositories and keeps its laun
 
   const origin = 'https://example.test'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
+  const devices = registry(scope(ws, origin), origin)
   const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
   assert.ok(device)
   const runId = identity(dir)
@@ -124,7 +124,7 @@ test('phone creation and per-repo review bind the project, device, selected memb
   const ws = workspace(r.cwd)
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
   const origin = 'https://example.test'
-  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
+  const devices = registry(scope(ws, origin), origin)
   const grant = (...allow: Capability[]) =>
     devices.identify(devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined))!)!
   const device = grant('projects', 'chat', 'create', 'code', 'publish')

@@ -138,8 +138,8 @@ Runtime owns all execution domains, including `src/runtime/orchestration/`. Crea
 | Module | Responsibility and allowed calls |
 | --- | --- |
 | Web and Mobile | Render views and connect to Server via the public protocol. Keep networking, credentials and lifecycle hooks on each platform. No Node or Host implementation imports. |
-| CLI and TUI | Use the private RPC client for work per [project conventions][fleet-agents]. CLI starts Server, issues invitations via local control and uses the same local grant repository for offline listing and revocation. |
-| Server | Serve built assets, manage access and its own listeners, authenticate, validate requests and bridge events. Call only the Runtime client and grant repository for Host operations. |
+| CLI and TUI | Use the private RPC client for work per [project conventions][fleet-agents]. CLI starts Server, issues invitations via local control and uses the same local Device registry for offline listing and revocation. |
+| Server | Serve built assets, manage access and its own listeners, authenticate, validate requests and bridge events. Call only the Runtime client and Device registry for Host operations. |
 | Runtime RPC and Jobs | Admit callers, invoke domain operations and schedule follow-up work. Wire handlers in `runtime.ts`. Domain modules return outcomes and wake requests without importing RPC handlers or the scheduler. |
 | Automations | Validate saved rules and occurrences. Queue a Turn or start one Auto Run per eligible occurrence via Orchestration. Jobs owns timer execution. Reuse the saved base, vendor limits, publication target and keyed launch (§3). |
 | Conversations | Own the input queue and Turns. Use Agent Session and Store. Call Orchestration for an authorized objective or an addressed follow-up. |
@@ -414,6 +414,8 @@ These are API visibility rules. A [terminal grant](../../src/shared/protocol/act
 
 Replace the [current credential-only format][fleet-devices] at P2. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, approved page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
 
+The [Device registry](../../src/devices/registry.ts) lives in `~/.coding-fleet/fleet-devices.json`. Reader version 2 recognizes this location and the original `remote/grants.json`. The record format stays at version 1. At Server startup, validate the file under the original grant lock. Move it by atomic rename only while holding the Terminal election lock with no live Daemon. Otherwise continue using the original file for all readers and writers, including offline revocation. Refuse ambiguous profiles containing both files. This move preserves Host identity and every grant and requires no pairing reset.
+
 For subsequent compatible grant format changes, migrate under the same repository lock and preserve grant identity, scope, revision, expiry and revocation evidence. Never widen a grant during conversion. The one-time P2 pairing exception is described in §8.
 
 Server owns issuance and renewal. CLI listing and revocation use the same repository. Serialize all writes under a profile lock, reread current state and atomically persist each change. Replace a revoked credential with a durable marker containing its identity, revision and revocation time. Retain it until affected shells and queued work are reconciled and stale credentials have expired. A concurrent renewal cannot restore a revoked grant.
@@ -438,7 +440,7 @@ Keep the 30-day validity period. Traffic does not extend it. Commit the decision
 
 Check before spawn, on protected operations, at expiry and periodically while detached. Read fresh evidence before enforcing an old deadline. Deny stale requests. On unavailable evidence block access and retry the check. Keep explicit revocation evidence until related shells are reconciled. Only confirmed denial triggers scoped termination. Bound and test the detection delay. Report denied access separately from verified exit. Already accepted commands and independently detached descendants may continue.
 
-With Server down, `fleet pair devices` and `fleet pair revoke DEVICE_ID` still work. Use local control when available. For direct offline access, acquire the same serving lock used for startup, then use the grant repository. If the instance is starting or stopping, retry discovery. Never open a listener to revoke a lost phone. Report durable revocation separately from pending shell cleanup. An ordinary Server stop records no denial.
+With Server down, `fleet pair devices` and `fleet pair revoke DEVICE_ID` still work. Use local control when available. For direct offline access, acquire the same serving lock used for startup, then use the Device registry. If the instance is starting or stopping, retry discovery. Never open a listener to revoke a lost phone. Report durable revocation separately from pending shell cleanup. An ordinary Server stop records no denial.
 
 ## 6. Shutdown and maintenance
 

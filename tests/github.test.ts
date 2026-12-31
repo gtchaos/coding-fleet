@@ -1082,7 +1082,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const id = runId(path.join(ws.home, 'demo'))
   const origin = 'https://phone.example'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(remoteDirectory(), scope(ws, origin), origin)
+  const devices = registry(scope(ws, origin), origin)
   devices.exchange(devices.invite(['code', 'publish']))
   const device = devices.list()[0].id
   const mod = new URL('../src/runtime/orchestration/remote-code.ts', import.meta.url).href
