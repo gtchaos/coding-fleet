@@ -88,12 +88,20 @@ Leave layout to the formatter. Never align code by hand or switch the formatter 
 
 ### Choose tests by impact
 
+Affected tests are the default and are enough to merge a pull request. The full offline suite is the exception. Never run it as a routine step before a merge.
+
+| Run | When |
+| --- | --- |
+| **Affected tests.** `npm run typecheck`, `npm run lint`, then the test files or test names that cover the change and its callers. | Every code change. This includes a pull request before it merges and a branch rebased onto a newer `main`. |
+| **Full offline suite.** `npm test` | Before a release. After a refactor that moves or renames code across modules. After a change that most tests depend on: the Store schema or an upgrade step, the shared test helpers, a dependency or the Node version. When you cannot list the affected callers with confidence. When the owner asks. |
+| **No tests.** Check the diff, links and any changed instructions. | Prose-only edits. |
+
 - Run everyday checks locally and summarize the results in the PR. Keep pull requests and pushes to `main` free of automatic GitHub Actions. Only releases run the full Linux and macOS matrix automatically. Run remote diagnostics only on explicit request.
 
-- Start with the diff, affected callers and user-visible risks. For code changes run `npm run typecheck`, `npm run lint` and the smallest set of offline tests covering those risks. Aim for 5–15 seconds for a small local edit. Expand coverage when needed, even if it takes longer. For prose-only edits check the diff, links and any changed instructions.
+- Start with the diff, affected callers and user-visible risks. For code changes run `npm run typecheck`, `npm run lint` and the smallest set of offline tests covering those risks. Aim for 5–15 seconds for a small local edit. Expand coverage when needed, even if it takes longer.
 - Skip unrelated, unchanged modules locally. Use `node --test --test-name-pattern='…' tests/<name>.test.ts` for a narrow change. Check that the intended tests actually ran. Report skipped or unverified behavior.
 - For presentation-only changes, a focused terminal check can suffice. Check affected frames during startup, streaming, queueing and completion. Verify spacing, message order, scroll position and drafts where relevant. For keyboard changes exercise the affected shortcuts in a pseudo-terminal.
-- For messaging or lifecycle changes test affected senders, recipients and recovery paths. Cover both live and background execution when shared turn handling changes, including disconnects and interruption. Broaden testing for shared dependencies or unclear impact. Run the full offline suite before releases and after major cross-module refactors.
+- For messaging or lifecycle changes test affected senders, recipients and recovery paths. Cover both live and background execution when shared turn handling changes, including disconnects and interruption. Broaden testing for shared dependencies or unclear impact.
 - Always run the relevant checks when a change can affect data integrity, permissions, audit evidence or delivery gates. Local test selection never overrides required CI, audit or publication checks.
 
 ### Maintain the suite
