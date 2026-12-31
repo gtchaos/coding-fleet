@@ -201,7 +201,9 @@ export async function probeAcp({ tools, root }: Pick<Diagnosis, 'tools' | 'root'
       process.env,
       { tool, probe: !catalog, catalog, env: adapters[tool as Tool].env },
     )
-    need(result.state === 'passed', 'ACP handshake unavailable')
+    // The reason is Fleet's own wording, never the agent's output.
+    const refused = result.state === 'failed' && 'error' in result && result.error
+    need(result.state === 'passed', 'ACP handshake unavailable' + (refused ? ' · ' + refused : ''))
     return JSON.parse(fs.readFileSync(log, 'utf8'))
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })

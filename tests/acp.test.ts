@@ -778,11 +778,16 @@ function gemini(t: import('node:test').TestContext, mode: string) {
     const fs=require('fs'), mode=process.env.MODE
     const emit=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}))
     setTimeout(()=>process.exit(8),40000) // A failed test leaves nothing behind.
+    fs.appendFileSync(process.env.TRACE+'.pids',process.pid+'\n')
+    const link='${signInLink}'
     if(mode==='sign-in') console.log('\x1b[2J\x1b[H\nPlease visit the following URL to authorize the application:\n\n${signInLink}\n')
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method}=JSON.parse(line)
       fs.appendFileSync(process.env.TRACE,method+'\n')
       if(mode==='sign-in') return
+      // The link can follow the opening reply in one write, before anything else is asked.
+      if(mode==='sign-in-late') return process.stdout.write(
+        JSON.stringify({jsonrpc:'2.0',id,result:{protocolVersion:1,agentCapabilities:{}}})+'\n'+link+'\n')
       if(method==='initialize') return emit({id,result:{protocolVersion:1,agentCapabilities:{},
         agentInfo:mode?{name:'gemini-cli',version:mode}:undefined}})
       if(method==='session/new') return emit({id,result:{sessionId:'gemini-1'}})
@@ -796,8 +801,23 @@ function gemini(t: import('node:test').TestContext, mode: string) {
   })
   const agent = route({ tool: 'gemini', transport: 'acp' })
   const trace = () => fs.readFileSync(r.env.TRACE!, 'utf8').trim().split('\n')
+  const running = () =>
+    fs
+      .readFileSync(r.env.TRACE + '.pids', 'utf8')
+      .trim()
+      .split('\n')
+      .filter((pid) => {
+        try {
+          return process.kill(+pid, 0)
+        } catch {
+          return false
+        }
+      })
   return {
     trace,
+    // Every stand-in this test started is gone.
+    ended: () => until(running, 'the stand-in to end', (left) => !left.length),
+    probe: (): string => r.fail('doctor', '--agent', 'gemini', '--transport', 'acp').message,
     async turn(name: string) {
       const launch = invocation(agent)
       const log = path.join(r.tmp, name)
@@ -813,12 +833,22 @@ function gemini(t: import('node:test').TestContext, mode: string) {
 }
 
 test('a Gemini that stops to ask for a sign-in ends as signed out instead of waiting, and its link is not kept', async (t) => {
-  const { turn, open } = gemini(t, 'sign-in')
+  const { turn, open, probe, ended } = gemini(t, 'sign-in')
   const { state, error, log } = await turn('turn')
   assert.deepEqual([state, error], ['failed', 'Authentication required · sign in with the gemini CLI first'])
   assert.deepEqual(JSON.parse(log), { ok: false, error: 'unauthenticated' })
   assert.doesNotMatch(log, /accounts\.google\.com/)
   await assert.rejects(open(), /^Error: Authentication required · sign in with the gemini CLI first$/)
+  assert.equal(probe(), 'ACP handshake unavailable · Authentication required · sign in with the gemini CLI first')
+  await ended()
+})
+
+test('a sign-in link that follows the opening reply still ends as signed out', async (t) => {
+  const { turn, open, ended } = gemini(t, 'sign-in-late')
+  const signedOut = 'Authentication required · sign in with the gemini CLI first'
+  await assert.rejects(open(), Error(signedOut))
+  assert.equal((await turn('turn')).error, signedOut)
+  await ended()
 })
 
 test('only the sign-in link of the Gemini CLI is read as a request to sign in', () => {
@@ -843,6 +873,8 @@ test('a Gemini older than the adapter runs over ACP is refused before a session 
   assert.deepEqual([state, error, log], ['failed', 'ACP needs gemini 0.68.0 or newer · 0.67.9 is installed', ''])
   await assert.rejects(old.open(), /^Error: ACP needs gemini 0\.68\.0 or newer · 0\.67\.9 is installed$/)
   assert.deepEqual(old.trace(), ['initialize', 'initialize'])
+  assert.equal(old.probe(), 'ACP handshake unavailable · ACP needs gemini 0.68.0 or newer · 0.67.9 is installed')
+  await old.ended()
 })
 
 for (const named of ['0.68.0', ''])

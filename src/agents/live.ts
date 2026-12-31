@@ -37,6 +37,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   need(binary && adapter?.acp && (!agent.binary || binary === agent.binary), 'ACP CLI unavailable')
   const { child, end } = startAgent(binary, adapter.acp, cwd, adapter.env ? { ...env, ...adapter.env } : env, opts)
   let closed = false,
+    closedBy = '',
     seq = 0,
     sessionId: string | undefined,
     acceptsImages = false
@@ -54,6 +55,8 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   // A prompt runs on the turn's own clock, which a waiting decision can stop.
   const request = (method: string, params: Fields, timeoutMs = 10000) =>
     new Promise<Fields>((resolve, reject) => {
+      // A request made after the session ended would never be answered. Fail it with what ended the session.
+      if (closed) return reject(Error(closedBy))
       const id = ++seq
       const timer = timeoutMs
         ? setTimeout(() => {
@@ -72,6 +75,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   const cleanup = (reason: string) => {
     if (closed) return
     closed = true
+    closedBy = reason
     for (const p of pending.values()) {
       clearTimeout(p.timer)
       p.reject(Error(reason))
@@ -168,7 +172,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
     }
   } catch (e) {
     lines.close()
-    killGroup(child.pid)
+    end()
     throw e
   }
   return {
