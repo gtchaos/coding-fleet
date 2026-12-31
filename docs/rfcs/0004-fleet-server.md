@@ -1,6 +1,6 @@
 # RFC 0004 — Fleet Server, remote Conversations and independent PTY sessions
 
-**Proposed · Design only** · [RFC index](README.md) · [Glossary](../glossary.md)
+**Accepted** · [P0–P4 implemented, P3 deployment check pending](#implementation-status) · [RFC index](README.md) · [Glossary](../glossary.md)
 
 ## 1. Decision
 
@@ -96,13 +96,13 @@ flowchart TD
 
 Arrows show calls. The box shows ownership across processes. Runtime starts its detached Daemon on demand and may retire while shells live. Structured agent I/O bypasses PTYs. Only Runtime opens the Daemon socket.
 
-### Target source layout
+### Source layout
 
 ```text
 src/
-  cli/                     # serve.ts, pair.ts and command dispatch
+  cli/                     # main.ts, help.ts and mailbox.ts
   tui/                     # local views and keystrokes
-  web/                     # views/ and browser client/
+  web/                     # app.js and browser client/
   server/                  # http, auth, pairing, Tailscale and supervision
   runtime/
     runtime.ts             # profile process entry and composition
@@ -112,8 +112,8 @@ src/
     conversations/         # messages, turns, history and Run links
     orchestration/         # Runs, Tasks, Dispatch, Workers and mailbox
     agent-session/         # native bindings, single writer and recovery
-    terminal/              # service.ts and private Daemon client.ts
-      daemon/              # entry, inventory, attachments, pty.ts and screen.ts
+    terminal/              # binding.ts, service.ts and private Daemon client.ts
+      daemon/              # entry.ts, inventory.ts, native.ts, pty.ts and screen.ts
   agents/                  # native CLI adapters and ACP
   governance/              # checks, approvals and delivery gates
   integrations/            # external systems
@@ -125,7 +125,7 @@ src/
 mobile/                    # future app shell and platform transport
 ```
 
-Runtime owns all execution domains, including `src/runtime/orchestration/`. Create a directory only when it has an implementation. Use Host for a machine, Conversation process for the agent driver and pane process for the current native terminal helper. Existing filenames such as `conversation-host.ts`, `leader-host.ts` and `terminal/host.ts` are exempt from this vocabulary rule. No separate cleanup for process filenames. Keep these contracts separate.
+Runtime owns all execution domains, including `src/runtime/orchestration/`. Create a directory only when it has an implementation. Use Host for a machine, Conversation process for the agent driver and Terminal Daemon for the process that owns PTYs. Existing filenames such as `conversation-host.ts` and `leader-host.ts` are exempt from this vocabulary rule. Keep these contracts separate.
 
 | Contract | Consumers | Boundary |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ Runtime owns all execution domains, including `src/runtime/orchestration/`. Crea
 | P1.1 · Reverse imports | Remove the five static reverse imports in [arguments.ts][fleet-conv-args], [routing.ts][fleet-router], [runs/remote.ts][fleet-remote-rpc] and [remote-code.ts][fleet-code]. Also remove the dynamic Device lookup import in `runs/inspect.ts`, which otherwise keeps observation dependent on the remote layer. Use portable action definitions and the local grant reader. No directory shuffle in this change. |
 | P1.2 · Mechanical move | In a standalone change between features, use `git mv src/orchestration src/runtime/orchestration`. Update imports and source references only, including tests. No behavioral changes, extractions, forwarding modules or old-path aliases. |
 | P1.3 · Domain extraction | Extract [Conversation logic][fleet-conv-method], [native ownership][fleet-writers] and Automation decisions where ownership changes. Leave the [leader][fleet-leader] and Run logic in `src/runtime/orchestration/`. Bind transport callbacks in RPC or Jobs. |
-| P2 | Move [HTTP][fleet-server], [control][fleet-control] and [Device administration][fleet-devices] to Server and Store. Move browser assets to Web. Replace [HTTP-owned shells][fleet-shell] with Terminal. Route [Host actions][fleet-host], [worktrees][fleet-projects] and [Agent maintenance][fleet-updater] through Runtime. |
+| P2 | Move [HTTP][fleet-server], [control][fleet-control] and [Device administration][fleet-devices] to Server and the Device registry. Move browser assets to Web. Replace [HTTP-owned shells][fleet-shell] with Terminal. Route [Host actions][fleet-host], [worktrees][fleet-projects] and [Agent maintenance][fleet-updater] through Runtime. |
 | P3 | Extend Web connections per target. Reuse public contracts and per-Host handlers. |
 | P4 | Route [native panes][fleet-panes] through Runtime and retire the per-pane process (§7). |
 
@@ -167,7 +167,7 @@ Before P1.2, check open changes touching either path and coordinate the move bet
 
 ## 3. Implementation and remote Conversations
 
-The references pin the comparison to Fleet [fe93e0c](https://github.com/gtchaos/coding-fleet/commit/fe93e0c4365b4b70aa4865dc3798ce0f1a4b0424), Orca [39a8d5f](https://github.com/stablyai/orca/commit/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). The paths in §2 and the public operations below are proposals.
+The references pin the comparison to Fleet [fe93e0c](https://github.com/gtchaos/coding-fleet/commit/fe93e0c4365b4b70aa4865dc3798ce0f1a4b0424), Orca [39a8d5f](https://github.com/stablyai/orca/commit/39a8d5f68bf96c2d2750f9c3ec8975aa052a6f20) and Oh My Term [1efdde4](https://github.com/oh-my-term/oh-my-term/commit/1efdde4e4b0a66b203c2b9cade8682a88e4c48cd). The pinned Fleet links describe the baseline before the cutover. See the [Runtime guide](../design.md) for the current implementation.
 
 Orca separates [Web networking][orca-web-client], [mobile transport][orca-mobile-client], [desktop connections][orca-env] and [RPC types][orca-contract]. Adopt platform-specific connections and shared contracts. Fleet has no Electron main or renderer boundary to reproduce. Keep the Host list on the device and omit relay, delegated authorization and a second execution Host.
 
@@ -175,11 +175,11 @@ Orca separates [Web networking][orca-web-client], [mobile transport][orca-mobile
 | --- | --- |
 | Oh My Term [direct setup][omt-direct], [device selection][omt-devices] and [connection pool][omt-pool] | Select a device in the client and isolate callbacks by connection generation. Fleet uses browser HTTPS and Tailscale. |
 | Oh My Term [holder][omt-holder] | Separate transport from live PTY ownership. Keep agent orchestration in Fleet Runtime. |
-| Orca [mobile profiles][orca-mobile-host], [credential storage][orca-mobile-store] and [multiple clients][orca-multi] | Keep one client context per saved target. The multi-host browser design is Fleet's proposal. Orca's [browser API][orca-web] retains one directly paired server. |
+| Orca [mobile profiles][orca-mobile-host], [credential storage][orca-mobile-store] and [multiple clients][orca-multi] | Keep one client context per saved target. Fleet Web connects directly to multiple Hosts. Orca's [browser API][orca-web] retains one directly paired server. |
 | Orca [terminal creation][orca-launch], [listing][orca-list], [PTY registry][orca-pty] and [TerminalHost][orca-daemon] | Runtime presents authorized views from a shared persistent process. [Attach-only][orca-create-attach] never creates a missing PTY. [Runtime shutdown][orca-supervision] releases the IPC connection without killing the PTY. |
 | Fleet [native panes][fleet-jobs] use a [detached process][fleet-pane] per pane. [Current actions][fleet-host] own [one shell per Device][fleet-shell] with a five-minute timeout. | Reuse the [PTY binding][fleet-pty] and screen parser. Move independent shells first and migrate native panes after ownership checks pass. |
 
-**Cut the shutdown dependency.** Today [closing the HTTP listener][fleet-server] calls [the shell cleanup path][fleet-host], which [stops all its children][fleet-shell]. Remove that link when Runtime takes ownership. A Server disconnect only disposes its views. See §6 for the process boundary.
+**Cut the shutdown dependency.** Before P2, [closing the HTTP listener][fleet-server] called [the shell cleanup path][fleet-host], which [stopped all its children][fleet-shell]. Runtime now manages the shells through the Terminal Daemon. A Server disconnect only disposes its views. See §6 for the process boundary.
 
 ### Reuse Fleet Web
 
@@ -193,7 +193,7 @@ Keep the existing JavaScript UI and serve its built assets from Fleet Server. Mo
 
 ### Remote Conversations
 
-[Local Conversations][fleet-conv-rfc] already support ordinary chat without a Run. The current [remote chat action][fleet-actions] requires a Run ID and [remote history][fleet-server] follows a Run. Expose the existing [Conversation handlers][fleet-conv-method] and [Store transactions][fleet-conv-store] through a narrow public contract. Use the same contract on Web and Mobile.
+[Local Conversations][fleet-conv-rfc] already support ordinary chat without a Run. Before P2, the [remote chat action][fleet-actions] required a Run ID and [remote history][fleet-server] followed a Run. Expose the existing [Conversation handlers][fleet-conv-method] and [Store transactions][fleet-conv-store] through a narrow public contract. Use the same contract on Web and Mobile.
 
 **Chat** is the interaction. A **Conversation** is its durable history and input queue. A **Turn** is one attempt to answer. The native **Session** supplies provider context. A Conversation can link to zero or many Runs. Each Run owns its leader, Tasks, Dispatches and approvals. An independent PTY has no Conversation or Run parent.
 
@@ -263,7 +263,7 @@ Keep [rules and schedules][fleet-conv-rfc] under `runtime/automations/`. A saved
 
 ### Runtime integration
 
-Route workspace Conversation and independent terminal operations in the [private RPC contract][fleet-rpc] and [router][fleet-router] before Run selection. Classify calls **before** the [current default Agent lock][fleet-runtime]. A listener, an active request and an Agent reservation have different lifetimes.
+Route workspace Conversation and independent terminal operations in the [private RPC contract][fleet-rpc] and [router][fleet-router] before Run selection. Classify calls **before** the [baseline Agent lock][fleet-runtime]. A listener, an active request and an Agent reservation have different lifetimes.
 
 | Activity | Runtime lifetime | Agent access |
 | --- | --- | --- |
@@ -379,7 +379,7 @@ Replace [bookmark links][fleet-workbench] and the [global credential][fleet-app]
 
 **Trust the page explicitly.** Same-origin is the default, including for approval, terminal and autonomous work. To keep one-page multi-host control, P3 allows those capabilities across origins only when the owner of B explicitly names A's exact approved HTTPS page origin on that invitation and opts into each powerful capability (§1). Reject `--page-origin` unless it appears in the running target’s `--allow-page-origin` list. Enabling the picker alone grants no access. Reject mismatches before issuing or redeeming a code. Display that compromised code on A could act as the OS user on B. Use B's own page when that trust is inappropriate. Never export credentials to Host lists, URLs, logs or diagnostics.
 
-The [current server][fleet-server] enforces same-origin requests. Cross-origin requests must satisfy both [Content Security Policy](https://www.w3.org/TR/CSP3/#directive-connect-src) and [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol).
+The [original server][fleet-server] enforced same-origin requests. Cross-origin requests must satisfy both [Content Security Policy](https://www.w3.org/TR/CSP3/#directive-connect-src) and [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol).
 
 - **Page policy on A.** Keep scripts and application assets same-origin. On pages that support the Host picker, restrict `connect-src` to self and HTTPS under the owner’s specific tailnet DNS suffix. Never allow all of `*.ts.net`. Within that boundary the client contacts only user-added exact origins. Accept only HTTPS origins. Reject embedded credentials, non-root paths, queries, fragments and redirects. Never derive an endpoint from an agent response or terminal output.
 - **Request policy on B.** Retain B's own Host header and workspace checks. Allow only explicitly configured HTTPS page origins for pairing, scoped reads and typed actions. Match the full origin. Reject wildcard, null and unapproved origins. Reject a missing Origin on cross-origin grants. Answer CORS preflight only for allowed paths, methods and headers. Use the matched origin for `Access-Control-Allow-Origin`, set `Vary: Origin` and expose `X-Fleet-Device` only when needed. Keep local administration private.
@@ -412,7 +412,9 @@ These are API visibility rules. A [terminal grant](../../src/shared/protocol/act
 
 ### Grant lifecycle
 
-Replace the [current credential-only format][fleet-devices] at P2. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, approved page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
+P2 replaced the [credential-only format][fleet-devices]. `devices/` owns a single versioned record set outside `orchestration.db`. Version 1 records the stable Device ID, Host, workspace, target origin, approved page origin, capabilities, optional Agent policy (§3), digest, issue and expiry times, revision and revocation status. The target-scoped Device ID is the grant ID. Keep credential revision, Daemon epoch and writer generation independent.
+
+Restoring a work snapshot must leave revoked Devices blocked. The [Daemon](../../src/runtime/terminal/daemon/inventory.ts) checks live grants for Device-owned shells even while Runtime is offline. A revoked record tells the Daemon to stop those shells. A read failure alone cannot establish revocation. Local shells and managed panes have no Device grant.
 
 The [Device registry](../../src/devices/registry.ts) lives in `~/.coding-fleet/fleet-devices.json`. Reader version 2 recognizes this location and the original `remote/grants.json`. The record format stays at version 1. At Server startup, validate the file under the original grant lock. Move it by atomic rename only while holding the Terminal election lock with no live Daemon. Otherwise continue using the original file for all readers and writers, including offline revocation. Refuse ambiguous profiles containing both files. This move preserves Host identity and every grant and requires no pairing reset.
 
@@ -467,13 +469,13 @@ A [Session][fleet-glossary] belongs to a native CLI. A manually launched CLI rem
 
 ### Native pane transport
 
-Today [TUI panes][fleet-panes] connect directly to a dedicated pane process. In P4 the TUI opens a bidirectional stream via `runtime/rpc/client.ts`. Runtime verifies the native reservation, then the terminal service attaches through private Daemon IPC. Stream ordered keys and resize requests downstream and bounded frames, status and exit evidence upstream. Keep controller handles private to Runtime. Never expose a Daemon socket to a UI.
+Before P4, [TUI panes][fleet-panes] connected directly to a dedicated pane process. In P4 the TUI opens a bidirectional stream via `runtime/rpc/client.ts`. Runtime verifies the native reservation, then the terminal service attaches through private Daemon IPC. Stream ordered keys and resize requests downstream and bounded frames, status and exit evidence upstream. Keep controller handles private to Runtime. Never expose a Daemon socket to a UI.
 
 A closed stream releases only the viewer. Keep the native writer and agent maintenance lock for the child's lifetime. Reconnect by exact reservation and epoch after Runtime restart. Respect an existing controller and never respawn from attach. Keep the remote shell snapshot path in §4. No local shell picker, new TUI tabs or second native terminal transport after cutover.
 
 ### Bind each managed pane to its own lifetime
 
-Today [reserve][fleet-attach] records the pane process PID, [attached][fleet-alive] checks that process and [pane discovery][fleet-panes] uses the PID to locate the socket. A shared Daemon may still be alive after one worker exits. Conversely, Runtime can die while the worker continues. Neither PID proves that the pane is still attached.
+Before P4, [reserve][fleet-attach] recorded the pane process PID, [attached][fleet-alive] checked that process and [pane discovery][fleet-panes] used the PID to locate the socket. A shared Daemon may still be alive after one worker exits. Conversely, Runtime can die while the worker continues. Neither PID proves that the pane is still attached.
 
 Store `TerminalBinding { terminalId, daemonEpoch, reservationId }` in the versioned native attachment record after the P4 Store upgrade (§8). The stable `reservationId` identifies the native reservation for this attempt. Rotating the viewer’s `controllerId` cannot release it. Keep Run, participant, provider Session, checkout and writer token checks. Standalone CLIs retain checkout and tool identity. Forks never acquire the original writer.
 
@@ -500,6 +502,14 @@ Ship P0–P2 as one single-host workflow. Follow the source changes in §2 at ea
 | P2.1 | Real-phone resilience checks | Pass the single-host scenarios below before enabling multi-host work. |
 | P3 | Direct multi-host access | Pair one page independently to A, B and C over Tailscale. Switch targets in place. Block all inter-Host traffic and verify that the client still works. |
 | P4 | Managed native panes | Upgrade attachment records in place. Use the same Daemon after passing ownership and maintenance tests. Preserve TUI behavior and structured provider I/O. |
+
+### Implementation status
+
+P0–P4 are implemented on `main`. The [dependency checks](../../tests/dependencies.test.ts) cover the §2 import rules, including access to Runtime through the [RPC client](../../src/runtime/rpc/client.ts). Fleet Mobile remains future work.
+
+- **P0–P2 and P4.** Linux checks used real PTYs and offline agent fixtures to exercise independent shells, managed panes and reattachment after a Runtime restart. See the [Runtime guide](../design.md) and [phone access guide](../remote.md).
+- **P2.1.** The owner confirmed the [single-Host check on a real phone](../remote.md#check-one-host-on-a-real-phone) before P3.
+- **P3.** Chromium connected to three HTTPS origins on one Linux machine with inter-Host traffic blocked and a Tailscale CLI fixture. The [deployment check on three physical Hosts](../remote.md#check-a-three-host-deployment) over Tailscale remains open.
 
 ### In-place Store upgrades
 
@@ -557,7 +567,7 @@ Pair a real phone once. Send a first message in a new Conversation and open two 
 - **Multi-host browser** — use three HTTPS origins. Test absent, repeated and removed `--allow-page-origin` values. Restart B without A's flag while a shell and accepted input exist. Assert denied access, unchanged grant and child PID, no lost or duplicate work, and attach-only recovery after restoring A. Repeat with an intervening revocation and require denial. Reject an unlisted `--page-origin` before invitation creation even when the picker is enabled. Test allowed and denied preflight, actual requests, pairing, event streams and expiry. Reject an untrusted page, wrong Host header, changed identity and redirect. With colliding Device, Conversation, Run and terminal IDs, prove that credentials, drafts, receipts and keystrokes for B never reach C.
 - **End to end** — load the page on A. With no A-to-B, A-to-C or B-to-C connectivity, create two shells on B alongside an agent. Switch to C with a colliding terminal label and delay B’s response. Verify input, output and drafts remain scoped. Disconnect B, keep using C, reconnect B and verify the original children. Revoke B and confirm A and C are unaffected. Take A offline and exercise C from the loaded page. Check reload behavior separately.
 
-Follow the project checks for each implementation change. This proposal makes no claims of measured performance or completed runtime tests. See the [current design][fleet-design] and [current CLI guide][fleet-remote] for deployed behavior.
+Follow the project checks for each implementation change. Compare the [pre-cutover design][fleet-design] and [previous CLI guide][fleet-remote] with the [implementation status](#implementation-status).
 
 [fleet-remote]: https://github.com/gtchaos/coding-fleet/blob/fe93e0c4365b4b70aa4865dc3798ce0f1a4b0424/docs/remote.md
 [fleet-design]: https://github.com/gtchaos/coding-fleet/blob/fe93e0c4365b4b70aa4865dc3798ce0f1a4b0424/docs/design.md
