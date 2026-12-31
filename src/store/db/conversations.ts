@@ -140,7 +140,7 @@ const currentAutomation = `EXISTS (
       AND i.sequence=(SELECT min(sequence) FROM conversation_items WHERE conversation_id=target.id))))`
 const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})
  AND (i.kind!='automation' OR ${currentAutomation})`
-const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
+export const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
 const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
 const incoming = `(kind IN ('reply','report') OR (kind='question' AND message_id IS NOT NULL)
   OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`

@@ -93,7 +93,7 @@ export async function callDaemon(request: Request, beforeCreate?: () => void): P
 
 // A maintenance probe must never launch a Daemon or renew a writer.
 export async function terminalInventory() {
-  const owner = discover(terminalDirectory())
+  const owner = discover(terminalDirectory(false))
   if (!owner) return { active: 0, present: false }
   const reply = await exchange(owner, { owner: '', inventory: true, call: { op: 'list' } })
   need(

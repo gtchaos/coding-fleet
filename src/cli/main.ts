@@ -1,3 +1,4 @@
+import { upgradeLines } from '../tui/workspace-upgrade.ts'
 import {
   attach,
   callHost,
@@ -183,6 +184,8 @@ export async function runCommand(parsed: Command, tty: boolean) {
         'Unknown = no confirmed login status. Quota is not checked.',
         'Supported = a real session recalled an earlier turn. Preview = the real CLI answered the opening',
         'exchange and no model was called. Experimental = stand-in tests only.',
+        '',
+        ...upgradeLines(d.workspaceUpgrade),
       ].join('\n'),
     )
   }

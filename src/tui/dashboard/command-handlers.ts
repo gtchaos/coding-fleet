@@ -322,7 +322,7 @@ export function commandHandlers(
     doctor() {
       const request = ui.inputSequence
       ui.notice = 'Checking local environment…'
-      void diagnostics(ui.repo).then(
+      void diagnostics(ui.repo, show).then(
         (result) => {
           if (request !== ui.inputSequence) return
           ui.notice = ''

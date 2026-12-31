@@ -104,7 +104,7 @@ export function workspaceUsage(
   query((db) => {
     const homes = projects(db, ws)
     for (const row of db
-      .prepare('SELECT id,home,directory,name,metadata,history_count FROM runs')
+      .prepare('SELECT id,home,directory,name,metadata,history_count,task_folder FROM runs')
       .iterate() as Iterable<RunHistoryRow & { home: string; directory: string; name: string }>) {
       const home = homes.get(row.home)
       let local = false
