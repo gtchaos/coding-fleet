@@ -295,6 +295,10 @@ Each PTY gets a new opaque ID. The Daemon binds its kind, verified directory ide
 
 A fatal Daemon failure can affect all PTYs in the profile. Isolate parser errors and schedule output fairly. Bound each PTY's scrollback bytes and queued I/O, each client's subscriptions and the profile's aggregate memory. Declare and test the limits before P2. Evict oldest scrollback, coalesce superseded screen frames and reject excess input before accepting it. Never silently drop an accepted input or let one noisy PTY starve siblings.
 
+### Directory lifetime
+
+Check the launch directory and user home by directory identity. Track the profile directory only once it exists. Check asynchronously every 30 seconds and require at least five minutes of confirmed absence before stopping an independent shell. A restored directory or inconclusive I/O error resets its timer. Missing Device files, idle shells, disconnected viewers and a changed working directory inside the shell have no effect. Use the existing PTY stop and exit callbacks. Never kill by a stored PID. Native agents retain the ownership and reconciliation rules in §7.
+
 ### Operations
 
 These operations define behavior, independent of CLI syntax or wire encoding.
