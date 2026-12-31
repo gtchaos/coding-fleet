@@ -18,6 +18,8 @@ export interface Route {
 }
 export type Installed = Route & { binary: string }
 export interface AcpOptions {
+  /** The agent whose adapter reads what the protocol leaves open: a sign-in prompt and the oldest release to run. */
+  tool?: string
   old?: string
   model?: string
   effort?: string
@@ -72,6 +74,11 @@ export interface Adapter {
   acp?: string[]
   // Use ACP unless a route asks for the CLI.
   acpDefault?: boolean
+  /** The oldest release Fleet runs over ACP. The agent names its own release when the protocol opens. */
+  acpMinimum?: string
+  /** Whether a line the agent printed outside the protocol asks for a sign-in. Its answer would be read from stdin,
+   *  where the protocol's own messages arrive. */
+  asksSignIn?(line: string): boolean
   // Executable name when it differs from the tool ID.
   command?: string
   env?: Record<string, string>

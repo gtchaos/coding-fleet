@@ -16,6 +16,17 @@ export const gemini: Adapter = {
   },
   acp: ['--acp', '--approval-mode', 'default'],
   env: { NO_BROWSER: 'true' },
+  // Earlier releases keep replaying a loaded session after they answer session/load, into the next turn.
+  acpMinimum: '0.68.0',
+  // Signed out with a Google account selected, Gemini prints this link and waits for the code it leads to.
+  asksSignIn(line) {
+    const link = URL.parse(line.trim())
+    return (
+      link?.origin === 'https://accounts.google.com' &&
+      link.pathname === '/o/oauth2/v2/auth' &&
+      link.searchParams.get('redirect_uri') === 'https://codeassist.google.com/authcode'
+    )
+  },
   event(e) {
     if (e.type === 'init') return { sid: e.session_id }
     if (e.type === 'message' && e.role === 'assistant') return { delta: e.content }

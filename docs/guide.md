@@ -99,6 +99,8 @@ Every adapter passes the offline suite against a stand-in CLI. Its tier says how
 
 Try a small task first whenever doctor suggests it: on an Experimental agent, or when your CLI is a different version from the one checked. An agent moves up a tier when the [live smoke test](development.md#optional-live-smoke-test) passes against its real CLI and the result is recorded in its adapter.
 
+Over ACP, Gemini CLI needs release 0.68.0 or newer. Fleet refuses an older one when the session opens and names the release it found. If Gemini asks you to sign in, run `gemini` in a terminal first, then send the message again.
+
 ## Multi-repo projects
 
 For one change spanning a front end and a back end, open `fleet` in their shared **non-Git parent folder**. For example, open `~/shop` with Git clones at `~/shop/web` and `~/shop/api`. Each repository needs a commit.

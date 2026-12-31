@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { adapters } from './adapters.ts'
 import { discover } from './agents.ts'
 import { need } from '../governance/git.ts'
-import { contextUpdate, namedSession, permissionReply } from './acp.ts'
+import { contextUpdate, namedSession, permissionReply, requireRelease, signInAsked } from './acp.ts'
 import {
   killGroup,
   startAgent,
@@ -37,6 +37,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   need(binary && adapter?.acp && (!agent.binary || binary === agent.binary), 'ACP CLI unavailable')
   const { child, end } = startAgent(binary, adapter.acp, cwd, adapter.env ? { ...env, ...adapter.env } : env, opts)
   let closed = false,
+    closedBy = '',
     seq = 0,
     sessionId: string | undefined,
     acceptsImages = false
@@ -54,6 +55,8 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   // A prompt runs on the turn's own clock, which a waiting decision can stop.
   const request = (method: string, params: Fields, timeoutMs = 10000) =>
     new Promise<Fields>((resolve, reject) => {
+      // A request made after the session ended would never be answered. Fail it with what ended the session.
+      if (closed) return reject(Error(closedBy))
       const id = ++seq
       const timer = timeoutMs
         ? setTimeout(() => {
@@ -72,6 +75,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   const cleanup = (reason: string) => {
     if (closed) return
     closed = true
+    closedBy = reason
     for (const p of pending.values()) {
       clearTimeout(p.timer)
       p.reject(Error(reason))
@@ -87,6 +91,11 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
     try {
       msg = JSON.parse(line)
     } catch {
+      const asked = signInAsked(agent.tool, line)
+      if (asked) {
+        cleanup(asked.message)
+        killGroup(child.pid)
+      }
       return
     }
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return
@@ -126,6 +135,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   try {
     const init = await request('initialize', { protocolVersion: 1, clientCapabilities: {} }, 8000)
     need(init.protocolVersion === 1, 'Unsupported ACP version')
+    requireRelease(agent.tool, init)
     const caps = init.agentCapabilities
     acceptsImages = caps?.promptCapabilities?.image === true
     const resume = caps?.sessionCapabilities?.resume ? 'session/resume' : caps?.loadSession ? 'session/load' : null
@@ -162,7 +172,7 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
     }
   } catch (e) {
     lines.close()
-    killGroup(child.pid)
+    end()
     throw e
   }
   return {
