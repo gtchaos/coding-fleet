@@ -287,5 +287,4 @@ export type NotificationView = ReturnType<
 >
 export const dashboardClient = () => import('./dashboard.ts')
 
-// Local profile diagnostics only. Never expose the Host's other roots over Device RPC.
-export const workspaceUpgrade = async () => (await import('../workspaces/preview.ts')).workspaceUpgrade()
+export type WorkspaceUpgrade = Awaited<ReturnType<typeof import('../workspaces/preview.ts').workspaceUpgrade>>

@@ -103,6 +103,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
         workMode: import('../../store/settings.ts').WorkMode
         permissions?: 'ask' | 'auto'
         hasConversations?: boolean
+        hasWorkspaceHistory: boolean
         access: string
       }
     },

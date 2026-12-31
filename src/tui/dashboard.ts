@@ -56,7 +56,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const catalog = await runtime
     .catalog()
     .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))
-  const preview = !dir && views.hasWorkspaceHistory()
+  const preview = !dir && 'hasWorkspaceHistory' in catalog && catalog.hasWorkspaceHistory
   const draftAgent = dir ? undefined : views.choose(repo, { ...options, catalog }, true)
   const saved = dir ? await runtime.screen(dir) : undefined
   const ui = new DashboardState({ repo, cmd, dir, options, catalog, draftAgent, saved })

@@ -1,4 +1,5 @@
 import { localOwner } from '../../../conversations/actions.ts'
+import { hasWorkspaceHistory } from '../../../../store/db/workspaces/preview.ts'
 import { conversations } from '../../../../store/db/conversations.ts'
 import { stateAccess, workspaceAccess } from '../../../../agents/doctor.ts'
 import { settings, chatPermissions, update } from '../../../../store/settings.ts'
@@ -11,7 +12,7 @@ import { changedRun, markRead } from '../../../../store/db/runs/activity.ts'
 import { watch, leave } from '../../../../store/presence.ts'
 import { runId } from '../../../../store/db/runs/run-store.ts'
 import { renameRun, selectRuns } from '../../../../store/store.ts'
-import { usageReport, listRuns } from '../worker/dispatch.ts'
+import { usageReport, listRuns, upgradeReport } from '../worker/dispatch.ts'
 import type { RunArgs } from '../../arguments.ts'
 import { images, type RuntimeRequest, type RuntimeResult } from '../../protocol.ts'
 
@@ -19,7 +20,8 @@ export async function workspaceRequest(
   { method, workspace: ws, args: a }: RuntimeRequest<'access' | 'create' | 'usage' | 'list' | 'catalog'>,
   signal: AbortSignal,
 ): Promise<RuntimeResult> {
-  if (method === 'access') return { value: workspaceAccess(ws, a.committed) }
+  if (method === 'access')
+    return { value: { ...workspaceAccess(ws, a.committed), workspaceUpgrade: await upgradeReport() } }
   if (method === 'catalog') {
     const profile = settings()
     return {
@@ -28,6 +30,7 @@ export async function workspaceRequest(
         permissions: profile.chatPermissions,
         workMode: profile.workMode ?? 'self',
         hasConversations: conversations(ws, localOwner).exists(),
+        hasWorkspaceHistory: hasWorkspaceHistory(),
         access: stateAccess(ws.home),
       },
     }

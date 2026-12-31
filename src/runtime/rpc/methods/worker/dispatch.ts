@@ -20,6 +20,12 @@ export async function listRuns({ list, runDir }: ReturnType<typeof selectRuns>) 
   if (!list.length) return []
   return offload<ReturnType<typeof summaries>>({ dirs: new Map(list.map((name) => [name, runDir(name)])) })
 }
+// A local diagnostic can probe many repositories. Keep it off the shared socket.
+export function upgradeReport() {
+  return offload<Awaited<ReturnType<typeof import('../../../workspaces/preview.ts').workspaceUpgrade>>>({
+    upgrade: true,
+  })
+}
 export function usageReport(ws: RuntimeRequest['workspace'], scope: UsageScope) {
   return offload<ReturnType<typeof workspaceUsage>>({ usage: { ws, scope } })
 }
@@ -42,6 +48,9 @@ if (parentPort && workerData?.agent) {
   const { runAgent } = await import('../runs/agents.ts')
   const { root, tool, vendors } = workerData.agent
   parentPort.postMessage({ result: runAgent(root, tool, vendors) })
+} else if (parentPort && workerData?.upgrade) {
+  const { workspaceUpgrade } = await import('../../../workspaces/preview.ts')
+  parentPort.postMessage({ result: await workspaceUpgrade() })
 } else if (parentPort && workerData?.usage) {
   const { nativeUsage } = await import('../../../../store/native-usage.ts')
   const { workspaceUsage } = await import('../../../../store/usage.ts')

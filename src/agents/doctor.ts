@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { gitSupport, workspace, workspaceHead } from '../store/workspace.ts'
-import { callRuntime, ptyStatus, workspaceUpgrade } from '../runtime/rpc/client.ts'
+import { callRuntime, ptyStatus, type WorkspaceUpgrade } from '../runtime/rpc/client.ts'
 import { githubStatus } from '../integrations/github.ts'
 import { authStatus } from './auth.ts'
 import os from 'node:os'
@@ -123,7 +123,9 @@ export async function doctor(repo: string, tool?: string) {
   }
   const mode = !ws.repository ? 'folder' : workspaceHead(ws) ? 'git' : 'unborn'
   const { value } = await callRuntime({ method: 'access', workspace: ws, args: { committed: mode === 'git' } })
-  const { paths, local } = value as ReturnType<typeof workspaceAccess>
+  const { paths, local, workspaceUpgrade } = value as ReturnType<typeof workspaceAccess> & {
+    workspaceUpgrade: WorkspaceUpgrade
+  }
   const git = gitSupport(root)
   const pty = ptyStatus()
   const sandbox = tools.codex
@@ -151,7 +153,7 @@ export async function doctor(repo: string, tool?: string) {
         }),
     ),
   ])
-  return { root, tools, mode, local, pty, codex, github, git, agents, workspaceUpgrade: await workspaceUpgrade() }
+  return { root, tools, mode, local, pty, codex, github, git, agents, workspaceUpgrade }
 }
 
 export type Diagnosis = Awaited<ReturnType<typeof doctor>>
