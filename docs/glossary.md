@@ -33,17 +33,18 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/runtime/orchestration/workers.ts) |
 | Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
-## Proposed terms in [RFC 0005](rfcs/0005-workspaces.md)
+## Proposed terms in [RFC 0006](rfcs/0006-workspaces.md)
 
 | Word | Proposed meaning |
 | --- | --- |
-| Project | A named group of related repositories and folders in one profile. Adding or removing a repository or folder preserves the Project ID. |
-| Project source | A Git repository or plain folder that can belong to one Project or stay ungrouped. Use `ProjectSource` in code and **Repositories and folders** in the interface. A repository can have several user workspaces. A Run keeps its own selection of repositories. |
-| Workspace identity | A durable ID for one place to work with a repository or folder on a Host. The Workspace definition above describes directory discovery today. |
-| Workspace binding | One recorded association between a workspace identity and a verified folder or Git checkout. A move can preserve the identity while replacing the binding. |
+| Project | An optional, named collection of repositories and folders with defaults for creating workspaces on a Host. |
+| Project source | A Git repository or plain folder. Use `ProjectSource` in code and **Repositories and folders** in the interface. A source may stay ungrouped. |
+| Workspace identity | A stable ID for a working environment on one Host. It can include several verified checkouts. The Workspace definition above describes directory discovery today. |
+| Workspace binding | One verified directory for one source in a workspace. One binding is primary. A Bot binding separately associates a teammate with its authorized workspace. |
+| Shared folder | A reference to an existing folder binding. All linked workspaces see edits to the same files. Sharing grants no access to that folder's conversations or terminals. |
 | Temporary checkout | A linked Git worktree Fleet creates for one assignment. Cleanup targets the recorded checkout and preserves the workspace where work began. |
 | Agent | A configured native tool and route. Several Sessions can use the same Agent concurrently. |
-| Run origin | The workspace binding where the Run started. The proposed short name is local to this binding. A Run may use other checkouts without changing its origin. |
+| Run origin | The exact workspace and starting binding, fixed before setup. Short names are local to that workspace. Each participating repository has its own base and delivery evidence. |
 
 ## States
 
