@@ -194,8 +194,8 @@
         padding: 10px 18px;
         border-radius: 25px;
         font-weight: 600;
-        background: #f2f3f5;
-        color: #101112;
+        background: #7462d9;
+        color: white;
         text-align: center;
       }
       .primary:disabled {
@@ -219,7 +219,7 @@
         font-size: 20px;
       }
       .tabs .on {
-        color: #fff;
+        color: #bdadff;
       }
       #overlay:empty {
         display: none;
@@ -386,7 +386,7 @@
       .search {
         background: #39393c;
         border-radius: 13px;
-        padding: 10px 12px;
+        padding: 0 12px;
         display: flex;
         gap: 8px;
         color: #b7b7ba;
@@ -405,13 +405,14 @@
         color: #bbb;
         padding: 5px 12px;
         border-radius: 28px;
-        min-height: 36px;
+        min-height: 44px;
         border: 1px solid transparent;
         font-size: 15px;
       }
       nav button.on {
-        border-color: #bbb;
-        color: white;
+        border-color: transparent;
+        background: #39305d;
+        color: #d4c9ff;
       }
       h4 {
         margin: 15px 0 0 12px;
@@ -540,8 +541,19 @@
       .chat {
         overflow-wrap: anywhere;
       }
-      nav button {
-        min-height: 40px;
+      .top button,
+      select {
+        min-width: 44px;
+        min-height: 44px;
+      }
+      .search input {
+        min-height: 44px;
+        min-width: 0;
+        appearance: none;
+        box-shadow: none;
+      }
+      #tabs[inert] {
+        visibility: hidden;
       }
       nav {
         padding-bottom: 3px;
@@ -591,7 +603,7 @@
         <p>想看一个 PR，直接发起对话。想让同一个角色持续跟进，先把它存成 Bot，再交给它第一件事。</p>
         <div class="routes">
           <button id="once" onclick="switchScenario(false)">
-            01　用模板聊一次<small>首版建议 · 发送时才建立对话</small></button
+            01　用模板聊一次<small>交互研究 · 发送时才建立对话</small></button
           ><button id="keep" onclick="switchScenario(true)">
             02　保存为 Bot<small>后续提案 · 创建时不启动模型</small>
           </button>
@@ -603,7 +615,7 @@
       <section id="phone">
         <div class="top">
           09:04<span>Fleet　·　离线演示</span
-          ><button style="min-height: 24px" onclick="go('home')">首页</button>
+          ><button onclick="go('home')">首页</button>
         </div>
         <div id="screen"></div>
         <div id="tabs" class="tabs"></div>
@@ -792,7 +804,7 @@
             (b
               ? row(3, '新建 Bot', '保存一个有固定职责的角色', 'start(true)')
               : row(0, '使用模板', '新建一次普通对话', 'start(false)') +
-                row(3, 'Bots', '查看或新建常用角色 · 提案', 'go(&quot;bots&quot;)')) +
+                row(3, 'Bots', '查看或新建常用角色', 'go(&quot;bots&quot;)')) +
             '</div>'
           let items = list
             .map((v, i) =>
@@ -846,7 +858,7 @@
         } else
           h =
             '<div class="card">' +
-            row(3, 'Bots', '管理常用角色 · 后续提案', 'go(&quot;bots&quot;)') +
+            row(3, 'Bots', '管理常用角色', 'go(&quot;bots&quot;)') +
             row(1, 'Hosts', '切换两台模拟开发机', 'hosts()') +
             '</div><p class="info">此演示仅在当前页面内保存样例数据。不输入真实凭据或敏感内容。刷新即可清空。</p>'
         $('screen').innerHTML += h
@@ -953,7 +965,7 @@
             icon(draft.pic) +
             '<em>↻</em></button><div class="card"><input class="field" aria-label="名称" maxlength="40" value="' +
             esc(draft.name) +
-            '" oninput="draft.name=this.value;valid()" placeholder="为你的 Bot 命名"><textarea class="field" aria-label="职责" oninput="draft.role=this.value;valid()" placeholder="它是谁，负责做什么">' +
+            '" oninput="draft.name=this.value;valid()" placeholder="为你的 Bot 命名"><textarea class="field" aria-label="职责" maxlength="800" oninput="draft.role=this.value;valid()" placeholder="它是谁，负责做什么">' +
             esc(draft.role) +
             '</textarea>' +
             agents() +
@@ -972,8 +984,12 @@
           'botForm()',
         )
       }
+      function nameTaken(name) {
+        const key = (value) => value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+        return bots.some((b) => b.host === host && key(b.name) === key(name))
+      }
       function valid() {
-        let dup = bots.some((b) => b.host === host && b.name === draft.name.trim())
+        let dup = nameTaken(draft.name)
         $('create').disabled = dup || !draft.name.trim() || !draft.role.trim()
         $('explain').textContent = dup
           ? '该工作区已有同名角色，请换个名称。'
@@ -1081,7 +1097,7 @@
         draft.role = data[i][3]
         if (mode) {
           let suffix = 2
-          while (bots.some((b) => b.host === host && b.name === draft.name))
+          while (nameTaken(draft.name))
             draft.name = name + ' ' + suffix++
           botForm()
         } else {
