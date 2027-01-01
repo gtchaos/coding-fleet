@@ -1,6 +1,6 @@
-import { managedRunId } from '../runtime/orchestration/caller.ts'
 import { upgradeLines } from '../tui/workspace-upgrade.ts'
 import {
+  managedRunId,
   attach,
   callHost,
   inspector,
